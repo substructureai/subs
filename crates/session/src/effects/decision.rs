@@ -82,6 +82,7 @@ impl KindSpec for DecisionSpec {
             .into_iter()
             .chain([EventPayload::DecisionDispatched(DecisionDispatched {
                 id: id.to_string(),
+                keeps_turn: keeps_turn(state, id),
             })])
             .collect()
     }
@@ -152,12 +153,20 @@ impl KindSpec for DecisionSpec {
         }
         events.push(EventPayload::DecisionDispatched(DecisionDispatched {
             id: id.to_string(),
+            keeps_turn: keeps_turn(state, id),
         }));
         events
     }
 }
 
-fn own_turn_started(state: &SessionState, id: &str) -> Option<EventPayload> {
+fn keeps_turn(state: &View, id: &str) -> bool {
+    state
+        .worker_decision(id)
+        .and_then(|d| d.turn.as_ref())
+        .is_some_and(|t| !state.turn_completed(&t.id))
+}
+
+fn own_turn_started(state: &View, id: &str) -> Option<EventPayload> {
     let decision = state.worker_decision(id)?;
     let completed = |turn: &str| state.turn_completed(turn);
     if decision.turn.as_ref().is_some_and(|t| !completed(&t.id)) {

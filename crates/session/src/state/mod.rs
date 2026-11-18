@@ -465,14 +465,11 @@ pub struct SessionState {
 
     pub turns: u64,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recent_turns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<String>,
 
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last_turn_failed: bool,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub detached_turns: Vec<String>,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deliveries: BTreeMap<String, crate::delivery::Delivery>,
@@ -508,9 +505,8 @@ impl SessionState {
             schedule_queue: Vec::new(),
             turn: None,
             turns: 0,
-            recent_turns: Vec::new(),
+            last_turn: None,
             last_turn_failed: false,
-            detached_turns: Vec::new(),
             session_start_failed: false,
             branches: BTreeMap::from([(BranchId::MAIN, Open::default())]),
         }
@@ -556,13 +552,8 @@ impl SessionState {
         }
     }
 
-    pub fn turn_completed(&self, turn_id: &str) -> bool {
-        self.recent_turns.iter().any(|t| t == turn_id)
-    }
-
     pub fn turn_id(&self) -> Option<&str> {
-        self.open_turn()
-            .or_else(|| self.recent_turns.last().map(String::as_str))
+        self.open_turn().or(self.last_turn.as_deref())
     }
 
     pub fn open_turn(&self) -> Option<&str> {

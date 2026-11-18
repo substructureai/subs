@@ -535,15 +535,11 @@ impl SessionState {
                         metadata: t.metadata.clone(),
                     })
                 });
-                let stamped = self
-                    .worker_decision(&p.id)
-                    .and_then(|d| d.turn.as_ref())
-                    .is_some_and(|t| !self.turn_completed(&t.id));
                 if let Some(e) = self.effect_mut(EffectKind::Decision, &p.id) {
                     e.tracking.dispatch(now);
                     if let Some(d) = e.decision_mut() {
                         d.dispatched_seq = Some(ctx.sequence);
-                        if !stamped {
+                        if !p.keeps_turn {
                             d.turn = turn;
                         }
                     }
@@ -642,9 +638,6 @@ impl SessionState {
                 self.on_turn(|t| t.calls.subagent.cost += payload.cost);
                 self.on_turn(|t| t.calls.subagent.tokens.add(&payload.token_usage));
                 self.on_turn(|t| t.calls.subagent.errors += u32::from(payload.error.is_some()));
-                if let Some(turn_id) = &payload.turn_id {
-                    remember(&mut self.detached_turns, turn_id);
-                }
                 if let Some(e) = self.effect_mut(EffectKind::Subagent, &payload.id) {
                     if let Some(sa) = e.subagent_mut() {
                         sa.result = Some(match &payload.error {
@@ -676,7 +669,7 @@ impl SessionState {
             }
             EventPayload::TurnCompleted(payload) => {
                 self.turns += 1;
-                remember(&mut self.recent_turns, &payload.turn_id);
+                self.last_turn = Some(payload.turn_id.clone());
                 self.last_turn_failed = payload.error.is_some();
                 if self.ending().is_none() {
                     self.last_turn_at = Some(now);
@@ -794,15 +787,6 @@ impl SessionState {
 pub struct ApplyContext {
     pub occurred_at: DateTime<Utc>,
     pub sequence: u64,
-}
-
-const REMEMBERED_TURNS: usize = 64;
-
-fn remember(turns: &mut Vec<String>, turn_id: &str) {
-    turns.retain(|t| t != turn_id);
-    turns.push(turn_id.to_string());
-    let over = turns.len().saturating_sub(REMEMBERED_TURNS);
-    turns.drain(..over);
 }
 
 #[cfg(test)]

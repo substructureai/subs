@@ -1857,6 +1857,9 @@ impl substructure_session::tree::Nodes for NoNodes {
     fn answers(&self, _: &str) -> Result<Vec<substructure_session::tree::NodeRef>, StoreError> {
         Err(gone())
     }
+    fn turn(&self, _: &str) -> Result<Option<substructure_session::tree::TurnKind>, StoreError> {
+        Err(gone())
+    }
     fn stored(
         &self,
         _: &BranchId,
@@ -1985,5 +1988,45 @@ fn a_tree_the_store_cannot_read_fails_the_read_and_writes_nothing() {
         store.read(0).unwrap().version,
         version,
         "nothing is written"
+    );
+}
+
+#[test]
+fn a_turn_long_finished_is_still_refused() {
+    let store = MemoryStore::new();
+    let mut session = load(&store, Settings::default());
+    session.run(&store, Utc::now(), create("c1")).unwrap();
+    finish_open_decision(&store, &mut session, "started");
+    for n in 0..70 {
+        let ran = session
+            .run(
+                &store,
+                Utc::now(),
+                say(&format!("m{n}"), &format!("t{n}"), QueueMode::Refuse),
+            )
+            .unwrap();
+        assert!(ran.result.is_ok(), "{n}: {:?}", ran.result);
+        for k in 0..3 {
+            if session.state().open_turn().is_none() {
+                break;
+            }
+            finish_open_decision(&store, &mut session, &format!("d{n}.{k}"));
+        }
+        assert!(session.state().open_turn().is_none(), "{n} finished");
+    }
+    let mut reloaded = load(&store, Settings::default());
+    let again = reloaded
+        .run(&store, Utc::now(), say("again", "t0", QueueMode::Refuse))
+        .unwrap();
+    assert!(
+        matches!(
+            again.result,
+            Err(substructure_session::Rejected {
+                error: SessionError::TurnAlreadyCompleted { .. },
+                ..
+            })
+        ),
+        "{:?}",
+        again.result
     );
 }

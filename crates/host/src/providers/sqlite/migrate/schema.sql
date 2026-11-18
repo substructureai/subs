@@ -16,6 +16,9 @@ CREATE INDEX idx_session_events_children
 CREATE UNIQUE INDEX idx_session_events_node
             ON session_events (tenant_id, session_id, node_id) WHERE node_id IS NOT NULL;
 
+CREATE INDEX idx_session_events_turn
+            ON session_events (tenant_id, session_id, turn) WHERE turn IS NOT NULL;
+
 CREATE INDEX idx_session_events_versions
             ON session_events (tenant_id, session_id, prev, branch, seq) WHERE kind = 0;
 
@@ -138,6 +141,8 @@ CREATE TABLE session_events (
             branch     TEXT,
             prev       TEXT,
             answers    TEXT,
+            turn       TEXT,
+            turn_kind  INTEGER,
             envelope   BLOB NOT NULL,
             payload    BLOB NOT NULL,
             PRIMARY KEY (tenant_id, session_id, seq)

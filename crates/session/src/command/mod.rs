@@ -1253,7 +1253,7 @@ impl Working {
                         }
                     };
                 }
-                if self.state.detached_turns.contains(&turn_id) {
+                if self.tree.turn(&turn_id) == Some(crate::tree::TurnKind::Detached) {
                     return Ok(());
                 }
                 let Some((id, sa)) = self.state.subagent_detached(&session_id) else {

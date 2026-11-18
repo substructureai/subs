@@ -158,7 +158,16 @@ pub trait Nodes: Send + Sync {
         prev: Option<&str>,
         branch: Option<&str>,
     ) -> Result<Vec<NodeRef>, StoreError>;
+    fn turn(&self, id: &str) -> Result<Option<TurnKind>, StoreError>;
     fn cache(&self, _nodes: Vec<NodeRef>) {}
+}
+
+/// How a finished turn ended: as this session's own, or as a child's turn
+/// it was told of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnKind {
+    Own,
+    Detached,
 }
 
 #[derive(Default)]
@@ -166,6 +175,7 @@ pub struct Tree {
     source: Option<Arc<dyn Nodes>>,
     unwritten: HashMap<String, NodeRef>,
     pending: HashMap<BranchId, Pending>,
+    turns: HashMap<String, TurnKind>,
     poisoned: Mutex<Option<StoreError>>,
 }
 
@@ -175,6 +185,7 @@ impl Clone for Tree {
             source: self.source.clone(),
             unwritten: self.unwritten.clone(),
             pending: self.pending.clone(),
+            turns: self.turns.clone(),
             poisoned: Mutex::default(),
         }
     }
@@ -236,7 +247,18 @@ impl Tree {
         self.get(id).is_some()
     }
 
+    /// How turn `id` finished, if it has.
+    pub fn turn(&self, id: &str) -> Option<TurnKind> {
+        match self.turns.get(id) {
+            Some(kind) => Some(*kind),
+            None => self.read(|s| s.turn(id)),
+        }
+    }
+
     pub fn push(&mut self, indexed: &Indexed) {
+        if let Some((id, kind)) = indexed.turn {
+            self.turns.insert(id.to_string(), kind);
+        }
         if let Some(node) = &indexed.node {
             self.unwritten
                 .entry(node.id().to_string())
@@ -286,6 +308,7 @@ impl Tree {
             return;
         };
         self.pending.clear();
+        self.turns.clear();
         source.cache(self.unwritten.drain().map(|(_, node)| node).collect());
     }
 
@@ -529,6 +552,7 @@ pub struct Indexed<'a> {
     pub started: Option<&'a BranchStarted>,
     moved: Option<&'a str>,
     pub leaf: Option<String>,
+    pub turn: Option<(&'a str, TurnKind)>,
 }
 
 impl Indexed<'_> {
@@ -585,6 +609,13 @@ pub fn index(seq: u64, event: &EventPayload) -> Indexed<'_> {
         started,
         moved,
         leaf,
+        turn: match event {
+            EventPayload::TurnCompleted(p) => Some((p.turn_id.as_str(), TurnKind::Own)),
+            EventPayload::SubagentTurnCompleted(p) => {
+                p.turn_id.as_deref().map(|t| (t, TurnKind::Detached))
+            }
+            _ => None,
+        },
     }
 }
 

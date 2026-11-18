@@ -1049,6 +1049,9 @@ impl crate::tree::Nodes for CountedNodes {
     fn answers(&self, id: &str) -> Result<Vec<crate::tree::NodeRef>, crate::StoreError> {
         self.read().answers(id)
     }
+    fn turn(&self, id: &str) -> Result<Option<crate::tree::TurnKind>, crate::StoreError> {
+        self.read().turn(id)
+    }
     fn stored(&self, branch: &BranchId) -> Result<Option<crate::tree::Stored>, crate::StoreError> {
         self.read().stored(branch)
     }

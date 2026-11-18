@@ -619,6 +619,9 @@ pub struct InterruptResumed {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionDispatched {
     pub id: String,
+    /// The decision keeps the open turn it was stamped with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_turn: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

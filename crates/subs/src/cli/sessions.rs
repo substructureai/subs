@@ -898,7 +898,7 @@ mod cancel_tests {
         for (id, turn) in [(&child, "c1"), (&grandchild, "g1")] {
             let session = load(id);
             assert!(session.state().open_turn().is_none(), "{id} still runs");
-            assert!(session.state().turn_completed(turn));
+            assert_eq!(session.read(|v| v.turn_completed(turn)), Ok(true));
         }
     }
 }

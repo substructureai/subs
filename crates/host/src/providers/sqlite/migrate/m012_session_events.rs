@@ -32,6 +32,8 @@ pub fn up(conn: &Connection) -> rusqlite::Result<()> {
             branch     TEXT,
             prev       TEXT,
             answers    TEXT,
+            turn       TEXT,
+            turn_kind  INTEGER,
             envelope   BLOB NOT NULL,
             payload    BLOB NOT NULL,
             PRIMARY KEY (tenant_id, session_id, seq)
@@ -45,6 +47,8 @@ pub fn up(conn: &Connection) -> rusqlite::Result<()> {
             ON session_events (tenant_id, session_id, prev, branch, seq) WHERE kind = 0;
          CREATE INDEX idx_session_events_answers
             ON session_events (tenant_id, session_id, answers, seq) WHERE answers IS NOT NULL;
+         CREATE INDEX idx_session_events_turn
+            ON session_events (tenant_id, session_id, turn) WHERE turn IS NOT NULL;
          CREATE TABLE session_branches (
             tenant_id  TEXT NOT NULL,
             session_id TEXT NOT NULL,

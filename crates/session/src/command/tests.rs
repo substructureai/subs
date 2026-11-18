@@ -6929,7 +6929,7 @@ fn a_new_turn_completes_the_finalizing_one_first() {
         "the old turn closes before the new one opens"
     );
     assert_eq!(agg.state.open_turn(), Some("t2"));
-    assert_eq!(agg.state.recent_turns, vec!["t1".to_string()]);
+    assert_eq!(agg.state.last_turn.as_deref(), Some("t1"));
 }
 
 #[test]
@@ -6986,7 +6986,7 @@ fn a_continuing_submit_joins_the_running_turn() {
         "the input is still recorded and delivered; got {events:?}"
     );
     assert_eq!(agg.state.open_turn(), Some("t1"), "t1 keeps the session");
-    assert_eq!(agg.state.recent_turns, Vec::<String>::new());
+    assert!(agg.state.last_turn.is_none());
 }
 
 #[test]
@@ -7054,7 +7054,7 @@ fn turn_finished_echo_completes_the_turn() {
         turn_finished_decision(&p2).is_none(),
         "no new turn.finished queued; got {p2:?}"
     );
-    assert_eq!(agg.state.recent_turns.len(), 1);
+    assert!(agg.state.last_turn.is_some());
     assert!(agg.state.ending().is_none(), "finalizing cleared");
 }
 
@@ -7180,7 +7180,7 @@ fn turn_finished_terminal_failure_completes_as_failed_run() {
     );
     assert!(has_session_done(&events));
     assert!(!agg.state.has_effect(EffectKind::Decision, &tf));
-    assert_eq!(agg.state.recent_turns.len(), 1);
+    assert!(agg.state.last_turn.is_some());
     assert!(agg.state.ending().is_none(), "finalizing cleared");
 }
 
