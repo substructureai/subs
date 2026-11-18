@@ -843,6 +843,67 @@ mod tests {
     }
 
     #[test]
+    fn a_held_question_and_answer_survive_a_snapshot() {
+        let place = |id: &str| Place {
+            id: id.to_string(),
+            parent_id: None,
+            branch: None,
+            aside: false,
+        };
+        let asked = Asked {
+            llm: "claude".to_string(),
+            model: "m".to_string(),
+            temperature: Some(0.7),
+            max_completion_tokens: Some(512),
+            reasoning: None,
+            stream: false,
+            retry: crate::protocol::RetryPolicy::no_retry(),
+            tools: Tools::Set(None),
+        };
+        let usage = crate::protocol::Usage {
+            input: 10,
+            output: 5,
+            ..Default::default()
+        };
+        let completed: EventPayload = serde_json::from_value(serde_json::json!({
+            "type": "llm.call.completed",
+            "id": "c1",
+            "attempt": 0,
+            "response": {"model": "m", "content": "hi", "usage": usage, "cost": "0.0123"},
+        }))
+        .unwrap();
+        let nodes = [
+            Node {
+                place: place("q"),
+                fact: Fact::Context {
+                    call: "c1".to_string(),
+                    placed: Vec::new(),
+                    tools: Tools::Set(None),
+                    asked,
+                },
+            },
+            Node {
+                place: place("a"),
+                fact: Fact::Answer {
+                    work: EffectKind::LlmCall,
+                    call: "c1".to_string(),
+                    ok: true,
+                    by: Box::new(completed),
+                },
+            },
+        ];
+        for (seq, entry) in nodes.into_iter().enumerate() {
+            let node: NodeRef = Arc::new(Logged {
+                seq: seq as u64,
+                entry,
+            });
+            let json = serde_json::to_string(&node).unwrap();
+            let back: NodeRef = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        }
+    }
+
+    #[test]
     fn a_landing_never_follows_an_aside_node() {
         let mut tree = Tree::default();
         put(&mut tree, 0, "m", None, EffectKind::ToolCall, false);

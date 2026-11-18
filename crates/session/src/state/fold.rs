@@ -76,6 +76,7 @@ impl SessionState {
             existing.asked_at = payload.at.clone();
             if payload.attempt == 0 {
                 existing.question = None;
+                existing.answer = None;
             }
             if let Some(call) = existing.llm_mut() {
                 call.llm = payload.llm.clone();

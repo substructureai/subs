@@ -679,6 +679,14 @@ impl Working {
             }
             for asked in &owed {
                 let effect = &self.state.effects[&(asked.work, asked.call.clone())];
+                let acknowledged =
+                    matches!(effect.answered(), Some(EventPayload::SubagentStarted(_)));
+                assert!(
+                    effect.answer.is_none() || acknowledged,
+                    "{:?} {} is owed but holds an answer",
+                    asked.work,
+                    asked.call
+                );
                 let node = self.tree.get(&asked.question).expect("its question");
                 if let crate::tree::Fact::Ask { by, .. } = &node.fact {
                     assert!(
