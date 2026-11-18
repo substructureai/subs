@@ -624,7 +624,7 @@ impl Session {
         let effect = self.open(EffectKind::Subagent, id, None)?;
         let sa = effect
             .subagent()
-            .filter(|sa| sa.on_branch.as_ref().is_none_or(|on| on.resolves()))?;
+            .filter(|sa| sa.on_branch.as_ref().is_some_and(|on| on.resolves()))?;
         let mut ancestry = state.ancestry.clone();
         ancestry.push(self.id.clone());
         Some(Work::StartSubagent {

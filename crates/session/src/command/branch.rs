@@ -107,9 +107,31 @@ impl SessionState {
             leaf: self.branches.get(&key).and_then(|open| open.leaf.clone()),
         };
         let parent = branch.parent.clone();
+        let waiters: Vec<String> = self
+            .effects_of(EffectKind::Subagent)
+            .filter(|e| e.tracking.is_unsettled())
+            .filter(|e| {
+                e.subagent()
+                    .is_some_and(|sa| sa.session_id == id && sa.on_branch.is_none())
+            })
+            .map(|e| e.id.clone())
+            .collect();
         if let Some(call) = branch.subagent.clone() {
             let mut events = self.close_branch(id, reason, data.clone(), error.clone());
-            events.extend(self.subagent_branch_answer(ids, &call, data, error));
+            let waited = self
+                .effect(EffectKind::Subagent, &call)
+                .is_some_and(|e| e.tracking.is_unsettled());
+            if waited || waiters.is_empty() {
+                events.extend(self.subagent_branch_answer(ids, &call, data.clone(), error.clone()));
+            }
+            for waiter in &waiters {
+                events.extend(self.subagent_branch_answer(
+                    ids,
+                    waiter,
+                    data.clone(),
+                    error.clone(),
+                ));
+            }
             return events;
         }
         let mut events = self.close_branch(id, reason, data, error);

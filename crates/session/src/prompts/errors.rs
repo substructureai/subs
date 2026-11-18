@@ -184,7 +184,12 @@ pub fn no_subagent_config(agent: &str) -> String {
 pub const DETACHED_ON_BRANCH: &str = "a branch cannot start a detached subagent; call it blocking";
 
 /// A `wait` without a detached call's `session`.
-pub const WAIT_NEEDS_SESSION: &str = "`wait` needs a `session` from an earlier detached call";
+/// A call naming a branch with nothing to say, where nothing runs.
+pub fn nothing_running(named: &str) -> String {
+    format!("nothing runs on `{named}`; send a message to continue it")
+}
+
+pub const DETACHED_WAIT: &str = "a detached call cannot wait; call it blocking to wait for it";
 
 /// A subagent call to a session still working detached.
 pub fn subagent_detached(agent: &str) -> String {

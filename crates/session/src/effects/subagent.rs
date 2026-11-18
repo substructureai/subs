@@ -113,34 +113,6 @@ impl KindSpec for SubagentSpec {
     }
 }
 
-fn withdraw_notice(state: &Cx<'_>, session_id: &str) -> Vec<EventPayload> {
-    let Some(prior) = state.queued_subagent_notice() else {
-        return Vec::new();
-    };
-    if !prior.sessions.iter().any(|s| s == session_id) {
-        return Vec::new();
-    }
-    let mut events = vec![state.decision_dropped(prior.decision_id)];
-    let (messages, sessions): (Vec<DraftMessage>, Vec<String>) = prior
-        .messages
-        .iter()
-        .zip(prior.sessions)
-        .filter(|(_, s)| *s != session_id)
-        .map(|(m, s)| (m.clone(), s.clone()))
-        .unzip();
-    if !messages.is_empty() {
-        events.push(decision_queued(
-            state.ids(),
-            Trigger::SubagentNotice {
-                messages,
-                sessions,
-                turn_id: prior.turn_id.to_string(),
-            },
-        ));
-    }
-    events
-}
-
 const SPAWN_NAMESPACE: Uuid = Uuid::from_u128(0x7b5e_1f2a_3c4d_5e6f_8091_a2b3_c4d5_e6f7);
 
 fn child_session_id(decision_id: &str, tool_call_id: &str) -> String {
@@ -197,33 +169,9 @@ pub fn request(
             errors::subagent_depth(limit),
         ));
     }
-    if let Some(named) = spawn.session_id.as_deref() {
-        match state.subagent_session(named) {
-            None => {
-                return answer(ErrorInfo::new(
-                    ErrorCode::Unroutable,
-                    errors::no_such_subagent_session(named),
-                ))
-            }
-            Some(sa) if !spawn.agent_id.is_empty() && sa.agent_id != spawn.agent_id => {
-                return answer(ErrorInfo::new(
-                    ErrorCode::Unroutable,
-                    errors::subagent_session_of(named, &sa.agent_id, &spawn.agent_id),
-                ))
-            }
-            Some(_) => {}
-        }
-    }
-    if state.subagent_awaiting(&session_id).is_some() {
-        return answer(ErrorInfo::new(
-            ErrorCode::Unroutable,
-            errors::subagent_busy(&spawn.agent_id),
-        ));
-    }
     let requested = spawn.mode.unwrap_or_default();
     let mode = match config.subagent_mode(&spawn.agent_id) {
         None | Some(SubagentMode::Any) => requested,
-        Some(_) if requested == SpawnMode::Wait => SpawnMode::Wait,
         Some(SubagentMode::Blocking) => SpawnMode::Blocking,
         Some(SubagentMode::Detached) => SpawnMode::Detached,
     };
@@ -233,82 +181,81 @@ pub fn request(
             errors::DETACHED_ON_BRANCH.to_string(),
         ));
     }
-    if mode == SpawnMode::Wait {
-        let Some((_, sa)) = spawn
-            .session_id
-            .as_deref()
-            .and_then(|named| state.subagent_detached(named))
-        else {
+    if let Some(named) = spawn.session_id.as_deref() {
+        let key = BranchId::from(named);
+        let leaf = match state.branches.contains_key(&key) {
+            true => Some(state.leaf(&key).map(str::to_string)),
+            false => state.tree.stored(&key).map(|s| s.leaf.or(s.from)),
+        };
+        let Some(leaf) = leaf else {
             return answer(ErrorInfo::new(
                 ErrorCode::Unroutable,
-                errors::WAIT_NEEDS_SESSION.to_string(),
+                errors::no_such_subagent_session(named),
             ));
         };
-        let agent_id = sa.agent_id.clone();
-        let Some(text) = sa.result.clone() else {
-            return Ok(vec![EventPayload::SubagentRequested(SubagentRequested {
-                id: spawn.tool_call_id,
-                agent_id,
-                session_id,
-                message: None,
-                retry: spawn.retry,
-                mode: SpawnMode::Wait,
-                branch: state.scope().clone().into(),
-                on_branch: None,
-            })]);
+        let owner = state
+            .at(leaf.as_deref())
+            .agent()
+            .or_else(|| state.agent_id.clone())
+            .unwrap_or_default();
+        if !spawn.agent_id.is_empty() && owner != spawn.agent_id {
+            return answer(ErrorInfo::new(
+                ErrorCode::Unroutable,
+                errors::subagent_session_of(named, &owner, &spawn.agent_id),
+            ));
+        }
+        let running = state.open_run(&key).is_some();
+        let (mode, on_branch) = match (spawn.message.is_some(), running) {
+            (true, true) => {
+                return answer(ErrorInfo::new(
+                    ErrorCode::Unroutable,
+                    errors::subagent_busy(&owner),
+                ))
+            }
+            (false, false) => {
+                return answer(ErrorInfo::new(
+                    ErrorCode::Unroutable,
+                    errors::nothing_running(named),
+                ))
+            }
+            (false, true) if mode == SpawnMode::Detached => {
+                return answer(ErrorInfo::new(
+                    ErrorCode::Unroutable,
+                    errors::DETACHED_WAIT.to_string(),
+                ))
+            }
+            (false, true) => (SpawnMode::Blocking, None),
+            (true, false) => (
+                mode,
+                Some(SubagentOnBranch {
+                    fork: false,
+                    agent: BranchConfig::Inherit,
+                }),
+            ),
         };
-        let mut events = withdraw_notice(state, &session_id);
-        events.push(decision_queued(
-            state.ids(),
-            match sa.is_error {
-                false => Trigger::SubagentFinished {
-                    id: spawn.tool_call_id,
-                    ok: true,
-                    session_id,
-                    agent_id,
-                    result: Some(text),
-                    error: None,
-                },
-                true => Trigger::SubagentFinished {
-                    id: spawn.tool_call_id,
-                    ok: false,
-                    session_id,
-                    agent_id,
-                    result: None,
-                    error: Some(ErrorInfo::internal(text)),
-                },
+        return Ok(vec![EventPayload::SubagentRequested(SubagentRequested {
+            id: spawn.tool_call_id,
+            agent_id: owner,
+            session_id,
+            message: spawn.message,
+            retry: spawn.retry,
+            mode,
+            branch: state.scope().clone().into(),
+            on_branch,
+        })]);
+    }
+    let on_branch = match config.subagent_branch(&spawn.agent_id) {
+        Some(SubagentBranch::Head) => Some(SubagentOnBranch {
+            fork: true,
+            agent: BranchConfig::Inherit,
+        }),
+        None | Some(SubagentBranch::Root) => Some(SubagentOnBranch {
+            fork: false,
+            agent: match spawn.config {
+                Some(own) => BranchConfig::Config(own),
+                None => BranchConfig::None,
             },
-        ));
-        return Ok(events);
-    }
-    if state
-        .subagent_detached(&session_id)
-        .is_some_and(|(_, sa)| sa.result.is_none())
-    {
-        return answer(ErrorInfo::new(
-            ErrorCode::Unroutable,
-            errors::subagent_detached(&spawn.agent_id),
-        ));
-    }
-    let on_branch = match spawn
-        .session_id
-        .as_deref()
-        .and_then(|s| state.subagent_session(s))
-    {
-        Some(sa) => sa.on_branch.clone(),
-        None => match config.subagent_branch(&spawn.agent_id) {
-            Some(SubagentBranch::Head) => Some(SubagentOnBranch {
-                fork: true,
-                agent: BranchConfig::Inherit,
-            }),
-            None | Some(SubagentBranch::Root) => Some(SubagentOnBranch {
-                fork: false,
-                agent: match spawn.config {
-                    Some(own) => BranchConfig::Config(own),
-                    None => BranchConfig::None,
-                },
-            }),
-        },
+        }),
     };
     Ok(vec![EventPayload::SubagentRequested(SubagentRequested {
         id: spawn.tool_call_id,

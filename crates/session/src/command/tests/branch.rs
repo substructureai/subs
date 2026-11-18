@@ -1704,3 +1704,174 @@ fn a_subagent_branch_is_run_by_its_agent() {
         }
     }
 }
+
+fn ask_branch(
+    agg: &mut Session,
+    call: &str,
+    branch: &str,
+    message: Option<&str>,
+    mode: Option<crate::protocol::SpawnMode>,
+) -> Vec<EventPayload> {
+    dispatch(
+        agg,
+        CommandPayload::RequestSubagent {
+            session_id: Some(branch.to_string()),
+            agent_id: "researcher".to_string(),
+            tool_call_id: call.to_string(),
+            message: message.map(|m| node_msg("", Role::User, m)),
+            retry: RetryPolicy::no_retry(),
+            decision_id: "d-ask".to_string(),
+            mode,
+            config: None,
+        },
+        &system(),
+    )
+}
+
+fn finished_calls(events: &[EventPayload]) -> Vec<(String, bool, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::DecisionQueued(q) => match &q.trigger {
+                Trigger::SubagentFinished {
+                    id,
+                    ok,
+                    result,
+                    error,
+                    ..
+                } => Some((
+                    id.clone(),
+                    *ok,
+                    result
+                        .clone()
+                        .or_else(|| error.as_ref().map(|e| e.message.clone()))
+                        .unwrap_or_default(),
+                )),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn requested(events: &[EventPayload]) -> Option<&crate::events::SubagentRequested> {
+    events.iter().find_map(|e| match e {
+        EventPayload::SubagentRequested(r) => Some(r),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_branch_is_waited_on_while_it_runs_and_continued_when_it_does_not() {
+    let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
+
+    let busy = ask_branch(&mut agg, "tc-busy", &branch, Some("more"), None);
+    assert!(requested(&busy).is_none());
+    assert!(finished_calls(&busy)
+        .iter()
+        .any(|(id, ok, why)| id == "tc-busy" && !ok && why.contains("already answering")));
+
+    let detached = ask_branch(
+        &mut agg,
+        "tc-detached",
+        &branch,
+        None,
+        Some(crate::protocol::SpawnMode::Detached),
+    );
+    assert!(finished_calls(&detached)
+        .iter()
+        .any(|(id, ok, why)| id == "tc-detached" && !ok && why.contains("cannot wait")));
+
+    let wait = ask_branch(&mut agg, "tc-wait", &branch, None, None);
+    let waiting = requested(&wait).expect("a waiter");
+    assert!(waiting.on_branch.is_none(), "it waits; it starts nothing");
+
+    let call = branch_call_id(&agg, &branch);
+    let mut events = reply(&mut agg, &call, said("Found it.", 100));
+    for _ in 0..6 {
+        if agg.state.open_run(&BranchId::from(&branch)).is_none() {
+            break;
+        }
+        events.extend(echo(&mut agg));
+    }
+    assert!(
+        agg.state.open_run(&BranchId::from(&branch)).is_none(),
+        "the run ends"
+    );
+    let answered: Vec<String> = finished_calls(&events)
+        .into_iter()
+        .filter(|(_, ok, why)| *ok && why.contains("Found it."))
+        .map(|(id, _, _)| id)
+        .collect();
+    assert!(answered.contains(&"tc-r".to_string()), "{answered:?}");
+    assert!(answered.contains(&"tc-wait".to_string()), "{answered:?}");
+
+    let idle = ask_branch(&mut agg, "tc-idle", &branch, None, None);
+    assert!(finished_calls(&idle)
+        .iter()
+        .any(|(id, ok, why)| id == "tc-idle" && !ok && why.contains("nothing runs")));
+
+    let again = ask_branch(&mut agg, "tc-again", &branch, Some("and more"), None);
+    let continued = requested(&again).expect("the branch is continued");
+    assert_eq!(continued.session_id, branch);
+    assert!(continued.on_branch.is_some());
+}
+
+#[test]
+fn a_call_waiting_on_a_detached_run_takes_its_answer_and_no_notice_is_posted() {
+    let mut agg = with_subagents(crate::protocol::SubagentBranch::Head, "researcher");
+    user_turn(&mut agg, "u1", "look into it", "turn-1");
+    let (d, _) = live_decision(&agg);
+    submit_decision(
+        &mut agg,
+        d,
+        vec![node_msg("u1", Role::User, "look into it")],
+        vec![tree_call("c1")],
+    );
+    let call = LlmResponse {
+        tool_calls: vec![ToolCall {
+            id: "tc-r".to_string(),
+            call_type: "function".to_string(),
+            function: ToolCallFunction {
+                name: "researcher".to_string(),
+                arguments: serde_json::json!({ "message": "dig", "mode": "detached" }).to_string(),
+            },
+        }],
+        ..calling("researcher", "tc-r")
+    };
+    reply(&mut agg, "c1", call);
+    echo(&mut agg);
+    let branch = agg.state.subagent("tc-r").unwrap().session_id.clone();
+    for _ in 0..8 {
+        let Some(trigger) = live_decision_kind(&agg) else {
+            break;
+        };
+        let (d, _) = live_decision(&agg);
+        let on_branch = !agg.state.decision_branch(&d).is_main();
+        if on_branch && !matches!(trigger, Trigger::BranchStarted { .. }) {
+            break;
+        }
+        echo(&mut agg);
+    }
+    let wait = ask_branch(&mut agg, "tc-wait", &branch, None, None);
+    assert!(requested(&wait).is_some_and(|r| r.on_branch.is_none()));
+
+    let call = branch_call_id(&agg, &branch);
+    let mut events = reply(&mut agg, &call, said("Found it.", 100));
+    for _ in 0..6 {
+        if agg.state.open_run(&BranchId::from(&branch)).is_none() {
+            break;
+        }
+        events.extend(echo(&mut agg));
+    }
+    assert!(finished_calls(&events)
+        .iter()
+        .any(|(id, ok, why)| id == "tc-wait" && *ok && why.contains("Found it.")));
+    assert!(
+        agg.state.queued_decisions().into_iter().all(|e| !matches!(
+            e.decision().map(|d| &d.trigger),
+            Some(Trigger::SubagentNotice { .. })
+        )),
+        "the waiter took the answer, so no notice is posted"
+    );
+}

@@ -3360,8 +3360,7 @@
         "description": "How one subagent call returns.",
         "enum": [
           "blocking",
-          "detached",
-          "wait"
+          "detached"
         ],
         "title": "SpawnMode",
         "type": "string"

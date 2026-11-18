@@ -554,7 +554,7 @@ pub(super) fn route_tool_call(
             session_id: delegation.session,
             agent_id: delegation.agent_id,
             tool_call_id: call.id.clone(),
-            message: Some(delegation.message),
+            message: delegation.message,
             retry: None,
             mode: delegation.mode,
         }];
@@ -569,7 +569,7 @@ pub(super) fn route_tool_call(
 
 struct Delegation {
     agent_id: String,
-    message: DraftMessage,
+    message: Option<DraftMessage>,
     session: Option<String>,
     mode: Option<SpawnMode>,
 }
@@ -618,8 +618,8 @@ fn delegation(tool: &ConnectorTool, arguments: &str, strict: bool) -> Option<Del
         return Some(Delegation {
             agent_id: String::new(),
             session: text("session").filter(|v| !v.is_empty()),
-            mode: Some(SpawnMode::Wait),
-            message: user_message(String::new()),
+            mode: Some(SpawnMode::Blocking),
+            message: None,
         });
     }
     Some(Delegation {
@@ -631,7 +631,9 @@ fn delegation(tool: &ConnectorTool, arguments: &str, strict: bool) -> Option<Del
         mode: value
             .get("mode")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
-        message: user_message(text("message").unwrap_or_else(|| arguments.to_string())),
+        message: Some(user_message(
+            text("message").unwrap_or_else(|| arguments.to_string()),
+        )),
     })
 }
 
@@ -1946,7 +1948,7 @@ mod tests {
                     "the session names the agent, not the call"
                 );
                 assert_eq!(session_id.as_deref(), Some("child-9"));
-                assert_eq!(*mode, Some(SpawnMode::Wait));
+                assert_eq!(*mode, Some(SpawnMode::Blocking));
             }
             other => panic!("expected a wait spawn; got {other:?}"),
         }

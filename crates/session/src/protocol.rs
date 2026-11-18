@@ -1422,7 +1422,6 @@ pub enum SpawnMode {
     #[default]
     Blocking,
     Detached,
-    Wait,
 }
 
 pub const DEFAULT_MAX_SUBAGENT_DEPTH: u32 = 5;
