@@ -1508,3 +1508,129 @@ fn a_call_that_brings_its_messages_again_without_ids_writes_only_what_is_new() {
     assert_eq!(new[0].parent_id, leaf);
     assert_eq!(prompt_texts(&agg, "x1"), ["a title", "shorter"]);
 }
+
+fn on_branch(
+    s: &mut crate::state::View,
+    id: &str,
+    parent: Option<&str>,
+    branch: Option<&str>,
+    message: serde_json::Value,
+) {
+    let mut message = message;
+    message["id"] = serde_json::json!(id);
+    s.seed(crate::tree::Node {
+        place: crate::tree::Place {
+            id: id.to_string(),
+            parent_id: parent.map(str::to_string),
+            branch: branch.map(str::to_string),
+        },
+        fact: crate::tree::Fact::Message {
+            message: serde_json::from_value(message).unwrap(),
+            copied_from: None,
+        },
+    });
+}
+
+fn draft(value: serde_json::Value) -> DraftMessage {
+    serde_json::from_value(value).unwrap()
+}
+
+fn written(events: &[EventPayload]) -> Vec<(Option<String>, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::NewMessage(m) => Some((m.parent_id.clone(), text_of(&m.message))),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_branch_view_of_its_own_older_version_lands_at_its_end() {
+    let b = BranchId::from("b");
+    let mut s = crate::state::View::new("s".into());
+    let user = |text: &str| serde_json::json!({ "role": "user", "content": text });
+    on_branch(&mut s, "u1", None, None, user("hi"));
+    on_branch(&mut s, "m1", Some("u1"), Some("b"), user("one"));
+    on_branch(&mut s, "m2", Some("m1"), Some("b"), user("two"));
+    on_branch(&mut s, "e2", Some("m1"), Some("b"), user("two, edited"));
+    s.branches.insert(
+        b.clone(),
+        crate::state::Open {
+            leaf: Some("e2".into()),
+            run: None,
+        },
+    );
+    let view = vec![
+        draft(serde_json::json!({ "id": "u1", "role": "user", "content": "hi" })),
+        draft(serde_json::json!({ "id": "m1", "role": "user", "content": "one" })),
+        draft(serde_json::json!({ "id": "m2", "role": "user", "content": "two" })),
+        draft(serde_json::json!({ "role": "user", "content": "three" })),
+    ];
+    let landed = s.land(&view, &b);
+    assert_eq!(landed.at.as_deref(), Some("m2"));
+    assert_eq!(landed.shared, 3);
+    let ids = crate::ids::Ids::new("s", 1, Utc::now());
+    let events = s.write_response(&ids, view, None, None, &b, None);
+    assert_eq!(
+        written(&events),
+        [(Some("m2".to_string()), "three".to_string())],
+        "only what is new, after the version it names"
+    );
+}
+
+#[test]
+fn a_branch_recognises_a_tool_result_sent_without_its_id() {
+    let b = BranchId::from("b");
+    let mut s = crate::state::View::new("s".into());
+    on_branch(
+        &mut s,
+        "u1",
+        None,
+        None,
+        serde_json::json!({ "role": "user", "content": "hi" }),
+    );
+    on_branch(
+        &mut s,
+        "a1",
+        Some("u1"),
+        Some("b"),
+        serde_json::json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{ "id": "tc-1", "type": "function", "function": { "name": "get_time", "arguments": "{}" } }]
+        }),
+    );
+    on_branch(
+        &mut s,
+        "t1",
+        Some("a1"),
+        Some("b"),
+        serde_json::json!({ "role": "tool", "tool_call_id": "tc-1", "content": "noon" }),
+    );
+    s.branches.insert(
+        b.clone(),
+        crate::state::Open {
+            leaf: Some("t1".into()),
+            run: None,
+        },
+    );
+    let view = vec![
+        draft(serde_json::json!({ "id": "u1", "role": "user", "content": "hi" })),
+        draft(serde_json::json!({
+            "id": "a1",
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{ "id": "tc-1", "type": "function", "function": { "name": "get_time", "arguments": "{}" } }]
+        })),
+        draft(serde_json::json!({ "role": "tool", "tool_call_id": "tc-1", "content": "noon" })),
+        draft(serde_json::json!({ "role": "user", "content": "and now?" })),
+    ];
+    let ids = crate::ids::Ids::new("s", 1, Utc::now());
+    let events = s.write_response(&ids, view, None, None, &b, None);
+    assert_eq!(
+        written(&events),
+        [(Some("t1".to_string()), "and now?".to_string())],
+        "the result is the one recorded"
+    );
+}

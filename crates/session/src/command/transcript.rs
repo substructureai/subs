@@ -31,14 +31,6 @@ impl Landed {
     }
 }
 
-fn settled(view: &[DraftMessage]) -> &[DraftMessage] {
-    let end = view
-        .iter()
-        .rposition(|m| m.role != Role::User)
-        .map_or(0, |i| i + 1);
-    &view[..end]
-}
-
 impl SessionState {
     fn pending_client_result(&self, m: &DraftMessage) -> Option<(String, String, String)> {
         if m.role != Role::Tool {
@@ -70,10 +62,7 @@ impl View {
         read: Option<String>,
     ) -> Vec<EventPayload> {
         let leaf = self.leaf(scope).map(str::to_string);
-        let transcript = match scope.is_main() {
-            true => self.normalize_client_view(transcript),
-            false => transcript,
-        };
+        let transcript = self.normalize_client_view(transcript, scope);
         let landed = match transcript.is_empty() {
             true => Landed::stay(leaf.clone()),
             false => self.land(&transcript, scope),
@@ -140,69 +129,19 @@ impl View {
 impl View {
     fn land_view(&self, view: &[DraftMessage], scope: &BranchId, regenerate: bool) -> Landed {
         let leaf = self.leaf(scope).map(str::to_string);
-        let floor = self.open_run(scope).and_then(|b| b.from.as_deref());
-        if scope.is_main() {
-            let onto = crate::tree::Onto {
-                branch: scope,
-                leaf: leaf.as_deref(),
-                floor,
-            };
-            let landing = self.tree.landing(view, onto, regenerate);
-            let forks = self
-                .tree
-                .message_follows(landing.at.as_deref(), leaf.as_deref(), scope);
-            return Landed {
-                at: landing.at,
-                shared: landing.shared,
-                forks,
-            };
-        }
-        let line = std::cell::OnceCell::new();
-        let on_line = |id: &str| {
-            line.get_or_init(|| {
-                leaf.as_deref()
-                    .map(|h| self.path_ids(h))
-                    .unwrap_or_default()
-            })
-            .contains(id)
+        let onto = crate::tree::Onto {
+            branch: scope,
+            leaf: leaf.as_deref(),
+            floor: self.open_run(scope).and_then(|b| b.from.as_deref()),
         };
-        let full = self.tree.shared(view, |_, node| {
-            !scope.is_main() || node.branch().is_none() || on_line(node.id())
-        });
-        let shared = match regenerate && full == view.len() {
-            true => settled(view).len(),
-            false => full,
-        };
-        let last = |n: usize| n.checked_sub(1).and_then(|i| view[i].id.as_deref());
-        let floor = self.open_run(scope).and_then(|b| b.from.as_deref());
-        if let Some(at) = self.tree.fork_on(leaf.as_deref(), last(full), floor) {
-            let at = match shared == full {
-                true => at,
-                false => self
-                    .tree
-                    .fork_on(leaf.as_deref(), last(shared), floor)
-                    .flatten(),
-            };
-            return Landed {
-                forks: at != leaf,
-                at,
-                shared,
-            };
-        }
-        match (scope.is_main(), last(shared)) {
-            (true, Some(message)) => {
-                let (at, forks) = self.tree.tail(message);
-                Landed {
-                    at: Some(at),
-                    shared,
-                    forks,
-                }
-            }
-            _ => Landed {
-                at: self.tree.fork_on(leaf.as_deref(), None, floor).flatten(),
-                shared,
-                forks: true,
-            },
+        let landing = self.tree.landing(view, onto, regenerate);
+        let forks = self
+            .tree
+            .message_follows(landing.at.as_deref(), leaf.as_deref(), scope);
+        Landed {
+            at: landing.at,
+            shared: landing.shared,
+            forks,
         }
     }
 
@@ -247,7 +186,7 @@ impl View {
         messages: Vec<DraftMessage>,
         client: ClientContext,
     ) -> Result<Vec<EventPayload>, SessionError> {
-        let messages = self.normalize_client_view(self.edits_as_new(messages));
+        let messages = self.normalize_client_view(self.edits_as_new(messages), &BranchId::MAIN);
 
         let mut seen = std::collections::HashSet::new();
         let completions: Vec<Completion> = messages
@@ -344,7 +283,11 @@ impl View {
         }
     }
 
-    pub fn normalize_client_view(&self, messages: Vec<DraftMessage>) -> Vec<DraftMessage> {
+    pub fn normalize_client_view(
+        &self,
+        messages: Vec<DraftMessage>,
+        branch: &BranchId,
+    ) -> Vec<DraftMessage> {
         let mut on_path = None;
         messages
             .into_iter()
@@ -353,7 +296,7 @@ impl View {
                 let tool_call = m.tool_call_id.as_deref().filter(|_| m.role == Role::Tool);
                 let recorded = tool_call.filter(|_| unknown).and_then(|tcid| {
                     let path = on_path.get_or_insert_with(|| {
-                        self.leaf(&BranchId::MAIN)
+                        self.leaf(branch)
                             .map(|h| self.path_ids(h))
                             .unwrap_or_default()
                     });
