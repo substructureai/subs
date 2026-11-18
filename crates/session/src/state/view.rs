@@ -49,6 +49,7 @@ impl View {
                 id,
                 parent_id: parent,
                 branch: None,
+                aside: false,
             },
             fact: crate::tree::Fact::Config { config },
         });

@@ -229,7 +229,11 @@ pub fn stops(kind: EffectKind, tracking: &EffectTracking) -> bool {
 }
 
 pub(super) fn void_events(kind: EffectKind, id: String) -> Vec<EventPayload> {
-    vec![EventPayload::CallVoided(CallVoided { kind, id })]
+    vec![EventPayload::CallVoided(CallVoided {
+        kind,
+        id,
+        node: None,
+    })]
 }
 
 pub enum Settle {

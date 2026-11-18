@@ -1487,6 +1487,7 @@ mod tests {
             payload: EventPayload::CallVoided(crate::runtime::session::events::CallVoided {
                 kind: EffectKind::LlmCall,
                 id: id.into(),
+                node: None,
             }),
             meta: crate::runtime::session::state::EventMeta {
                 status: crate::runtime::session::state::SessionStatus::Idle,

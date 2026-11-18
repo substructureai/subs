@@ -554,6 +554,7 @@ mod tree_tests {
                 id: id.to_string(),
                 parent_id: parent.map(str::to_string),
                 branch: None,
+                aside: false,
             },
             fact,
         });

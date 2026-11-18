@@ -49,7 +49,7 @@ type Event = {
 
 `seq` orders the log. It starts at 1 and never repeats.
 
-An event that asks a question or answers one carries `node: { id, parent_id?, branch? }`, its place in the conversation's tree. Asking: a model call's `context.placed`, `tool.call.requested`, `subagent.requested`, `session.interrupted`, `connector.sync.requested`, `system1.call.requested` and `decision.dispatched`. Answering: their `*.completed`, `subagent.started` for a detached call, `session.interrupt_resumed`, and an `*.errored` that ends its work. A question is placed once, when first asked; an answer sits below its question.
+An event that asks a question or answers one carries `node: { id, parent_id?, branch? }`, its place in the conversation's tree. Asking: a model call's `context.placed`, `tool.call.requested`, `subagent.requested`, `session.interrupted`, `connector.sync.requested`, `system1.call.requested` and `decision.dispatched`. Answering: their `*.completed`, `subagent.started` for a detached call, `session.interrupt_resumed`, an `*.errored` that ends its work, `call.voided` and `decision.dropped`. A question is placed once, when first asked. An answer sits at its branch's leaf while its question is on that path; otherwise it hangs directly below the question with `aside: true` and moves no leaf.
 
 ## Conversation
 

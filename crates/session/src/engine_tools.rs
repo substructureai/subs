@@ -239,6 +239,7 @@ mod tests {
                     id: uuid::Uuid::now_v7().to_string(),
                     parent_id: None,
                     branch: None,
+                    aside: false,
                 },
             }),
             &ApplyContext {

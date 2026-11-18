@@ -284,6 +284,7 @@ impl Working {
                 id,
                 parent_id: from,
                 branch: Some(branch.to_string()),
+                aside: false,
             },
         }));
     }

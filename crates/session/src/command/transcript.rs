@@ -78,6 +78,7 @@ impl View {
                 id: id.clone(),
                 parent_id: cursor.replace(id),
                 branch: branch.clone(),
+                aside: false,
             }
         };
         let forks = self

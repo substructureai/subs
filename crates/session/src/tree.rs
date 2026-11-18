@@ -17,6 +17,9 @@ pub struct Place {
     pub parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Hung off a path no pointer is on, so it moves no leaf.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +142,7 @@ impl Node {
                 id: m.message.id.clone(),
                 parent_id: m.parent_id.clone(),
                 branch: m.branch.clone(),
+                aside: false,
             },
             fact: Fact::Message {
                 message: m.message.clone(),
@@ -608,7 +612,10 @@ pub fn index(seq: u64, event: &EventPayload) -> Indexed<'_> {
     let leaf = match event {
         EventPayload::BranchMoved(p) => Some(p.leaf.clone()),
         EventPayload::BranchStarted(p) if p.leaf.is_some() => p.leaf.clone(),
-        _ => node.as_ref().map(|n| n.id().to_string()),
+        _ => node
+            .as_ref()
+            .filter(|n| !n.place.aside)
+            .map(|n| n.id().to_string()),
     };
     Indexed {
         seq,
@@ -711,6 +718,10 @@ impl Node {
             EventPayload::DecisionErrored(p) => {
                 answer(&p.node, EffectKind::Decision, &p.id, false)?
             }
+            EventPayload::DecisionDropped(p) => {
+                answer(&p.node, EffectKind::Decision, &p.id, false)?
+            }
+            EventPayload::CallVoided(p) => answer(&p.node, p.kind, &p.id, false)?,
             EventPayload::ToolCallCompleted(p) => {
                 answer(&p.node, EffectKind::ToolCall, &p.id, true)?
             }

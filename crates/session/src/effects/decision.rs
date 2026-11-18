@@ -214,6 +214,7 @@ impl SessionState {
         EventPayload::DecisionDropped(DecisionDropped {
             id: id.to_string(),
             messages,
+            node: None,
         })
     }
 

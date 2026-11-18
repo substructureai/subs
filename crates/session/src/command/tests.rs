@@ -7627,6 +7627,7 @@ fn a_search_answers_at_the_anchor_of_the_call() {
                 id: "config-2".to_string(),
                 parent_id: agg.state.leaf(&BranchId::MAIN).map(str::to_string),
                 branch: None,
+                aside: false,
             },
         })],
         &ctx,
@@ -10274,6 +10275,39 @@ fn voided_ids(events: &[EventPayload]) -> Vec<&str> {
 }
 
 #[test]
+fn a_voided_call_left_behind_is_answered_beside_its_question() {
+    let mut agg = create_session("sess-1", "tenant-a", "user-1");
+    let d1 = open_decision(&mut agg, "hi");
+    submit_state(&mut agg, d1, vec![node_msg("u1", Role::User, "hi")], None);
+    request_client_tool(&mut agg, "tc-1");
+    let question = agg
+        .state
+        .effect(EffectKind::ToolCall, "tc-1")
+        .and_then(|e| e.question.clone())
+        .expect("the call is asked in the tree");
+
+    let d2 = open_decision(&mut agg, "redo");
+    let events = submit_state(&mut agg, d2, vec![node_msg("x1", Role::User, "redo")], None);
+    let place = events
+        .iter()
+        .find_map(|e| match e {
+            EventPayload::CallVoided(v) if v.id == "tc-1" => v.node.clone(),
+            _ => None,
+        })
+        .expect("the void answers the call");
+    assert_eq!(place.parent_id.as_deref(), Some(question.as_str()));
+    assert!(place.aside, "its question is off the chat");
+    assert_eq!(
+        agg.state
+            .tree
+            .message_at(agg.state.leaf(&BranchId::MAIN))
+            .as_deref(),
+        Some("x1"),
+        "the answer does not pull the chat back"
+    );
+}
+
+#[test]
 fn fork_voids_a_pending_tool_call() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     let d1 = open_decision(&mut agg, "hi");
@@ -11061,10 +11095,12 @@ fn a_closed_branch_reads_its_own_leaf_until_nothing_names_it() {
             EventPayload::CallVoided(CallVoided {
                 kind: EffectKind::LlmCall,
                 id: "c-b".to_string(),
+                node: None,
             }),
             EventPayload::DecisionDropped(DecisionDropped {
                 id: "none".to_string(),
                 messages: Vec::new(),
+                node: None,
             }),
         ],
         &ctx,

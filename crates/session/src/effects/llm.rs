@@ -106,6 +106,7 @@ impl KindSpec for LlmSpec {
                         id: state.ids().next(),
                         parent_id: leaf,
                         branch: effect.branch.clone().into(),
+                        aside: false,
                     },
                     call: id.to_string(),
                     placed: placing.placed,

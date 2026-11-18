@@ -5,6 +5,9 @@ impl SessionState {
         let id = node.id().to_string();
         let user = node.message().is_some_and(|m| m.role == Role::User);
         let branch = BranchId::from(node.branch());
+        if node.place.aside {
+            return;
+        }
         if user && branch.is_main() {
             self.status = SessionStatus::Idle;
         }

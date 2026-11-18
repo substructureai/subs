@@ -1557,6 +1557,7 @@ fn on_branch(
             id: id.to_string(),
             parent_id: parent.map(str::to_string),
             branch: branch.map(str::to_string),
+            aside: false,
         },
         fact: crate::tree::Fact::Message {
             message: serde_json::from_value(message).unwrap(),

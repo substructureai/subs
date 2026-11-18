@@ -275,11 +275,13 @@ impl View {
                 events.push(self.decision_dropped(&e.id));
             }
         }
-        events.extend(
-            voided
-                .into_iter()
-                .map(|(kind, id)| EventPayload::CallVoided(CallVoided { kind, id })),
-        );
+        events.extend(voided.into_iter().map(|(kind, id)| {
+            EventPayload::CallVoided(CallVoided {
+                kind,
+                id,
+                node: None,
+            })
+        }));
         events
     }
 }

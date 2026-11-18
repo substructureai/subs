@@ -778,12 +778,16 @@ pub struct DecisionDropped {
     /// The ids of the client messages the decision held.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallVoided {
     pub kind: EffectKind,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

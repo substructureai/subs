@@ -75,6 +75,7 @@ impl View {
                 id: id.clone(),
                 parent_id: parent.replace(id),
                 branch: None,
+                aside: false,
             }
         };
         let state = here.worker_state();
