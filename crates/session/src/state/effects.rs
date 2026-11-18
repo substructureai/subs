@@ -96,6 +96,14 @@ impl SessionState {
         self.effect(EffectKind::LlmCall, id).and_then(|e| e.llm())
     }
 
+    pub fn tool_result(&self, id: &str) -> Option<(String, bool)> {
+        self.effect(EffectKind::ToolCall, id)?.tool_result()
+    }
+
+    pub fn tool_asked(&self, id: &str) -> Option<&ToolCallRequested> {
+        self.effect(EffectKind::ToolCall, id)?.tool_asked()
+    }
+
     pub fn tool_call(&self, id: &str) -> Option<&ToolCallState> {
         self.effect(EffectKind::ToolCall, id).and_then(|e| e.tool())
     }
@@ -223,8 +231,9 @@ impl SessionState {
                 };
                 match &e.payload {
                     EffectPayload::ToolCall(c) => {
-                        wire.name = Some(c.name.clone());
-                        wire.arguments = Some(c.arguments.clone());
+                        let asked = e.tool_asked();
+                        wire.name = asked.map(|a| a.name.clone());
+                        wire.arguments = asked.map(|a| a.arguments.clone());
                         wire.handler = Some(c.handler.into());
                     }
                     EffectPayload::Subagent(c) => {
@@ -455,7 +464,10 @@ pub struct EffectState {
     pub turn: Option<String>,
     /// The node that asked it, once it is in the tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<String>,
+    pub question: Option<crate::tree::NodeRef>,
+    /// The node that answered it, once answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<crate::tree::NodeRef>,
     pub payload: EffectPayload,
 }
 
@@ -469,6 +481,44 @@ pub enum EffectPayload {
     Decision(WorkerDecisionState),
     System1Call(System1CallState),
     Interrupt(InterruptState),
+}
+
+impl EffectState {
+    pub fn question_id(&self) -> Option<&str> {
+        self.question.as_deref().map(|q| q.id())
+    }
+
+    /// The event that asked it.
+    pub fn asked(&self) -> Option<&EventPayload> {
+        match &self.question.as_deref()?.fact {
+            crate::tree::Fact::Ask { by, .. } => Some(by),
+            _ => None,
+        }
+    }
+
+    /// The event that answered it.
+    pub fn answered(&self) -> Option<&EventPayload> {
+        match &self.answer.as_deref()?.fact {
+            crate::tree::Fact::Answer { by, .. } => Some(by),
+            _ => None,
+        }
+    }
+
+    pub fn tool_asked(&self) -> Option<&ToolCallRequested> {
+        match self.asked()? {
+            EventPayload::ToolCallRequested(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// A tool's result and whether it is an error, once it has one.
+    pub fn tool_result(&self) -> Option<(String, bool)> {
+        match self.answered()? {
+            EventPayload::ToolCallCompleted(p) => Some((p.result.rendered(), false)),
+            EventPayload::ToolCallErrored(p) => Some((p.error.message.clone(), true)),
+            _ => None,
+        }
+    }
 }
 
 impl EffectPayload {
@@ -528,6 +578,7 @@ impl EffectState {
             branch: BranchId::MAIN,
             turn: None,
             question: None,
+            answer: None,
             payload,
         }
     }
@@ -599,14 +650,9 @@ impl From<&LlmRequest> for LlmCallSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallState {
-    pub name: String,
     pub handler: ToolHandler,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<ConnectorTarget>,
-    pub arguments: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
-    pub is_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<ScriptCaller>,
     /// For `run_code`: CPU its script's runs have used.

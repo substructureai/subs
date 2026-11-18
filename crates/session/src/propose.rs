@@ -1074,12 +1074,8 @@ mod tests {
             id,
             EffectTracking::new(RetryPolicy::no_retry(), Utc::now()),
             EffectPayload::ToolCall(ToolCallState {
-                name: "sentry__delete".to_string(),
                 handler: Default::default(),
                 target: None,
-                arguments: String::new(),
-                result: None,
-                is_error: false,
                 script: None,
                 script_cpu_ms: 0,
                 script_file_bytes: 0,

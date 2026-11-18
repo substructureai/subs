@@ -218,8 +218,8 @@ fn frontend_can_complete_own_client_handled_tool_call() {
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tracking.status(), EffectStatus::Completed);
-    assert_eq!(tc.tool().unwrap().result.as_deref(), Some("ok"));
-    assert!(!tc.tool().unwrap().is_error);
+    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("ok"));
+    assert!(!tc.tool_result().unwrap().1);
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn a_result_violating_the_declared_output_schema_settles_as_an_error() {
         .state
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
-    assert!(tc.tool().unwrap().is_error);
+    assert!(tc.tool_result().unwrap().1);
 }
 
 #[test]
@@ -449,9 +449,9 @@ fn a_result_satisfying_the_declared_output_schema_settles_normally() {
         .state
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
-    assert!(!tc.tool().unwrap().is_error);
+    assert!(!tc.tool_result().unwrap().1);
     assert_eq!(
-        tc.tool().unwrap().result.as_deref(),
+        tc.tool_result().map(|r| r.0).as_deref(),
         Some(r#"{"temp_c": 21}"#)
     );
 }
@@ -1484,7 +1484,7 @@ fn submit_messages_single_answer_takes_the_fast_path() {
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tracking.status(), EffectStatus::Completed);
-    assert_eq!(tc.tool().unwrap().result.as_deref(), Some("the answer"));
+    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("the answer"));
 }
 
 #[test]
@@ -1496,7 +1496,7 @@ fn submit_messages_settles_client_tools_across_submissions() {
     let first = submit_messages(&mut agg, vec![tool_msg("a", "RA")]);
     assert_eq!(fired_tool_result(&first), vec!["a".to_string()]);
     assert_eq!(
-        agg.state.tool_call("a").unwrap().result.as_deref(),
+        agg.state.tool_result("a").map(|r| r.0).as_deref(),
         Some("RA")
     );
     assert_eq!(
@@ -1511,7 +1511,7 @@ fn submit_messages_settles_client_tools_across_submissions() {
     let second = submit_messages(&mut agg, vec![tool_msg("b", "RB")]);
     assert_eq!(fired_tool_result(&second), vec!["b".to_string()]);
     assert_eq!(
-        agg.state.tool_call("b").unwrap().result.as_deref(),
+        agg.state.tool_result("b").map(|r| r.0).as_deref(),
         Some("RB")
     );
 }
@@ -1534,11 +1534,11 @@ fn submit_messages_settles_all_client_tools_with_one_decision() {
         .collect();
     assert_eq!(sequence, vec!["complete", "complete", "queued", "live"]);
     assert_eq!(
-        agg.state.tool_call("a").unwrap().result.as_deref(),
+        agg.state.tool_result("a").map(|r| r.0).as_deref(),
         Some("RA")
     );
     assert_eq!(
-        agg.state.tool_call("b").unwrap().result.as_deref(),
+        agg.state.tool_result("b").map(|r| r.0).as_deref(),
         Some("RB")
     );
 }
@@ -1596,7 +1596,7 @@ fn submit_messages_with_tool_results_and_a_user_message_settles_and_delivers_onc
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tracking.status(), EffectStatus::Completed);
-    assert_eq!(tc.tool().unwrap().result.as_deref(), Some("R"));
+    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("R"));
 }
 
 #[test]
@@ -1871,7 +1871,7 @@ fn duplicate_answers_in_one_view_settle_once() {
         "one settle for the one call; got {events:?}"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().result.as_deref(),
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("first")
     );
 }
@@ -1905,7 +1905,7 @@ fn recorded_echo_beside_a_new_answer_fast_paths_the_new_one() {
         "run 2 reduces to a single live answer; got {events:?}"
     );
     assert_eq!(
-        agg.state.tool_call("tc-2").unwrap().result.as_deref(),
+        agg.state.tool_result("tc-2").map(|r| r.0).as_deref(),
         Some("RB")
     );
 }
@@ -2773,8 +2773,8 @@ fn fail_tool_call_emits_errored() {
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tracking.status(), EffectStatus::Failed);
-    assert!(tc.tool().unwrap().is_error);
-    assert_eq!(tc.tool().unwrap().result.as_deref(), Some("boom"));
+    assert!(tc.tool_result().unwrap().1);
+    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("boom"));
     assert!(
         agg.state.turn.is_none(),
         "a call made outside a turn counts toward none"
@@ -3392,14 +3392,14 @@ fn each_completion_fires_a_tool_result() {
     let first = complete_tool(&mut agg, "a", "RA");
     assert_eq!(fired_tool_result(&first), vec!["a".to_string()]);
     assert_eq!(
-        agg.state.tool_call("a").unwrap().result.as_deref(),
+        agg.state.tool_result("a").map(|r| r.0).as_deref(),
         Some("RA")
     );
 
     let second = complete_tool(&mut agg, "b", "RB");
     assert_eq!(fired_tool_result(&second), vec!["b".to_string()]);
     assert_eq!(
-        agg.state.tool_call("b").unwrap().result.as_deref(),
+        agg.state.tool_result("b").map(|r| r.0).as_deref(),
         Some("RB")
     );
 }
@@ -3471,7 +3471,7 @@ fn worker_tool_fires_tool_result_in_the_completion_commit() {
         "the finished trigger fires in the completion commit; got {completed:?}"
     );
     assert_eq!(
-        agg.state.tool_call("t1").unwrap().result.as_deref(),
+        agg.state.tool_result("t1").map(|r| r.0).as_deref(),
         Some("RA")
     );
     assert!(
@@ -4764,7 +4764,7 @@ fn tool_result_during_interrupt_queues_until_resume() {
         "tool result should be recorded; got {events:?}"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().result.as_deref(),
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("done")
     );
     assert!(
@@ -5276,14 +5276,14 @@ fn parallel_tool_results_record_in_completion_order() {
     let first = complete(&mut agg, "tc-b");
     assert_eq!(fired_tool_result(&first), vec!["tc-b".to_string()]);
     assert_eq!(
-        agg.state.tool_call("tc-b").unwrap().result.as_deref(),
+        agg.state.tool_result("tc-b").map(|r| r.0).as_deref(),
         Some("result-tc-b")
     );
 
     let second = complete(&mut agg, "tc-a");
     assert_eq!(fired_tool_result(&second), vec!["tc-a".to_string()]);
     assert_eq!(
-        agg.state.tool_call("tc-a").unwrap().result.as_deref(),
+        agg.state.tool_result("tc-a").map(|r| r.0).as_deref(),
         Some("result-tc-a")
     );
 }
@@ -5354,8 +5354,8 @@ fn complete_tool_call_fires_tool_result_without_appending() {
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tracking.status(), EffectStatus::Completed);
-    assert_eq!(tc.tool().unwrap().result.as_deref(), Some("ok"));
-    assert!(!tc.tool().unwrap().is_error);
+    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("ok"));
+    assert!(!tc.tool_result().unwrap().1);
 }
 
 fn submit_decision(
@@ -7968,12 +7968,12 @@ fn call_tool_becomes_the_call_it_names() {
          and the executor calls the tool the model named"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().name,
+        agg.state.tool_asked("tc-1").unwrap().name,
         "sentry__search_issues",
         "the recorded call names the tool that ran, not the wrapper"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().arguments,
+        agg.state.tool_asked("tc-1").unwrap().arguments,
         r#"{"q":"boom"}"#,
         "and carries that tool's own arguments"
     );
@@ -8711,9 +8711,10 @@ fn a_worker_tool_can_defer_and_the_search_finds_it() {
         "call_tool",
         r#"{"name":"send_email","arguments":{"to":"ops@example.com"}}"#,
     );
+    let asked = agg.state.tool_asked("tc-2").unwrap();
+    assert_eq!(asked.name, "send_email");
+    assert_eq!(asked.arguments, r#"{"to":"ops@example.com"}"#);
     let tc = agg.state.tool_call("tc-2").unwrap();
-    assert_eq!(tc.name, "send_email");
-    assert_eq!(tc.arguments, r#"{"to":"ops@example.com"}"#);
     assert_eq!(tc.handler, ToolHandler::Worker);
     assert!(tc.target.is_none(), "no connection is involved");
 }
@@ -9029,7 +9030,7 @@ fn a_call_held_behind_a_sync_reads_what_landed_on_its_branch_meanwhile() {
         let id = agg
             .state
             .effect(EffectKind::LlmCall, call)
-            .and_then(|e| e.question.clone())
+            .and_then(|e| e.question_id().map(str::to_string))
             .expect("dispatched");
         agg.state.tree.get(&id).expect("the node")
     };
@@ -10283,7 +10284,7 @@ fn a_voided_call_left_behind_is_answered_beside_its_question() {
     let question = agg
         .state
         .effect(EffectKind::ToolCall, "tc-1")
-        .and_then(|e| e.question.clone())
+        .and_then(|e| e.question_id().map(str::to_string))
         .expect("the call is asked in the tree");
 
     let d2 = open_decision(&mut agg, "redo");
@@ -12198,7 +12199,7 @@ fn a_worker_plugins_skill_is_asked_of_the_worker() {
         "the worker's answer completes the call: {answered:?}"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().result.as_deref(),
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("Fill each field, then sign.")
     );
 }
@@ -12977,7 +12978,7 @@ fn call_tool_on_an_engine_tool_is_that_tools_call() {
         r#"{"name":"tool_search","arguments":{"query":"issues"}}"#,
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").map(|t| t.name.as_str()),
+        agg.state.tool_asked("tc-1").map(|t| t.name.as_str()),
         Some("tool_search"),
         "recorded as the search it names"
     );
@@ -13662,7 +13663,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     let first_node = agg
         .state
         .effect(EffectKind::LlmCall, "call-1")
-        .and_then(|e| e.question.clone())
+        .and_then(|e| e.question_id().map(str::to_string))
         .expect("placed");
     let asked = call.spec.tools.clone();
     assert!(
@@ -13708,7 +13709,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     let second_node = agg
         .state
         .effect(EffectKind::LlmCall, "call-2")
-        .and_then(|e| e.question.clone())
+        .and_then(|e| e.question_id().map(str::to_string))
         .and_then(|id| agg.state.tree.get(&id))
         .expect("placed");
     assert!(

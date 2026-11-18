@@ -378,6 +378,7 @@ impl Session {
         let state = &self.state;
         let effect = self.open(EffectKind::ToolCall, id, Some(attempt))?;
         let tc = effect.tool()?;
+        let asked = effect.tool_asked()?;
         if tc.handler != ToolHandler::Server {
             return None;
         }
@@ -385,7 +386,7 @@ impl Session {
             ConnectorTarget::Remote { path, remote_name } => ToolTarget::Remote {
                 path: path.clone(),
                 name: remote_name.clone(),
-                arguments: serde_json::from_str(&tc.arguments)
+                arguments: serde_json::from_str(&asked.arguments)
                     .unwrap_or_else(|_| serde_json::json!({})),
                 requester: Requester::of_owner(state.owner.as_ref()),
             },
@@ -438,7 +439,8 @@ impl Session {
         if effect.tool()?.script_language().is_none() || !state.script_runs(id) {
             return None;
         }
-        let arguments: serde_json::Value = serde_json::from_str(&effect.tool()?.arguments).ok()?;
+        let arguments: serde_json::Value =
+            serde_json::from_str(&effect.tool_asked()?.arguments).ok()?;
         let mut read = 0;
         let mut spent = false;
         let calls = state
@@ -446,11 +448,12 @@ impl Session {
             .into_iter()
             .filter_map(|e| {
                 let tc = e.tool()?;
+                let asked = e.tool_asked()?;
                 let (name, arguments) = match tc.script.as_ref()?.called.as_ref() {
                     Some(called) => (called.name.clone(), called.arguments.clone()),
-                    None => (tc.name.clone(), tc.arguments.clone()),
+                    None => (asked.name.clone(), asked.arguments.clone()),
                 };
-                let output = tc.result.clone().unwrap_or_default();
+                let (output, is_error) = e.tool_result().unwrap_or_default();
                 read += output.len();
                 spent |= read > limits.results;
                 Some(match spent {
@@ -463,7 +466,7 @@ impl Session {
                     false => ScriptRecord {
                         name,
                         arguments,
-                        ok: !tc.is_error,
+                        ok: !is_error,
                         output,
                     },
                 })

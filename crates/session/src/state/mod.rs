@@ -581,6 +581,7 @@ impl SessionState {
             branch: open.branch,
             turn: None,
             question: None,
+            answer: None,
             payload: EffectPayload::Interrupt(InterruptState {
                 origin: open.origin,
                 reason: open.reason,
@@ -795,13 +796,14 @@ impl SessionState {
     pub fn skill_call(&self, tool_call_id: &str) -> Option<SkillCall> {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
         let tc = effect.tool()?;
+        let asked = effect.tool_asked()?;
         let ConnectorTarget::Skill { plugin, .. } = tc.target.as_ref()? else {
             return None;
         };
         Some(SkillCall {
             node: effect.asked_at.clone(),
             plugin_id: plugin.clone(),
-            arguments: tc.arguments.clone(),
+            arguments: asked.arguments.clone(),
             scripted: tc.script.is_some(),
         })
     }
@@ -884,11 +886,12 @@ impl View {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
         let node = effect.asked_at.clone();
         let tc = effect.tool()?;
+        let asked = effect.tool_asked()?;
         let target = tc.target.as_ref()?;
         let at = self.at(node.as_deref());
         if *target == ConnectorTarget::Locked {
             return Some(StoredResult::error(
-                at.locked_fault(&tc.name)
+                at.locked_fault(&asked.name)
                     .unwrap_or_else(|| crate::prompts::errors::CALL_NOT_ROUTED.to_string()),
             ));
         }
@@ -905,10 +908,10 @@ impl View {
             return Some(super::engine_tools::script_find(
                 at,
                 language,
-                &tc.arguments,
+                &asked.arguments,
             ));
         }
-        super::engine_tools::answer(at, target.kind(), &tc.arguments)
+        super::engine_tools::answer(at, target.kind(), &asked.arguments)
     }
 }
 
@@ -1042,12 +1045,13 @@ impl View {
     pub fn attachment_call(&self, tool_call_id: &str) -> Option<crate::attachments::tools::Call> {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
         let tc = effect.tool()?;
+        let asked = effect.tool_asked()?;
         if tc.target.as_ref()? != &ConnectorTarget::Attachment {
             return None;
         }
         Some(crate::attachments::tools::Call {
-            tool: crate::attachments::Tool::of_name(&tc.name)?,
-            arguments: tc.arguments.clone(),
+            tool: crate::attachments::Tool::of_name(&asked.name)?,
+            arguments: asked.arguments.clone(),
             attachments: crate::attachments::on_path(
                 &self.message_tree(),
                 self.tree.message_at(effect.asked_at.as_deref()).as_deref(),

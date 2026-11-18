@@ -14,7 +14,7 @@ percent-encoding = "2"
 rand = "0.9"
 rust_decimal = { version = "1.40.0", features = ["serde-with-str"] }
 schemars = { version = "1", features = ["chrono04", "rust_decimal1"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 serde_path_to_error = "0.1"
 serde_urlencoded = "0.7"

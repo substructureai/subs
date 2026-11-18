@@ -524,7 +524,7 @@ impl Working {
         aside: bool,
     ) -> Option<crate::tree::Place> {
         let leaf = self.pointer(branch);
-        let asked = self.effect(kind, id).and_then(|e| e.question.as_deref());
+        let asked = self.effect(kind, id).and_then(|e| e.question_id());
         let live = self
             .effect(kind, id)
             .is_some_and(|e| e.tracking.is_unsettled());
@@ -550,7 +550,7 @@ impl Working {
         let effect = self
             .effect(kind, id)
             .filter(|e| e.tracking.is_unsettled())?;
-        let question = effect.question.clone()?;
+        let question = effect.question_id()?.to_string();
         let leaf = self.pointer(&effect.branch);
         let on_path = self.tree.up(leaf.as_deref()).any(|n| n.id() == question);
         Some(crate::tree::Place {
@@ -648,7 +648,7 @@ impl Working {
                 .unwrap_or_default();
             let mut owed = Vec::new();
             for ((work, call), e) in &self.state.effects {
-                let Some(question) = e.question.clone() else {
+                let Some(question) = e.question_id().map(str::to_string) else {
                     continue;
                 };
                 if self.tree.get(&question).is_some_and(|q| q.place.aside) {
@@ -1570,7 +1570,7 @@ impl View {
         let mut events = self.void_effects_where(|e| {
             e.branch == *scope
                 && crate::effects::stops(e.kind(), &e.tracking)
-                && !on_path(e.question.as_deref().or(e.asked_at.as_deref()))
+                && !on_path(e.question_id().or(e.asked_at.as_deref()))
         });
         for e in self.effects_of(EffectKind::Decision) {
             let Some(wd) = e.decision() else { continue };
@@ -1595,11 +1595,7 @@ fn asked_as(payload: &super::state::EffectPayload, by: &EventPayload) -> bool {
     let same = |a: &dyn erased::Json, b: &dyn erased::Json| a.json() == b.json();
     match (payload, by) {
         (P::ToolCall(s), EventPayload::ToolCallRequested(p)) => {
-            s.name == p.name
-                && s.arguments == p.arguments
-                && same(&s.handler, &p.handler)
-                && same(&s.target, &p.target)
-                && same(&s.script, &p.script)
+            same(&s.handler, &p.handler) && same(&s.target, &p.target) && same(&s.script, &p.script)
         }
         (P::Subagent(s), EventPayload::SubagentRequested(p)) => {
             s.agent_id == p.agent_id

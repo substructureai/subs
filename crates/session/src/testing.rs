@@ -347,7 +347,7 @@ impl World {
                     let prompt = bare(&prompt);
                     let node = state
                         .effect(EffectKind::LlmCall, &d.id)
-                        .and_then(|e| e.question.clone());
+                        .and_then(|e| e.question_id().map(str::to_string));
                     for node in state.tree.up(node.as_deref()) {
                         match &node.fact {
                             crate::tree::Fact::Config { .. } | crate::tree::Fact::Reset { .. } => {

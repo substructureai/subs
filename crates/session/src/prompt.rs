@@ -172,7 +172,10 @@ pub fn fingerprint(prompt: &[Message], tools: &Option<Vec<crate::protocol::LlmTo
 impl View {
     pub fn prompt(&self, id: &str) -> Option<Vec<Message>> {
         let node = match self.effect(EffectKind::LlmCall, id) {
-            Some(effect) => effect.question.clone().or_else(|| effect.asked_at.clone()),
+            Some(effect) => effect
+                .question_id()
+                .or(effect.asked_at.as_deref())
+                .map(str::to_string),
             None => Some(self.at(Some(id)).context(id)?.id().to_string()),
         };
         Some(self.at(node.as_deref()).prompt(id))
@@ -183,7 +186,7 @@ impl View {
     /// The tools a call was sent, or asked for before it was dispatched.
     pub fn tools_sent(&self, id: &str) -> Option<Vec<LlmTool>> {
         match self.effect(EffectKind::LlmCall, id) {
-            Some(effect) => match effect.question.as_deref() {
+            Some(effect) => match effect.question_id() {
                 Some(node) => self.tree.tools(node),
                 None => effect.llm()?.spec.tools.clone(),
             },

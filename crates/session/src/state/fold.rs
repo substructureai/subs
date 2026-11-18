@@ -40,6 +40,7 @@ impl SessionState {
                 branch: branch.clone(),
                 turn,
                 question: None,
+                answer: None,
                 payload,
             },
         );
@@ -125,9 +126,6 @@ impl SessionState {
     fn apply_tool_requested(&mut self, payload: &ToolCallRequested, ctx: &ApplyContext) {
         if let Some(existing) = self.effect_mut(EffectKind::ToolCall, &payload.id) {
             existing.tracking.requeue();
-            if let Some(tc) = existing.tool_mut() {
-                tc.arguments = payload.arguments.clone();
-            }
         } else {
             if !self.detached(&BranchId::from(payload.branch.clone())) {
                 self.on_turn(|t| t.calls.tool.count += 1);
@@ -136,12 +134,8 @@ impl SessionState {
                 &payload.id,
                 EffectTracking::new_queued(payload.retry.clone()),
                 EffectPayload::ToolCall(ToolCallState {
-                    name: payload.name.clone(),
                     handler: payload.handler,
                     target: payload.target.clone(),
-                    arguments: payload.arguments.clone(),
-                    result: None,
-                    is_error: false,
                     script: payload.script.clone(),
                     script_cpu_ms: 0,
                     script_file_bytes: 0,
@@ -459,10 +453,6 @@ impl SessionState {
             EventPayload::ToolCallCompleted(payload) => {
                 if let Some(e) = self.effect_mut(EffectKind::ToolCall, &payload.id) {
                     e.tracking.complete();
-                    if let Some(tc) = e.tool_mut() {
-                        tc.result = Some(payload.result.rendered());
-                        tc.is_error = false;
-                    }
                 }
             }
             EventPayload::ToolCallStepped(payload) => {
@@ -482,11 +472,6 @@ impl SessionState {
                 self.on_turn(|t| t.calls.tool.errors += 1);
                 if let Some(e) = self.effect_mut(EffectKind::ToolCall, &payload.id) {
                     e.tracking.record_error(payload.retryable, now);
-                    let failed = e.tracking.status == EffectStatus::Failed;
-                    if let Some(tc) = e.tool_mut().filter(|_| failed) {
-                        tc.result = Some(payload.error.message.clone());
-                        tc.is_error = true;
-                    }
                 }
             }
             EventPayload::SubagentRequested(payload) => self.apply_subagent_requested(payload, ctx),
@@ -753,12 +738,19 @@ impl SessionState {
                 }
                 crate::tree::Fact::Context { call, .. } => {
                     if let Some(effect) = self.effect_mut(EffectKind::LlmCall, call) {
-                        effect.question = Some(node.id().to_string());
+                        effect.question = Some(node.clone());
+                        effect.answer = None;
                     }
                 }
                 crate::tree::Fact::Ask { work, call, .. } => {
                     if let Some(effect) = self.effect_mut(*work, call) {
-                        effect.question = Some(node.id().to_string());
+                        effect.question = Some(node.clone());
+                        effect.answer = None;
+                    }
+                }
+                crate::tree::Fact::Answer { work, call, .. } => {
+                    if let Some(effect) = self.effect_mut(*work, call) {
+                        effect.answer = Some(node.clone());
                     }
                 }
                 _ => {}
