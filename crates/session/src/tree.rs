@@ -410,7 +410,11 @@ impl Tree {
     pub fn newest(&self, from: &str) -> String {
         let mut at = from.to_string();
         let branch = self.get(from).and_then(|n| n.branch().map(str::to_string));
-        while let Some(next) = self.children(&at, branch.as_deref()).pop() {
+        while let Some(next) = self
+            .children(&at, branch.as_deref())
+            .into_iter()
+            .rfind(|n| !n.place.aside)
+        {
             at = next.id().to_string();
         }
         at
@@ -518,7 +522,11 @@ impl Tree {
             .and_then(|n| n.branch().map(str::to_string));
         loop {
             let children = self.children(&at, branch.as_deref());
-            let Some(next) = children.iter().rev().find(|n| n.message().is_none()) else {
+            let Some(next) = children
+                .iter()
+                .rev()
+                .find(|n| n.message().is_none() && !n.place.aside)
+            else {
                 return at;
             };
             at = next.id().to_string();
@@ -764,5 +772,51 @@ impl Node {
             },
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(
+        tree: &mut Tree,
+        seq: u64,
+        id: &str,
+        parent: Option<&str>,
+        work: EffectKind,
+        aside: bool,
+    ) {
+        let place = Place {
+            id: id.to_string(),
+            parent_id: parent.map(str::to_string),
+            branch: None,
+            aside,
+        };
+        let fact = Fact::Ask {
+            work,
+            call: id.to_string(),
+        };
+        tree.seed(Logged {
+            seq,
+            entry: Node { place, fact },
+        });
+    }
+
+    #[test]
+    fn a_landing_never_follows_an_aside_node() {
+        let mut tree = Tree::default();
+        put(&mut tree, 0, "m", None, EffectKind::ToolCall, false);
+        put(&mut tree, 1, "q", Some("m"), EffectKind::ToolCall, false);
+        put(
+            &mut tree,
+            2,
+            "s",
+            Some("q"),
+            EffectKind::ConnectorSync,
+            true,
+        );
+        assert_eq!(tree.tail("m"), "q");
+        assert_eq!(tree.newest("m"), "q");
     }
 }

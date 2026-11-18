@@ -28,12 +28,12 @@ impl View {
         self.tree.turn_finished(turn_id)
     }
 
-    /// Where `branch` points: its run's leaf while it runs, else the leaf
-    /// stored for it.
+    /// Where `branch` points: its leaf while open, else the leaf stored
+    /// for it.
     pub fn pointer(&self, branch: &BranchId) -> Option<String> {
-        match self.state.branches.get(branch) {
-            Some(open) => open.leaf.clone(),
-            None => self.tree.stored(branch).and_then(|s| s.leaf),
+        match self.state.branches.contains_key(branch) {
+            true => self.state.leaf(branch).map(str::to_string),
+            false => self.tree.stored(branch).and_then(|s| s.leaf),
         }
     }
 

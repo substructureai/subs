@@ -439,7 +439,7 @@ impl Working {
     }
 
     /// Puts a question or an answer in the tree: a question at its branch's
-    /// leaf when first asked or asked again off its old path, an answer
+    /// pointer unless its live work is already asked on that path, an answer
     /// there while its question is on that path and aside below it when not.
     fn place(&self, payload: &mut EventPayload) {
         use EffectKind as K;
@@ -525,7 +525,10 @@ impl Working {
     ) -> Option<crate::tree::Place> {
         let leaf = self.pointer(branch);
         let asked = self.effect(kind, id).and_then(|e| e.question.as_deref());
-        if let Some(question) = asked {
+        let live = self
+            .effect(kind, id)
+            .is_some_and(|e| e.tracking.is_unsettled());
+        if let Some(question) = asked.filter(|_| live) {
             if aside || self.tree.up(leaf.as_deref()).any(|n| n.id() == question) {
                 return None;
             }
@@ -567,6 +570,12 @@ impl Working {
             panic!("{violation}; events: {:?}", self.events);
         }
         for node in self.tree.unwritten() {
+            let parent = node.parent().and_then(|p| self.tree.get(p));
+            assert!(
+                node.place.aside || !parent.is_some_and(|p| p.place.aside),
+                "{} hangs below an aside node",
+                node.id()
+            );
             let Some((work, call)) = node.fact.answer() else {
                 continue;
             };
@@ -655,7 +664,7 @@ impl Working {
                             EffectStatus::Queued | EffectStatus::RetryScheduled
                         );
                     assert!(
-                        waiting || !crate::effects::stops(*work, &e.tracking),
+                        waiting || *work == EffectKind::Interrupt,
                         "{work:?} {call} ({:?}) was left behind by {branch:?} but not voided; events: {:?}",
                         e.tracking.status(),
                         self.events.iter().map(|(e, _)| format!("{e:?}").chars().take(200).collect::<String>()).collect::<Vec<_>>()
