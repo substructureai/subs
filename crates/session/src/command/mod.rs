@@ -554,10 +554,11 @@ impl Working {
         let on_branch = self
             .subagent(&id)
             .filter(|_| kind == EffectKind::Subagent)
-            .is_some_and(|sa| sa.on_branch.is_some());
+            .and_then(|sa| sa.on_branch.as_ref())
+            .is_some_and(|on| !on.resolves());
         self.then(|s| spec.dispatch(s, &id));
         if on_branch {
-            self.start_subagent_branch(&id);
+            self.start_subagent_branch(&id, None);
             return;
         }
         if let Some(trigger) = spec.execute_trigger(&self.state, &id) {
@@ -1158,7 +1159,26 @@ impl Working {
                 id,
                 attempt,
                 outcome,
-            } => self.settle_effect(kind, id, attempt, outcome, caller),
+            } => {
+                let resolved = match (kind, &outcome) {
+                    (EffectKind::Subagent, effects::Outcome::Agent { config }) => {
+                        Some(config.clone())
+                    }
+                    _ => None,
+                };
+                self.settle_effect(kind, id.clone(), attempt, outcome, caller)?;
+                let waits = self
+                    .effect(EffectKind::Subagent, &id)
+                    .is_some_and(|e| e.tracking.is_unsettled())
+                    && self
+                        .subagent(&id)
+                        .and_then(|sa| sa.on_branch.as_ref())
+                        .is_some_and(|on| on.resolves());
+                if let Some(config) = resolved.filter(|_| waits) {
+                    self.start_subagent_branch(&id, config);
+                }
+                Ok(())
+            }
 
             CommandPayload::RequestSystem1Call {
                 call_id,

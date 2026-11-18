@@ -47,6 +47,10 @@ pub enum Outcome {
         #[serde(default)]
         skill_files: Option<Vec<crate::codemode::StoredFile>>,
     },
+    /// The host resolved a subagent's agent, and its config if it has one.
+    Agent {
+        config: Option<Box<crate::protocol::AgentConfig>>,
+    },
     /// A person answered an interrupt.
     Resumed {
         payload: serde_json::Value,

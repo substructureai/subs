@@ -798,7 +798,7 @@ mod cancel_tests {
     }
 
     #[tokio::test]
-    async fn a_local_cancel_ends_the_run_and_its_subagents() {
+    async fn a_local_cancel_ends_the_run_and_its_subagents_runs() {
         let dir = std::env::temp_dir().join(format!("subs-cancel-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("t.db").display().to_string();
@@ -843,62 +843,37 @@ mod cancel_tests {
                 config: None,
             },
         );
-        let child = parent
+        let branch = parent
             .state()
             .subagent("call-sa")
             .unwrap()
             .session_id
             .clone();
-        run(&child, create(vec!["parent".into()]));
-        run(
-            &child,
-            CommandPayload::SendMessage {
-                message: message("do it"),
-                stream: false,
-                turn_id: Some("c1".into()),
-                parent_id: None,
-            },
-        );
-        let grandchild = run(
-            &child,
-            CommandPayload::RequestSubagent {
-                session_id: None,
-                agent_id: "helper".into(),
-                tool_call_id: "call-gc".into(),
-                message: None,
-                retry: RetryPolicy::no_retry(),
-                decision_id: "d2".into(),
-                mode: None,
-                config: None,
-            },
-        )
-        .state()
-        .subagent("call-gc")
-        .unwrap()
-        .session_id
-        .clone();
-        run(&grandchild, create(vec!["parent".into(), child.clone()]));
-        run(
-            &grandchild,
-            CommandPayload::SendMessage {
-                message: message("dig"),
-                stream: false,
-                turn_id: Some("g1".into()),
-                parent_id: None,
-            },
+        assert!(
+            parent
+                .state()
+                .subagent("call-sa")
+                .is_some_and(|sa| sa.on_branch.is_some()),
+            "the subagent runs on a branch"
         );
 
         local_cancel("parent", &db).await.unwrap();
 
-        let load = |id: &str| {
-            let store = stores.open(DEFAULT_TENANT, id);
-            Session::load(store.as_ref(), id, DEFAULT_TENANT, Settings::default()).unwrap()
-        };
-        assert!(load("parent").state().open_turn().is_none());
-        for (id, turn) in [(&child, "c1"), (&grandchild, "g1")] {
-            let session = load(id);
-            assert!(session.state().open_turn().is_none(), "{id} still runs");
-            assert_eq!(session.read(|v| v.turn_completed(turn)), Ok(true));
-        }
+        let store = stores.open(DEFAULT_TENANT, "parent");
+        let parent = Session::load(
+            store.as_ref(),
+            "parent",
+            DEFAULT_TENANT,
+            Settings::default(),
+        )
+        .unwrap();
+        assert!(parent.state().open_turn().is_none());
+        assert!(
+            parent
+                .state()
+                .open_run(&crate::session::state::BranchId::from(branch.as_str()))
+                .is_none(),
+            "cancel ends the subagent's run"
+        );
     }
 }

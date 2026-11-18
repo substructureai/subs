@@ -339,7 +339,11 @@ impl Working {
         self.queue_decision_on(Trigger::llm_err(call.to_string(), error), scope);
     }
 
-    pub(super) fn start_subagent_branch(&mut self, call: &str) {
+    pub(super) fn start_subagent_branch(
+        &mut self,
+        call: &str,
+        resolved: Option<Box<crate::protocol::AgentConfig>>,
+    ) {
         let Some(effect) = self.effect(EffectKind::Subagent, call) else {
             return;
         };
@@ -382,7 +386,10 @@ impl Working {
             None => self.stored_leaf(&key),
         };
         let from = anchor.clone().filter(|_| on.fork && own.is_none());
-        let agent = on.agent.clone();
+        let agent = match resolved {
+            Some(config) => BranchConfig::Config(config),
+            None => on.agent.clone(),
+        };
         let route = (self.agent_id.as_deref() != Some(agent_id.as_str())).then(|| agent_id.clone());
         let fresh = own.is_none();
         let depth = self.branch_depth(&parent) + 1;

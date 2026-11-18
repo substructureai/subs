@@ -53,6 +53,7 @@ impl KindSpec for SubagentSpec {
                 events
             }
             Outcome::Error(e) => fail(self, state, id, &e),
+            Outcome::Agent { .. } => Vec::new(),
             other => mismatched(self.kind(), &other),
         }
     }
@@ -296,23 +297,17 @@ pub fn request(
     {
         Some(sa) => sa.on_branch.clone(),
         None => match config.subagent_branch(&spawn.agent_id) {
-            None => None,
             Some(SubagentBranch::Head) => Some(SubagentOnBranch {
                 fork: true,
                 agent: BranchConfig::Inherit,
             }),
-            Some(SubagentBranch::Root) => match spawn.config {
-                Some(own) => Some(SubagentOnBranch {
-                    fork: false,
-                    agent: BranchConfig::Config(own),
-                }),
-                None => {
-                    return answer(ErrorInfo::new(
-                        ErrorCode::Unroutable,
-                        errors::no_subagent_config(&spawn.agent_id),
-                    ))
-                }
-            },
+            None | Some(SubagentBranch::Root) => Some(SubagentOnBranch {
+                fork: false,
+                agent: match spawn.config {
+                    Some(own) => BranchConfig::Config(own),
+                    None => BranchConfig::None,
+                },
+            }),
         },
     };
     Ok(vec![EventPayload::SubagentRequested(SubagentRequested {

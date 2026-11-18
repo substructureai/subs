@@ -1054,7 +1054,7 @@ async fn a_worker_sees_the_declared_config_as_its_start_proposal() {
 }
 
 #[tokio::test]
-async fn a_subagent_call_opens_its_child_with_the_message() {
+async fn a_subagent_call_runs_its_branch_with_the_message() {
     let h = start(team(delegating(None))).await;
 
     let events = turn(&h, "boss", "hi").await;
@@ -1074,8 +1074,8 @@ async fn a_subagent_call_opens_its_child_with_the_message() {
         .unwrap_or_else(|| panic!("the subagent folds back and the turn completes: {events:#?}"));
     assert_eq!(completed.turn_calls.subagent.count, 1);
     assert_eq!(
-        completed.turn_calls.llm.count, 2,
-        "the child's model call is the subagent's, not the turn's"
+        completed.turn_calls.llm.count, 3,
+        "the subagent's model call runs on a branch of the turn"
     );
     assert!(
         h.model
@@ -1128,7 +1128,7 @@ async fn until(
 }
 
 #[tokio::test]
-async fn cancel_ends_the_run_and_its_subagents_and_keeps_the_session() {
+async fn cancel_ends_the_run_and_its_subagents_runs_and_keeps_the_session() {
     let h = start(team(delegating(None))).await;
     *h.model.stall.lock().unwrap() = Some("do it".to_string());
     let parent = uuid::Uuid::now_v7().to_string();
@@ -1198,7 +1198,12 @@ async fn cancel_ends_the_run_and_its_subagents_and_keeps_the_session() {
         _ => None,
     });
     assert_eq!(error.map(|e| e.code), Some(ErrorCode::Cancelled));
-    until(&h, &child, |e| matches!(e, EventPayload::SessionCancelled)).await;
+    assert!(
+        ended
+            .iter()
+            .any(|e| matches!(e, EventPayload::BranchFinished(b) if b.id == child)),
+        "the cancel ends the subagent's run: {ended:#?}"
+    );
 
     *h.model.stall.lock().unwrap() = None;
     let next = h

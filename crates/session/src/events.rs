@@ -445,6 +445,14 @@ pub struct SubagentOnBranch {
     pub agent: BranchConfig,
 }
 
+impl SubagentOnBranch {
+    /// A branch from root with no config of its own: the host resolves its
+    /// agent's before it starts.
+    pub fn resolves(&self) -> bool {
+        !self.fork && matches!(self.agent, BranchConfig::None)
+    }
+}
+
 fn is_blocking(mode: &SpawnMode) -> bool {
     *mode == SpawnMode::Blocking
 }

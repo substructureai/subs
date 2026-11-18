@@ -411,62 +411,6 @@ fn finish_open_decision(store: &MemoryStore, session: &mut Session, id: &str) {
     assert!(ran.result.is_ok(), "{:?}", ran.result);
 }
 
-#[test]
-fn a_voided_subagent_call_mails_its_child_a_cancel() {
-    let store = MemoryStore::new();
-    let mut session = load(&store, Settings::default());
-    session.run(&store, Utc::now(), create("c1")).unwrap();
-    finish_open_decision(&store, &mut session, "d0");
-    session
-        .run(
-            &store,
-            Utc::now(),
-            Command::system(
-                "spawn",
-                TENANT,
-                CommandPayload::RequestSubagent {
-                    session_id: None,
-                    agent_id: "agent-2".into(),
-                    tool_call_id: "call-sa".into(),
-                    message: None,
-                    retry: RetryPolicy::no_retry(),
-                    decision_id: "d-spawn".into(),
-                    mode: None,
-                    config: None,
-                },
-            ),
-        )
-        .unwrap();
-    let child = session
-        .view()
-        .subagent("call-sa")
-        .unwrap()
-        .session_id
-        .clone();
-
-    let cancelled = session
-        .run(
-            &store,
-            Utc::now(),
-            Command::system(
-                "cancel",
-                TENANT,
-                CommandPayload::CancelSession { drop_queued: false },
-            ),
-        )
-        .unwrap()
-        .written
-        .unwrap()
-        .events;
-    let mail = session.mail(&cancelled).unwrap();
-    assert!(
-        mail.iter()
-            .any(|m| m.to == child
-                && matches!(m.command.payload, CommandPayload::CancelSession { .. })),
-        "got {mail:?}"
-    );
-}
-
 fn click(id: &str, turn: &str) -> Command {
     Command::system(
         id,

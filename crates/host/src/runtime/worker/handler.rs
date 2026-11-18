@@ -50,7 +50,12 @@ pub async fn finish(
     let unproposed = request.proposed.agent.is_none()
         && request.proposed.actions.is_empty()
         && request.proposed.messages.is_empty();
-    if unproposed && matches!(request.trigger, DecisionTrigger::SessionStart) {
+    let starts = match request.trigger {
+        DecisionTrigger::SessionStart => true,
+        DecisionTrigger::BranchStarted { .. } => request.agent.is_none(),
+        _ => false,
+    };
+    if unproposed && starts {
         request.proposed.agent =
             seed_config(agents, &tenant_id, &request.agent_id, request.agent.clone()).await;
     }
