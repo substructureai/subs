@@ -416,7 +416,7 @@ impl Tree {
             Some(at) if shared == full => at,
             Some(_) => self.fork_on(onto.leaf, last(shared), onto.floor).flatten(),
             None => match last(shared) {
-                Some(message) => Some(self.tail(message).0),
+                Some(message) => Some(self.tail(message)),
                 None => self.fork_on(onto.leaf, None, onto.floor).flatten(),
             },
         };
@@ -434,7 +434,7 @@ impl Tree {
         }
     }
 
-    pub fn fork_on(
+    fn fork_on(
         &self,
         leaf: Option<&str>,
         message: Option<&str>,
@@ -452,7 +452,7 @@ impl Tree {
         message.is_none().then_some(fork)
     }
 
-    pub fn tail(&self, message: &str) -> (String, bool) {
+    fn tail(&self, message: &str) -> String {
         let mut at = message.to_string();
         let branch = self
             .get(message)
@@ -460,8 +460,7 @@ impl Tree {
         loop {
             let children = self.children(&at, branch.as_deref());
             let Some(next) = children.iter().rev().find(|n| n.message().is_none()) else {
-                let continues = children.iter().any(|n| n.message().is_some());
-                return (at, continues);
+                return at;
             };
             at = next.id().to_string();
         }

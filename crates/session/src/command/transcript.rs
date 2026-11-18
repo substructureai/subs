@@ -12,24 +12,8 @@ use crate::protocol::{
 };
 use crate::state::View;
 use crate::state::{BranchId, EffectKind, SessionState};
+use crate::tree::Landing;
 use crate::Caller;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Landed {
-    pub at: Option<String>,
-    pub shared: usize,
-    pub forks: bool,
-}
-
-impl Landed {
-    fn stay(at: Option<String>) -> Self {
-        Landed {
-            at,
-            shared: 0,
-            forks: false,
-        }
-    }
-}
 
 impl SessionState {
     fn pending_client_result(&self, m: &DraftMessage) -> Option<(String, String, String)> {
@@ -64,7 +48,10 @@ impl View {
         let leaf = self.leaf(scope).map(str::to_string);
         let transcript = self.normalize_client_view(transcript, scope);
         let landed = match transcript.is_empty() {
-            true => Landed::stay(leaf.clone()),
+            true => Landing {
+                at: leaf.clone(),
+                shared: 0,
+            },
             false => self.land(&transcript, scope),
         };
         let moved = landed.at != leaf;
@@ -93,13 +80,16 @@ impl View {
                 branch: branch.clone(),
             }
         };
+        let forks = self
+            .tree
+            .message_follows(landed.at.as_deref(), leaf.as_deref(), scope);
         let base = self.at(landed.at.as_deref());
         let read = self.at(read.as_deref());
         let state = state
-            .or_else(|| landed.forks.then(|| read.worker_state()))
+            .or_else(|| forks.then(|| read.worker_state()))
             .filter(|s| *s != base.worker_state());
         let config = config
-            .or_else(|| landed.forks.then(|| read.config()).flatten())
+            .or_else(|| forks.then(|| read.config()).flatten())
             .filter(|c| Some(c) != base.config().as_ref());
         if let Some(state) = state {
             events.push(EventPayload::StateUpdated(StateUpdated {
@@ -127,22 +117,13 @@ impl View {
 }
 
 impl View {
-    fn land_view(&self, view: &[DraftMessage], scope: &BranchId, regenerate: bool) -> Landed {
-        let leaf = self.leaf(scope).map(str::to_string);
+    fn land_view(&self, view: &[DraftMessage], scope: &BranchId, regenerate: bool) -> Landing {
         let onto = crate::tree::Onto {
             branch: scope,
-            leaf: leaf.as_deref(),
+            leaf: self.leaf(scope),
             floor: self.open_run(scope).and_then(|b| b.from.as_deref()),
         };
-        let landing = self.tree.landing(view, onto, regenerate);
-        let forks = self
-            .tree
-            .message_follows(landing.at.as_deref(), leaf.as_deref(), scope);
-        Landed {
-            at: landing.at,
-            shared: landing.shared,
-            forks,
-        }
+        self.tree.landing(view, onto, regenerate)
     }
 
     fn recorded_result_node(
@@ -249,11 +230,11 @@ impl View {
 }
 
 impl View {
-    pub(crate) fn land(&self, view: &[DraftMessage], scope: &BranchId) -> Landed {
+    pub(crate) fn land(&self, view: &[DraftMessage], scope: &BranchId) -> Landing {
         self.land_view(view, scope, false)
     }
 
-    fn view_point(&self, view: &[DraftMessage]) -> Landed {
+    fn view_point(&self, view: &[DraftMessage]) -> Landing {
         self.land_view(view, &BranchId::MAIN, true)
     }
 
@@ -462,10 +443,13 @@ impl View {
 }
 
 impl View {
-    pub fn read_point(&self, trigger: &Trigger, branch: &BranchId) -> Landed {
+    pub fn read_point(&self, trigger: &Trigger, branch: &BranchId) -> Landing {
         match (branch.is_main(), trigger) {
             (true, Trigger::ClientTranscript { messages, .. }) => self.view_point(messages),
-            _ => Landed::stay(self.leaf(branch).map(str::to_string)),
+            _ => Landing {
+                at: self.leaf(branch).map(str::to_string),
+                shared: 0,
+            },
         }
     }
 }
