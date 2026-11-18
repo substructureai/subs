@@ -585,6 +585,7 @@ mod ends_run_tests {
     fn a_retryable_llm_error_keeps_the_run() {
         let payload = |retryable: bool| {
             EventPayload::LlmCallErrored(crate::events::LlmCallErrored {
+                node: None,
                 id: "l".into(),
                 attempt: 0,
                 error: crate::protocol::ErrorInfo::new(

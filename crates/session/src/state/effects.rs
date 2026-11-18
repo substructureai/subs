@@ -453,6 +453,9 @@ pub struct EffectState {
     pub branch: BranchId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
+    /// The node that asked it, once it is in the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
     pub payload: EffectPayload,
 }
 
@@ -524,6 +527,7 @@ impl EffectState {
             asked_at: None,
             branch: BranchId::MAIN,
             turn: None,
+            question: None,
             payload,
         }
     }

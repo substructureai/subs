@@ -36,6 +36,7 @@ impl SessionState {
                 asked_at: anchor,
                 branch: branch.clone(),
                 turn,
+                question: None,
                 payload,
             },
         );
@@ -749,11 +750,16 @@ impl SessionState {
                     self.answered(message, &BranchId::from(node.branch()))
                 }
                 crate::tree::Fact::Context { call, .. } => {
-                    if let Some(call) = self
-                        .effect_mut(EffectKind::LlmCall, call)
-                        .and_then(|e| e.llm_mut())
-                    {
-                        call.reads_from = Some(node.id().to_string());
+                    if let Some(effect) = self.effect_mut(EffectKind::LlmCall, call) {
+                        effect.question = Some(node.id().to_string());
+                        if let Some(call) = effect.llm_mut() {
+                            call.reads_from = Some(node.id().to_string());
+                        }
+                    }
+                }
+                crate::tree::Fact::Ask { work, call } => {
+                    if let Some(effect) = self.effect_mut(*work, call) {
+                        effect.question = Some(node.id().to_string());
                     }
                 }
                 _ => {}

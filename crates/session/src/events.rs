@@ -338,6 +338,9 @@ pub struct LlmCallCompleted {
     pub id: String,
     pub attempt: u32,
     pub response: LlmResponse,
+    /// The question or answer this event puts in the tree, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 fn default_true() -> bool {
@@ -351,6 +354,9 @@ pub struct LlmCallErrored {
     pub error: ErrorInfo,
     #[serde(default = "default_true")]
     pub retryable: bool,
+    /// The question or answer this event puts in the tree, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -528,6 +534,9 @@ pub struct ToolCallRequested {
     pub script: Option<ScriptCaller>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The question or answer this event puts in the tree, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 /// A `run_code` call's script ran a step, and asked for these calls.
@@ -583,6 +592,9 @@ pub struct ToolCallCompleted {
     pub id: String,
     pub name: String,
     pub result: StoredResult,
+    /// The question or answer this event puts in the tree, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -591,6 +603,9 @@ pub struct ToolCallErrored {
     pub name: String,
     pub error: ErrorInfo,
     pub retryable: bool,
+    /// The question or answer this event puts in the tree, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 impl InterruptOrigin {

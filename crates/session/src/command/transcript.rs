@@ -211,6 +211,7 @@ impl View {
             .into_iter()
             .map(|c| {
                 EventPayload::ToolCallCompleted(ToolCallCompleted {
+                    node: None,
                     id: c.tool_call_id,
                     name: c.name,
                     result: StoredResult::text(c.result),

@@ -304,6 +304,8 @@ fn kind(node: &Node) -> i64 {
         Fact::Config { .. } => 2,
         Fact::Reset { .. } => 4,
         Fact::Context { .. } => 3,
+        Fact::Ask { .. } => 5,
+        Fact::Answer { .. } => 6,
     }
 }
 

@@ -38,6 +38,7 @@ impl KindSpec for LlmSpec {
 
     fn errored(&self, state: &SessionState, id: &str, e: &SettleError) -> Option<EventPayload> {
         Some(EventPayload::LlmCallErrored(LlmCallErrored {
+            node: None,
             id: id.to_string(),
             attempt: attempt(state, id),
             error: e.error.clone(),
@@ -184,6 +185,7 @@ fn complete(state: &Cx<'_>, id: &str, response: LlmResponse) -> Vec<EventPayload
     let cost = response.cost;
     vec![
         EventPayload::LlmCallCompleted(LlmCallCompleted {
+            node: None,
             id: id.to_string(),
             attempt: attempt(state, id),
             response,

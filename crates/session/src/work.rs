@@ -523,19 +523,24 @@ impl Session {
         let Some(effect) = self.state.effect(EffectKind::ToolCall, id) else {
             return Vec::new();
         };
-        let attachments =
-            crate::attachments::on_path(&self.state.message_tree(), effect.asked_at.as_deref())
-                .into_iter()
-                .filter_map(|a| {
-                    let blob = crate::blob::BlobRef::parse(&a.uri)?;
-                    let file = crate::codemode::ScriptFile {
-                        id: a.id,
-                        mime: a.mime,
-                        size: a.size,
-                        skill: None,
-                    };
-                    Some((file, blob))
-                });
+        let attachments = crate::attachments::on_path(
+            &self.state.message_tree(),
+            self.state
+                .tree
+                .message_at(effect.asked_at.as_deref())
+                .as_deref(),
+        )
+        .into_iter()
+        .filter_map(|a| {
+            let blob = crate::blob::BlobRef::parse(&a.uri)?;
+            let file = crate::codemode::ScriptFile {
+                id: a.id,
+                mime: a.mime,
+                size: a.size,
+                skill: None,
+            };
+            Some((file, blob))
+        });
         let skills = effect
             .tool()
             .and_then(|t| t.script_skill_files.clone())

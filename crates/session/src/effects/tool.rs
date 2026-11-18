@@ -85,6 +85,7 @@ impl KindSpec for ToolSpec {
 
     fn errored(&self, state: &SessionState, id: &str, e: &SettleError) -> Option<EventPayload> {
         Some(EventPayload::ToolCallErrored(ToolCallErrored {
+            node: None,
             id: id.to_string(),
             name: name_of(state, id),
             error: e.error.clone(),
@@ -146,6 +147,7 @@ impl KindSpec for ToolSpec {
             return Vec::new();
         };
         vec![EventPayload::ToolCallRequested(ToolCallRequested {
+            node: None,
             id: id.to_string(),
             attempt: t.retry.attempts,
             name: tc.name.clone(),
@@ -173,6 +175,7 @@ fn finished(state: &Cx<'_>, id: &str, name: String, result: StoredResult) -> Vec
             false => result,
         };
         return vec![EventPayload::ToolCallCompleted(ToolCallCompleted {
+            node: None,
             id: id.to_string(),
             name,
             result,
@@ -418,6 +421,7 @@ fn connector_target(state: &SessionState, id: &str) -> Option<ConnectionPath> {
 pub fn complete(ids: &Ids, id: String, name: String, result: StoredResult) -> Vec<EventPayload> {
     vec![
         EventPayload::ToolCallCompleted(ToolCallCompleted {
+            node: None,
             id: id.clone(),
             name: name.clone(),
             result: result.clone(),
@@ -551,6 +555,7 @@ fn requested(
         _ => RetryPolicy::resolve(retry, here.retry_config().as_ref(), handler.retry_target()),
     };
     ToolCallRequested {
+        node: None,
         id,
         attempt: 0,
         name,

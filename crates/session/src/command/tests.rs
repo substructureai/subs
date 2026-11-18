@@ -5396,9 +5396,8 @@ fn tool_result_action(id: &str) -> Action {
 
 fn delivered_transcript(agg: &Session) -> Vec<DraftMessage> {
     agg.state
-        .leaf(&BranchId::MAIN)
-        .map(|h| agg.state.message_tree().path_to(h))
-        .unwrap_or_default()
+        .on(&BranchId::MAIN)
+        .transcript()
         .into_iter()
         .map(DraftMessage::from)
         .collect()
@@ -5533,7 +5532,7 @@ fn parallel_tool_finishes_keep_results_on_one_path() {
         .leaf(&BranchId::MAIN)
         .map(str::to_string)
         .expect("a head");
-    let path = agg.state.message_tree().path_to(&head);
+    let path = agg.state.at(Some(head.as_str())).transcript();
     let seen: Vec<&str> = path
         .iter()
         .filter_map(|m| m.tool_call_id.as_deref())

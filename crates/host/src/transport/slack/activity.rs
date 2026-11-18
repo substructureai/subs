@@ -226,6 +226,7 @@ pub(in crate::transport::slack) mod tests {
         event(
             seq,
             EventPayload::LlmCallCompleted(crate::session::events::LlmCallCompleted {
+                node: None,
                 id: id.into(),
                 attempt: 0,
                 response: LlmResponse {
@@ -310,6 +311,7 @@ pub(in crate::transport::slack) mod tests {
         event(
             seq,
             EventPayload::ToolCallRequested(ToolCallRequested {
+                node: None,
                 id: id.into(),
                 attempt: 0,
                 name: name.into(),

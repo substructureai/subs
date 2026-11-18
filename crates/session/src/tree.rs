@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::events::{BranchStarted, EventPayload};
-use crate::protocol::{AgentConfig, DraftMessage, LlmTool, Message, NewMessage, WorkerState};
+use crate::protocol::{
+    AgentConfig, DraftMessage, EffectKind, LlmTool, Message, NewMessage, WorkerState,
+};
 use crate::state::{BranchId, Logged};
 use crate::store::StoreError;
 
@@ -43,6 +45,17 @@ pub enum Fact {
         placed: Vec<crate::prompt_context::Placed>,
         tools: Tools,
         asked: Asked,
+    },
+    /// Work asked of a tool. A model call's question is its context node.
+    Ask {
+        work: EffectKind,
+        call: String,
+    },
+    /// The answer to a question above it.
+    Answer {
+        work: EffectKind,
+        call: String,
+        ok: bool,
     },
 }
 
@@ -610,6 +623,17 @@ pub fn index(seq: u64, event: &EventPayload) -> Indexed<'_> {
     }
 }
 
+fn answer(node: &Option<Place>, kind: EffectKind, call: &str, ok: bool) -> Option<Node> {
+    Some(Node {
+        place: node.clone()?,
+        fact: Fact::Answer {
+            work: kind,
+            call: call.to_string(),
+            ok,
+        },
+    })
+}
+
 impl Node {
     fn of_event(payload: &EventPayload) -> Option<Node> {
         Some(match payload {
@@ -633,6 +657,21 @@ impl Node {
                     agent: v.agent.clone(),
                 },
             },
+            EventPayload::ToolCallRequested(p) => Node {
+                place: p.node.clone()?,
+                fact: Fact::Ask {
+                    work: EffectKind::ToolCall,
+                    call: p.id.clone(),
+                },
+            },
+            EventPayload::ToolCallCompleted(p) => {
+                answer(&p.node, EffectKind::ToolCall, &p.id, true)?
+            }
+            EventPayload::ToolCallErrored(p) => {
+                answer(&p.node, EffectKind::ToolCall, &p.id, false)?
+            }
+            EventPayload::LlmCallCompleted(p) => answer(&p.node, EffectKind::LlmCall, &p.id, true)?,
+            EventPayload::LlmCallErrored(p) => answer(&p.node, EffectKind::LlmCall, &p.id, false)?,
             EventPayload::ContextPlaced(c) => Node {
                 place: c.node.clone(),
                 fact: Fact::Context {

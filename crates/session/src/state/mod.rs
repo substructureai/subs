@@ -580,6 +580,7 @@ impl SessionState {
             asked_at: open.anchor,
             branch: open.branch,
             turn: None,
+            question: None,
             payload: EffectPayload::Interrupt(InterruptState {
                 origin: open.origin,
                 reason: open.reason,
@@ -1049,7 +1050,7 @@ impl View {
             arguments: tc.arguments.clone(),
             attachments: crate::attachments::on_path(
                 &self.message_tree(),
-                effect.asked_at.as_deref(),
+                self.tree.message_at(effect.asked_at.as_deref()).as_deref(),
             ),
         })
     }

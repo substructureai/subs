@@ -421,7 +421,8 @@ impl Working {
         }
     }
 
-    fn emit(&mut self, payload: EventPayload) {
+    fn emit(&mut self, mut payload: EventPayload) {
+        self.place(&mut payload);
         self.seq += 1;
         self.state.apply(
             &payload,
@@ -436,10 +437,82 @@ impl Working {
         self.check_invariants();
     }
 
+    /// Puts a question or an answer in the tree: a question at its branch's
+    /// leaf, an answer there when its question is on that path, else below
+    /// the question.
+    fn place(&self, payload: &mut EventPayload) {
+        match payload {
+            EventPayload::ToolCallRequested(p) if !self.has_effect(EffectKind::ToolCall, &p.id) => {
+                let branch = BranchId::from(p.branch.clone());
+                p.node = Some(crate::tree::Place {
+                    id: self.ids.next(),
+                    parent_id: self.leaf(&branch).map(str::to_string),
+                    branch: branch.into(),
+                });
+            }
+            EventPayload::ToolCallCompleted(p) => {
+                p.node = self.answer_place(EffectKind::ToolCall, &p.id);
+            }
+            EventPayload::ToolCallErrored(p)
+                if self.terminal(EffectKind::ToolCall, &p.id, p.retryable) =>
+            {
+                p.node = self.answer_place(EffectKind::ToolCall, &p.id);
+            }
+            EventPayload::LlmCallCompleted(p) => {
+                p.node = self.answer_place(EffectKind::LlmCall, &p.id);
+            }
+            EventPayload::LlmCallErrored(p)
+                if self.terminal(EffectKind::LlmCall, &p.id, p.retryable) =>
+            {
+                p.node = self.answer_place(EffectKind::LlmCall, &p.id);
+            }
+            _ => {}
+        }
+    }
+
+    fn terminal(&self, kind: EffectKind, id: &str, retryable: bool) -> bool {
+        self.effect(kind, id).is_some_and(|e| {
+            let mut tracking = e.tracking.clone();
+            tracking.record_error(retryable, self.now);
+            tracking.status() == EffectStatus::Failed
+        })
+    }
+
+    fn answer_place(&self, kind: EffectKind, id: &str) -> Option<crate::tree::Place> {
+        let effect = self.effect(kind, id)?;
+        let question = effect.question.clone()?;
+        let leaf = self.leaf(&effect.branch).map(str::to_string);
+        let below = self.tree.up(leaf.as_deref()).any(|n| n.id() == question);
+        Some(crate::tree::Place {
+            id: self.ids.next(),
+            parent_id: match below {
+                true => leaf,
+                false => Some(question),
+            },
+            branch: effect.branch.clone().into(),
+        })
+    }
+
     #[cfg(test)]
     fn check_invariants(&self) {
         if let Err(violation) = self.state.check_invariants() {
             panic!("{violation}; events: {:?}", self.events);
+        }
+        for node in self.tree.unwritten() {
+            let crate::tree::Fact::Answer { work, call, .. } = &node.fact else {
+                continue;
+            };
+            let asks = |fact: &crate::tree::Fact| match fact {
+                crate::tree::Fact::Ask { work: w, call: c } => w == work && c == call,
+                crate::tree::Fact::Context { call: c, .. } => {
+                    *work == EffectKind::LlmCall && c == call
+                }
+                _ => false,
+            };
+            assert!(
+                self.tree.up(node.parent()).any(|n| asks(&n.fact)),
+                "the answer to {call} sits below no question for it"
+            );
         }
     }
 
