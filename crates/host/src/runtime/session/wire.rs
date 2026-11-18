@@ -544,13 +544,6 @@ async fn lower_actions(
                     ),
                     mode,
                 },
-                DecisionAction::SendMessage {
-                    session_id,
-                    message,
-                } => Action::SendMessage {
-                    session_id,
-                    message,
-                },
                 DecisionAction::Interrupt {
                     interrupt_id,
                     reason,

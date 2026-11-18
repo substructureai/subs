@@ -1637,27 +1637,6 @@
         },
         {
           "additionalProperties": false,
-          "properties": {
-            "message": {
-              "$ref": "#/$defs/DraftMessage"
-            },
-            "session_id": {
-              "type": "string"
-            },
-            "type": {
-              "const": "message.send",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "session_id",
-            "message"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
           "description": "Ask a `[system1.*]` block typed questions about `state`. The answers\ncome back as `system1.finished`.\n\nWithout `id`, the engine mints one. Without `system1`, the call runs on\nthe only block declared. Without `model`, it uses the block's. Without\n`state`, the model reads the conversation.",
           "properties": {
             "assets": {

@@ -77,8 +77,6 @@ pub enum EventPayload {
     DecisionCompleted(DecisionCompleted),
     #[serde(rename = "decision.errored")]
     DecisionErrored(DecisionErrored),
-    #[serde(rename = "session.message_requested")]
-    SessionMessageRequested(SessionMessageRequested),
     #[serde(rename = "state.updated")]
     StateUpdated(StateUpdated),
     #[serde(rename = "config.updated")]
@@ -643,12 +641,6 @@ pub struct DecisionErrored {
     pub error: ErrorInfo,
     #[serde(default = "default_true")]
     pub retryable: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionMessageRequested {
-    pub target_session_id: String,
-    pub message: DraftMessage,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

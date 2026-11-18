@@ -45,7 +45,7 @@ pub use ids::Ids;
 pub use session::{CommitContext, Error, Ran, Session, SessionEvent, Settings};
 pub use store::{MemoryStore, Store, StoreError};
 pub use work::{
-    settle, LlmCall, Mail, Script, ScriptRecord, Subagent, Summary, System1Call, ToolCall,
-    ToolTarget, Work, WorkId,
+    settle, LlmCall, Script, ScriptRecord, Subagent, Summary, System1Call, ToolCall, ToolTarget,
+    Work, WorkId,
 };
 pub mod request;

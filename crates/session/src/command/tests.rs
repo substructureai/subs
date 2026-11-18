@@ -86,18 +86,6 @@ fn spawn(call: &str) -> CommandPayload {
     spawn_as("agent-2", call)
 }
 
-fn answer(child: &str, turn: &str, cost: rust_decimal::Decimal) -> CommandPayload {
-    CommandPayload::CompleteSubagentTurn {
-        session_id: child.to_string(),
-        agent_id: "agent-2".to_string(),
-        turn_id: turn.to_string(),
-        data: serde_json::json!("done"),
-        cost,
-        token_usage: Default::default(),
-        error: None,
-    }
-}
-
 fn create_session_with_config(
     session_id: &str,
     tenant_id: &str,
@@ -2823,54 +2811,6 @@ fn request_subagent_emits_requested() {
 }
 
 #[test]
-fn request_subagent_holds_the_opening_message() {
-    let mut agg = create_session("sess-1", "tenant-a", "user-1");
-
-    let events = dispatch(
-        &mut agg,
-        CommandPayload::RequestSubagent {
-            session_id: None,
-            agent_id: "agent-2".to_string(),
-            tool_call_id: "call-sa".to_string(),
-            mode: None,
-            message: Some(DraftMessage {
-                id: None,
-                role: Role::User,
-                content: Some(Content::Text("find X".to_string())),
-                tool_calls: None,
-                tool_call_id: None,
-                name: None,
-                reasoning: None,
-            }),
-            retry: RetryPolicy::no_retry(),
-            decision_id: SPAWN_DECISION.to_string(),
-            config: None,
-        },
-        &Caller::System {
-            tenant_id: "tenant-a".to_string(),
-        },
-    );
-
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, EventPayload::SessionMessageRequested(_))),
-        "the subagent sends nothing of its own; got {events:?}"
-    );
-    let held = agg
-        .state
-        .subagent("call-sa")
-        .expect("subagent recorded")
-        .message
-        .clone()
-        .expect("the subagent holds its opening message");
-    assert_eq!(
-        held.content.as_ref().and_then(Content::text),
-        Some("find X")
-    );
-}
-
-#[test]
 fn start_subagent_emits_started() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     dispatch(
@@ -3184,55 +3124,6 @@ fn failing_voids_a_running_subagent() {
     assert!(voids_call_sa(&events), "got {events:?}");
 }
 
-#[test]
-fn complete_subagent_turn_emits_completed() {
-    let mut agg = create_session("sess-1", "tenant-a", "user-1");
-    dispatch(
-        &mut agg,
-        spawn("call-sa"),
-        &Caller::System {
-            tenant_id: "tenant-a".to_string(),
-        },
-    );
-
-    let child = child_of(&agg, "call-sa");
-    let events = dispatch(
-        &mut agg,
-        CommandPayload::CompleteSubagentTurn {
-            session_id: child,
-            agent_id: "agent-2".to_string(),
-            turn_id: "turn-x".to_string(),
-            data: serde_json::json!("done"),
-            cost: rust_decimal::Decimal::ZERO,
-            token_usage: Default::default(),
-            error: None,
-        },
-        &Caller::System {
-            tenant_id: "tenant-a".to_string(),
-        },
-    );
-
-    assert!(
-        matches!(
-            events.as_slice(),
-            [
-                EventPayload::SubagentTurnCompleted(_),
-                EventPayload::DecisionQueued(_),
-                EventPayload::DecisionDispatched(_),
-            ]
-        ),
-        "expected [SubagentTurnCompleted, DecisionDispatched]; got {events:?}"
-    );
-    assert_eq!(fired_tool_result(&events), vec!["call-sa".to_string()]);
-    let sa = agg
-        .state
-        .effect(EffectKind::Subagent, "call-sa")
-        .expect("subagent present");
-    let sa = sa.subagent().unwrap();
-    assert_eq!(sa.result.as_deref(), Some("done"));
-    assert!(!sa.is_error);
-}
-
 fn spawn_detached(call: &str) -> CommandPayload {
     let CommandPayload::RequestSubagent {
         session_id,
@@ -3266,22 +3157,6 @@ fn queued_trigger(events: &[EventPayload]) -> Trigger {
             _ => None,
         })
         .expect("a decision was queued")
-}
-
-fn start_detached(agg: &mut Session, call: &str) -> String {
-    dispatch(agg, spawn_detached(call), &system());
-    let child = child_of(agg, call);
-    dispatch(
-        agg,
-        CommandPayload::settle(
-            EffectKind::Subagent,
-            call.to_string(),
-            None,
-            Outcome::SubagentStarted,
-        ),
-        &system(),
-    );
-    child
 }
 
 #[test]
@@ -3321,103 +3196,6 @@ fn a_detached_spawn_answers_at_start_and_frees_the_turn() {
         EffectStatus::Completed,
         "a settled call holds nothing open"
     );
-}
-
-#[test]
-fn a_detached_result_arrives_as_a_message_not_a_tool_result() {
-    let mut agg = create_session("sess-1", "tenant-a", "user-1");
-    let child = start_detached(&mut agg, "call-d");
-
-    let events = dispatch(
-        &mut agg,
-        answer(&child, "turn-1", rust_decimal::Decimal::new(2, 0)),
-        &system(),
-    );
-
-    match queued_trigger(&events) {
-        Trigger::SubagentNotice { messages, .. } => {
-            let text = messages[0]
-                .content
-                .as_ref()
-                .and_then(Content::text)
-                .expect("the notice has text");
-            assert!(text.contains("<subagent_result"), "{text}");
-            assert!(text.contains(&child), "{text}");
-            assert!(text.contains("done"), "{text}");
-        }
-        other => panic!("expected an injected message; got {other:?}"),
-    }
-    assert_eq!(
-        agg.state.subagent_cost,
-        rust_decimal::Decimal::new(2, 0),
-        "a detached turn still rolls its cost up"
-    );
-
-    let replayed = dispatch(
-        &mut agg,
-        answer(&child, "turn-1", rust_decimal::Decimal::new(2, 0)),
-        &system(),
-    );
-    assert!(
-        !replayed
-            .iter()
-            .any(|e| matches!(e, EventPayload::SubagentTurnCompleted(_))),
-        "a redelivered turn is a no-op; got {replayed:?}"
-    );
-}
-
-#[test]
-fn results_landing_mid_turn_share_one_notice() {
-    let mut agg = create_session("sess-1", "tenant-a", "user-1");
-    let first = start_detached(&mut agg, "call-a");
-    let second = start_detached(&mut agg, "call-b");
-    dispatch(
-        &mut agg,
-        CommandPayload::SendMessage {
-            message: DraftMessage {
-                id: None,
-                role: Role::User,
-                content: Some(Content::Text("busy".to_string())),
-                tool_calls: None,
-                tool_call_id: None,
-                name: None,
-                reasoning: None,
-            },
-            stream: false,
-            turn_id: Some("turn-p".to_string()),
-            parent_id: None,
-        },
-        &system(),
-    );
-
-    dispatch(
-        &mut agg,
-        answer(&first, "turn-1", rust_decimal::Decimal::ZERO),
-        &system(),
-    );
-    let events = dispatch(
-        &mut agg,
-        answer(&second, "turn-2", rust_decimal::Decimal::ZERO),
-        &system(),
-    );
-
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, EventPayload::DecisionDropped(_))),
-        "the second result folds into the first notice; got {events:?}"
-    );
-    let notice = agg
-        .state
-        .queued_subagent_notice()
-        .expect("one notice holds while the turn runs");
-    let texts: Vec<&str> = notice
-        .messages
-        .iter()
-        .filter_map(|m| m.content.as_ref().and_then(Content::text))
-        .collect();
-    assert_eq!(texts.len(), 2, "both results ride one wake-up");
-    assert!(texts[0].contains(&first) && texts[1].contains(&second));
 }
 
 #[test]
@@ -3509,64 +3287,6 @@ fn a_spawn_mints_one_child_per_call_and_repeats_it_on_replay() {
         before,
         "a replayed spawn keeps its child"
     );
-}
-
-#[test]
-fn a_returned_subagent_waits_for_its_running_sibling() {
-    let mut agg = create_session("sess-1", "tenant-a", "user-1");
-
-    for call in ["call-a", "call-b"] {
-        dispatch(&mut agg, spawn(call), &system());
-        dispatch(
-            &mut agg,
-            CommandPayload::settle(
-                EffectKind::Subagent,
-                call.to_string(),
-                None,
-                Outcome::SubagentStarted,
-            ),
-            &system(),
-        );
-    }
-
-    let running = agg
-        .state
-        .event_meta(Utc::now())
-        .calls
-        .iter()
-        .filter(|c| c.kind == EffectKind::Subagent && c.status == EffectStatus::Running)
-        .count();
-    assert_eq!(running, 2, "both subagents stay in flight once started");
-    let first = child_of(&agg, "call-a");
-    let second = child_of(&agg, "call-b");
-
-    let complete = |child: &str, turn: &str| CommandPayload::CompleteSubagentTurn {
-        session_id: child.to_string(),
-        agent_id: "agent-2".to_string(),
-        turn_id: turn.to_string(),
-        data: serde_json::json!("done"),
-        cost: rust_decimal::Decimal::ZERO,
-        token_usage: Default::default(),
-        error: None,
-    };
-
-    dispatch(&mut agg, complete(&first, "turn-a"), &system());
-    let (decision_id, _) = live_decision(&agg);
-    assert_eq!(
-        agg.state.event_meta(Utc::now()).pending_work(&decision_id),
-        1,
-        "call-b is still running, so this turn must not re-prompt yet"
-    );
-
-    dispatch(&mut agg, complete(&second, "turn-b"), &system());
-    let still_running = agg
-        .state
-        .event_meta(Utc::now())
-        .calls
-        .iter()
-        .filter(|c| c.kind == EffectKind::Subagent && c.status == EffectStatus::Running)
-        .count();
-    assert_eq!(still_running, 0, "a returned subagent is settled");
 }
 
 fn machine() -> Caller {
@@ -3776,54 +3496,6 @@ fn worker_tool_fires_tool_result_in_the_completion_commit() {
         fired_tool_result(&wake(&mut agg)).is_empty(),
         "no wake needed"
     );
-}
-
-#[test]
-fn batch_mixes_tool_and_subagent() {
-    let mut agg = create_session("sess-1", "tenant-a", "user-1");
-    request_client_tool(&mut agg, "t1");
-    dispatch(&mut agg, spawn_as("researcher", "s1"), &system());
-    dispatch(
-        &mut agg,
-        CommandPayload::settle(
-            EffectKind::Subagent,
-            "s1".to_string(),
-            None,
-            Outcome::SubagentStarted,
-        ),
-        &system(),
-    );
-
-    let tool_done = complete_tool(&mut agg, "t1", "TOOL");
-    assert_eq!(fired_tool_result(&tool_done), vec!["t1".to_string()]);
-    assert_eq!(
-        agg.state.tool_call("t1").unwrap().result.as_deref(),
-        Some("TOOL")
-    );
-
-    let child = child_of(&agg, "s1");
-    let sub_done = dispatch(
-        &mut agg,
-        CommandPayload::CompleteSubagentTurn {
-            session_id: child,
-            agent_id: "researcher".to_string(),
-            turn_id: "turn-1".to_string(),
-            data: serde_json::json!("FINDINGS"),
-            cost: rust_decimal::Decimal::ZERO,
-            token_usage: Default::default(),
-            error: None,
-        },
-        &system(),
-    );
-
-    assert_eq!(fired_tool_result(&sub_done), vec!["s1".to_string()]);
-    let sa = agg
-        .state
-        .effect(EffectKind::Subagent, "s1")
-        .expect("subagent present");
-    let sa = sa.subagent().unwrap();
-    assert_eq!(sa.agent_id, "researcher");
-    assert_eq!(sa.result.as_deref(), Some("FINDINGS"));
 }
 
 #[test]
@@ -12791,7 +12463,7 @@ fn a_system1_call_reads_the_conversation_and_answers_in_a_decision() {
             "spam".to_string(),
             serde_json::json!({ "type": "noul", "noul": 0.03 }),
         )]),
-        usage: Usage::new(120, 0, 0, 12),
+        usage: crate::protocol::Usage::new(120, 0, 0, 12),
         cost: Some(rust_decimal::Decimal::new(3, 5)),
     };
     let events = dispatch(
@@ -13834,89 +13506,6 @@ fn proposed_for(agg: &Session, decision: &str) -> crate::protocol::DecisionRespo
             _ => None,
         })
         .expect("the worker is asked")
-}
-
-#[test]
-fn a_script_starts_a_subagent_and_reads_its_answer() {
-    let mut agent = agent_config("m1");
-    agent.codemode = Some(crate::codemode::Language::Javascript);
-    agent.subagents = vec![crate::protocol::Subagent {
-        id: "agent-2".to_string(),
-        description: "Does the work.".to_string(),
-        defer: None,
-        prefix: None,
-        mode: None,
-        branch: None,
-    }];
-    let mut agg = create_session_with_config("sess-1", "tenant-a", "user-1", Some(agent));
-    run_code(&mut agg, "...");
-    let events = step_asks(
-        &mut agg,
-        0,
-        &[("agent-2", r#"{"message":"check the logs"}"#)],
-    );
-    let (decision, asked) = codemode_calls(&events).expect("the step asks about its call");
-    let call = asked[0].id.clone();
-    assert!(
-        matches!(&proposed_for(&agg, &decision).actions[..],
-            [crate::protocol::DecisionAction::SpawnSubagent { tool_call_id, agent_id, .. }]
-                if *tool_call_id == call && agent_id == "agent-2"),
-        "the engine proposes the spawn"
-    );
-    submit_decision(
-        &mut agg,
-        decision,
-        vec![],
-        vec![Action::SpawnSubagent {
-            session_id: None,
-            agent_id: "agent-2".to_string(),
-            tool_call_id: call.clone(),
-            message: Some(node_msg("m", Role::User, "check the logs")),
-            retry: RetryPolicy::no_retry(),
-            mode: None,
-            config: None,
-        }],
-    );
-    assert!(script_work(&agg).is_none(), "the script waits on the child");
-
-    let child = child_of(&agg, &call);
-    let events = dispatch(
-        &mut agg,
-        answer(&child, "turn-x", rust_decimal::Decimal::ZERO),
-        &system(),
-    );
-    let finished = events
-        .iter()
-        .find_map(|e| match e {
-            EventPayload::DecisionDispatched(d) => Some(d.id.clone()),
-            _ => None,
-        })
-        .expect("the child's answer goes to the worker");
-    assert!(
-        matches!(&proposed_for(&agg, &finished).actions[..],
-            [crate::protocol::DecisionAction::ToolResult { id: Some(id), .. }] if *id == call),
-        "the engine proposes the answer as the script's result"
-    );
-    submit_decision(
-        &mut agg,
-        finished,
-        vec![],
-        vec![Action::ToolResult {
-            id: call.clone(),
-            attempt: None,
-            result: StoredResult::text("done"),
-        }],
-    );
-    let script = script_work(&agg).expect("the script runs again");
-    assert_eq!(script.calls[0].output, "done");
-    assert!(
-        agg.state
-            .on(&BranchId::MAIN)
-            .transcript()
-            .iter()
-            .all(|m| m.tool_call_id.as_deref() != Some(call.as_str())),
-        "the model does not hear of it"
-    );
 }
 
 #[test]

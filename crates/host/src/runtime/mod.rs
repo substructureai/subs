@@ -1003,10 +1003,9 @@ pub async fn start(deps: RuntimeDeps, config: RuntimeConfig) -> Arc<Runtime> {
         blobs: blobs.clone(),
         plugins: plugins.clone(),
     });
-    let readers: Vec<Arc<dyn sessions::Reader>> = vec![
-        Arc::new(consumers::IndexReader(session_index_store.clone())),
-        Arc::new(consumers::MailReader),
-    ];
+    let readers: Vec<Arc<dyn sessions::Reader>> = vec![Arc::new(consumers::IndexReader(
+        session_index_store.clone(),
+    ))];
     let events = Arc::new(events_url::EventsReader::new(
         agents.clone(),
         secrets,

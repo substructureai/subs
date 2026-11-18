@@ -557,11 +557,6 @@ pub enum Action {
         #[serde(default = "RetryPolicy::no_retry")]
         retry: RetryPolicy,
     },
-    #[serde(rename = "message.send")]
-    SendMessage {
-        session_id: String,
-        message: DraftMessage,
-    },
     #[serde(rename = "interrupt")]
     Interrupt {
         interrupt_id: String,

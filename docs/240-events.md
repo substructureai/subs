@@ -180,7 +180,6 @@ Engine bookkeeping. Useful for monitoring.
 | `decision.errored` | The decision failed. |
 | `decision.dropped` | The decision was abandoned: `{ id, messages? }`. `messages` holds the ids of the client messages that it held. |
 | `call.voided` | A call was canceled before it settled. |
-| `session.message_requested` | A `message.send` targeted another session. |
 
 ## Delivery
 

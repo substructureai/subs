@@ -809,15 +809,12 @@ impl World {
                     return;
                 };
                 let cmd = if ok {
-                    CommandPayload::CompleteSubagentTurn {
+                    CommandPayload::settle(
+                        EffectKind::Subagent,
                         session_id,
-                        agent_id: "child".to_string(),
-                        turn_id: "t".to_string(),
-                        data: serde_json::json!("done"),
-                        cost: Default::default(),
-                        token_usage: Default::default(),
-                        error: None,
-                    }
+                        None,
+                        crate::effects::Outcome::Agent { config: None },
+                    )
                 } else {
                     CommandPayload::settle(
                         EffectKind::Subagent,

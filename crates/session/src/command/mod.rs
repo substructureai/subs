@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use crate::state::View;
 use chrono::{DateTime, Utc};
-use rust_decimal::Decimal;
 
 use super::decision::{Action, LlmHandler, Trigger};
 use super::effects::{self, decision_queued, void_events, Settle};
@@ -13,7 +12,7 @@ use crate::cx::Cx;
 use crate::ids::Ids;
 use crate::protocol::{
     AgentConfig, ClientMessage, ClientPayload, DraftMessage, EffectStatus, InterruptOrigin,
-    LlmFormat, LlmRequest, QueueMode, RetryOverride, RetryPolicy, SessionOwner, SpawnMode, Usage,
+    LlmFormat, LlmRequest, QueueMode, RetryOverride, RetryPolicy, SessionOwner, SpawnMode,
     WorkerRef, WorkerState,
 };
 use crate::protocol::{ErrorInfo, HeldCall};
@@ -91,15 +90,6 @@ pub enum CommandPayload {
         mode: Option<SpawnMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config: Option<Box<AgentConfig>>,
-    },
-    CompleteSubagentTurn {
-        session_id: String,
-        agent_id: String,
-        turn_id: String,
-        data: serde_json::Value,
-        cost: Decimal,
-        token_usage: Usage,
-        error: Option<ErrorInfo>,
     },
     Interrupt {
         interrupt_id: String,
@@ -321,8 +311,7 @@ impl Action {
                 attempt,
                 Outcome::from(SettleError::new(error, retryable)),
             )),
-            Action::SendMessage { .. }
-            | Action::CloseBranch { .. }
+            Action::CloseBranch { .. }
             | Action::PromoteBranch { .. }
             | Action::Interrupt { .. }
             | Action::ResolveInterrupt { .. }
@@ -855,18 +844,6 @@ impl Working {
                     self.replace_context(summary, messages);
                     Ok(())
                 }
-                Action::SendMessage {
-                    session_id,
-                    message,
-                } => {
-                    self.emit(EventPayload::SessionMessageRequested(
-                        SessionMessageRequested {
-                            target_session_id: session_id,
-                            message,
-                        },
-                    ));
-                    Ok(())
-                }
                 Action::Interrupt {
                     interrupt_id,
                     reason,
@@ -1237,60 +1214,6 @@ impl Working {
                     )
                 })
                 .map(|_| ()),
-
-            CommandPayload::CompleteSubagentTurn {
-                session_id,
-                turn_id,
-                data,
-                cost,
-                token_usage,
-                error,
-                ..
-            } => {
-                SessionState::ensure_internal(caller)?;
-                if let Some((id, sa)) = self.state.subagent_awaiting(&session_id) {
-                    let (id, agent_id) = (id.to_string(), sa.agent_id.clone());
-                    return match error {
-                        Some(error) => self.settle_effect(
-                            EffectKind::Subagent,
-                            id,
-                            None,
-                            SettleError::new(error, false).into(),
-                            caller,
-                        ),
-                        None => {
-                            let events = effects::subagent::complete_turn(
-                                &self.ids,
-                                id,
-                                session_id,
-                                agent_id,
-                                data,
-                                cost,
-                                token_usage,
-                            );
-                            self.then(|_| events);
-                            Ok(())
-                        }
-                    };
-                }
-                if self.tree.turn(&turn_id) == Some(crate::tree::TurnKind::Detached) {
-                    return Ok(());
-                }
-                let Some((id, sa)) = self.state.subagent_detached(&session_id) else {
-                    return Ok(());
-                };
-                let (id, agent_id) = (id.to_string(), sa.agent_id.clone());
-                let completed = SubagentTurnCompleted {
-                    id,
-                    cost,
-                    token_usage,
-                    data,
-                    turn_id: Some(turn_id),
-                    error,
-                };
-                self.then(|s| s.detached_answer(s.ids(), &session_id, &agent_id, completed));
-                Ok(())
-            }
 
             CommandPayload::Interrupt {
                 interrupt_id,

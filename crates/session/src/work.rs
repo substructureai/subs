@@ -180,12 +180,6 @@ pub enum Work {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Mail {
-    pub to: String,
-    pub command: Command,
-}
-
 impl Session {
     pub fn summary(&self) -> Summary {
         let state = &self.state;
@@ -324,70 +318,8 @@ impl Session {
         }
     }
 
-    pub fn mail(&self, events: &[SessionEvent]) -> Result<Vec<Mail>, crate::StoreError> {
-        let mail = events
-            .iter()
-            .flat_map(|event| self.mail_for(event))
-            .collect();
-        self.checked(mail)
-    }
-
-    fn mail_for(&self, event: &SessionEvent) -> Vec<Mail> {
-        let state = &self.state;
-        match &event.payload {
-            EventPayload::SessionMessageRequested(req) => vec![Mail {
-                to: req.target_session_id.clone(),
-                command: self.caused_by(
-                    event,
-                    CommandPayload::SendMessage {
-                        message: req.message.clone(),
-                        stream: false,
-                        turn_id: Some(event.id.to_string()),
-                        parent_id: None,
-                    },
-                ),
-            }],
-            EventPayload::CallVoided(v) if v.kind == EffectKind::Subagent => state
-                .subagent(&v.id)
-                .filter(|sa| sa.on_branch.is_none())
-                .map(|sa| Mail {
-                    to: sa.session_id.clone(),
-                    command: self
-                        .caused_by(event, CommandPayload::CancelSession { drop_queued: true }),
-                })
-                .into_iter()
-                .collect(),
-            EventPayload::TurnCompleted(tc) => event
-                .meta
-                .ancestry
-                .last()
-                .map(|parent| Mail {
-                    to: parent.clone(),
-                    command: self.caused_by(
-                        event,
-                        CommandPayload::CompleteSubagentTurn {
-                            session_id: self.id().to_string(),
-                            agent_id: event.meta.agent_id.clone().unwrap_or_default(),
-                            turn_id: tc.turn_id.clone(),
-                            data: tc.data.clone(),
-                            cost: tc.turn_cost,
-                            token_usage: tc.turn_token_usage.clone(),
-                            error: tc.error.clone(),
-                        },
-                    ),
-                })
-                .into_iter()
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
     pub fn is_open(&self, work: &WorkId) -> bool {
         self.open(work.kind, &work.id, work.attempt).is_some()
-    }
-
-    fn caused_by(&self, event: &SessionEvent, payload: CommandPayload) -> Command {
-        Command::system(event.id.to_string(), self.tenant_id(), payload)
     }
 
     fn open(&self, kind: EffectKind, id: &str, attempt: Option<u32>) -> Option<&EffectState> {

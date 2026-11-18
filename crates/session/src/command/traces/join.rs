@@ -362,68 +362,6 @@ fn a_joined_message_waits_for_every_parallel_call() {
 }
 
 #[test]
-fn a_joined_message_waits_for_a_subagent() {
-    let mut t = asking("ask the child");
-    let calls = vec![tool_call("tc-1", "child")];
-    t.answer("call-1", calls.clone());
-    t.decide_appending(
-        reply("call-1", "", calls),
-        vec![Action::SpawnSubagent {
-            session_id: None,
-            agent_id: "child".to_string(),
-            tool_call_id: "tc-1".to_string(),
-            message: None,
-            retry: RetryPolicy::no_retry(),
-            mode: None,
-            config: None,
-        }],
-    );
-    t.join(user_message("ask it briefly"), "turn-2", &[]);
-    let child = t
-        .agg
-        .state
-        .subagent("tc-1")
-        .expect("the spawn recorded a child")
-        .session_id
-        .clone();
-    t.run(
-        CommandPayload::settle(
-            EffectKind::Subagent,
-            "tc-1".to_string(),
-            None,
-            Outcome::SubagentStarted,
-        ),
-        &system(),
-    );
-    assert!(!t.agg.state.has_pending_worker_decision());
-    t.run(
-        CommandPayload::CompleteSubagentTurn {
-            session_id: child,
-            agent_id: "child".to_string(),
-            turn_id: "child-turn".to_string(),
-            data: serde_json::json!("answer"),
-            cost: Default::default(),
-            token_usage: Default::default(),
-            error: None,
-        },
-        &system(),
-    );
-    assert!(matches!(t.live_trigger(), Trigger::SubagentFinished { .. }));
-    assert!(!t.calls_model());
-    assert!(t.asked().joining);
-
-    t.decide_appending(tool_message("tc-1", "answer"), vec![]);
-    assert!(matches!(
-        t.live_trigger(),
-        Trigger::ClientMessage {
-            queue: QueueMode::Join,
-            ..
-        }
-    ));
-    assert_eq!(t.live_turn().as_deref(), Some("turn-1"));
-}
-
-#[test]
 fn a_joined_message_waits_for_the_whole_script() {
     let mut t = Trace::create();
     t.decide_with(

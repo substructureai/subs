@@ -3025,11 +3025,6 @@ pub enum DecisionAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<SpawnMode>,
     },
-    #[serde(rename = "message.send")]
-    SendMessage {
-        session_id: String,
-        message: DraftMessage,
-    },
     /// Ask a `[system1.*]` block typed questions about `state`. The answers
     /// come back as `system1.finished`.
     ///

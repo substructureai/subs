@@ -562,7 +562,6 @@ impl SessionState {
                 self.release();
             }
             EventPayload::DecisionErrored(p) => self.apply_decision_errored(p, now),
-            EventPayload::SessionMessageRequested(_) => {}
             EventPayload::DecisionQueued(p) => self.apply_decision_queued(p, ctx),
             EventPayload::DecisionDropped(p) => {
                 self.remove_effect(EffectKind::Decision, &p.id);

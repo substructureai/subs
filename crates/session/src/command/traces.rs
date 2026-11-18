@@ -66,7 +66,6 @@ fn arm(cmd: &CommandPayload) -> &'static str {
         CommandPayload::RequestSystem1Call { .. } => "RequestSystem1Call",
         CommandPayload::RequestToolCall { .. } => "RequestToolCall",
         CommandPayload::RequestSubagent { .. } => "RequestSubagent",
-        CommandPayload::CompleteSubagentTurn { .. } => "CompleteSubagentTurn",
         CommandPayload::Interrupt { .. } => "Interrupt",
         CommandPayload::ResumeInterrupt { .. } => "ResumeInterrupt",
         CommandPayload::SubmitWorkerDecision { .. } => "SubmitWorkerDecision",
@@ -1668,40 +1667,15 @@ fn flow_subagent_call() -> Trace {
             config: None,
         }],
     );
-    let child = t
-        .agg
-        .state
-        .subagent("tc-1")
-        .expect("the spawn recorded a child")
-        .session_id
-        .clone();
     t.run(
         CommandPayload::settle(
             EffectKind::Subagent,
             "tc-1".to_string(),
             None,
-            Outcome::SubagentStarted,
+            Outcome::Agent { config: None },
         ),
         &system(),
     );
-    t.run(
-        CommandPayload::CompleteSubagentTurn {
-            session_id: child,
-            agent_id: "child".to_string(),
-            turn_id: "child-turn".to_string(),
-            data: serde_json::json!("answer"),
-            cost: Default::default(),
-            token_usage: Default::default(),
-            error: None,
-        },
-        &system(),
-    );
-
-    assert!(matches!(
-        t.live_trigger(),
-        Trigger::SubagentFinished { ok: true, .. }
-    ));
-    t.decide(vec![], vec![]);
     t.run(
         CommandPayload::RequestSubagent {
             session_id: None,
@@ -1720,7 +1694,7 @@ fn flow_subagent_call() -> Trace {
             EffectKind::Subagent,
             "tc-2".to_string(),
             None,
-            SettleError::new(ErrorInfo::internal("spawn failed".to_string()), false),
+            SettleError::new(ErrorInfo::internal("no such agent".to_string()), false),
         ),
         &system(),
     );
@@ -1730,33 +1704,24 @@ fn flow_subagent_call() -> Trace {
 #[test]
 fn trace_subagent_call() {
     let t = flow_subagent_call();
-    assert!(matches!(
-        t.live_trigger(),
-        Trigger::SubagentFinished { ok: false, .. }
-    ));
-    t.assert_trace(&[
-        "session.created",
-        "decision.queued",
-        "decision.dispatched",
-        "decision.completed",
-        "turn.started",
-        "decision.queued",
-        "decision.dispatched",
-        "decision.completed",
-        "message.new",
-        "subagent.requested",
-        "subagent.dispatched",
-        "subagent.started",
-        "subagent.turn_completed",
-        "decision.queued",
-        "decision.dispatched",
-        "decision.completed",
-        "subagent.requested",
-        "subagent.dispatched",
-        "subagent.errored",
-        "decision.queued",
-        "decision.dispatched",
-    ]);
+    let branch = t
+        .agg
+        .state
+        .subagent("tc-1")
+        .expect("the spawn is open while its branch runs")
+        .session_id
+        .clone();
+    assert!(
+        t.agg
+            .state
+            .open_run(&BranchId::from(branch.as_str()))
+            .is_some(),
+        "the resolved agent runs on a branch"
+    );
+    assert!(t.agg.state.queued_decisions().into_iter().any(|e| matches!(
+        e.decision().map(|d| &d.trigger),
+        Some(Trigger::SubagentFinished { ok: false, .. })
+    )));
 }
 
 fn flow_message_mid_turn() -> Trace {
@@ -1916,7 +1881,6 @@ fn traces_cover_every_command_arm() {
         "CancelSession",
         "CompleteConnectorSync",
         "CompleteLlmCall",
-        "CompleteSubagentTurn",
         "CompleteToolCall",
         "CompleteTurn",
         "CreateSession",

@@ -124,18 +124,15 @@ async fn remote_cancel(cmd: &CancelCommand) -> Result<()> {
 }
 
 async fn local_cancel(session_id: &str, db: &str) -> Result<()> {
-    use crate::runtime::consumers::{IndexReader, MailReader};
+    use crate::runtime::consumers::IndexReader;
     use crate::runtime::inbox::{execute, ExecuteInput};
     use crate::runtime::sessions::{Reader, Sessions};
     use crate::session::command::CommandPayload;
 
     let db = open_db(db)?;
-    let readers: Vec<Arc<dyn Reader>> = vec![
-        Arc::new(IndexReader(Arc::new(SqliteSessionIndexStore::new(
-            db.clone(),
-        )?))),
-        Arc::new(MailReader),
-    ];
+    let readers: Vec<Arc<dyn Reader>> = vec![Arc::new(IndexReader(Arc::new(
+        SqliteSessionIndexStore::new(db.clone())?,
+    )))];
     let sessions = Sessions::new(
         Arc::new(crate::providers::sqlite::SqliteSessionStores::new(
             db.clone(),
