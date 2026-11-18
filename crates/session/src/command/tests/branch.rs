@@ -1674,17 +1674,50 @@ fn a_branch_recognises_a_tool_result_sent_without_its_id() {
 }
 
 #[test]
-fn a_subagent_branch_is_run_by_its_agent() {
-    let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
+fn a_subagent_from_root_is_run_by_its_agent_and_a_fork_by_the_caller() {
+    let (agg, fork) = delegated("researcher", crate::protocol::SubagentBranch::Head);
+    assert_eq!(
+        agg.state.on(&BranchId::from(&fork)).agent(),
+        None,
+        "a fork runs as the caller, with no reset of its own"
+    );
+
+    let mut agg = with_subagents(crate::protocol::SubagentBranch::Root, "researcher");
+    user_turn(&mut agg, "u1", "why did the deploy fail?", "turn-1");
+    let (d, _) = live_decision(&agg);
+    submit_decision(
+        &mut agg,
+        d,
+        vec![node_msg("u1", Role::User, "why did the deploy fail?")],
+        vec![tree_call("c1")],
+    );
+    reply(
+        &mut agg,
+        "c1",
+        delegating("researcher", "tc-r", "Find the causes."),
+    );
+    echo(&mut agg);
+    dispatch(
+        &mut agg,
+        CommandPayload::settle(
+            EffectKind::Subagent,
+            "tc-r".to_string(),
+            None,
+            crate::effects::Outcome::Agent {
+                config: Some(Box::new(agent_config("m2"))),
+            },
+        ),
+        &system(),
+    );
+    let branch = agg.state.subagent("tc-r").unwrap().session_id.clone();
     let on = BranchId::from(&branch);
+    assert!(agg.state.open_run(&on).is_some(), "the resolved agent runs");
     assert_eq!(agg.state.on(&on).agent().as_deref(), Some("researcher"));
     assert_eq!(
         agg.state.on(&BranchId::MAIN).agent(),
         None,
         "main is the session's"
     );
-    let call = branch_call_id(&agg, &branch);
-    reply(&mut agg, &call, said("Found it.", 100));
     let asked: Vec<(Option<String>, String)> = agg
         .open_work()
         .unwrap()

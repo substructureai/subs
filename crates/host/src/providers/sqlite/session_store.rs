@@ -278,11 +278,11 @@ impl SqliteSessionStore {
             let key = indexed.branch().unwrap_or_default();
             if let Some(started) = indexed.started.filter(|_| !indexed.continues()) {
                 tx.execute(
-                    "INSERT INTO session_branches (tenant_id, session_id, branch_id, from_node)
-                     VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO session_branches (tenant_id, session_id, branch_id, from_node, name)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT (tenant_id, session_id, branch_id) DO UPDATE SET
-                        leaf = NULL, from_node = excluded.from_node",
-                    params![self.tenant_id, self.session_id, key, started.from],
+                        leaf = NULL, from_node = excluded.from_node, name = excluded.name",
+                    params![self.tenant_id, self.session_id, key, started.from, started.name],
                 )
                 .map_err(unavailable)?;
             }
@@ -666,7 +666,7 @@ impl Nodes for SqliteSessionStore {
     fn stored(&self, branch: &BranchId) -> Result<Option<Stored>, StoreError> {
         self.reader()?
             .query_row(
-                "SELECT leaf, from_node FROM session_branches
+                "SELECT leaf, from_node, name FROM session_branches
                   WHERE tenant_id = ?1 AND session_id = ?2 AND branch_id = ?3",
                 params![
                     self.tenant_id,
@@ -677,6 +677,7 @@ impl Nodes for SqliteSessionStore {
                     Ok(Stored {
                         leaf: row.get(0)?,
                         from: row.get(1)?,
+                        name: row.get(2)?,
                     })
                 },
             )

@@ -55,6 +55,7 @@ pub fn up(conn: &Connection) -> rusqlite::Result<()> {
             branch_id  TEXT NOT NULL,
             leaf       TEXT,
             from_node  TEXT,
+            name       TEXT,
             PRIMARY KEY (tenant_id, session_id, branch_id)
          ) WITHOUT ROWID;
          CREATE TABLE session_heads (

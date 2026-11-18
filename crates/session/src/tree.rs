@@ -141,6 +141,8 @@ pub type NodeRef = Arc<Logged<Node>>;
 pub struct Stored {
     pub leaf: Option<String>,
     pub from: Option<String>,
+    /// The name it started with: for a subagent's branch, the subagent's.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -274,6 +276,7 @@ impl Tree {
                     started: Some(Stored {
                         leaf: None,
                         from: p.from.clone(),
+                        name: p.name.clone(),
                     }),
                     leaf: None,
                 },
@@ -567,6 +570,7 @@ impl Indexed<'_> {
             Some(p) if p.leaf.is_none() => Some(Stored {
                 leaf: None,
                 from: p.from.clone(),
+                name: p.name.clone(),
             }),
             _ => known,
         };

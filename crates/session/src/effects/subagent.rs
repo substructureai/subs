@@ -183,21 +183,12 @@ pub fn request(
     }
     if let Some(named) = spawn.session_id.as_deref() {
         let key = BranchId::from(named);
-        let leaf = match state.branches.contains_key(&key) {
-            true => Some(state.leaf(&key).map(str::to_string)),
-            false => state.tree.stored(&key).map(|s| s.leaf.or(s.from)),
-        };
-        let Some(leaf) = leaf else {
+        let Some(owner) = state.tree.stored(&key).and_then(|s| s.name) else {
             return answer(ErrorInfo::new(
                 ErrorCode::Unroutable,
                 errors::no_such_subagent_session(named),
             ));
         };
-        let owner = state
-            .at(leaf.as_deref())
-            .agent()
-            .or_else(|| state.agent_id.clone())
-            .unwrap_or_default();
         if !spawn.agent_id.is_empty() && owner != spawn.agent_id {
             return answer(ErrorInfo::new(
                 ErrorCode::Unroutable,

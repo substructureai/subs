@@ -271,8 +271,7 @@ impl Working {
         route: Option<String>,
     ) {
         let config = match (agent, &route) {
-            (BranchConfig::Inherit, None) => return,
-            (BranchConfig::Inherit, Some(_)) => self.at(from.as_deref()).config(),
+            (BranchConfig::Inherit, _) => return,
             (BranchConfig::None, None) if from.is_none() => return,
             (BranchConfig::None, _) => None,
             (BranchConfig::Config(config), _) => Some((**config).clone()),
@@ -412,7 +411,8 @@ impl Working {
             Some(config) => BranchConfig::Config(config),
             None => on.agent.clone(),
         };
-        let route = (self.agent_id.as_deref() != Some(agent_id.as_str())).then(|| agent_id.clone());
+        let route = (!on.fork && self.agent_id.as_deref() != Some(agent_id.as_str()))
+            .then(|| agent_id.clone());
         let fresh = own.is_none();
         let depth = self.branch_depth(&parent) + 1;
         let detached = mode == BranchMode::Detached || self.detached(&parent);
