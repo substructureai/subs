@@ -35,7 +35,9 @@ impl SessionState {
                 !e.tracking.is_unsettled()
                     && !matches!(key.0, EffectKind::Decision | EffectKind::Subagent)
                     && !named.contains(*key)
-                    && e.tool().is_none_or(|t| t.script.is_some() || t.recorded)
+                    && e.tool_state().is_none_or(|state| {
+                        state.recorded || e.tool().is_some_and(|t| t.script.is_some())
+                    })
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -100,12 +102,13 @@ impl SessionState {
         self.effect(EffectKind::ToolCall, id)?.tool_result()
     }
 
-    pub fn tool_asked(&self, id: &str) -> Option<&ToolCallRequested> {
-        self.effect(EffectKind::ToolCall, id)?.tool_asked()
+    pub fn tool_call(&self, id: &str) -> Option<&ToolCallRequested> {
+        self.effect(EffectKind::ToolCall, id)?.tool()
     }
 
-    pub fn tool_call(&self, id: &str) -> Option<&ToolCallState> {
-        self.effect(EffectKind::ToolCall, id).and_then(|e| e.tool())
+    pub fn tool_state(&self, id: &str) -> Option<&ToolCallState> {
+        self.effect(EffectKind::ToolCall, id)
+            .and_then(|e| e.tool_state())
     }
 
     /// The calls a `run_code` call's script made, in order.
@@ -132,7 +135,7 @@ impl SessionState {
     /// The calls a `run_code` call's script asked for that no decision has
     /// answered yet.
     pub fn script_asked(&self, parent: &str) -> &[ScriptAsk] {
-        self.tool_call(parent)
+        self.tool_state(parent)
             .map(|t| t.script_asked.as_slice())
             .unwrap_or_default()
     }
@@ -140,7 +143,7 @@ impl SessionState {
     /// The `run_code` call that asked for `id`, and the ask.
     pub fn script_ask(&self, id: &str) -> Option<(&str, &ScriptAsk)> {
         self.effects_of(EffectKind::ToolCall).find_map(|e| {
-            let ask = e.tool()?.script_asked.iter().find(|a| a.id == id)?;
+            let ask = e.tool_state()?.script_asked.iter().find(|a| a.id == id)?;
             Some((e.id.as_str(), ask))
         })
     }
@@ -230,11 +233,11 @@ impl SessionState {
                     branch: e.branch.clone().into(),
                 };
                 match &e.payload {
-                    EffectPayload::ToolCall(c) => {
-                        let asked = e.tool_asked();
+                    EffectPayload::ToolCall(_) => {
+                        let asked = e.tool();
                         wire.name = asked.map(|a| a.name.clone());
                         wire.arguments = asked.map(|a| a.arguments.clone());
-                        wire.handler = Some(c.handler.into());
+                        wire.handler = asked.map(|a| a.handler.into());
                     }
                     EffectPayload::Subagent => {
                         wire.agent_id = e.subagent().map(|a| a.agent_id.clone());
@@ -478,7 +481,7 @@ pub enum EffectPayload {
     ToolCall(ToolCallState),
     Subagent,
     ConnectorSync,
-    Decision(WorkerDecisionState),
+    Decision(Box<WorkerDecisionState>),
     System1Call(System1CallState),
     /// A person is asked. The effect's `asked_at` is the node it pauses;
     /// without one, every branch pauses.
@@ -532,7 +535,7 @@ impl EffectState {
         }
     }
 
-    pub fn tool_asked(&self) -> Option<&ToolCallRequested> {
+    pub fn tool(&self) -> Option<&ToolCallRequested> {
         match self.asked()? {
             EventPayload::ToolCallRequested(p) => Some(p),
             _ => None,
@@ -590,7 +593,7 @@ macro_rules! payload_views {
 
 payload_views! {
     llm, llm_mut => LlmCall(LlmCallState),
-    tool, tool_mut => ToolCall(ToolCallState),
+    tool_state, tool_state_mut => ToolCall(ToolCallState),
     decision, decision_mut => Decision(WorkerDecisionState),
     system1, system1_mut => System1Call(System1CallState),
 }
@@ -676,11 +679,6 @@ impl From<&LlmRequest> for LlmCallSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallState {
-    pub handler: ToolHandler,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<ConnectorTarget>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<ScriptCaller>,
     /// For `run_code`: CPU its script's runs have used.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub script_cpu_ms: u64,
@@ -699,7 +697,7 @@ pub struct ToolCallState {
     pub recorded: bool,
 }
 
-impl ToolCallState {
+impl ToolCallRequested {
     /// For `run_code`: the language its script is in.
     pub fn script_language(&self) -> Option<crate::codemode::Language> {
         match self.target {

@@ -378,7 +378,7 @@ impl Session {
         let state = &self.state;
         let effect = self.open(EffectKind::ToolCall, id, Some(attempt))?;
         let tc = effect.tool()?;
-        let asked = effect.tool_asked()?;
+        let asked = effect.tool()?;
         if tc.handler != ToolHandler::Server {
             return None;
         }
@@ -439,8 +439,7 @@ impl Session {
         if effect.tool()?.script_language().is_none() || !state.script_runs(id) {
             return None;
         }
-        let arguments: serde_json::Value =
-            serde_json::from_str(&effect.tool_asked()?.arguments).ok()?;
+        let arguments: serde_json::Value = serde_json::from_str(&effect.tool()?.arguments).ok()?;
         let mut read = 0;
         let mut spent = false;
         let calls = state
@@ -448,7 +447,7 @@ impl Session {
             .into_iter()
             .filter_map(|e| {
                 let tc = e.tool()?;
-                let asked = e.tool_asked()?;
+                let asked = e.tool()?;
                 let (name, arguments) = match tc.script.as_ref()?.called.as_ref() {
                     Some(called) => (called.name.clone(), called.arguments.clone()),
                     None => (asked.name.clone(), asked.arguments.clone()),
@@ -480,13 +479,13 @@ impl Session {
             spent,
             limits: limits.clone(),
             output: crate::codemode::OUTPUT,
-            cpu_used_ms: effect.tool()?.script_cpu_ms,
+            cpu_used_ms: effect.tool_state()?.script_cpu_ms,
             files: self
                 .script_files(id)
                 .into_iter()
                 .map(|(file, _)| file)
                 .collect(),
-            file_bytes_used: effect.tool()?.script_file_bytes,
+            file_bytes_used: effect.tool_state()?.script_file_bytes,
             seed: xxhash_rust::xxh3::xxh3_64(id.as_bytes()),
             now_ms: effect.tracking.started_at?.timestamp_millis(),
         })
@@ -512,7 +511,7 @@ impl Session {
     /// Whether a `run_code` call's first step stored its skills' files.
     pub fn skill_files_stored(&self, id: &str) -> bool {
         self.state
-            .tool_call(id)
+            .tool_state(id)
             .is_some_and(|t| t.script_skill_files.is_some())
     }
 
@@ -545,7 +544,7 @@ impl Session {
             Some((file, blob))
         });
         let skills = effect
-            .tool()
+            .tool_state()
             .and_then(|t| t.script_skill_files.clone())
             .unwrap_or_default()
             .into_iter()

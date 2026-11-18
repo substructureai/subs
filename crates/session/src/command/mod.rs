@@ -1619,9 +1619,7 @@ fn asked_as(payload: &super::state::EffectPayload, by: &EventPayload) -> bool {
     use super::state::EffectPayload as P;
     let same = |a: &dyn erased::Json, b: &dyn erased::Json| a.json() == b.json();
     match (payload, by) {
-        (P::ToolCall(s), EventPayload::ToolCallRequested(p)) => {
-            same(&s.handler, &p.handler) && same(&s.target, &p.target) && same(&s.script, &p.script)
-        }
+        (P::ToolCall(_), EventPayload::ToolCallRequested(_)) => true,
         (P::Subagent, EventPayload::SubagentRequested(_)) => true,
         (P::Interrupt, EventPayload::SessionInterrupted(_)) => true,
         (P::System1Call(s), EventPayload::System1CallRequested(p)) => same(&s.request, &p.request),

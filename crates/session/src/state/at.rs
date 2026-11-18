@@ -317,7 +317,7 @@ impl<'a, 'n> At<'a, 'n> {
                 .values()
                 .filter(|e| SessionState::anchored_on(&path, e.asked_at.as_deref()))
                 .filter(|e| e.tracking.status() == EffectStatus::Completed)
-                .filter_map(EffectState::tool_asked)
+                .filter_map(EffectState::tool)
                 .filter(|asked| asked.name == SKILL)
                 .filter_map(|asked| named(&asked.arguments)),
         );

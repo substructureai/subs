@@ -817,7 +817,7 @@ impl SessionState {
     pub fn skill_call(&self, tool_call_id: &str) -> Option<SkillCall> {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
         let tc = effect.tool()?;
-        let asked = effect.tool_asked()?;
+        let asked = effect.tool()?;
         let ConnectorTarget::Skill { plugin, .. } = tc.target.as_ref()? else {
             return None;
         };
@@ -907,7 +907,7 @@ impl View {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
         let node = effect.asked_at.clone();
         let tc = effect.tool()?;
-        let asked = effect.tool_asked()?;
+        let asked = effect.tool()?;
         let target = tc.target.as_ref()?;
         let at = self.at(node.as_deref());
         if *target == ConnectorTarget::Locked {
@@ -1066,7 +1066,7 @@ impl View {
     pub fn attachment_call(&self, tool_call_id: &str) -> Option<crate::attachments::tools::Call> {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
         let tc = effect.tool()?;
-        let asked = effect.tool_asked()?;
+        let asked = effect.tool()?;
         if tc.target.as_ref()? != &ConnectorTarget::Attachment {
             return None;
         }

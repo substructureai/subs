@@ -1074,9 +1074,6 @@ mod tests {
             id,
             EffectTracking::new(RetryPolicy::no_retry(), Utc::now()),
             EffectPayload::ToolCall(ToolCallState {
-                handler: Default::default(),
-                target: None,
-                script: None,
                 script_cpu_ms: 0,
                 script_file_bytes: 0,
                 script_skill_files: None,

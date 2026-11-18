@@ -48,7 +48,7 @@ impl KindSpec for ToolSpec {
         match outcome {
             Outcome::Tool { result } => {
                 let name = state
-                    .tool_asked(id)
+                    .tool_call(id)
                     .map(|t| t.name.clone())
                     .unwrap_or_default();
                 match state
@@ -130,7 +130,7 @@ impl KindSpec for ToolSpec {
     fn execute_trigger(&self, state: &SessionState, id: &str) -> Option<Trigger> {
         let effect = state.effect(EffectKind::ToolCall, id)?;
         effect.tool().filter(|t| t.handler == ToolHandler::Worker)?;
-        let asked = effect.tool_asked()?;
+        let asked = effect.tool()?;
         Some(Trigger::ToolExecute {
             id: id.to_string(),
             name: asked.name.clone(),
@@ -144,8 +144,7 @@ impl KindSpec for ToolSpec {
         let Some(effect) = state.effect(EffectKind::ToolCall, id) else {
             return Vec::new();
         };
-        let (t, Some(tc), Some(asked)) = (&effect.tracking, effect.tool(), effect.tool_asked())
-        else {
+        let (t, Some(tc), Some(asked)) = (&effect.tracking, effect.tool(), effect.tool()) else {
             return Vec::new();
         };
         vec![EventPayload::ToolCallRequested(ToolCallRequested {
@@ -195,7 +194,7 @@ fn with_skill_tools(state: &View, id: &str, mut result: StoredResult) -> StoredR
     let anchor = state
         .effect(EffectKind::ToolCall, id)
         .and_then(|e| e.asked_at.clone());
-    let Some(asked) = state.tool_asked(id) else {
+    let Some(asked) = state.tool_call(id) else {
         return result;
     };
     let named = argument(&asked.arguments, "name").unwrap_or_default();
@@ -325,7 +324,11 @@ pub fn unanswered(state: &View) -> Vec<EventPayload> {
         .effects_of(EffectKind::ToolCall)
         .filter(|e| !deciding.contains(&e.id.as_str()))
         .filter(|e| !state.anchor_parked(e.asked_at.as_deref()))
-        .flat_map(|e| e.tool().map(|t| t.script_asked.clone()).unwrap_or_default())
+        .flat_map(|e| {
+            e.tool_state()
+                .map(|t| t.script_asked.clone())
+                .unwrap_or_default()
+        })
         .flat_map(|ask| {
             answer_ask(
                 state,
@@ -408,7 +411,7 @@ fn scripted(
 
 fn name_of(state: &SessionState, id: &str) -> String {
     state
-        .tool_asked(id)
+        .tool_call(id)
         .map(|t| t.name.clone())
         .unwrap_or_default()
 }

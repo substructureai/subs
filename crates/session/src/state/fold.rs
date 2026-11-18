@@ -135,9 +135,6 @@ impl SessionState {
                 &payload.id,
                 EffectTracking::new_queued(payload.retry.clone()),
                 EffectPayload::ToolCall(ToolCallState {
-                    handler: payload.handler,
-                    target: payload.target.clone(),
-                    script: payload.script.clone(),
                     script_cpu_ms: 0,
                     script_file_bytes: 0,
                     script_skill_files: None,
@@ -149,7 +146,7 @@ impl SessionState {
             if let Some(script) = &payload.script {
                 if let Some(parent) = self
                     .effect_mut(EffectKind::ToolCall, &script.parent)
-                    .and_then(|e| e.tool_mut())
+                    .and_then(|e| e.tool_state_mut())
                 {
                     parent.script_asked.retain(|a| a.id != payload.id);
                 }
@@ -261,13 +258,13 @@ impl SessionState {
         self.insert_effect(
             &p.id,
             EffectTracking::new_queued(retry_policy),
-            EffectPayload::Decision(WorkerDecisionState {
+            EffectPayload::Decision(Box::new(WorkerDecisionState {
                 trigger: p.trigger.clone(),
                 branch: branch.clone(),
                 source_event_sequence: ctx.sequence,
                 dispatched_seq: None,
                 turn: None,
-            }),
+            })),
             &branch,
         );
         self.enqueue(ctx.sequence, EffectKind::Decision, &p.id);
@@ -446,7 +443,7 @@ impl SessionState {
             EventPayload::ToolCallStepped(payload) => {
                 if let Some(tc) = self
                     .effect_mut(EffectKind::ToolCall, &payload.id)
-                    .and_then(|e| e.tool_mut())
+                    .and_then(|e| e.tool_state_mut())
                 {
                     tc.script_cpu_ms += payload.cpu_ms;
                     tc.script_file_bytes += payload.file_bytes;

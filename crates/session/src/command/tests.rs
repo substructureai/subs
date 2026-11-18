@@ -7969,12 +7969,12 @@ fn call_tool_becomes_the_call_it_names() {
          and the executor calls the tool the model named"
     );
     assert_eq!(
-        agg.state.tool_asked("tc-1").unwrap().name,
+        agg.state.tool_call("tc-1").unwrap().name,
         "sentry__search_issues",
         "the recorded call names the tool that ran, not the wrapper"
     );
     assert_eq!(
-        agg.state.tool_asked("tc-1").unwrap().arguments,
+        agg.state.tool_call("tc-1").unwrap().arguments,
         r#"{"q":"boom"}"#,
         "and carries that tool's own arguments"
     );
@@ -8712,7 +8712,7 @@ fn a_worker_tool_can_defer_and_the_search_finds_it() {
         "call_tool",
         r#"{"name":"send_email","arguments":{"to":"ops@example.com"}}"#,
     );
-    let asked = agg.state.tool_asked("tc-2").unwrap();
+    let asked = agg.state.tool_call("tc-2").unwrap();
     assert_eq!(asked.name, "send_email");
     assert_eq!(asked.arguments, r#"{"to":"ops@example.com"}"#);
     let tc = agg.state.tool_call("tc-2").unwrap();
@@ -12951,7 +12951,7 @@ fn call_tool_on_an_engine_tool_is_that_tools_call() {
         r#"{"name":"tool_search","arguments":{"query":"issues"}}"#,
     );
     assert_eq!(
-        agg.state.tool_asked("tc-1").map(|t| t.name.as_str()),
+        agg.state.tool_call("tc-1").map(|t| t.name.as_str()),
         Some("tool_search"),
         "recorded as the search it names"
     );

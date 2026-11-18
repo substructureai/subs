@@ -342,9 +342,6 @@ mod tests {
             id,
             tracking(status),
             EffectPayload::ToolCall(ToolCallState {
-                handler: crate::decision::ToolHandler::Worker,
-                target: None,
-                script: None,
                 script_cpu_ms: 0,
                 script_file_bytes: 0,
                 script_skill_files: None,
@@ -381,13 +378,13 @@ mod tests {
         s.put_effect(EffectState::new(
             id,
             tracking(status),
-            EffectPayload::Decision(WorkerDecisionState {
+            EffectPayload::Decision(Box::new(WorkerDecisionState {
                 trigger,
                 source_event_sequence: seq,
                 dispatched_seq: None,
                 turn: None,
                 branch: BranchId::MAIN,
-            }),
+            })),
         ));
     }
 

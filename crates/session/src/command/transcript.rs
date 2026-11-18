@@ -31,7 +31,7 @@ impl SessionState {
             .as_ref()
             .map(Content::text_owned)
             .unwrap_or_default();
-        Some((id.to_string(), effect.tool_asked()?.name.clone(), content))
+        Some((id.to_string(), effect.tool()?.name.clone(), content))
     }
 }
 

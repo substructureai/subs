@@ -1,7 +1,8 @@
 use super::SessionError;
 use crate::decision::{LlmHandler, ToolHandler};
+use crate::events::ToolCallRequested;
 use crate::protocol::InterruptOrigin;
-use crate::state::{LlmCallState, SessionState, ToolCallState};
+use crate::state::{LlmCallState, SessionState};
 use crate::Caller;
 
 impl SessionState {
@@ -81,7 +82,7 @@ impl SessionState {
 
     pub fn check_tool_call_caller(
         &self,
-        tc: &ToolCallState,
+        tc: &ToolCallRequested,
         caller: &Caller,
     ) -> Result<(), SessionError> {
         self.ensure_owns_session(caller)?;
