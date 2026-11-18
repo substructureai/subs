@@ -9028,8 +9028,8 @@ fn a_call_held_behind_a_sync_reads_what_landed_on_its_branch_meanwhile() {
     let node = |call: &str| {
         let id = agg
             .state
-            .llm_call(call)
-            .and_then(|c| c.reads_from.clone())
+            .effect(EffectKind::LlmCall, call)
+            .and_then(|e| e.question.clone())
             .expect("dispatched");
         agg.state.tree.get(&id).expect("the node")
     };
@@ -13659,7 +13659,11 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     dispatched_tools(&mut agg, "call-1");
     let call = agg.state.llm_call("call-1").expect("the call");
     let first = agg.state.tools_sent("call-1");
-    let first_node = call.reads_from.clone().expect("placed");
+    let first_node = agg
+        .state
+        .effect(EffectKind::LlmCall, "call-1")
+        .and_then(|e| e.question.clone())
+        .expect("placed");
     let asked = call.spec.tools.clone();
     assert!(
         asked.iter().flatten().any(|t| t.name == "find_bookings"),
@@ -13691,8 +13695,8 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     );
     assert!(
         agg.state
-            .llm_call("call-2")
-            .is_some_and(|c| c.reads_from.is_some()),
+            .effect(EffectKind::LlmCall, "call-2")
+            .is_some_and(|e| e.question.is_some()),
         "the next call dispatches"
     );
     let second = agg.state.tools_sent("call-2");
@@ -13703,8 +13707,8 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     );
     let second_node = agg
         .state
-        .llm_call("call-2")
-        .and_then(|c| c.reads_from.clone())
+        .effect(EffectKind::LlmCall, "call-2")
+        .and_then(|e| e.question.clone())
         .and_then(|id| agg.state.tree.get(&id))
         .expect("placed");
     assert!(
@@ -13767,8 +13771,8 @@ fn code_mode_lists_each_skill_with_its_tools_once_in_the_conversation() {
     dispatched_tools(&mut agg, "call-2");
     assert!(
         agg.state
-            .llm_call("call-2")
-            .is_some_and(|c| c.reads_from.is_some()),
+            .effect(EffectKind::LlmCall, "call-2")
+            .is_some_and(|e| e.question.is_some()),
         "the next call dispatches"
     );
     assert_eq!(

@@ -345,7 +345,9 @@ impl World {
             if let EventPayload::LlmCallDispatched(d) = payload {
                 if let Some(prompt) = state.prompt(&d.id) {
                     let prompt = bare(&prompt);
-                    let node = state.llm_call(&d.id).and_then(|c| c.reads_from.clone());
+                    let node = state
+                        .effect(EffectKind::LlmCall, &d.id)
+                        .and_then(|e| e.question.clone());
                     for node in state.tree.up(node.as_deref()) {
                         match &node.fact {
                             crate::tree::Fact::Config { .. } | crate::tree::Fact::Reset { .. } => {

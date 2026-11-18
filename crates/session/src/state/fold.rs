@@ -73,10 +73,10 @@ impl SessionState {
         if let Some(existing) = self.effect_mut(EffectKind::LlmCall, &payload.id) {
             existing.tracking.requeue();
             existing.asked_at = payload.at.clone();
+            if payload.attempt == 0 {
+                existing.question = None;
+            }
             if let Some(call) = existing.llm_mut() {
-                if payload.attempt == 0 {
-                    call.reads_from = None;
-                }
                 call.llm = payload.llm.clone();
                 call.spec = spec;
                 call.stream = payload.stream;
@@ -97,7 +97,6 @@ impl SessionState {
                     stream: payload.stream,
                     handler: payload.handler,
                     format: payload.format,
-                    reads_from: None,
                     dispatched_seq: None,
                     defer_tools_strategy: payload.defer_tools_strategy,
                 }),
@@ -755,9 +754,6 @@ impl SessionState {
                 crate::tree::Fact::Context { call, .. } => {
                     if let Some(effect) = self.effect_mut(EffectKind::LlmCall, call) {
                         effect.question = Some(node.id().to_string());
-                        if let Some(call) = effect.llm_mut() {
-                            call.reads_from = Some(node.id().to_string());
-                        }
                     }
                 }
                 crate::tree::Fact::Ask { work, call, .. } => {

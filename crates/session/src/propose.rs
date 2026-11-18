@@ -1131,7 +1131,6 @@ mod tests {
             EffectTracking::new(RetryPolicy::no_retry(), Utc::now()),
             EffectPayload::LlmCall(LlmCallState {
                 defer_tools_strategy: Default::default(),
-                reads_from: None,
                 format: None,
                 llm: "claude".to_string(),
                 spec: LlmCallSpec {

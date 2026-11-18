@@ -549,8 +549,6 @@ pub struct LlmCallState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<LlmFormat>,
     pub defer_tools_strategy: DeferToolsStrategy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reads_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

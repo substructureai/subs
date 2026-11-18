@@ -84,7 +84,7 @@ impl KindSpec for LlmSpec {
             return void_events(EffectKind::LlmCall, id.to_string());
         };
         let mut events = Vec::new();
-        let (prompt, tools) = match call.reads_from.as_deref() {
+        let (prompt, tools) = match effect.question.as_deref() {
             Some(node) => (state.at(Some(node)).prompt(id), state.tools_sent(id)),
             None => {
                 let leaf = state.leaf(&effect.branch).map(str::to_string);

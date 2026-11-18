@@ -364,7 +364,6 @@ mod tests {
             tracking(status),
             EffectPayload::LlmCall(LlmCallState {
                 defer_tools_strategy: Default::default(),
-                reads_from: None,
                 format: None,
                 llm: "claude".to_string(),
                 spec: LlmCallSpec {
