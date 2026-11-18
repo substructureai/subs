@@ -12,10 +12,12 @@ crates/subs              → The `subs` CLI
 
 ### Session model
 1. The log is the truth.
-2. Every answer is appended to the log: from a model, a tool, the worker, or a person.
-3. The log forms a tree of immutable nodes.
-4. A branch is a leaf of that tree.
-5. A prompt is a pure function of a branch.
+2. Every question and every answer is an event in the log.
+3. The engine reads the log as a tree of immutable facts; an answer sits below its question.
+4. A branch is a named pointer into the tree; main is the one the client reads.
+5. What a session knows at a point is a pure function of the path to it: prompt, config, state, tools, open work.
+6. Work is a question on a branch's path with no answer; moving a pointer abandons what it leaves.
+7. Delivery (attempts, deadlines, cursors) is bookkeeping replayed from the log, and nothing reads it but the dispatcher.
 
 ### Coding guidelines:
 Keep comments to an absolute minimum and use as few words as possible.
