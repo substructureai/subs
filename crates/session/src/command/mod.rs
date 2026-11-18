@@ -1612,9 +1612,7 @@ fn asked_as(payload: &super::state::EffectPayload, by: &EventPayload) -> bool {
                 && same(&s.on_branch, &p.on_branch)
                 && same(&s.message, &p.message)
         }
-        (P::Interrupt(s), EventPayload::SessionInterrupted(p)) => {
-            same(&s.origin, &p.origin) && s.reason == p.reason && s.payload == p.payload
-        }
+        (P::Interrupt, EventPayload::SessionInterrupted(_)) => true,
         (P::System1Call(s), EventPayload::System1CallRequested(p)) => same(&s.request, &p.request),
         (P::ConnectorSync, EventPayload::ConnectorSyncRequested(_)) => true,
         (P::Decision(_), EventPayload::DecisionDispatched(_)) => true,

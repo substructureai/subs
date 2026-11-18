@@ -574,20 +574,41 @@ impl SessionState {
     #[cfg(any(test, feature = "testing"))]
     pub fn put_interrupt(&mut self, open: OpenInterrupt) {
         let seq = self.effects_of(EffectKind::Interrupt).count() as u64;
+        let asked = SessionInterrupted {
+            interrupt_id: open.interrupt_id.clone(),
+            origin: open.origin,
+            reason: open.reason,
+            payload: open.payload,
+            anchor: open.anchor.clone(),
+            branch: open.branch.clone().into(),
+            node: None,
+        };
+        let place = crate::tree::Place {
+            id: format!("asked-{}", open.interrupt_id),
+            parent_id: open.anchor.clone(),
+            branch: open.branch.clone().into(),
+            aside: false,
+        };
+        let question = crate::tree::Node {
+            place,
+            fact: crate::tree::Fact::Ask {
+                work: EffectKind::Interrupt,
+                call: open.interrupt_id.clone(),
+                by: Box::new(EventPayload::SessionInterrupted(asked)),
+            },
+        };
         self.put_effect(EffectState {
             id: open.interrupt_id,
             tracking: EffectTracking::new(crate::protocol::RetryPolicy::no_retry(), Utc::now()),
             asked_at: open.anchor,
             branch: open.branch,
             turn: None,
-            question: None,
-            answer: None,
-            payload: EffectPayload::Interrupt(InterruptState {
-                origin: open.origin,
-                reason: open.reason,
-                payload: open.payload,
+            question: Some(std::sync::Arc::new(Logged {
                 seq,
-            }),
+                entry: question,
+            })),
+            answer: None,
+            payload: EffectPayload::Interrupt,
         });
     }
 
@@ -596,9 +617,9 @@ impl SessionState {
         let mut open: Vec<(u64, OpenInterrupt)> = self
             .effects_of(EffectKind::Interrupt)
             .filter_map(|e| {
-                let i = e.interrupt()?;
+                let i = e.interrupt_asked()?;
                 Some((
-                    i.seq,
+                    e.question.as_ref()?.seq,
                     OpenInterrupt {
                         interrupt_id: e.id.clone(),
                         origin: i.origin,

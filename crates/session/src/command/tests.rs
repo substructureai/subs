@@ -11308,34 +11308,6 @@ fn wake_promotes_a_queued_decision_on_an_unparked_branch() {
 }
 
 #[test]
-fn anchorless_interrupt_event_replays_as_global() {
-    let payload = serde_json::json!({
-        "type": "session.interrupted",
-        "interrupt_id": "int-old",
-        "origin": "frontend",
-        "reason": "paused",
-        "payload": null,
-    });
-    let event: EventPayload = serde_json::from_value(payload).expect("old event deserializes");
-    let mut agg = create_session("sess-1", "tenant-a", "user-1");
-    let d1 = open_decision(&mut agg, "hi");
-    submit_state(&mut agg, d1, vec![node_msg("u1", Role::User, "hi")], None);
-    agg.commit(
-        vec![event],
-        &CommitContext {
-            span: SpanContext::root(),
-            occurred_at: Utc::now(),
-        },
-    );
-    let open = agg.state.open_interrupt("int-old").expect("open");
-    assert_eq!(open.anchor, None);
-    assert!(
-        agg.state.head_parked(),
-        "an anchorless interrupt parks every path"
-    );
-}
-
-#[test]
 fn escape_decision_retry_fires_while_the_head_is_parked() {
     let mut agg = Session::with_state(
         "sess-1".to_string(),

@@ -222,12 +222,7 @@ impl SessionState {
         self.insert_effect(
             &payload.interrupt_id,
             EffectTracking::new(RetryPolicy::no_retry(), ctx.occurred_at),
-            EffectPayload::Interrupt(InterruptState {
-                origin: payload.origin,
-                reason: payload.reason.clone(),
-                payload: payload.payload.clone(),
-                seq: ctx.sequence,
-            }),
+            EffectPayload::Interrupt,
             &BranchId::from(payload.branch.clone()),
         );
         if let Some(e) = self.effect_mut(EffectKind::Interrupt, &payload.interrupt_id) {
