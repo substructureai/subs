@@ -49,7 +49,7 @@ type Event = {
 
 `seq` orders the log. It starts at 1 and never repeats.
 
-An event that asks a question or answers one carries `node: { id, parent_id?, branch? }`, its place in the conversation's tree. Asking: a model call's `context.placed`, `tool.call.requested`, `subagent.requested`, `session.interrupted`, `connector.sync.requested`, `system1.call.requested` and `decision.dispatched`. Answering: their `*.completed`, `subagent.started` for a detached call, `session.interrupt_resumed`, an `*.errored` that ends its work, `call.voided` and `decision.dropped`. A question is placed once, when first asked. An answer sits at its branch's leaf while its question is on that path; otherwise it hangs directly below the question with `aside: true` and moves no leaf.
+An event that asks a question or answers one carries `node: { id, parent_id?, branch? }`, its place in the conversation's tree. Asking: a model call's `context.placed`, `tool.call.requested`, `subagent.requested`, `session.interrupted`, `connector.sync.requested`, `system1.call.requested` and `decision.dispatched`. Answering: their `*.completed`, `subagent.started` for a detached call, `session.interrupt_resumed`, an `*.errored` that ends its work, `call.voided` and `decision.dropped`, whose `reason` is `cancelled` when the session was cancelled and absent when the work was left behind by a move or a closed branch. A question is placed once, when first asked. An answer sits at its branch's leaf while its question is on that path; otherwise it hangs directly below the question with `aside: true` and moves no leaf.
 
 ## Conversation
 
@@ -180,8 +180,8 @@ Engine bookkeeping. Useful for monitoring.
 | `decision.dispatched` | The request went to the worker. |
 | `decision.completed` | The worker answered. |
 | `decision.errored` | The decision failed. |
-| `decision.dropped` | The decision was abandoned: `{ id, messages? }`. `messages` holds the ids of the client messages that it held. |
-| `call.voided` | A call was canceled before it settled. |
+| `decision.dropped` | The decision was abandoned: `{ id, messages?, reason? }`. `messages` holds the ids of the client messages that it held. |
+| `call.voided` | A call ended before it settled: `{ kind, id, reason? }`. |
 
 ## Delivery
 

@@ -361,6 +361,7 @@ impl SessionState {
                     kind: e.kind(),
                     id: e.id.clone(),
                     node: None,
+                    reason: Default::default(),
                 })
             })
             .collect()
@@ -991,6 +992,7 @@ impl Working {
                 kind: EffectKind::LlmCall,
                 id,
                 node: None,
+                reason: Default::default(),
             }));
         }
     }
@@ -1528,8 +1530,8 @@ impl Working {
                     return Ok(());
                 }
                 self.emit(EventPayload::SessionCancelled);
-                self.then(|s| s.close_open_calls(s.ids(), None))
-                    .then(|s| s.cancel_run(drop_queued));
+                self.then(|s| cancelled(s.close_open_calls(s.ids(), None)))
+                    .then(|s| cancelled(s.cancel_run(drop_queued)));
                 Ok(())
             }
 
@@ -1612,6 +1614,18 @@ impl View {
         events.extend(self.void_stranded_branches(scope));
         events
     }
+}
+
+/// Marks the work these events withdraw as cancelled.
+fn cancelled(mut events: Vec<EventPayload>) -> Vec<EventPayload> {
+    for event in &mut events {
+        match event {
+            EventPayload::CallVoided(p) => p.reason = Withdrawn::Cancelled,
+            EventPayload::DecisionDropped(p) => p.reason = Withdrawn::Cancelled,
+            _ => {}
+        }
+    }
+    events
 }
 
 #[cfg(test)]

@@ -772,9 +772,28 @@ pub struct DecisionQueued {
     pub branch: Option<String>,
 }
 
+/// Why work ended with no answer of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Withdrawn {
+    /// A pointer moved off it, or its branch closed.
+    #[default]
+    Left,
+    /// The session was cancelled.
+    Cancelled,
+}
+
+impl Withdrawn {
+    pub fn is_left(&self) -> bool {
+        *self == Withdrawn::Left
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionDropped {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Withdrawn::is_left")]
+    pub reason: Withdrawn,
     /// The ids of the client messages the decision held.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<String>,
@@ -786,6 +805,8 @@ pub struct DecisionDropped {
 pub struct CallVoided {
     pub kind: EffectKind,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Withdrawn::is_left")]
+    pub reason: Withdrawn,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<crate::tree::Place>,
 }

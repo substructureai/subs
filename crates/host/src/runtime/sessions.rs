@@ -1488,6 +1488,7 @@ mod tests {
                 kind: EffectKind::LlmCall,
                 id: id.into(),
                 node: None,
+                reason: Default::default(),
             }),
             meta: crate::runtime::session::state::EventMeta {
                 status: crate::runtime::session::state::SessionStatus::Idle,

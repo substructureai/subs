@@ -233,6 +233,7 @@ pub(super) fn void_events(kind: EffectKind, id: String) -> Vec<EventPayload> {
         kind,
         id,
         node: None,
+        reason: Default::default(),
     })]
 }
 

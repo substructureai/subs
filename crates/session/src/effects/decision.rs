@@ -215,6 +215,7 @@ impl SessionState {
             id: id.to_string(),
             messages,
             node: None,
+            reason: Default::default(),
         })
     }
 

@@ -22,6 +22,27 @@ pub struct Place {
     pub aside: bool,
 }
 
+/// How a piece of work ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    Failed,
+    Cancelled,
+    /// Its pointer moved off it, or its branch closed.
+    Left,
+    /// A detached run started; its result comes later.
+    Acknowledged,
+}
+
+impl Outcome {
+    fn withdrawn(reason: crate::events::Withdrawn) -> Self {
+        match reason {
+            crate::events::Withdrawn::Left => Outcome::Left,
+            crate::events::Withdrawn::Cancelled => Outcome::Cancelled,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Fact {
@@ -60,7 +81,6 @@ pub enum Fact {
     Answer {
         work: EffectKind,
         call: String,
-        ok: bool,
         by: Box<EventPayload>,
     },
 }
@@ -73,6 +93,36 @@ impl Fact {
             Fact::Context { call, .. } => Some((EffectKind::LlmCall, call)),
             _ => None,
         }
+    }
+
+    /// How the work this fact answers ended.
+    pub fn outcome(&self) -> Option<Outcome> {
+        let Fact::Answer { by, .. } = self else {
+            return None;
+        };
+        Some(match &**by {
+            EventPayload::SubagentStarted(_) => Outcome::Acknowledged,
+            EventPayload::SubagentTurnCompleted(p) if p.error.is_some() => Outcome::Failed,
+            EventPayload::ToolCallErrored(_)
+            | EventPayload::LlmCallErrored(_)
+            | EventPayload::SubagentErrored(_)
+            | EventPayload::System1CallErrored(_)
+            | EventPayload::ConnectorSyncErrored(_)
+            | EventPayload::DecisionErrored(_) => Outcome::Failed,
+            EventPayload::CallVoided(p) => Outcome::withdrawn(p.reason),
+            EventPayload::DecisionDropped(p) => Outcome::withdrawn(p.reason),
+            EventPayload::InterruptResumed(p) => {
+                let status = serde_json::from_value::<crate::protocol::InterruptResolution>(
+                    p.payload.clone(),
+                )
+                .map(|r| r.status);
+                match status {
+                    Ok(crate::protocol::ResumeStatus::Cancelled) => Outcome::Cancelled,
+                    _ => Outcome::Done,
+                }
+            }
+            _ => Outcome::Done,
+        })
     }
 
     /// The work this fact answers.
@@ -675,19 +725,12 @@ fn ask(node: &Option<Place>, work: EffectKind, call: &str, by: &EventPayload) ->
     })
 }
 
-fn answer(
-    node: &Option<Place>,
-    work: EffectKind,
-    call: &str,
-    ok: bool,
-    by: &EventPayload,
-) -> Option<Node> {
+fn answer(node: &Option<Place>, work: EffectKind, call: &str, by: &EventPayload) -> Option<Node> {
     Some(Node {
         place: node.clone()?,
         fact: Fact::Answer {
             work,
             call: call.to_string(),
-            ok,
             by: Box::new(by.clone()),
         },
     })
@@ -723,28 +766,20 @@ impl Node {
                 ask(&p.node, EffectKind::Subagent, &p.id, payload)?
             }
             EventPayload::SubagentStarted(p) => {
-                answer(&p.node, EffectKind::Subagent, &p.id, true, payload)?
+                answer(&p.node, EffectKind::Subagent, &p.id, payload)?
             }
-            EventPayload::SubagentTurnCompleted(p) => answer(
-                &p.node,
-                EffectKind::Subagent,
-                &p.id,
-                p.error.is_none(),
-                payload,
-            )?,
+            EventPayload::SubagentTurnCompleted(p) => {
+                answer(&p.node, EffectKind::Subagent, &p.id, payload)?
+            }
             EventPayload::SubagentErrored(p) => {
-                answer(&p.node, EffectKind::Subagent, &p.id, false, payload)?
+                answer(&p.node, EffectKind::Subagent, &p.id, payload)?
             }
             EventPayload::SessionInterrupted(p) => {
                 ask(&p.node, EffectKind::Interrupt, &p.interrupt_id, payload)?
             }
-            EventPayload::InterruptResumed(p) => answer(
-                &p.node,
-                EffectKind::Interrupt,
-                &p.interrupt_id,
-                true,
-                payload,
-            )?,
+            EventPayload::InterruptResumed(p) => {
+                answer(&p.node, EffectKind::Interrupt, &p.interrupt_id, payload)?
+            }
             EventPayload::ConnectorSyncRequested(p) => ask(
                 &p.node,
                 EffectKind::ConnectorSync,
@@ -755,49 +790,47 @@ impl Node {
                 &p.node,
                 EffectKind::ConnectorSync,
                 &p.path.to_string(),
-                true,
                 payload,
             )?,
             EventPayload::ConnectorSyncErrored(p) => answer(
                 &p.node,
                 EffectKind::ConnectorSync,
                 &p.path.to_string(),
-                false,
                 payload,
             )?,
             EventPayload::System1CallRequested(p) => {
                 ask(&p.node, EffectKind::System1Call, &p.id, payload)?
             }
             EventPayload::System1CallCompleted(p) => {
-                answer(&p.node, EffectKind::System1Call, &p.id, true, payload)?
+                answer(&p.node, EffectKind::System1Call, &p.id, payload)?
             }
             EventPayload::System1CallErrored(p) => {
-                answer(&p.node, EffectKind::System1Call, &p.id, false, payload)?
+                answer(&p.node, EffectKind::System1Call, &p.id, payload)?
             }
             EventPayload::DecisionDispatched(p) => {
                 ask(&p.node, EffectKind::Decision, &p.id, payload)?
             }
             EventPayload::DecisionCompleted(p) => {
-                answer(&p.node, EffectKind::Decision, &p.id, true, payload)?
+                answer(&p.node, EffectKind::Decision, &p.id, payload)?
             }
             EventPayload::DecisionErrored(p) => {
-                answer(&p.node, EffectKind::Decision, &p.id, false, payload)?
+                answer(&p.node, EffectKind::Decision, &p.id, payload)?
             }
             EventPayload::DecisionDropped(p) => {
-                answer(&p.node, EffectKind::Decision, &p.id, false, payload)?
+                answer(&p.node, EffectKind::Decision, &p.id, payload)?
             }
-            EventPayload::CallVoided(p) => answer(&p.node, p.kind, &p.id, false, payload)?,
+            EventPayload::CallVoided(p) => answer(&p.node, p.kind, &p.id, payload)?,
             EventPayload::ToolCallCompleted(p) => {
-                answer(&p.node, EffectKind::ToolCall, &p.id, true, payload)?
+                answer(&p.node, EffectKind::ToolCall, &p.id, payload)?
             }
             EventPayload::ToolCallErrored(p) => {
-                answer(&p.node, EffectKind::ToolCall, &p.id, false, payload)?
+                answer(&p.node, EffectKind::ToolCall, &p.id, payload)?
             }
             EventPayload::LlmCallCompleted(p) => {
-                answer(&p.node, EffectKind::LlmCall, &p.id, true, payload)?
+                answer(&p.node, EffectKind::LlmCall, &p.id, payload)?
             }
             EventPayload::LlmCallErrored(p) => {
-                answer(&p.node, EffectKind::LlmCall, &p.id, false, payload)?
+                answer(&p.node, EffectKind::LlmCall, &p.id, payload)?
             }
             EventPayload::ContextPlaced(c) => Node {
                 place: c.node.clone(),
@@ -887,7 +920,6 @@ mod tests {
                 fact: Fact::Answer {
                     work: EffectKind::LlmCall,
                     call: "c1".to_string(),
-                    ok: true,
                     by: Box::new(completed),
                 },
             },

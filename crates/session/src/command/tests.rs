@@ -10277,6 +10277,39 @@ fn voided_ids(events: &[EventPayload]) -> Vec<&str> {
 }
 
 #[test]
+fn work_left_behind_and_work_cancelled_end_differently() {
+    let outcome = |agg: &Session, events: &[EventPayload], id: &str| {
+        let place = events.iter().find_map(|e| match e {
+            EventPayload::CallVoided(v) if v.id == id => v.node.clone(),
+            _ => None,
+        })?;
+        agg.state.tree.get(&place.id)?.fact.outcome()
+    };
+    let mut agg = create_session("sess-1", "tenant-a", "user-1");
+    let d1 = open_decision(&mut agg, "hi");
+    submit_state(&mut agg, d1, vec![node_msg("u1", Role::User, "hi")], None);
+    request_client_tool(&mut agg, "tc-1");
+    let d2 = open_decision(&mut agg, "redo");
+    let events = submit_state(&mut agg, d2, vec![node_msg("x1", Role::User, "redo")], None);
+    assert_eq!(
+        outcome(&agg, &events, "tc-1"),
+        Some(crate::tree::Outcome::Left)
+    );
+
+    request_client_tool(&mut agg, "tc-2");
+    let events = dispatch(
+        &mut agg,
+        CommandPayload::CancelSession { drop_queued: false },
+        &frontend_caller("tenant-a", "user-1"),
+    );
+    assert_eq!(
+        outcome(&agg, &events, "tc-2"),
+        Some(crate::tree::Outcome::Cancelled),
+        "got {events:?}"
+    );
+}
+
+#[test]
 fn a_voided_call_left_behind_is_answered_beside_its_question() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     let d1 = open_decision(&mut agg, "hi");
@@ -11098,11 +11131,13 @@ fn a_closed_branch_reads_its_own_leaf_until_nothing_names_it() {
                 kind: EffectKind::LlmCall,
                 id: "c-b".to_string(),
                 node: None,
+                reason: Default::default(),
             }),
             EventPayload::DecisionDropped(DecisionDropped {
                 id: "none".to_string(),
                 messages: Vec::new(),
                 node: None,
+                reason: Default::default(),
             }),
         ],
         &ctx,

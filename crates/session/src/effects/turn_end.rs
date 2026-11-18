@@ -280,6 +280,7 @@ impl View {
                 kind,
                 id,
                 node: None,
+                reason: Default::default(),
             })
         }));
         events
