@@ -677,6 +677,18 @@ impl Working {
                     question,
                 });
             }
+            for asked in &owed {
+                let effect = &self.state.effects[&(asked.work, asked.call.clone())];
+                let node = self.tree.get(&asked.question).expect("its question");
+                if let crate::tree::Fact::Ask { by, .. } = &node.fact {
+                    assert!(
+                        asked_as(&effect.payload, by),
+                        "{:?} {} is not what its question asked",
+                        asked.work,
+                        asked.call
+                    );
+                }
+            }
             let mut open = self.open(&branch);
             owed.sort();
             open.sort();
@@ -1574,6 +1586,48 @@ impl View {
         }
         events.extend(self.void_stranded_branches(scope));
         events
+    }
+}
+
+#[cfg(test)]
+fn asked_as(payload: &super::state::EffectPayload, by: &EventPayload) -> bool {
+    use super::state::EffectPayload as P;
+    let same = |a: &dyn erased::Json, b: &dyn erased::Json| a.json() == b.json();
+    match (payload, by) {
+        (P::ToolCall(s), EventPayload::ToolCallRequested(p)) => {
+            s.name == p.name
+                && s.arguments == p.arguments
+                && same(&s.handler, &p.handler)
+                && same(&s.target, &p.target)
+                && same(&s.script, &p.script)
+        }
+        (P::Subagent(s), EventPayload::SubagentRequested(p)) => {
+            s.agent_id == p.agent_id
+                && s.session_id == p.session_id
+                && s.mode == p.mode
+                && same(&s.on_branch, &p.on_branch)
+                && same(&s.message, &p.message)
+        }
+        (P::Interrupt(s), EventPayload::SessionInterrupted(p)) => {
+            same(&s.origin, &p.origin) && s.reason == p.reason && s.payload == p.payload
+        }
+        (P::System1Call(s), EventPayload::System1CallRequested(p)) => same(&s.request, &p.request),
+        (P::ConnectorSync, EventPayload::ConnectorSyncRequested(_)) => true,
+        (P::Decision(_), EventPayload::DecisionDispatched(_)) => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod erased {
+    pub trait Json {
+        fn json(&self) -> serde_json::Value;
+    }
+
+    impl<T: serde::Serialize> Json for T {
+        fn json(&self) -> serde_json::Value {
+            serde_json::to_value(self).unwrap_or_default()
+        }
     }
 }
 

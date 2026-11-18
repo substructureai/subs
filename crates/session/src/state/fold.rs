@@ -760,7 +760,7 @@ impl SessionState {
                         }
                     }
                 }
-                crate::tree::Fact::Ask { work, call } => {
+                crate::tree::Fact::Ask { work, call, .. } => {
                     if let Some(effect) = self.effect_mut(*work, call) {
                         effect.question = Some(node.id().to_string());
                     }
