@@ -68,6 +68,17 @@ impl<'a, 'n> At<'a, 'n> {
         Self { state, node }
     }
 
+    /// The agent that runs here, when it is not the session's: named by the
+    /// nearest reset that names one.
+    pub fn agent(&self) -> Option<String> {
+        self.up().find_map(|node| match &node.fact {
+            crate::tree::Fact::Reset {
+                agent: Some(agent), ..
+            } => Some(agent.clone()),
+            _ => None,
+        })
+    }
+
     pub fn session(&self) -> &'a View {
         self.state
     }
@@ -156,7 +167,7 @@ impl<'a, 'n> At<'a, 'n> {
         self.up()
             .find_map(|n| match &n.fact {
                 crate::tree::Fact::Config { config } => Some(Some(config.clone())),
-                crate::tree::Fact::Reset { config } => Some(config.clone()),
+                crate::tree::Fact::Reset { config, .. } => Some(config.clone()),
                 _ => None,
             })
             .flatten()
@@ -616,7 +627,10 @@ mod tree_tests {
         );
         put(&mut s, "s1", Some("c0"), state(1));
         put(&mut s, "u1", Some("s1"), message("u1"));
-        let start = |config| Fact::Reset { config };
+        let start = |config| Fact::Reset {
+            config,
+            agent: None,
+        };
         put(&mut s, "b1", Some("u1"), start(Some(config("m2"))));
         put(&mut s, "b2", Some("u1"), start(None));
         let model = |at| s.at(Some(at)).config().map(|c| c.model);
@@ -672,6 +686,7 @@ mod tree_tests {
             Some("x1"),
             Fact::Reset {
                 config: Some(config("m3")),
+                agent: None,
             },
         );
 
@@ -935,7 +950,15 @@ mod tree_tests {
             },
         );
         put(&mut s, "u1", Some("c0"), message("u1"));
-        put(&mut s, "re", Some("u1"), Fact::Reset { config: None });
+        put(
+            &mut s,
+            "re",
+            Some("u1"),
+            Fact::Reset {
+                config: None,
+                agent: None,
+            },
+        );
         assert!(s.at(Some("re")).config().is_none());
         assert_eq!(
             s.at(Some("u1")).config().map(|c| c.model),

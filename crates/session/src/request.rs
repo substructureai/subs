@@ -137,8 +137,13 @@ impl Session {
                 *queue = QueueMode::Turn;
             }
         }
-        let worker = self.state.worker.clone();
         let branch_id = &worker_decision.branch;
+        let route = self.state.on(branch_id).agent();
+        let worker = match route {
+            Some(_) => None,
+            None => self.state.worker.clone(),
+        };
+        let agent_id = route.as_ref().unwrap_or(agent_id);
         let branch = branch_id.name().and_then(|b| {
             let leaf = self.state.leaf(branch_id).map(str::to_string);
             Some(self.state.open_run(branch_id)?.view(b, leaf))

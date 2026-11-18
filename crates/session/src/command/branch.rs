@@ -237,20 +237,28 @@ impl Working {
             subagent: None,
             leaf: None,
         })));
-        self.reset_branch(&start.id, from, &agent);
+        self.reset_branch(&start.id, from, &agent, None);
         Ok(())
     }
 
-    fn reset_branch(&mut self, branch: &str, from: Option<String>, agent: &BranchConfig) {
-        let config = match agent {
-            BranchConfig::Inherit => return,
-            BranchConfig::None if from.is_none() => return,
-            BranchConfig::None => None,
-            BranchConfig::Config(config) => Some((**config).clone()),
+    fn reset_branch(
+        &mut self,
+        branch: &str,
+        from: Option<String>,
+        agent: &BranchConfig,
+        route: Option<String>,
+    ) {
+        let config = match (agent, &route) {
+            (BranchConfig::Inherit, None) => return,
+            (BranchConfig::Inherit, Some(_)) => self.at(from.as_deref()).config(),
+            (BranchConfig::None, None) if from.is_none() => return,
+            (BranchConfig::None, _) => None,
+            (BranchConfig::Config(config), _) => Some((**config).clone()),
         };
         let id = self.ids.next();
         self.emit(EventPayload::ConfigReset(ConfigReset {
             config,
+            agent: route,
             node: crate::tree::Place {
                 id,
                 parent_id: from,
@@ -375,6 +383,7 @@ impl Working {
         };
         let from = anchor.clone().filter(|_| on.fork && own.is_none());
         let agent = on.agent.clone();
+        let route = (self.agent_id.as_deref() != Some(agent_id.as_str())).then(|| agent_id.clone());
         let fresh = own.is_none();
         let depth = self.branch_depth(&parent) + 1;
         let detached = mode == BranchMode::Detached || self.detached(&parent);
@@ -391,7 +400,7 @@ impl Working {
             leaf: own.clone(),
         })));
         if fresh {
-            self.reset_branch(&branch, from.clone(), &agent);
+            self.reset_branch(&branch, from.clone(), &agent, route);
         }
         if let BranchConfig::Config(config) = &agent {
             self.then(|s| effects::connector::sync(s, config));

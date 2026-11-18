@@ -1672,3 +1672,35 @@ fn a_branch_recognises_a_tool_result_sent_without_its_id() {
         "the result is the one recorded"
     );
 }
+
+#[test]
+fn a_subagent_branch_is_run_by_its_agent() {
+    let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
+    let on = BranchId::from(&branch);
+    assert_eq!(agg.state.on(&on).agent().as_deref(), Some("researcher"));
+    assert_eq!(
+        agg.state.on(&BranchId::MAIN).agent(),
+        None,
+        "main is the session's"
+    );
+    let call = branch_call_id(&agg, &branch);
+    reply(&mut agg, &call, said("Found it.", 100));
+    let asked: Vec<(Option<String>, String)> = agg
+        .open_work()
+        .unwrap()
+        .into_iter()
+        .filter_map(|w| match w {
+            crate::work::Work::AskWorker { request, .. } => {
+                Some((request.branch.map(|b| b.id), request.agent_id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!asked.is_empty());
+    for (on_branch, agent) in asked {
+        match on_branch.as_deref() == Some(branch.as_str()) {
+            true => assert_eq!(agent, "researcher"),
+            false => assert_ne!(agent, "researcher"),
+        }
+    }
+}

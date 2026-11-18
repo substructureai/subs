@@ -153,7 +153,7 @@ stream with that to watch the child.
 | --- | --- |
 | `state.updated` | A decision wrote new state. |
 | `config.updated` | A decision wrote a new config. What was placed above it still counts. |
-| `config.reset` | `{ id, parent_id?, branch, config? }`. A branch with its own config, or none, starts over from here: its config is this one, context placed above it no longer counts, and messages and state above it still do. |
+| `config.reset` | `{ id, parent_id?, branch, config?, agent? }`. With `agent`, decisions from here on go to that agent's worker rather than the session's. A branch with its own config, or none, starts over from here: its config is this one, context placed above it no longer counts, and messages and state above it still do. |
 
 ## Context
 

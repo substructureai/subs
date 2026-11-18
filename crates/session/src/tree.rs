@@ -34,6 +34,8 @@ pub enum Fact {
     Reset {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config: Option<AgentConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     Context {
         call: String,
@@ -639,6 +641,7 @@ impl Node {
                 place: v.node.clone(),
                 fact: Fact::Reset {
                     config: v.config.clone(),
+                    agent: v.agent.clone(),
                 },
             },
             EventPayload::ContextPlaced(c) => Node {

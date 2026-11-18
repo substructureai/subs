@@ -661,6 +661,9 @@ pub struct ConfigUpdated {
 pub struct ConfigReset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<AgentConfig>,
+    /// The agent that runs from here, when it is not the session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     #[serde(flatten)]
     pub node: crate::tree::Place,
 }
