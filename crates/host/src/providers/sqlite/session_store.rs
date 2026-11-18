@@ -9,7 +9,7 @@ use rusqlite::{params, OptionalExtension, Row, Transaction, TransactionBehavior}
 use substructure_session::delivery::Start;
 use substructure_session::events::EventPayload;
 use substructure_session::state::BranchId;
-use substructure_session::tree::{index, Fact, Node, NodeRef, Nodes, Stored, TurnKind};
+use substructure_session::tree::{index, Fact, Node, NodeRef, Nodes, Stored};
 use substructure_session::{
     CommandId, CommandResult, Entry, Session, SessionEvent, Store, StoreError, Tail,
 };
@@ -224,8 +224,8 @@ impl SqliteSessionStore {
             .prepare_cached(
                 "INSERT INTO session_events
                     (tenant_id, session_id, seq, node_id, parent_id, kind, branch,
-                     prev, answers, turn, turn_kind, envelope, payload)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                     prev, answers, turn, envelope, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )
             .map_err(unavailable)?;
         let mut above = tx
@@ -259,11 +259,7 @@ impl SqliteSessionStore {
                     indexed.branch(),
                     prev,
                     indexed.answers(),
-                    indexed.turn.map(|(id, _)| id),
-                    indexed.turn.map(|(_, kind)| match kind {
-                        TurnKind::Own => 0,
-                        TurnKind::Detached => 1,
-                    }),
+                    indexed.turn,
                     envelope,
                     payload,
                 ])
@@ -635,22 +631,14 @@ impl Nodes for SqliteSessionStore {
         )
     }
 
-    fn turn(&self, id: &str) -> Result<Option<TurnKind>, StoreError> {
+    fn turn_finished(&self, id: &str) -> Result<bool, StoreError> {
         self.reader()?
             .query_row(
-                "SELECT turn_kind FROM session_events
-                  WHERE tenant_id = ?1 AND session_id = ?2 AND turn = ?3
-                  ORDER BY seq LIMIT 1",
+                "SELECT EXISTS (SELECT 1 FROM session_events
+                  WHERE tenant_id = ?1 AND session_id = ?2 AND turn = ?3)",
                 params![self.tenant_id, self.session_id, id],
-                |row| row.get::<_, i64>(0),
+                |row| row.get(0),
             )
-            .optional()
-            .map(|kind| {
-                kind.map(|k| match k {
-                    0 => TurnKind::Own,
-                    _ => TurnKind::Detached,
-                })
-            })
             .map_err(unavailable)
     }
 

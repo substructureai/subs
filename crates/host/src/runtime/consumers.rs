@@ -221,13 +221,8 @@ impl WorkRouter {
                     tenant_id,
                     tool_call_id: work.id,
                     attempt: work.attempt.unwrap_or_default(),
-                    child_session_id: subagent.child,
                     agent_id: subagent.agent_id,
-                    owner: subagent.owner,
-                    ancestry: subagent.ancestry,
-                    message: subagent.message,
                     retry: subagent.retry,
-                    events: subagent.events,
                 };
                 let queue = self.subagent.as_ref();
                 send(queue, queue::SUBAGENT, session_id, id, span, task).await

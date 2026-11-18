@@ -260,39 +260,6 @@ pub fn request(
     })])
 }
 
-pub fn complete_turn(
-    ids: &Ids,
-    tool_call_id: String,
-    session_id: String,
-    agent_id: String,
-    data: serde_json::Value,
-    cost: Decimal,
-    token_usage: Usage,
-) -> Vec<EventPayload> {
-    let result = json_to_string(&data);
-    vec![
-        EventPayload::SubagentTurnCompleted(SubagentTurnCompleted {
-            id: tool_call_id.clone(),
-            cost,
-            token_usage,
-            data,
-            turn_id: None,
-            error: None,
-        }),
-        decision_queued(
-            ids,
-            Trigger::SubagentFinished {
-                id: tool_call_id,
-                ok: true,
-                session_id,
-                agent_id,
-                result: Some(result),
-                error: None,
-            },
-        ),
-    ]
-}
-
 impl SessionState {
     pub fn detached_answer(
         &self,

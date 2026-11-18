@@ -23,9 +23,8 @@ impl View {
         self.tree.push(&indexed);
     }
 
-    /// Turn `turn_id` was this session's own, and has completed.
     pub fn turn_completed(&self, turn_id: &str) -> bool {
-        self.tree.turn(turn_id) == Some(crate::tree::TurnKind::Own)
+        self.tree.turn_finished(turn_id)
     }
 
     pub fn at<'a, 'n>(&'a self, node: Option<&'n str>) -> At<'a, 'n> {

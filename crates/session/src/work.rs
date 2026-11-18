@@ -10,8 +10,7 @@ use crate::decision::{LlmHandler, ToolHandler};
 use crate::entry::{Command, CommandId};
 use crate::events::{ConnectorTarget, EventPayload};
 use crate::protocol::{
-    DeferToolsStrategy, DraftMessage, EffectKind, EffectStatus, LlmRequest, RetryPolicy,
-    SessionOwner, Usage,
+    DeferToolsStrategy, EffectKind, EffectStatus, LlmRequest, RetryPolicy, SessionOwner, Usage,
 };
 use crate::request::{PendingPrompt, WorkerDecisionRequest};
 use crate::session::{Session, SessionEvent};
@@ -114,13 +113,8 @@ pub struct ToolCall {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Subagent {
-    pub child: String,
     pub agent_id: String,
-    pub owner: SessionOwner,
-    pub ancestry: Vec<String>,
-    pub message: Option<DraftMessage>,
     pub retry: RetryPolicy,
-    pub events: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -552,13 +546,10 @@ impl Session {
     }
 
     fn subagent(&self, id: &str) -> Option<Work> {
-        let state = &self.state;
         let effect = self.open(EffectKind::Subagent, id, None)?;
         let sa = effect
             .subagent()
             .filter(|sa| sa.on_branch.as_ref().is_some_and(|on| on.resolves()))?;
-        let mut ancestry = state.ancestry.clone();
-        ancestry.push(self.id.clone());
         Some(Work::StartSubagent {
             work: WorkId::new(
                 EffectKind::Subagent,
@@ -566,13 +557,8 @@ impl Session {
                 Some(effect.tracking.retry.attempts),
             ),
             subagent: Box::new(Subagent {
-                child: sa.session_id.clone(),
                 agent_id: sa.agent_id.clone(),
-                owner: state.owner.clone()?,
-                ancestry,
-                message: sa.message.clone(),
                 retry: effect.tracking.retry_policy.clone(),
-                events: state.events.clone(),
             }),
         })
     }

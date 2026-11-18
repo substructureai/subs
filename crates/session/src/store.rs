@@ -63,7 +63,7 @@ struct Space {
     ids: BTreeMap<String, u64>,
     handled: BTreeMap<CommandId, (CommandResult, DateTime<Utc>)>,
     leaves: BTreeMap<BranchId, Stored>,
-    turns: BTreeMap<String, crate::tree::TurnKind>,
+    turns: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -100,8 +100,8 @@ impl Store for MemoryStore {
             return Err(StoreError::Corrupt("a node id is written twice".into()));
         }
         for indexed in &indexed {
-            if let Some((id, kind)) = indexed.turn {
-                space.turns.insert(id.to_string(), kind);
+            if let Some(id) = indexed.turn {
+                space.turns.insert(id.to_string());
             }
             if let Some(node) = &indexed.node {
                 space.ids.insert(node.id().to_string(), indexed.seq);
@@ -270,8 +270,8 @@ impl Nodes for MemoryStore {
             .collect())
     }
 
-    fn turn(&self, id: &str) -> Result<Option<crate::tree::TurnKind>, StoreError> {
-        Ok(self.space().turns.get(id).copied())
+    fn turn_finished(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.space().turns.contains(id))
     }
 
     fn answers(&self, tool_call_id: &str) -> Result<Vec<NodeRef>, StoreError> {

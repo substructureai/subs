@@ -33,7 +33,6 @@ pub fn up(conn: &Connection) -> rusqlite::Result<()> {
             prev       TEXT,
             answers    TEXT,
             turn       TEXT,
-            turn_kind  INTEGER,
             envelope   BLOB NOT NULL,
             payload    BLOB NOT NULL,
             PRIMARY KEY (tenant_id, session_id, seq)

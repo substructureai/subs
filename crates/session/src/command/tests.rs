@@ -2988,24 +2988,6 @@ fn the_default_depth_limit_stops_a_spawn_five_deep() {
 }
 
 #[test]
-fn a_subagent_carries_its_parents_events_url() {
-    let mut agg = create_session("sess-1", "tenant-a", "user-1");
-    agg.state.events = Some("app".to_string());
-    dispatch(&mut agg, spawn("call-sa"), &system());
-
-    let subagent = agg
-        .open_work()
-        .unwrap()
-        .into_iter()
-        .find_map(|work| match work {
-            crate::work::Work::StartSubagent { subagent, .. } => Some(subagent),
-            _ => None,
-        })
-        .expect("the child goes out");
-    assert_eq!(subagent.events.as_deref(), Some("app"));
-}
-
-#[test]
 fn cancelling_voids_a_running_subagent() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     dispatch(&mut agg, spawn("call-sa"), &system());

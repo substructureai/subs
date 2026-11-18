@@ -1801,7 +1801,7 @@ impl substructure_session::tree::Nodes for NoNodes {
     fn answers(&self, _: &str) -> Result<Vec<substructure_session::tree::NodeRef>, StoreError> {
         Err(gone())
     }
-    fn turn(&self, _: &str) -> Result<Option<substructure_session::tree::TurnKind>, StoreError> {
+    fn turn_finished(&self, _: &str) -> Result<bool, StoreError> {
         Err(gone())
     }
     fn stored(
