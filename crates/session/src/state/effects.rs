@@ -145,12 +145,12 @@ impl SessionState {
         })
     }
 
-    pub fn subagent(&self, id: &str) -> Option<&SubagentCallState> {
+    pub fn subagent(&self, id: &str) -> Option<&SubagentRequested> {
         self.effect(EffectKind::Subagent, id)
             .and_then(|e| e.subagent())
     }
 
-    pub fn subagent_awaiting(&self, session_id: &str) -> Option<(&str, &SubagentCallState)> {
+    pub fn subagent_awaiting(&self, session_id: &str) -> Option<(&str, &SubagentRequested)> {
         self.effects_of(EffectKind::Subagent)
             .filter(|e| e.tracking.is_unsettled())
             .find_map(|e| {
@@ -159,12 +159,12 @@ impl SessionState {
             })
     }
 
-    pub fn subagent_session(&self, session_id: &str) -> Option<&SubagentCallState> {
+    pub fn subagent_session(&self, session_id: &str) -> Option<&SubagentRequested> {
         self.effects_of(EffectKind::Subagent)
             .find_map(|e| e.subagent().filter(|sa| sa.session_id == session_id))
     }
 
-    pub fn subagent_detached(&self, session_id: &str) -> Option<(&str, &SubagentCallState)> {
+    pub fn subagent_detached(&self, session_id: &str) -> Option<(&str, &SubagentRequested)> {
         let mut answered = None;
         for e in self.effects_of(EffectKind::Subagent) {
             let Some(sa) = e
@@ -173,7 +173,7 @@ impl SessionState {
             else {
                 continue;
             };
-            match sa.result {
+            match e.subagent_result() {
                 None => return Some((e.id.as_str(), sa)),
                 Some(_) => answered = answered.or(Some((e.id.as_str(), sa))),
             }
@@ -236,9 +236,9 @@ impl SessionState {
                         wire.arguments = asked.map(|a| a.arguments.clone());
                         wire.handler = Some(c.handler.into());
                     }
-                    EffectPayload::Subagent(c) => {
-                        wire.agent_id = Some(c.agent_id.clone());
-                        wire.session_id = Some(c.session_id.clone());
+                    EffectPayload::Subagent => {
+                        wire.agent_id = e.subagent().map(|a| a.agent_id.clone());
+                        wire.session_id = e.subagent().map(|a| a.session_id.clone());
                     }
                     EffectPayload::LlmCall(c) => {
                         wire.handler = Some(c.handler.into());
@@ -476,7 +476,7 @@ pub struct EffectState {
 pub enum EffectPayload {
     LlmCall(LlmCallState),
     ToolCall(ToolCallState),
-    Subagent(SubagentCallState),
+    Subagent,
     ConnectorSync,
     Decision(WorkerDecisionState),
     System1Call(System1CallState),
@@ -513,6 +513,25 @@ impl EffectState {
         }
     }
 
+    pub fn subagent(&self) -> Option<&SubagentRequested> {
+        match self.asked()? {
+            EventPayload::SubagentRequested(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// A subagent's result and whether it is an error, once it has one.
+    pub fn subagent_result(&self) -> Option<(String, bool)> {
+        match self.answered()? {
+            EventPayload::SubagentTurnCompleted(p) => Some(match &p.error {
+                Some(error) => (error.message.clone(), true),
+                None => (super::json_to_string(&p.data), false),
+            }),
+            EventPayload::SubagentErrored(p) => Some((p.error.message.clone(), true)),
+            _ => None,
+        }
+    }
+
     pub fn tool_asked(&self) -> Option<&ToolCallRequested> {
         match self.asked()? {
             EventPayload::ToolCallRequested(p) => Some(p),
@@ -535,7 +554,7 @@ impl EffectPayload {
         match self {
             EffectPayload::LlmCall(_) => EffectKind::LlmCall,
             EffectPayload::ToolCall(_) => EffectKind::ToolCall,
-            EffectPayload::Subagent(_) => EffectKind::Subagent,
+            EffectPayload::Subagent => EffectKind::Subagent,
             EffectPayload::ConnectorSync => EffectKind::ConnectorSync,
             EffectPayload::Decision(_) => EffectKind::Decision,
             EffectPayload::System1Call(_) => EffectKind::System1Call,
@@ -572,7 +591,6 @@ macro_rules! payload_views {
 payload_views! {
     llm, llm_mut => LlmCall(LlmCallState),
     tool, tool_mut => ToolCall(ToolCallState),
-    subagent, subagent_mut => Subagent(SubagentCallState),
     decision, decision_mut => Decision(WorkerDecisionState),
     system1, system1_mut => System1Call(System1CallState),
 }
@@ -693,20 +711,6 @@ impl ToolCallState {
 
 pub(crate) fn is_zero(n: &u64) -> bool {
     *n == 0
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubagentCallState {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_branch: Option<SubagentOnBranch>,
-    pub agent_id: String,
-    pub session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<DraftMessage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
-    pub is_error: bool,
-    pub mode: SpawnMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

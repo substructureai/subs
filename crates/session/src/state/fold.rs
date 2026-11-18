@@ -200,15 +200,7 @@ impl SessionState {
             self.insert_effect(
                 &payload.id,
                 EffectTracking::new_queued(payload.retry.clone()),
-                EffectPayload::Subagent(SubagentCallState {
-                    on_branch: payload.on_branch.clone(),
-                    agent_id: payload.agent_id.clone(),
-                    session_id: payload.session_id.clone(),
-                    message: payload.message.clone(),
-                    result: None,
-                    is_error: false,
-                    mode: payload.mode,
-                }),
+                EffectPayload::Subagent,
                 &BranchId::from(payload.branch.clone()),
             );
         }
@@ -492,11 +484,6 @@ impl SessionState {
                 self.on_turn(|t| t.calls.subagent.errors += 1);
                 if let Some(e) = self.effect_mut(EffectKind::Subagent, &payload.id) {
                     e.tracking.record_error(payload.retryable, now);
-                    let failed = e.tracking.status == EffectStatus::Failed;
-                    if let Some(sa) = e.subagent_mut().filter(|_| failed) {
-                        sa.result = Some(payload.error.message.clone());
-                        sa.is_error = true;
-                    }
                 }
             }
             EventPayload::SessionInterrupted(payload) => self.apply_interrupted(payload, ctx),
@@ -622,13 +609,6 @@ impl SessionState {
                 self.on_turn(|t| t.calls.subagent.tokens.add(&payload.token_usage));
                 self.on_turn(|t| t.calls.subagent.errors += u32::from(payload.error.is_some()));
                 if let Some(e) = self.effect_mut(EffectKind::Subagent, &payload.id) {
-                    if let Some(sa) = e.subagent_mut() {
-                        sa.result = Some(match &payload.error {
-                            Some(error) => error.message.clone(),
-                            None => json_to_string(&payload.data),
-                        });
-                        sa.is_error = payload.error.is_some();
-                    }
                     match e.tracking.status() {
                         EffectStatus::Queued | EffectStatus::RetryScheduled => {
                             e.tracking.dispatch(now);

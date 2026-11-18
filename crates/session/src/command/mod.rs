@@ -486,7 +486,9 @@ impl Working {
                 }
             }
             EventPayload::SubagentTurnCompleted(p) => {
-                p.node = self.answer_place(K::Subagent, &p.id)
+                p.node = self
+                    .answer_place(K::Subagent, &p.id)
+                    .or_else(|| self.result_place(&p.id))
             }
             EventPayload::ToolCallErrored(p) if self.terminal(K::ToolCall, &p.id, p.retryable) => {
                 p.node = self.answer_place(K::ToolCall, &p.id)
@@ -561,6 +563,21 @@ impl Working {
             },
             branch: effect.branch.clone().into(),
             aside: !on_path,
+        })
+    }
+
+    /// A detached run's result, after its call settled: aside below the
+    /// question.
+    fn result_place(&self, id: &str) -> Option<crate::tree::Place> {
+        let effect = self.effect(EffectKind::Subagent, id)?;
+        effect
+            .subagent()
+            .filter(|a| a.mode == crate::protocol::SpawnMode::Detached)?;
+        Some(crate::tree::Place {
+            id: self.ids.next(),
+            parent_id: Some(effect.question_id()?.to_string()),
+            branch: effect.branch.clone().into(),
+            aside: true,
         })
     }
 
@@ -1605,13 +1622,7 @@ fn asked_as(payload: &super::state::EffectPayload, by: &EventPayload) -> bool {
         (P::ToolCall(s), EventPayload::ToolCallRequested(p)) => {
             same(&s.handler, &p.handler) && same(&s.target, &p.target) && same(&s.script, &p.script)
         }
-        (P::Subagent(s), EventPayload::SubagentRequested(p)) => {
-            s.agent_id == p.agent_id
-                && s.session_id == p.session_id
-                && s.mode == p.mode
-                && same(&s.on_branch, &p.on_branch)
-                && same(&s.message, &p.message)
-        }
+        (P::Subagent, EventPayload::SubagentRequested(_)) => true,
         (P::Interrupt, EventPayload::SessionInterrupted(_)) => true,
         (P::System1Call(s), EventPayload::System1CallRequested(p)) => same(&s.request, &p.request),
         (P::ConnectorSync, EventPayload::ConnectorSyncRequested(_)) => true,

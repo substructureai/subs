@@ -2881,9 +2881,10 @@ fn fail_subagent_emits_errored() {
         .effect(EffectKind::Subagent, "call-sa")
         .expect("subagent present");
     assert_eq!(sa.tracking.status(), EffectStatus::Failed);
-    let sa = sa.subagent().unwrap();
-    assert_eq!(sa.result.as_deref(), Some("child crashed"));
-    assert!(sa.is_error);
+    assert_eq!(
+        sa.subagent_result(),
+        Some(("child crashed".to_string(), true))
+    );
 }
 
 #[test]

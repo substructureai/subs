@@ -292,7 +292,7 @@ mod tests {
     use crate::retry::RetryTarget;
     use crate::state::{
         EffectPayload, EffectState, EffectTracking, LlmCallSpec, LlmCallState, Open, OpenInterrupt,
-        QueueEntry, SubagentCallState, ToolCallState, Turn, WorkerDecisionState,
+        QueueEntry, ToolCallState, Turn, WorkerDecisionState,
     };
 
     fn epoch() -> DateTime<Utc> {
@@ -402,19 +402,7 @@ mod tests {
         });
         t.dispatch(epoch());
         t.run();
-        s.put_effect(EffectState::new(
-            id,
-            t,
-            EffectPayload::Subagent(SubagentCallState {
-                agent_id: "child".to_string(),
-                session_id: "child-1".to_string(),
-                message: None,
-                result: None,
-                is_error: false,
-                mode: Default::default(),
-                on_branch: None,
-            }),
-        ));
+        s.put_effect(EffectState::new(id, t, EffectPayload::Subagent));
     }
 
     fn deadline(s: &mut View, kind: EffectKind, id: &str, at: DateTime<Utc>) {

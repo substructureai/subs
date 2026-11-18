@@ -971,6 +971,16 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
         .expect("the result waits for the conversation's turn");
     assert!(notice.0.is_main());
     assert!(text_of(&notice.1[0].clone().recorded(String::new())).contains("Found it."));
+    let effect = agg.state.effect(EffectKind::Subagent, "tc-r").unwrap();
+    assert!(effect
+        .subagent_result()
+        .is_some_and(|(text, error)| !error && text.contains("Found it.")));
+    let answer = effect.answer.as_ref().expect("the result answers the call");
+    assert!(
+        answer.place.aside,
+        "after the call settled, the result hangs aside"
+    );
+    assert_eq!(answer.parent(), effect.question_id());
 }
 
 fn pending_lanes(agg: &Session) -> Vec<BranchId> {
