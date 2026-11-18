@@ -218,9 +218,9 @@ fn with_skill_tools(state: &View, id: &str, mut result: StoredResult) -> StoredR
 fn void_script(state: &SessionState, parent: &str) -> Vec<EventPayload> {
     state
         .script_calls(parent)
-        .into_iter()
-        .filter(|e| e.tracking.is_unsettled())
-        .flat_map(|e| void_events(EffectKind::ToolCall, e.id.clone()))
+        .iter()
+        .filter(|m| m.open())
+        .flat_map(|m| void_events(EffectKind::ToolCall, m.id().to_string()))
         .collect()
 }
 
@@ -234,7 +234,7 @@ fn script_step(
 ) -> Vec<EventPayload> {
     let made = state.script_calls(parent);
     let stale = made.len() != known as usize
-        || made.iter().any(|e| e.tracking.is_unsettled())
+        || made.iter().any(|m| m.open())
         || !state.script_asked(parent).is_empty();
     let is_script = state
         .tool_call(parent)

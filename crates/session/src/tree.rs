@@ -95,6 +95,14 @@ impl Fact {
         }
     }
 
+    /// The event that asked or answered, for a question or an answer.
+    pub fn by(&self) -> Option<&EventPayload> {
+        match self {
+            Fact::Ask { by, .. } | Fact::Answer { by, .. } => Some(by),
+            _ => None,
+        }
+    }
+
     /// How the work this fact answers ended.
     pub fn outcome(&self) -> Option<Outcome> {
         let Fact::Answer { by, .. } = self else {

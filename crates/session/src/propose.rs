@@ -1082,6 +1082,7 @@ mod tests {
                 script_skill_files: None,
                 script_asked: Vec::new(),
                 recorded: false,
+                script_made: Vec::new(),
             }),
         )
     }

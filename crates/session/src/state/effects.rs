@@ -1,35 +1,15 @@
 use super::*;
 
 impl SessionState {
-    /// What open work names: a decision its trigger's call, a running script
-    /// the calls it made.
-    fn named(&self) -> std::collections::HashSet<(EffectKind, String)> {
-        let running: std::collections::HashSet<&str> = self
-            .effects_of(EffectKind::ToolCall)
-            .filter(|e| e.tracking.is_unsettled())
-            .map(|e| e.id.as_str())
-            .collect();
-        self.effects_of(EffectKind::ToolCall)
-            .filter(|e| {
-                e.tool()
-                    .and_then(|t| t.script.as_ref())
-                    .is_some_and(|s| running.contains(s.parent.as_str()))
-            })
-            .map(|e| (EffectKind::ToolCall, e.id.clone()))
-            .collect()
-    }
-
-    /// An effect leaves when it is settled, its result is recorded if it is a
-    /// tool call, and nothing open names it.
+    /// An effect leaves when it is settled and, for a tool call outside a
+    /// script, its result is recorded.
     pub(super) fn release(&mut self) {
-        let named = self.named();
         let released: Vec<(EffectKind, String)> = self
             .effects
             .iter()
             .filter(|(key, e)| {
                 !e.tracking.is_unsettled()
                     && !matches!(key.0, EffectKind::Decision | EffectKind::Subagent)
-                    && !named.contains(*key)
                     && e.tool_state().is_none_or(|state| {
                         state.recorded || e.tool().is_some_and(|t| t.script.is_some())
                     })
@@ -107,24 +87,15 @@ impl SessionState {
     }
 
     /// The calls a `run_code` call's script made, in order.
-    pub fn script_calls(&self, parent: &str) -> Vec<&EffectState> {
-        let mut calls: Vec<(u32, &EffectState)> = self
-            .effects_of(EffectKind::ToolCall)
-            .filter_map(|e| {
-                let script = e.tool()?.script.as_ref()?;
-                (script.parent == parent).then_some((script.seq, e))
-            })
-            .collect();
-        calls.sort_by_key(|(seq, _)| *seq);
-        calls.into_iter().map(|(_, e)| e).collect()
+    pub fn script_calls(&self, parent: &str) -> &[ScriptMade] {
+        self.tool_state(parent)
+            .map(|t| t.script_made.as_slice())
+            .unwrap_or_default()
     }
 
     fn script_waits(&self, parent: &str) -> bool {
         !self.script_asked(parent).is_empty()
-            || self
-                .script_calls(parent)
-                .iter()
-                .any(|e| e.tracking.is_unsettled())
+            || self.script_calls(parent).iter().any(ScriptMade::open)
     }
 
     /// The calls a `run_code` call's script asked for that no decision has
@@ -492,18 +463,12 @@ impl EffectState {
 
     /// The event that asked it.
     pub fn asked(&self) -> Option<&EventPayload> {
-        match &self.question.as_deref()?.fact {
-            crate::tree::Fact::Ask { by, .. } => Some(by),
-            _ => None,
-        }
+        self.question.as_deref()?.fact.by()
     }
 
     /// The event that answered it.
     pub fn answered(&self) -> Option<&EventPayload> {
-        match &self.answer.as_deref()?.fact {
-            crate::tree::Fact::Answer { by, .. } => Some(by),
-            _ => None,
-        }
+        self.answer.as_deref()?.fact.by()
     }
 
     pub fn interrupt_asked(&self) -> Option<&SessionInterrupted> {
@@ -548,11 +513,7 @@ impl EffectState {
 
     /// A tool's result and whether it is an error, once it has one.
     pub fn tool_result(&self) -> Option<(String, bool)> {
-        match self.answered()? {
-            EventPayload::ToolCallCompleted(p) => Some((p.result.rendered(), false)),
-            EventPayload::ToolCallErrored(p) => Some((p.error.message.clone(), true)),
-            _ => None,
-        }
+        tool_result(self.answered()?)
     }
 }
 
@@ -696,8 +657,55 @@ pub struct ToolCallState {
     /// started or refused yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub script_asked: Vec<ScriptAsk>,
+    /// For `run_code`: the calls its script made, in script order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_made: Vec<ScriptMade>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recorded: bool,
+}
+
+fn tool_result(by: &EventPayload) -> Option<(String, bool)> {
+    match by {
+        EventPayload::ToolCallCompleted(p) => Some((p.result.rendered(), false)),
+        EventPayload::ToolCallErrored(p) => Some((p.error.message.clone(), true)),
+        _ => None,
+    }
+}
+
+/// A call a `run_code` script made: its question, and its answer once
+/// answered.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptMade {
+    pub question: crate::tree::NodeRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<crate::tree::NodeRef>,
+}
+
+impl ScriptMade {
+    pub fn id(&self) -> &str {
+        self.question.fact.question().map_or("", |(_, call)| call)
+    }
+
+    pub fn tool(&self) -> Option<&ToolCallRequested> {
+        match self.question.fact.by()? {
+            EventPayload::ToolCallRequested(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn tool_result(&self) -> Option<(String, bool)> {
+        tool_result(self.answer.as_deref()?.fact.by()?)
+    }
+
+    pub fn open(&self) -> bool {
+        self.answer.is_none()
+    }
+
+    pub(super) fn seq(&self) -> u32 {
+        self.tool()
+            .and_then(|t| t.script.as_ref())
+            .map_or(0, |s| s.seq)
+    }
 }
 
 impl ToolCallRequested {

@@ -444,7 +444,7 @@ impl Session {
         let mut spent = false;
         let calls = state
             .script_calls(id)
-            .into_iter()
+            .iter()
             .filter_map(|e| {
                 let tc = e.tool()?;
                 let asked = e.tool()?;

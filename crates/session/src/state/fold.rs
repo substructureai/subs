@@ -1,6 +1,32 @@
 use super::*;
 
 impl SessionState {
+    fn script_made(&mut self, parent: &str, call: &str, node: &crate::tree::NodeRef) {
+        let Some(state) = self
+            .effect_mut(EffectKind::ToolCall, parent)
+            .and_then(|e| e.tool_state_mut())
+        else {
+            return;
+        };
+        state.script_made.retain(|m| m.id() != call);
+        state.script_made.push(ScriptMade {
+            question: node.clone(),
+            answer: None,
+        });
+        state.script_made.sort_by_key(ScriptMade::seq);
+    }
+
+    fn script_answered(&mut self, call: &str, node: &crate::tree::NodeRef) {
+        for effect in self.effects.values_mut() {
+            let Some(state) = effect.tool_state_mut() else {
+                continue;
+            };
+            for made in state.script_made.iter_mut().filter(|m| m.id() == call) {
+                made.answer = Some(node.clone());
+            }
+        }
+    }
+
     pub(super) fn grow(&mut self, node: &crate::tree::Node) {
         let id = node.id().to_string();
         let user = node.message().is_some_and(|m| m.role == Role::User);
@@ -140,6 +166,7 @@ impl SessionState {
                     script_skill_files: None,
                     script_asked: Vec::new(),
                     recorded: false,
+                    script_made: Vec::new(),
                 }),
                 &BranchId::from(payload.branch.clone()),
             );
@@ -710,15 +737,23 @@ impl SessionState {
                         effect.answer = None;
                     }
                 }
-                crate::tree::Fact::Ask { work, call, .. } => {
+                crate::tree::Fact::Ask { work, call, by } => {
                     if let Some(effect) = self.effect_mut(*work, call) {
                         effect.question = Some(node.clone());
                         effect.answer = None;
+                    }
+                    if let EventPayload::ToolCallRequested(p) = &**by {
+                        if let Some(script) = &p.script {
+                            self.script_made(&script.parent, call, node);
+                        }
                     }
                 }
                 crate::tree::Fact::Answer { work, call, .. } => {
                     if let Some(effect) = self.effect_mut(*work, call) {
                         effect.answer = Some(node.clone());
+                    }
+                    if *work == EffectKind::ToolCall {
+                        self.script_answered(call, node);
                     }
                 }
                 _ => {}

@@ -13155,13 +13155,13 @@ fn script_work(agg: &Session) -> Option<crate::work::Script> {
 fn script_call(agg: &Session, seq: u32) -> String {
     agg.state
         .script_calls("tc-1")
-        .into_iter()
+        .iter()
         .find(|e| {
             e.tool()
                 .and_then(|t| t.script.as_ref())
                 .is_some_and(|s| s.seq == seq)
         })
-        .map(|e| e.id.clone())
+        .map(|e| e.id().to_string())
         .expect("the script made the call")
 }
 
