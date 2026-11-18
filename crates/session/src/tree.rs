@@ -63,6 +63,23 @@ pub enum Fact {
 }
 
 impl Fact {
+    /// The work this fact asks for.
+    pub fn question(&self) -> Option<(EffectKind, &str)> {
+        match self {
+            Fact::Ask { work, call } => Some((*work, call)),
+            Fact::Context { call, .. } => Some((EffectKind::LlmCall, call)),
+            _ => None,
+        }
+    }
+
+    /// The work this fact answers.
+    pub fn answer(&self) -> Option<(EffectKind, &str)> {
+        match self {
+            Fact::Answer { work, call, .. } => Some((*work, call)),
+            _ => None,
+        }
+    }
+
     pub fn sent_tools(&self) -> Option<&Tools> {
         match self {
             Fact::Context { tools, .. } => Some(tools),
@@ -136,6 +153,17 @@ impl Node {
         }
     }
 
+    /// The call this node answers: a tool result's call, or an answer's.
+    pub fn answers(&self) -> Option<&str> {
+        match &self.fact {
+            Fact::Message { message, .. } if message.role == crate::protocol::Role::Tool => {
+                message.tool_call_id.as_deref()
+            }
+            Fact::Answer { call, .. } => Some(call),
+            _ => None,
+        }
+    }
+
     pub fn of_message(m: &NewMessage) -> Self {
         Node {
             place: Place {
@@ -172,7 +200,7 @@ pub trait Nodes: Send + Sync {
     fn node(&self, id: &str) -> Result<Option<NodeRef>, StoreError>;
     fn ancestors(&self, id: &str, limit: usize) -> Result<Vec<NodeRef>, StoreError>;
     fn children(&self, parent: &str, branch: Option<&str>) -> Result<Vec<NodeRef>, StoreError>;
-    fn answers(&self, tool_call_id: &str) -> Result<Vec<NodeRef>, StoreError>;
+    fn answers(&self, call: &str) -> Result<Vec<NodeRef>, StoreError>;
     fn stored(&self, branch: &BranchId) -> Result<Option<Stored>, StoreError>;
     fn versions(
         &self,
@@ -347,15 +375,13 @@ impl Tree {
         found
     }
 
-    pub fn answers(&self, tool_call_id: &str) -> Vec<NodeRef> {
-        let mut found = self.read(|s| s.answers(tool_call_id));
+    /// The nodes that answer `call`, oldest first.
+    pub fn answers(&self, call: &str) -> Vec<NodeRef> {
+        let mut found = self.read(|s| s.answers(call));
         found.extend(
             self.unwritten
                 .values()
-                .filter(|n| {
-                    n.message()
-                        .is_some_and(|m| m.tool_call_id.as_deref() == Some(tool_call_id))
-                })
+                .filter(|n| n.answers() == Some(call))
                 .cloned(),
         );
         found.sort_by_key(|n| n.seq);
@@ -594,10 +620,7 @@ impl Indexed<'_> {
     }
 
     pub fn answers(&self) -> Option<&str> {
-        let message = self.node.as_ref()?.message()?;
-        (message.role == crate::protocol::Role::Tool)
-            .then_some(message.tool_call_id.as_deref())
-            .flatten()
+        self.node.as_ref()?.answers()
     }
 }
 

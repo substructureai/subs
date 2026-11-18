@@ -99,11 +99,12 @@ impl View {
             }));
         }
         if let Some(config) = config {
-            events.extend(crate::effects::connector::sync(self, &config));
+            let syncs = crate::effects::connector::sync(self, &config);
             events.push(EventPayload::ConfigUpdated(ConfigUpdated {
                 config,
                 node: place(&mut cursor),
             }));
+            events.extend(syncs);
         }
         if events.is_empty() && moved {
             if let Some(head_id) = landed.at {
@@ -132,7 +133,12 @@ impl View {
         tool_call_id: &str,
         on_path: &std::collections::HashSet<String>,
     ) -> Option<String> {
-        let answers = self.tree.answers(tool_call_id);
+        let answers: Vec<_> = self
+            .tree
+            .answers(tool_call_id)
+            .into_iter()
+            .filter(|n| n.message().is_some())
+            .collect();
         answers
             .iter()
             .find(|n| on_path.contains(n.id()))

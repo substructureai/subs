@@ -499,10 +499,7 @@ impl World {
             .iter()
             .filter(|id| {
                 let key = BranchId::from(id.as_str());
-                let leaf = match state.open_run(&key) {
-                    Some(_) => state.branches[&key].leaf.clone(),
-                    None => state.tree.stored(&key).and_then(|s| s.leaf),
-                };
+                let leaf = state.pointer(&key);
                 let own = leaf
                     .and_then(|leaf| state.tree.get(&leaf))
                     .is_some_and(|n| n.branch() == Some(id.as_str()));

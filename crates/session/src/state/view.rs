@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::{HashMap, HashSet};
 
 /// A session's state beside its tree. The tree is not serialized: a load
 /// replays the state, then reads the tree from the store.
@@ -27,9 +28,67 @@ impl View {
         self.tree.turn_finished(turn_id)
     }
 
+    /// Where `branch` points: its run's leaf while it runs, else the leaf
+    /// stored for it.
+    pub fn pointer(&self, branch: &BranchId) -> Option<String> {
+        match self.state.branches.get(branch) {
+            Some(open) => open.leaf.clone(),
+            None => self.tree.stored(branch).and_then(|s| s.leaf),
+        }
+    }
+
     pub fn at<'a, 'n>(&'a self, node: Option<&'n str>) -> At<'a, 'n> {
         At::new(self, node)
     }
+
+    /// The questions `branch` asked on its path that nothing answers: the
+    /// work it owes. A call is one piece of work: any answer to it written
+    /// after a question closes that question, on this path or another, and
+    /// a call asked again is owed once, at its newest question.
+    pub fn open(&self, branch: &BranchId) -> Vec<Asked> {
+        let mut answered: HashMap<(EffectKind, String), usize> = HashMap::new();
+        let mut open = Vec::new();
+        let mut seen: HashSet<(EffectKind, String)> = HashSet::new();
+        for node in self.tree.up(self.pointer(branch).as_deref()) {
+            if let Some((work, call)) = node.fact.answer() {
+                *answered.entry((work, call.to_string())).or_default() += 1;
+                continue;
+            }
+            let Some((work, call)) = node.fact.question() else {
+                continue;
+            };
+            let key = (work, call.to_string());
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if let Some(n) = answered.get_mut(&key).filter(|n| **n > 0) {
+                *n -= 1;
+                continue;
+            }
+            let elsewhere = self
+                .tree
+                .answers(call)
+                .iter()
+                .filter(|a| a.fact.answer() == Some((work, call)))
+                .any(|a| a.seq > node.seq);
+            if !elsewhere && BranchId::from(node.branch()) == *branch {
+                open.push(Asked {
+                    work,
+                    call: key.1,
+                    question: node.id().to_string(),
+                });
+            }
+        }
+        open
+    }
+}
+
+/// A question in the tree that nothing has answered.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Asked {
+    pub work: EffectKind,
+    pub call: String,
+    pub question: String,
 }
 
 impl View {

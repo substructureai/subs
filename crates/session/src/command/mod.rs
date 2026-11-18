@@ -439,30 +439,31 @@ impl Working {
     }
 
     /// Puts a question or an answer in the tree: a question at its branch's
-    /// leaf when first asked, an answer there while its question is on that
-    /// path.
+    /// leaf when first asked or asked again off its old path, an answer
+    /// there while its question is on that path and aside below it when not.
     fn place(&self, payload: &mut EventPayload) {
         use EffectKind as K;
         match payload {
             EventPayload::ToolCallRequested(p) => {
-                p.node = self.ask_place(K::ToolCall, &p.id, &p.branch.clone().into())
+                p.node = self.ask_place(K::ToolCall, &p.id, &p.branch.clone().into(), false)
             }
             EventPayload::SubagentRequested(p) => {
-                p.node = self.ask_place(K::Subagent, &p.id, &p.branch.clone().into())
+                p.node = self.ask_place(K::Subagent, &p.id, &p.branch.clone().into(), false)
             }
             EventPayload::SessionInterrupted(p) => {
                 let branch = p.branch.clone().into();
-                p.node = self.ask_place(K::Interrupt, &p.interrupt_id, &branch)
+                p.node = self.ask_place(K::Interrupt, &p.interrupt_id, &branch, false)
             }
             EventPayload::ConnectorSyncRequested(p) => {
-                p.node = self.ask_place(K::ConnectorSync, &p.path.to_string(), &BranchId::MAIN)
+                p.node =
+                    self.ask_place(K::ConnectorSync, &p.path.to_string(), &BranchId::MAIN, true)
             }
             EventPayload::System1CallRequested(p) => {
-                p.node = self.ask_place(K::System1Call, &p.id, &p.branch.clone().into())
+                p.node = self.ask_place(K::System1Call, &p.id, &p.branch.clone().into(), false)
             }
             EventPayload::DecisionDispatched(p) => {
                 let branch = self.effect(K::Decision, &p.id).map(|e| e.branch.clone());
-                p.node = branch.and_then(|b| self.ask_place(K::Decision, &p.id, &b))
+                p.node = branch.and_then(|b| self.ask_place(K::Decision, &p.id, &b, false))
             }
             EventPayload::ToolCallCompleted(p) => p.node = self.answer_place(K::ToolCall, &p.id),
             EventPayload::LlmCallCompleted(p) => p.node = self.answer_place(K::LlmCall, &p.id),
@@ -520,15 +521,20 @@ impl Working {
         kind: EffectKind,
         id: &str,
         branch: &BranchId,
+        aside: bool,
     ) -> Option<crate::tree::Place> {
-        if self.effect(kind, id).is_some_and(|e| e.question.is_some()) {
-            return None;
+        let leaf = self.pointer(branch);
+        let asked = self.effect(kind, id).and_then(|e| e.question.as_deref());
+        if let Some(question) = asked {
+            if aside || self.tree.up(leaf.as_deref()).any(|n| n.id() == question) {
+                return None;
+            }
         }
         Some(crate::tree::Place {
             id: self.ids.next(),
-            parent_id: self.leaf(branch).map(str::to_string),
+            parent_id: leaf,
             branch: branch.clone().into(),
-            aside: false,
+            aside,
         })
     }
 
@@ -542,7 +548,7 @@ impl Working {
             .effect(kind, id)
             .filter(|e| e.tracking.is_unsettled())?;
         let question = effect.question.clone()?;
-        let leaf = self.leaf(&effect.branch).map(str::to_string);
+        let leaf = self.pointer(&effect.branch);
         let on_path = self.tree.up(leaf.as_deref()).any(|n| n.id() == question);
         Some(crate::tree::Place {
             id: self.ids.next(),
@@ -561,18 +567,13 @@ impl Working {
             panic!("{violation}; events: {:?}", self.events);
         }
         for node in self.tree.unwritten() {
-            let crate::tree::Fact::Answer { work, call, .. } = &node.fact else {
+            let Some((work, call)) = node.fact.answer() else {
                 continue;
             };
-            let asks = |fact: &crate::tree::Fact| match fact {
-                crate::tree::Fact::Ask { work: w, call: c } => w == work && c == call,
-                crate::tree::Fact::Context { call: c, .. } => {
-                    *work == EffectKind::LlmCall && c == call
-                }
-                _ => false,
-            };
             assert!(
-                self.tree.up(node.parent()).any(|n| asks(&n.fact)),
+                self.tree
+                    .up(node.parent())
+                    .any(|n| n.fact.question() == Some((work, call))),
                 "the answer to {call} sits below no question for it"
             );
         }
@@ -620,7 +621,62 @@ impl Working {
     }
 
     pub fn finish(self) -> (View, Vec<(EventPayload, EventMeta)>) {
+        #[cfg(test)]
+        self.check_open_work();
         (self.state, self.events)
+    }
+
+    #[cfg(test)]
+    fn check_open_work(&self) {
+        let mut branches: std::collections::BTreeSet<BranchId> =
+            self.state.branches.keys().cloned().collect();
+        branches.insert(BranchId::MAIN);
+        branches.extend(self.state.effects.values().map(|e| e.branch.clone()));
+        for branch in branches {
+            let path = self
+                .pointer(&branch)
+                .map(|l| self.path_ids(&l))
+                .unwrap_or_default();
+            let mut owed = Vec::new();
+            for ((work, call), e) in &self.state.effects {
+                let Some(question) = e.question.clone() else {
+                    continue;
+                };
+                if self.tree.get(&question).is_some_and(|q| q.place.aside) {
+                    continue;
+                }
+                if e.branch != branch || !e.tracking.is_unsettled() {
+                    continue;
+                }
+                if !path.contains(&question) {
+                    let waiting = *work == EffectKind::Decision
+                        && matches!(
+                            e.tracking.status(),
+                            EffectStatus::Queued | EffectStatus::RetryScheduled
+                        );
+                    assert!(
+                        waiting || !crate::effects::stops(*work, &e.tracking),
+                        "{work:?} {call} ({:?}) was left behind by {branch:?} but not voided; events: {:?}",
+                        e.tracking.status(),
+                        self.events.iter().map(|(e, _)| format!("{e:?}").chars().take(200).collect::<String>()).collect::<Vec<_>>()
+                    );
+                    continue;
+                }
+                owed.push(crate::state::Asked {
+                    work: *work,
+                    call: call.clone(),
+                    question,
+                });
+            }
+            let mut open = self.open(&branch);
+            owed.sort();
+            open.sort();
+            assert_eq!(
+                open, owed,
+                "{branch:?}: the open questions on its path are not its unsettled work; events: {:?}",
+                self.events
+            );
+        }
     }
 
     fn schedule(&mut self) {
@@ -1493,7 +1549,7 @@ impl View {
         let mut events = self.void_effects_where(|e| {
             e.branch == *scope
                 && crate::effects::stops(e.kind(), &e.tracking)
-                && !on_path(e.asked_at.as_deref())
+                && !on_path(e.question.as_deref().or(e.asked_at.as_deref()))
         });
         for e in self.effects_of(EffectKind::Decision) {
             let Some(wd) = e.decision() else { continue };

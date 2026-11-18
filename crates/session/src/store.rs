@@ -274,15 +274,12 @@ impl Nodes for MemoryStore {
         Ok(self.space().turns.contains(id))
     }
 
-    fn answers(&self, tool_call_id: &str) -> Result<Vec<NodeRef>, StoreError> {
+    fn answers(&self, call: &str) -> Result<Vec<NodeRef>, StoreError> {
         Ok(self
             .space()
             .nodes
             .values()
-            .filter(|n| {
-                n.message()
-                    .is_some_and(|m| m.tool_call_id.as_deref() == Some(tool_call_id))
-            })
+            .filter(|n| n.answers() == Some(call))
             .cloned()
             .collect())
     }

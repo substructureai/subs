@@ -644,12 +644,12 @@ impl Nodes for SqliteSessionStore {
             .map_err(unavailable)
     }
 
-    fn answers(&self, tool_call_id: &str) -> Result<Vec<NodeRef>, StoreError> {
+    fn answers(&self, call: &str) -> Result<Vec<NodeRef>, StoreError> {
         self.select_nodes(
             "SELECT seq, payload FROM session_events
               WHERE tenant_id = ?1 AND session_id = ?2 AND answers = ?3
               ORDER BY seq",
-            params![self.tenant_id, self.session_id, tool_call_id],
+            params![self.tenant_id, self.session_id, call],
         )
     }
 

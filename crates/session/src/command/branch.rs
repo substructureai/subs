@@ -495,10 +495,7 @@ impl Working {
 
     pub(super) fn promote_branch(&mut self, id: &str) {
         let key = BranchId::from(id);
-        let leaf = match self.branches.get(&key) {
-            Some(open) => open.leaf.clone(),
-            None => self.tree.stored(&key).and_then(|s| s.leaf),
-        };
+        let leaf = self.pointer(&key);
         let own = leaf
             .as_deref()
             .and_then(|l| self.tree.message_at(Some(l)))
