@@ -47,6 +47,10 @@ pub enum Outcome {
         #[serde(default)]
         skill_files: Option<Vec<crate::codemode::StoredFile>>,
     },
+    /// A person answered an interrupt.
+    Resumed {
+        payload: serde_json::Value,
+    },
     Error(SettleError),
 }
 

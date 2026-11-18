@@ -54,7 +54,7 @@ impl SessionState {
         }
     }
 
-    pub(super) fn caller_interrupt_origin(caller: &Caller) -> InterruptOrigin {
+    pub(crate) fn caller_interrupt_origin(caller: &Caller) -> InterruptOrigin {
         match caller {
             Caller::System { .. } => InterruptOrigin::System,
             Caller::Operator { .. } => InterruptOrigin::Operator,
@@ -63,7 +63,7 @@ impl SessionState {
         }
     }
 
-    pub(super) fn ensure_owns_session(&self, caller: &Caller) -> Result<(), SessionError> {
+    pub(crate) fn ensure_owns_session(&self, caller: &Caller) -> Result<(), SessionError> {
         match caller {
             Caller::System { .. } | Caller::ApiKey { .. } | Caller::Operator { .. } => Ok(()),
             Caller::Frontend { .. } => {

@@ -1286,39 +1286,13 @@ impl Working {
             CommandPayload::ResumeInterrupt {
                 interrupt_id,
                 payload,
-            } => {
-                self.ensure_owns_session(caller)?;
-                let Some(open) = self.open_interrupt(&interrupt_id) else {
-                    return Ok(());
-                };
-                if SessionState::caller_interrupt_origin(caller).privilege()
-                    < open.origin.privilege()
-                {
-                    return Err(SessionError::SessionAccessDenied);
-                }
-                let parked_head = self
-                    .on(&BranchId::MAIN)
-                    .anchor_on_path(open.anchor.as_deref());
-                let branch = Some(open.branch.clone()).filter(|b| self.open_run(b).is_some());
-                self.emit(EventPayload::InterruptResumed(InterruptResumed {
-                    interrupt_id: interrupt_id.clone(),
-                    payload: payload.clone(),
-                }));
-                let trigger = Trigger::InterruptResumed {
-                    interrupt_id,
-                    payload,
-                };
-                match branch {
-                    Some(b) => {
-                        self.queue_decision_on(trigger, b.into());
-                    }
-                    None if parked_head => {
-                        self.queue_decision(trigger);
-                    }
-                    None => {}
-                }
-                Ok(())
-            }
+            } => self.settle_effect(
+                EffectKind::Interrupt,
+                interrupt_id,
+                None,
+                Outcome::Resumed { payload },
+                caller,
+            ),
 
             CommandPayload::SubmitWorkerDecision {
                 decision_id,
