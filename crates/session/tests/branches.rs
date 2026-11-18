@@ -424,7 +424,7 @@ fn a_diverging_reply_on_a_branch_moves_its_leaf_and_stays_off_the_chat() {
         )],
     );
     run.reply("b1", "Waves fold into foam");
-    let head = run.session.view().leaf(&BranchId::MAIN).map(str::to_string);
+    let head = chat_message(&run);
 
     let d = run.live();
     let mut view = run.path(Some("draft"));
@@ -455,11 +455,7 @@ fn a_diverging_reply_on_a_branch_moves_its_leaf_and_stays_off_the_chat() {
     assert_eq!(written[0].message.id, "x1");
     assert_eq!(written[0].parent_id.as_deref(), Some(start.as_str()));
     assert_eq!(written[0].branch.as_deref(), Some("draft"));
-    assert_eq!(
-        run.session.view().leaf(&BranchId::MAIN).map(str::to_string),
-        head,
-        "the chat does not move"
-    );
+    assert_eq!(chat_message(&run), head, "the chat does not move");
     assert_eq!(
         run.session
             .view()
@@ -538,7 +534,7 @@ fn a_branch_reply_that_only_drops_messages_moves_its_leaf_back() {
 #[test]
 fn a_branch_reply_never_forks_above_the_branch() {
     let (mut run, start) = drafting();
-    let head = run.session.view().leaf(&BranchId::MAIN).map(str::to_string);
+    let head = chat_message(&run);
     let d = run.live();
     let events = run.decide(
         d,
@@ -554,8 +550,10 @@ fn a_branch_reply_never_forks_above_the_branch() {
         .collect();
     assert_eq!(written.len(), 1, "got {events:?}");
     assert_eq!(written[0].parent_id.as_deref(), Some(start.as_str()));
-    assert_eq!(
-        run.session.view().leaf(&BranchId::MAIN).map(str::to_string),
-        head
-    );
+    assert_eq!(chat_message(&run), head);
+}
+
+fn chat_message(run: &Run) -> Option<String> {
+    let view = run.session.view();
+    view.tree.message_at(view.leaf(&BranchId::MAIN))
 }

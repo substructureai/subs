@@ -438,36 +438,101 @@ impl Working {
     }
 
     /// Puts a question or an answer in the tree: a question at its branch's
-    /// leaf, an answer there when its question is on that path, else below
-    /// the question.
+    /// leaf when first asked, an answer there while its question is on that
+    /// path.
     fn place(&self, payload: &mut EventPayload) {
+        use EffectKind as K;
         match payload {
-            EventPayload::ToolCallRequested(p) if !self.has_effect(EffectKind::ToolCall, &p.id) => {
-                let branch = BranchId::from(p.branch.clone());
-                p.node = Some(crate::tree::Place {
-                    id: self.ids.next(),
-                    parent_id: self.leaf(&branch).map(str::to_string),
-                    branch: branch.into(),
-                });
+            EventPayload::ToolCallRequested(p) => {
+                p.node = self.ask_place(K::ToolCall, &p.id, &p.branch.clone().into(), None)
             }
-            EventPayload::ToolCallCompleted(p) => {
-                p.node = self.answer_place(EffectKind::ToolCall, &p.id);
+            EventPayload::SubagentRequested(p) => {
+                p.node = self.ask_place(K::Subagent, &p.id, &p.branch.clone().into(), None)
             }
-            EventPayload::ToolCallErrored(p)
-                if self.terminal(EffectKind::ToolCall, &p.id, p.retryable) =>
+            EventPayload::SessionInterrupted(p) => {
+                let branch = p.branch.clone().into();
+                p.node = self.ask_place(K::Interrupt, &p.interrupt_id, &branch, p.anchor.clone())
+            }
+            EventPayload::ConnectorSyncRequested(p) => {
+                p.node =
+                    self.ask_place(K::ConnectorSync, &p.path.to_string(), &BranchId::MAIN, None)
+            }
+            EventPayload::System1CallRequested(p) => {
+                p.node = self.ask_place(K::System1Call, &p.id, &p.branch.clone().into(), None)
+            }
+            EventPayload::DecisionDispatched(p) => {
+                let branch = self.decision_branch(&p.id).clone();
+                p.node = self.ask_place(K::Decision, &p.id, &branch, None)
+            }
+            EventPayload::ToolCallCompleted(p) => p.node = self.answer_place(K::ToolCall, &p.id),
+            EventPayload::LlmCallCompleted(p) => p.node = self.answer_place(K::LlmCall, &p.id),
+            EventPayload::InterruptResumed(p) => {
+                p.node = self.answer_place(K::Interrupt, &p.interrupt_id)
+            }
+            EventPayload::ConnectorSyncCompleted(p) => {
+                p.node = self.answer_place(K::ConnectorSync, &p.path.to_string())
+            }
+            EventPayload::System1CallCompleted(p) => {
+                p.node = self.answer_place(K::System1Call, &p.id)
+            }
+            EventPayload::DecisionCompleted(p) => p.node = self.answer_place(K::Decision, &p.id),
+            EventPayload::SubagentStarted(p) => {
+                let detached = self
+                    .subagent(&p.id)
+                    .is_some_and(|sa| sa.mode == crate::protocol::SpawnMode::Detached);
+                if detached {
+                    p.node = self.answer_place(K::Subagent, &p.id);
+                }
+            }
+            EventPayload::SubagentTurnCompleted(p) => {
+                let open = self
+                    .effect(K::Subagent, &p.id)
+                    .is_some_and(|e| e.tracking.is_unsettled());
+                if open {
+                    p.node = self.answer_place(K::Subagent, &p.id);
+                }
+            }
+            EventPayload::ToolCallErrored(p) if self.terminal(K::ToolCall, &p.id, p.retryable) => {
+                p.node = self.answer_place(K::ToolCall, &p.id)
+            }
+            EventPayload::LlmCallErrored(p) if self.terminal(K::LlmCall, &p.id, p.retryable) => {
+                p.node = self.answer_place(K::LlmCall, &p.id)
+            }
+            EventPayload::SubagentErrored(p) if self.terminal(K::Subagent, &p.id, p.retryable) => {
+                p.node = self.answer_place(K::Subagent, &p.id)
+            }
+            EventPayload::System1CallErrored(p)
+                if self.terminal(K::System1Call, &p.id, p.retryable) =>
             {
-                p.node = self.answer_place(EffectKind::ToolCall, &p.id);
+                p.node = self.answer_place(K::System1Call, &p.id)
             }
-            EventPayload::LlmCallCompleted(p) => {
-                p.node = self.answer_place(EffectKind::LlmCall, &p.id);
-            }
-            EventPayload::LlmCallErrored(p)
-                if self.terminal(EffectKind::LlmCall, &p.id, p.retryable) =>
+            EventPayload::ConnectorSyncErrored(p)
+                if self.terminal(K::ConnectorSync, &p.path.to_string(), p.retryable) =>
             {
-                p.node = self.answer_place(EffectKind::LlmCall, &p.id);
+                p.node = self.answer_place(K::ConnectorSync, &p.path.to_string())
+            }
+            EventPayload::DecisionErrored(p) if self.terminal(K::Decision, &p.id, p.retryable) => {
+                p.node = self.answer_place(K::Decision, &p.id)
             }
             _ => {}
         }
+    }
+
+    fn ask_place(
+        &self,
+        kind: EffectKind,
+        id: &str,
+        branch: &BranchId,
+        at: Option<String>,
+    ) -> Option<crate::tree::Place> {
+        if self.effect(kind, id).is_some_and(|e| e.question.is_some()) {
+            return None;
+        }
+        Some(crate::tree::Place {
+            id: self.ids.next(),
+            parent_id: at.or_else(|| self.leaf(branch).map(str::to_string)),
+            branch: branch.clone().into(),
+        })
     }
 
     fn terminal(&self, kind: EffectKind, id: &str, retryable: bool) -> bool {
@@ -482,13 +547,12 @@ impl Working {
         let effect = self.effect(kind, id)?;
         let question = effect.question.clone()?;
         let leaf = self.leaf(&effect.branch).map(str::to_string);
-        let below = self.tree.up(leaf.as_deref()).any(|n| n.id() == question);
+        if !self.tree.up(leaf.as_deref()).any(|n| n.id() == question) {
+            return None;
+        }
         Some(crate::tree::Place {
             id: self.ids.next(),
-            parent_id: match below {
-                true => leaf,
-                false => Some(question),
-            },
+            parent_id: leaf,
             branch: effect.branch.clone().into(),
         })
     }
@@ -581,6 +645,7 @@ impl Working {
                 let config = self.state.retry_config();
                 self.emit(EventPayload::ConnectorSyncRequested(
                     ConnectorSyncRequested {
+                        node: None,
                         path: connection_id,
                         attempt: 0,
                         retry: RetryPolicy::resolve(
@@ -709,6 +774,7 @@ impl Working {
             .map(|e| self.decision_dropped(&e.id))
             .collect();
         self.emit(EventPayload::SessionInterrupted(SessionInterrupted {
+            node: None,
             interrupt_id,
             origin,
             reason,
@@ -968,6 +1034,7 @@ impl Working {
                     let config = self.state.retry_config();
                     self.emit(EventPayload::ConnectorSyncRequested(
                         ConnectorSyncRequested {
+                            node: None,
                             path: id,
                             attempt: 0,
                             retry: RetryPolicy::resolve(
@@ -1330,6 +1397,7 @@ impl Working {
                     .map(|d| d.trigger.clone());
                 let scope = self.decision_branch(&decision_id).clone();
                 let completed = EventPayload::DecisionCompleted(DecisionCompleted {
+                    node: None,
                     id: decision_id.clone(),
                 });
                 if !scope.is_main() && self.open_run(&scope).is_none() {

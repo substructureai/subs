@@ -2989,6 +2989,7 @@ mod tests {
         let (bot, _ws) = bot_for(api_base);
 
         let resumed = EventPayload::InterruptResumed(crate::session::events::InterruptResumed {
+            node: None,
             interrupt_id: "i1".into(),
             payload: Value::Null,
         });
@@ -2998,6 +2999,7 @@ mod tests {
 
         bot.streams.insert(stream("turn-1", Some("1.1")));
         let work = EventPayload::DecisionCompleted(crate::session::events::DecisionCompleted {
+            node: None,
             id: "d1".into(),
         });
         bot.apply(turn_event(work, Some("turn-1"), None))
@@ -3042,6 +3044,7 @@ mod tests {
 
         let event = || {
             EventPayload::DecisionCompleted(crate::session::events::DecisionCompleted {
+                node: None,
                 id: "d1".into(),
             })
         };

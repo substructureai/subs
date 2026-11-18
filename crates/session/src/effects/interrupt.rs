@@ -54,6 +54,7 @@ impl KindSpec for InterruptSpec {
             .anchor_on_path(open.anchor.as_deref());
         let branch = Some(open.branch.clone()).filter(|b| state.open_run(b).is_some());
         let mut events = vec![EventPayload::InterruptResumed(InterruptResumed {
+            node: None,
             interrupt_id: id.to_string(),
             payload: payload.clone(),
         })];

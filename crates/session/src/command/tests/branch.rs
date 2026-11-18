@@ -300,7 +300,7 @@ fn a_detached_branch_reports_back_without_a_turn() {
         Trigger::BranchFinished { ok: true, ref data, .. } if data == &serde_json::json!("Paris weather")
     ));
     assert_eq!(
-        agg.state.leaf(&BranchId::MAIN),
+        head_message(&agg).as_deref(),
         Some("c1"),
         "the reply never reached the chat"
     );
@@ -430,7 +430,7 @@ fn a_branch_runs_its_tools_on_itself() {
         agg.state.tree.message_at(Some(&leaf)),
         "it reads the branch, tool result included"
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("c1"));
+    assert_eq!(head_message(&agg).as_deref(), Some("c1"));
 }
 
 fn live_decision_kind(agg: &Session) -> Option<Trigger> {
@@ -1476,7 +1476,7 @@ fn a_branch_waiting_on_a_person_cannot_be_promoted() {
         anchor: None,
         branch: BranchId::from("title"),
     });
-    let main = agg.state.leaf(&BranchId::MAIN).map(str::to_string);
+    let main = head_message(&agg);
     let (d, _) = live_decision(&agg);
     submit_decision(
         &mut agg,
@@ -1486,11 +1486,7 @@ fn a_branch_waiting_on_a_person_cannot_be_promoted() {
             id: "title".to_string(),
         }],
     );
-    assert_eq!(
-        agg.state.leaf(&BranchId::MAIN).map(str::to_string),
-        main,
-        "its open question is open work"
-    );
+    assert_eq!(head_message(&agg), main, "its open question is open work");
 }
 
 #[test]

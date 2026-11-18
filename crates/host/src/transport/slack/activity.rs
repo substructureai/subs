@@ -419,6 +419,7 @@ pub(in crate::transport::slack) mod tests {
             event(
                 2,
                 EventPayload::SubagentRequested(SubagentRequested {
+                    node: None,
                     id: "tc1".into(),
                     agent_id: "researcher".into(),
                     session_id: "sub-1".into(),

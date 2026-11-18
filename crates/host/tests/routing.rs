@@ -371,6 +371,7 @@ async fn turn(h: &Harness, agent_id: &str, text: &str) -> Vec<EventPayload> {
             e,
             EventPayload::TurnCompleted(_)
                 | EventPayload::DecisionErrored(DecisionErrored {
+                    node: None,
                     retryable: false,
                     ..
                 })

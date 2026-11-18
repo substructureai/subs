@@ -1504,6 +1504,7 @@ mod tests {
         let mut tr = AgUiTranslator::new("t".into(), "r".into());
         tr.on_event(
             EventPayload::ConnectorSyncCompleted(Box::new(ConnectorSyncCompleted {
+                node: None,
                 path: ConnectionPath::Mcp("deepwiki".into()),
                 server: None,
                 prefix: Some("deepwiki".into()),

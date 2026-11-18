@@ -45,6 +45,7 @@ impl KindSpec for DecisionSpec {
 
     fn errored(&self, _state: &SessionState, id: &str, e: &SettleError) -> Option<EventPayload> {
         Some(EventPayload::DecisionErrored(DecisionErrored {
+            node: None,
             id: id.to_string(),
             error: e.error.clone(),
             retryable: e.retryable,
@@ -81,6 +82,7 @@ impl KindSpec for DecisionSpec {
         own_turn_started(state, id)
             .into_iter()
             .chain([EventPayload::DecisionDispatched(DecisionDispatched {
+                node: None,
                 id: id.to_string(),
                 keeps_turn: keeps_turn(state, id),
             })])
@@ -152,6 +154,7 @@ impl KindSpec for DecisionSpec {
             events.extend(turn_joined(state, &decision.trigger));
         }
         events.push(EventPayload::DecisionDispatched(DecisionDispatched {
+            node: None,
             id: id.to_string(),
             keeps_turn: keeps_turn(state, id),
         }));

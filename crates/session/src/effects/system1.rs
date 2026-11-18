@@ -25,6 +25,7 @@ impl KindSpec for System1Spec {
 
     fn errored(&self, state: &SessionState, id: &str, e: &SettleError) -> Option<EventPayload> {
         Some(EventPayload::System1CallErrored(System1CallErrored {
+            node: None,
             id: id.to_string(),
             attempt: attempt(state, id),
             error: e.error.clone(),
@@ -58,6 +59,7 @@ impl KindSpec for System1Spec {
         };
         vec![EventPayload::System1CallRequested(Box::new(
             System1CallRequested {
+                node: None,
                 id: id.to_string(),
                 attempt: effect.tracking.retry.attempts,
                 system1: call.system1.clone(),
@@ -79,6 +81,7 @@ fn attempt(state: &SessionState, id: &str) -> u32 {
 fn complete(state: &Cx<'_>, id: &str, response: System1Response) -> Vec<EventPayload> {
     vec![
         EventPayload::System1CallCompleted(Box::new(System1CallCompleted {
+            node: None,
             id: id.to_string(),
             attempt: attempt(state, id),
             response: response.clone(),
@@ -108,6 +111,7 @@ pub fn request(
     }
     Ok(vec![EventPayload::System1CallRequested(Box::new(
         System1CallRequested {
+            node: None,
             id: call_id,
             attempt: 0,
             system1,

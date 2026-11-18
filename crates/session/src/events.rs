@@ -368,6 +368,8 @@ pub struct System1CallRequested {
     pub retry: RetryPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -381,6 +383,8 @@ pub struct System1CallCompleted {
     pub id: String,
     pub attempt: u32,
     pub response: System1Response,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,6 +394,8 @@ pub struct System1CallErrored {
     pub error: ErrorInfo,
     #[serde(default = "default_true")]
     pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -397,6 +403,8 @@ pub struct ConnectorSyncRequested {
     pub path: ConnectionPath,
     pub attempt: u32,
     pub retry: RetryPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -409,6 +417,8 @@ pub struct ConnectorSyncCompleted {
     pub tools: Vec<RemoteTool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,6 +428,8 @@ pub struct ConnectorSyncErrored {
     pub retryable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthNeed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -440,6 +452,8 @@ pub struct SubagentRequested {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_branch: Option<SubagentOnBranch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -464,6 +478,8 @@ fn is_blocking(mode: &SpawnMode) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentStarted {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -471,6 +487,8 @@ pub struct SubagentErrored {
     pub id: String,
     pub error: ErrorInfo,
     pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -629,12 +647,16 @@ pub struct SessionInterrupted {
     pub anchor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterruptResumed {
     pub interrupt_id: String,
     pub payload: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -643,11 +665,15 @@ pub struct DecisionDispatched {
     /// The decision keeps the open turn it was stamped with.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keeps_turn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionCompleted {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -656,6 +682,8 @@ pub struct DecisionErrored {
     pub error: ErrorInfo,
     #[serde(default = "default_true")]
     pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -769,6 +797,8 @@ pub struct SubagentTurnCompleted {
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[cfg(test)]

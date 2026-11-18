@@ -32,6 +32,7 @@ impl KindSpec for SubagentSpec {
         match outcome {
             Outcome::SubagentStarted => {
                 let mut events = vec![EventPayload::SubagentStarted(SubagentStarted {
+                    node: None,
                     id: id.to_string(),
                 })];
                 if let Some(sa) = state
@@ -60,6 +61,7 @@ impl KindSpec for SubagentSpec {
 
     fn errored(&self, _state: &SessionState, id: &str, e: &SettleError) -> Option<EventPayload> {
         Some(EventPayload::SubagentErrored(SubagentErrored {
+            node: None,
             id: id.to_string(),
             error: e.error.clone(),
             retryable: e.retryable,
@@ -101,6 +103,7 @@ impl KindSpec for SubagentSpec {
             return Vec::new();
         };
         vec![EventPayload::SubagentRequested(SubagentRequested {
+            node: None,
             id: id.to_string(),
             agent_id: sa.agent_id.clone(),
             session_id: sa.session_id.clone(),
@@ -225,6 +228,7 @@ pub fn request(
             ),
         };
         return Ok(vec![EventPayload::SubagentRequested(SubagentRequested {
+            node: None,
             id: spawn.tool_call_id,
             agent_id: owner,
             session_id,
@@ -249,6 +253,7 @@ pub fn request(
         }),
     };
     Ok(vec![EventPayload::SubagentRequested(SubagentRequested {
+        node: None,
         id: spawn.tool_call_id,
         agent_id: spawn.agent_id,
         session_id,
@@ -307,6 +312,7 @@ impl SessionState {
             return Vec::new();
         };
         let completed = SubagentTurnCompleted {
+            node: None,
             id: call.to_string(),
             cost: Decimal::ZERO,
             token_usage: Usage::default(),

@@ -99,6 +99,7 @@ impl SessionState {
             .into_iter()
             .map(|i| {
                 EventPayload::InterruptResumed(InterruptResumed {
+                    node: None,
                     interrupt_id: i.interrupt_id.clone(),
                     payload: cancelled.clone(),
                 })

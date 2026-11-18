@@ -623,6 +623,16 @@ pub fn index(seq: u64, event: &EventPayload) -> Indexed<'_> {
     }
 }
 
+fn ask(node: &Option<Place>, work: EffectKind, call: &str) -> Option<Node> {
+    Some(Node {
+        place: node.clone()?,
+        fact: Fact::Ask {
+            work,
+            call: call.to_string(),
+        },
+    })
+}
+
 fn answer(node: &Option<Place>, kind: EffectKind, call: &str, ok: bool) -> Option<Node> {
     Some(Node {
         place: node.clone()?,
@@ -657,13 +667,50 @@ impl Node {
                     agent: v.agent.clone(),
                 },
             },
-            EventPayload::ToolCallRequested(p) => Node {
-                place: p.node.clone()?,
-                fact: Fact::Ask {
-                    work: EffectKind::ToolCall,
-                    call: p.id.clone(),
-                },
-            },
+            EventPayload::ToolCallRequested(p) => ask(&p.node, EffectKind::ToolCall, &p.id)?,
+            EventPayload::SubagentRequested(p) => ask(&p.node, EffectKind::Subagent, &p.id)?,
+            EventPayload::SubagentStarted(p) => answer(&p.node, EffectKind::Subagent, &p.id, true)?,
+            EventPayload::SubagentTurnCompleted(p) => {
+                answer(&p.node, EffectKind::Subagent, &p.id, p.error.is_none())?
+            }
+            EventPayload::SubagentErrored(p) => {
+                answer(&p.node, EffectKind::Subagent, &p.id, false)?
+            }
+            EventPayload::SessionInterrupted(p) => {
+                ask(&p.node, EffectKind::Interrupt, &p.interrupt_id)?
+            }
+            EventPayload::InterruptResumed(p) => {
+                answer(&p.node, EffectKind::Interrupt, &p.interrupt_id, true)?
+            }
+            EventPayload::ConnectorSyncRequested(p) => {
+                ask(&p.node, EffectKind::ConnectorSync, &p.path.to_string())?
+            }
+            EventPayload::ConnectorSyncCompleted(p) => answer(
+                &p.node,
+                EffectKind::ConnectorSync,
+                &p.path.to_string(),
+                true,
+            )?,
+            EventPayload::ConnectorSyncErrored(p) => answer(
+                &p.node,
+                EffectKind::ConnectorSync,
+                &p.path.to_string(),
+                false,
+            )?,
+            EventPayload::System1CallRequested(p) => ask(&p.node, EffectKind::System1Call, &p.id)?,
+            EventPayload::System1CallCompleted(p) => {
+                answer(&p.node, EffectKind::System1Call, &p.id, true)?
+            }
+            EventPayload::System1CallErrored(p) => {
+                answer(&p.node, EffectKind::System1Call, &p.id, false)?
+            }
+            EventPayload::DecisionDispatched(p) => ask(&p.node, EffectKind::Decision, &p.id)?,
+            EventPayload::DecisionCompleted(p) => {
+                answer(&p.node, EffectKind::Decision, &p.id, true)?
+            }
+            EventPayload::DecisionErrored(p) => {
+                answer(&p.node, EffectKind::Decision, &p.id, false)?
+            }
             EventPayload::ToolCallCompleted(p) => {
                 answer(&p.node, EffectKind::ToolCall, &p.id, true)?
             }

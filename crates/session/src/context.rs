@@ -79,7 +79,7 @@ fn applies(
         .then_some(ContextReason::Full)
 }
 
-fn makes_room(state: &SessionState, kind: ContextStrategyKind, path: &[Message]) -> bool {
+fn makes_room(state: &View, kind: ContextStrategyKind, path: &[Message]) -> bool {
     match kind {
         ContextStrategyKind::Reset => turn_messages(state, path).len() < history(path).len(),
         ContextStrategyKind::Summarize => !history(path).is_empty(),
@@ -178,11 +178,11 @@ pub fn overflow(state: &View, id: &str) -> Option<ContextLimited> {
     })
 }
 
-pub fn turn_messages(state: &SessionState, path: &[Message]) -> Vec<DraftMessage> {
+pub fn turn_messages(state: &View, path: &[Message]) -> Vec<DraftMessage> {
     let from = state
         .turn
         .as_ref()
-        .and_then(|t| t.head.as_deref())
+        .and_then(|t| state.tree.message_at(t.head.as_deref()))
         .and_then(|head| path.iter().position(|m| m.id == head))
         .map_or(0, |at| at + 1);
     history(&path[from..])

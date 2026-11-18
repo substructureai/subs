@@ -438,6 +438,7 @@ mod tests {
                 &mut s,
                 3,
                 EventPayload::ConnectorSyncRequested(ConnectorSyncRequested {
+                    node: None,
                     path: ConnectionPath::PluginServer {
                         plugin: "pdf".into(),
                         server: "renderer".into(),
@@ -450,6 +451,7 @@ mod tests {
                 &mut s,
                 4,
                 EventPayload::ConnectorSyncCompleted(Box::new(ConnectorSyncCompleted {
+                    node: None,
                     path: ConnectionPath::PluginServer {
                         plugin: "pdf".into(),
                         server: "renderer".into(),
@@ -510,6 +512,7 @@ mod tests {
             &mut s,
             2,
             EventPayload::ConnectorSyncRequested(ConnectorSyncRequested {
+                node: None,
                 path: sentry(),
                 attempt: 0,
                 retry: RetryPolicy::no_retry(),
@@ -519,6 +522,7 @@ mod tests {
             &mut s,
             3,
             EventPayload::ConnectorSyncErrored(ConnectorSyncErrored {
+                node: None,
                 path: sentry(),
                 error: ErrorInfo::new(
                     ErrorCode::Internal,
@@ -599,6 +603,7 @@ mod tests {
             &mut s,
             4,
             EventPayload::ConnectorSyncRequested(ConnectorSyncRequested {
+                node: None,
                 path: sentry(),
                 attempt: 1,
                 retry: RetryPolicy::no_retry(),

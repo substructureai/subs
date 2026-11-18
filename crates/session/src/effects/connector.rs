@@ -31,6 +31,7 @@ impl KindSpec for ConnectorSpec {
                 state.report_filter(&path, &tools, prefix.as_deref());
                 vec![EventPayload::ConnectorSyncCompleted(Box::new(
                     ConnectorSyncCompleted {
+                        node: None,
                         path,
                         prefix,
                         server,
@@ -56,6 +57,7 @@ impl KindSpec for ConnectorSpec {
             );
         }
         Some(EventPayload::ConnectorSyncErrored(ConnectorSyncErrored {
+            node: None,
             path,
             error: e.error.clone(),
             retryable: e.retryable,
@@ -84,6 +86,7 @@ impl KindSpec for ConnectorSpec {
         };
         vec![EventPayload::ConnectorSyncRequested(
             ConnectorSyncRequested {
+                node: None,
                 path,
                 attempt: t.retry.attempts,
                 retry: t.retry_policy.clone(),
@@ -124,6 +127,7 @@ pub fn sync(state: &SessionState, config: &AgentConfig) -> Vec<EventPayload> {
         .filter(|c| !state.connections.contains_key(&c.path))
         .map(|c| {
             EventPayload::ConnectorSyncRequested(ConnectorSyncRequested {
+                node: None,
                 path: c.path.clone(),
                 attempt: 0,
                 retry: retry.clone(),

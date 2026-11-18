@@ -140,6 +140,7 @@ mod tests {
         );
         s.apply(
             &EventPayload::ConnectorSyncRequested(ConnectorSyncRequested {
+                node: None,
                 path: ConnectionPath::Mcp("sentry".into()),
                 attempt: 0,
                 retry: RetryPolicy::no_retry(),

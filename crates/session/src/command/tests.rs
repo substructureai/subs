@@ -5394,6 +5394,10 @@ fn tool_result_action(id: &str) -> Action {
     }
 }
 
+fn head_message(agg: &Session) -> Option<String> {
+    agg.state.tree.message_at(agg.state.leaf(&BranchId::MAIN))
+}
+
 fn delivered_transcript(agg: &Session) -> Vec<DraftMessage> {
     agg.state
         .on(&BranchId::MAIN)
@@ -9821,12 +9825,21 @@ fn a_fork_writes_its_state_after_its_messages_and_an_omitted_state_carries() {
     let updates = state_updates(&events);
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].node.parent_id.as_deref(), Some("x1"));
-    assert_eq!(
-        parent_of(&agg, "x1")
-            .and_then(|p| parent_of(&agg, &p))
-            .as_deref(),
-        Some("u1"),
+    let above: Vec<crate::tree::NodeRef> = agg
+        .state
+        .tree
+        .up(parent_of(&agg, "x1").as_deref())
+        .take_while(|n| n.id() != "u1")
+        .collect();
+    assert!(
+        above
+            .iter()
+            .any(|n| matches!(n.fact, crate::tree::Fact::State { .. })),
         "the fork keeps the state saved after u1"
+    );
+    assert_eq!(
+        parent_of(&agg, "x1").map(|p| agg.state.tree.message_at(Some(&p))),
+        Some(Some("u1".to_string()))
     );
     assert_eq!(
         agg.state.on(&BranchId::MAIN).worker_state().0,
@@ -10149,7 +10162,7 @@ fn full_resend_does_not_move_the_head() {
         None,
     );
     assert!(head_moves(&events).is_empty(), "got {events:?}");
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("a1"));
+    assert_eq!(head_message(&agg).as_deref(), Some("a1"));
 }
 
 #[test]
@@ -10160,7 +10173,7 @@ fn viewless_decision_keeps_the_head() {
     let d2 = open_decision(&mut agg, "more");
     let events = submit_state(&mut agg, d2, vec![], None);
     assert!(head_moves(&events).is_empty(), "got {events:?}");
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("u1"));
+    assert_eq!(head_message(&agg).as_deref(), Some("u1"));
 }
 
 #[test]
@@ -10827,10 +10840,11 @@ fn appending_to_a_parked_branch_is_rejected() {
 #[test]
 fn global_interrupt_gates_all_new_views() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
+    let start = agg.state.leaf(&BranchId::MAIN).map(str::to_string);
     interrupt(&mut agg, "int-1");
     assert_eq!(
         agg.state.open_interrupt("int-1").unwrap().anchor,
-        agg.state.leaf(&BranchId::MAIN).map(str::to_string),
+        start,
         "it anchors on the conversation's start"
     );
     let err = agg
@@ -11137,8 +11151,12 @@ fn worker_interrupt_anchors_at_the_merged_head() {
             _ => None,
         })
         .expect("the action raises the interrupt");
-    assert_eq!(anchor.as_deref(), Some("x1"), "anchored at head_after");
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("x1"));
+    assert_eq!(
+        agg.state.tree.message_at(anchor.as_deref()).as_deref(),
+        Some("x1"),
+        "anchored at head_after"
+    );
+    assert_eq!(head_message(&agg).as_deref(), Some("x1"));
     assert!(agg.state.head_parked());
 }
 
