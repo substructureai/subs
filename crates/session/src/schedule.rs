@@ -274,7 +274,7 @@ pub fn wake_at(state: &View, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         .values()
         .filter(|e| match &e.payload {
             EffectPayload::ConnectorSync => true,
-            EffectPayload::Decision(d) => !state.decision_parked(&d.trigger),
+            EffectPayload::Decision(d) => !state.decision_parked(d),
             _ => !state.anchor_parked(e.asked_at.as_deref()),
         })
         .filter_map(|e| e.tracking.earliest_wake())
@@ -384,6 +384,7 @@ mod tests {
                 dispatched_seq: None,
                 turn: None,
                 branch: BranchId::MAIN,
+                anchor: None,
             })),
         ));
     }

@@ -1606,7 +1606,7 @@ impl View {
                     e.tracking.status(),
                     EffectStatus::Queued | EffectStatus::RetryScheduled
                 )
-                && !on_path(self.trigger_anchor(&wd.trigger))
+                && !on_path(wd.anchor.as_deref())
             {
                 events.push(self.decision_dropped(&e.id));
             }

@@ -96,7 +96,7 @@ impl KindSpec for DecisionSpec {
     fn park(&self, state: &View, id: &str) -> Option<Dep> {
         let park = state
             .worker_decision(id)
-            .and_then(|d| state.decision_park(&d.trigger))?;
+            .and_then(|d| state.decision_park(d))?;
         Some(match park {
             DecisionPark::Interrupt(i) => Dep::InterruptResumed {
                 interrupt_id: i.interrupt_id.clone(),

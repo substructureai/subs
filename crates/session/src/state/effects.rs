@@ -9,18 +9,13 @@ impl SessionState {
             .filter(|e| e.tracking.is_unsettled())
             .map(|e| e.id.as_str())
             .collect();
-        self.effects_of(EffectKind::Decision)
-            .filter_map(|e| trigger_effect(&e.decision()?.trigger))
-            .map(|(kind, id)| (kind, id.to_string()))
-            .chain(
-                self.effects_of(EffectKind::ToolCall)
-                    .filter(|e| {
-                        e.tool()
-                            .and_then(|t| t.script.as_ref())
-                            .is_some_and(|s| running.contains(s.parent.as_str()))
-                    })
-                    .map(|e| (EffectKind::ToolCall, e.id.clone())),
-            )
+        self.effects_of(EffectKind::ToolCall)
+            .filter(|e| {
+                e.tool()
+                    .and_then(|t| t.script.as_ref())
+                    .is_some_and(|s| running.contains(s.parent.as_str()))
+            })
+            .map(|e| (EffectKind::ToolCall, e.id.clone()))
             .collect()
     }
 
@@ -768,6 +763,9 @@ pub struct WorkerDecisionState {
     pub dispatched_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Box<DecisionTurn>>,
+    /// Where the work that triggered it was asked, when it was queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
 }
 
 impl WorkerDecisionState {

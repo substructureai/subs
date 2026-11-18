@@ -230,11 +230,13 @@ impl SessionState {
     }
 
     fn apply_decision_queued(&mut self, p: &DecisionQueued, ctx: &ApplyContext) {
+        let anchor = self.trigger_anchor(&p.trigger).map(str::to_string);
         if let Some(queued) = self
             .effect_mut(EffectKind::Decision, &p.id)
             .and_then(|e| e.decision_mut())
         {
             queued.trigger = p.trigger.clone();
+            queued.anchor = anchor;
             return;
         }
         match &p.trigger {
@@ -256,6 +258,7 @@ impl SessionState {
                 source_event_sequence: ctx.sequence,
                 dispatched_seq: None,
                 turn: None,
+                anchor,
             })),
             &branch,
         );

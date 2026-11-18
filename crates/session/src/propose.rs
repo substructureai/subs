@@ -142,9 +142,12 @@ fn for_room(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionResp
         } if held.is_some_and(|h| {
             is_summary_branch(&h.id, id)
                 || state
-                    .effect(crate::protocol::EffectKind::LlmCall, id)
-                    .and_then(|e| e.branch.name())
-                    .is_some_and(|b| is_summary_branch(&h.id, b))
+                    .tree
+                    .answers(id)
+                    .iter()
+                    .filter(|n| n.fact.answer() == Some((crate::protocol::EffectKind::LlmCall, id)))
+                    .find_map(|n| n.branch().map(str::to_string))
+                    .is_some_and(|b| is_summary_branch(&h.id, &b))
         }) =>
         {
             let held = held?;

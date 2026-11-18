@@ -885,7 +885,8 @@ impl View {
         }
     }
 
-    fn decision_park_interrupt(&self, trigger: &Trigger) -> Option<OpenInterrupt> {
+    fn decision_park_interrupt(&self, decision: &WorkerDecisionState) -> Option<OpenInterrupt> {
+        let trigger = &decision.trigger;
         if matches!(trigger, Trigger::ClientAction { .. }) {
             return None;
         }
@@ -894,7 +895,7 @@ impl View {
                 .at(self.read_point(trigger, &BranchId::MAIN).at.as_deref())
                 .active_interrupt_for();
         }
-        let at = match self.trigger_anchor(trigger) {
+        let at = match decision.anchor.as_deref() {
             Some(a) if !self.on(&BranchId::MAIN).anchor_on_path(Some(a)) => self.at(Some(a)),
             _ => self.on(&BranchId::MAIN),
         };
@@ -1013,8 +1014,9 @@ impl View {
         self.anchor_interrupt(anchor).is_some()
     }
 
-    pub fn decision_park(&self, trigger: &Trigger) -> Option<DecisionPark<'_>> {
-        if let Some(interrupt) = self.decision_park_interrupt(trigger) {
+    pub fn decision_park(&self, decision: &WorkerDecisionState) -> Option<DecisionPark<'_>> {
+        let trigger = &decision.trigger;
+        if let Some(interrupt) = self.decision_park_interrupt(decision) {
             return Some(DecisionPark::Interrupt(interrupt));
         }
         if let (Some(_), Some(turn)) = (
@@ -1057,8 +1059,8 @@ impl View {
         }
     }
 
-    pub fn decision_parked(&self, trigger: &Trigger) -> bool {
-        self.decision_park(trigger).is_some()
+    pub fn decision_parked(&self, decision: &WorkerDecisionState) -> bool {
+        self.decision_park(decision).is_some()
     }
 
     pub fn attachment_call(&self, tool_call_id: &str) -> Option<crate::attachments::tools::Call> {
