@@ -113,21 +113,25 @@ impl<'a, 'n> At<'a, 'n> {
             .unwrap_or_default()
     }
 
-    pub fn active_interrupt_for(&self) -> Option<&'a OpenInterrupt> {
-        if self.state.open_interrupts.is_empty() {
+    pub fn active_interrupt_for(&self) -> Option<OpenInterrupt> {
+        let open = self.state.open_interrupts();
+        if open.is_empty() {
             return None;
         }
-        resolve_on_path(&self.state.open_interrupts, &self.path_set())
+        let path = self.path_set();
+        open.into_iter().rev().find(|i| match i.anchor.as_deref() {
+            None => true,
+            Some(a) => path.contains(a),
+        })
     }
 
-    pub fn interrupts_for(&self) -> Vec<&'a OpenInterrupt> {
-        if self.state.open_interrupts.is_empty() {
+    pub fn interrupts_for(&self) -> Vec<OpenInterrupt> {
+        let open = self.state.open_interrupts();
+        if open.is_empty() {
             return Vec::new();
         }
         let on_path = self.path_set();
-        self.state
-            .open_interrupts
-            .iter()
+        open.into_iter()
             .filter(|i| match i.anchor.as_deref() {
                 None => true,
                 Some(a) => on_path.contains(a),

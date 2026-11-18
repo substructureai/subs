@@ -61,6 +61,7 @@ fn arm(cmd: &CommandPayload) -> &'static str {
             (EffectKind::TurnEnd, _) => "SettleTurnEnd",
             (EffectKind::System1Call, Outcome::Error(_)) => "FailSystem1Call",
             (EffectKind::System1Call, _) => "CompleteSystem1Call",
+            (EffectKind::Interrupt, _) => "SettleInterrupt",
         },
         CommandPayload::RequestSystem1Call { .. } => "RequestSystem1Call",
         CommandPayload::RequestToolCall { .. } => "RequestToolCall",

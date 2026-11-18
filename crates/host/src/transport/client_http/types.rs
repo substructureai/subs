@@ -87,7 +87,7 @@ pub fn session_response(session_id: String, view: &SessionView) -> ClientSession
         agent_id: session.agent_id.clone(),
         status,
         interrupts: session
-            .open_interrupts
+            .open_interrupts()
             .iter()
             .map(|i| ClientSessionInterrupt {
                 interrupt_id: i.interrupt_id.clone(),
@@ -147,15 +147,14 @@ mod tests {
         let mut s = View::new("s1".to_string());
         s.agent_id = Some("a1".to_string());
         s.status = SessionStatus::Idle;
-        s.open_interrupts
-            .push(crate::session::state::OpenInterrupt {
-                interrupt_id: "int-1".to_string(),
-                origin: InterruptOrigin::Frontend,
-                reason: "confirmation".to_string(),
-                payload: serde_json::Value::Null,
-                anchor: anchor.map(str::to_string),
-                branch: BranchId::MAIN,
-            });
+        s.put_interrupt(crate::session::state::OpenInterrupt {
+            interrupt_id: "int-1".to_string(),
+            origin: InterruptOrigin::Frontend,
+            reason: "confirmation".to_string(),
+            payload: serde_json::Value::Null,
+            anchor: anchor.map(str::to_string),
+            branch: BranchId::MAIN,
+        });
         s
     }
 

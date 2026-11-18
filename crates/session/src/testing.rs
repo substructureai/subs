@@ -871,13 +871,8 @@ impl World {
                 );
             }
             Op::Resume { index } => {
-                let ids = self.pending(
-                    self.agg
-                        .state
-                        .open_interrupts
-                        .iter()
-                        .map(|i| i.interrupt_id.as_str()),
-                );
+                let open = self.agg.state.open_interrupts();
+                let ids = self.pending(open.iter().map(|i| i.interrupt_id.as_str()));
                 let Some(interrupt_id) = pick(&ids, index) else {
                     return;
                 };

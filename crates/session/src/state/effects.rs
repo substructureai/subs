@@ -237,7 +237,7 @@ impl SessionState {
                     }
                     EffectPayload::ConnectorSync => wire.name = Some(e.id.clone()),
                     EffectPayload::System1Call(c) => wire.name = Some(c.system1.clone()),
-                    EffectPayload::Decision(_) => return None,
+                    EffectPayload::Decision(_) | EffectPayload::Interrupt(_) => return None,
                 }
                 Some(wire)
             })
@@ -465,6 +465,7 @@ pub enum EffectPayload {
     ConnectorSync,
     Decision(WorkerDecisionState),
     System1Call(System1CallState),
+    Interrupt(InterruptState),
 }
 
 impl EffectPayload {
@@ -476,6 +477,7 @@ impl EffectPayload {
             EffectPayload::ConnectorSync => EffectKind::ConnectorSync,
             EffectPayload::Decision(_) => EffectKind::Decision,
             EffectPayload::System1Call(_) => EffectKind::System1Call,
+            EffectPayload::Interrupt(_) => EffectKind::Interrupt,
         }
     }
 }
@@ -511,6 +513,7 @@ payload_views! {
     subagent, subagent_mut => Subagent(SubagentCallState),
     decision, decision_mut => Decision(WorkerDecisionState),
     system1, system1_mut => System1Call(System1CallState),
+    interrupt, interrupt_mut => Interrupt(InterruptState),
 }
 
 impl EffectState {
@@ -654,6 +657,16 @@ pub struct SubagentCallState {
 pub struct System1CallState {
     pub system1: String,
     pub request: System1Request,
+}
+
+/// What a person is asked. The effect's `asked_at` is the node it pauses;
+/// without one, every branch pauses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterruptState {
+    pub origin: InterruptOrigin,
+    pub reason: String,
+    pub payload: serde_json::Value,
+    pub seq: u64,
 }
 
 /// What a connection answered when it was last synced.

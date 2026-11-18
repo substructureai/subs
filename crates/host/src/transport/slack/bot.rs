@@ -877,7 +877,7 @@ impl SlackBot {
             return;
         };
         let open = crate::runtime::sessions::read(std::sync::Arc::new(session), |state| {
-            state.on(&BranchId::MAIN).active_interrupt_for().cloned()
+            state.on(&BranchId::MAIN).active_interrupt_for()
         })
         .await;
         let Ok(Some(open)) = open else {

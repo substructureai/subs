@@ -2271,6 +2271,9 @@ pub enum EffectKind {
     TurnEnd,
     /// A call to a `[system1.*]` block.
     System1Call,
+    /// A question to a person. Open until it is resumed; its `id` is the
+    /// interrupt id.
+    Interrupt,
 }
 
 impl EffectKind {
@@ -2283,6 +2286,7 @@ impl EffectKind {
             EffectKind::Decision => "decision",
             EffectKind::TurnEnd => "turn_end",
             EffectKind::System1Call => "system1_call",
+            EffectKind::Interrupt => "interrupt",
         }
     }
 }

@@ -573,7 +573,7 @@ mod tests {
                 run: None,
             },
         );
-        s.open_interrupts.push(OpenInterrupt {
+        s.put_interrupt(OpenInterrupt {
             interrupt_id: "int-1".to_string(),
             origin: InterruptOrigin::Frontend,
             reason: "pause".to_string(),

@@ -11,6 +11,7 @@ use crate::Caller;
 
 pub mod connector;
 pub mod decision;
+pub mod interrupt;
 pub mod llm;
 pub mod subagent;
 pub mod system1;
@@ -163,6 +164,7 @@ impl EffectKind {
             EffectKind::Decision => &decision::DecisionSpec,
             EffectKind::TurnEnd => &turn_end::TurnEndSpec,
             EffectKind::System1Call => &system1::System1Spec,
+            EffectKind::Interrupt => &interrupt::InterruptSpec,
         }
     }
 }
@@ -214,7 +216,7 @@ pub fn decision_queued_on(ids: &Ids, trigger: Trigger, branch: Option<String>) -
 }
 
 pub fn stops(kind: EffectKind, tracking: &EffectTracking) -> bool {
-    tracking.is_open()
+    kind != EffectKind::Interrupt && tracking.is_open()
         || (tracking.status() == EffectStatus::Running && kind.spec().voids_when_running())
 }
 

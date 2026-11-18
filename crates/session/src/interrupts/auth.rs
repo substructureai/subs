@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn a_connection_already_asked_about_is_not_asked_about_again() {
         let mut state = needing_auth(AuthNeed::Reauthorize, McpAuthFailure::Interrupt);
-        state.open_interrupts.push(OpenInterrupt {
+        state.put_interrupt(OpenInterrupt {
             interrupt_id: interrupt_id(&ConnectionPath::Mcp("sentry".into())),
             origin: InterruptOrigin::Frontend,
             reason: "hold".to_string(),

@@ -2879,6 +2879,11 @@
           "const": "system1_call",
           "description": "A call to a `[system1.*]` block.",
           "type": "string"
+        },
+        {
+          "const": "interrupt",
+          "description": "A question to a person. Open until it is resumed; its `id` is the\ninterrupt id.",
+          "type": "string"
         }
       ],
       "title": "EffectKind"

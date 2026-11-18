@@ -217,20 +217,23 @@ impl SessionState {
         self.enqueue(ctx.sequence, EffectKind::Subagent, &payload.id);
     }
 
-    fn apply_interrupted(&mut self, payload: &SessionInterrupted) {
-        if !self
-            .open_interrupts
-            .iter()
-            .any(|i| i.interrupt_id == payload.interrupt_id)
-        {
-            self.open_interrupts.push(OpenInterrupt {
-                interrupt_id: payload.interrupt_id.clone(),
+    fn apply_interrupted(&mut self, payload: &SessionInterrupted, ctx: &ApplyContext) {
+        if self.has_effect(EffectKind::Interrupt, &payload.interrupt_id) {
+            return;
+        }
+        self.insert_effect(
+            &payload.interrupt_id,
+            EffectTracking::new(RetryPolicy::no_retry(), ctx.occurred_at),
+            EffectPayload::Interrupt(InterruptState {
                 origin: payload.origin,
                 reason: payload.reason.clone(),
                 payload: payload.payload.clone(),
-                anchor: payload.anchor.clone(),
-                branch: BranchId::from(payload.branch.clone()),
-            });
+                seq: ctx.sequence,
+            }),
+            &BranchId::from(payload.branch.clone()),
+        );
+        if let Some(e) = self.effect_mut(EffectKind::Interrupt, &payload.interrupt_id) {
+            e.asked_at = payload.anchor.clone();
         }
     }
 
@@ -512,10 +515,10 @@ impl SessionState {
                     }
                 }
             }
-            EventPayload::SessionInterrupted(payload) => self.apply_interrupted(payload),
+            EventPayload::SessionInterrupted(payload) => self.apply_interrupted(payload, ctx),
             EventPayload::InterruptResumed(p) => {
-                self.open_interrupts
-                    .retain(|i| i.interrupt_id != p.interrupt_id);
+                self.remove_effect(EffectKind::Interrupt, &p.interrupt_id);
+                self.release();
             }
             EventPayload::DecisionDispatched(p) => {
                 let turnless = self.detached(self.decision_branch(&p.id))

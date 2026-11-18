@@ -180,7 +180,7 @@ mod tests {
 
     fn state_with_prompt() -> SessionState {
         let mut s = state();
-        s.open_interrupts.push(prompt(
+        s.put_interrupt(prompt(
             "int-1",
             serde_json::json!([
                 { "label": "Approve", "value": { "decision": "approve" } },
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn clicking_an_authorization_prompt_resumes_it() {
         let mut state = state();
-        state.open_interrupts.push(prompt(
+        state.put_interrupt(prompt(
             "mcp-auth:mcp.sentry",
             serde_json::json!([{ "label": "Retry", "value": { "connection": "mcp.sentry" } }]),
         ));

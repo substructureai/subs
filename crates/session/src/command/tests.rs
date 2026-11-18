@@ -1109,7 +1109,7 @@ fn cancelling_resolves_the_open_interrupts_as_cancelled() {
         Some(&serde_json::json!("cancelled")),
         "got {events:?}"
     );
-    assert!(agg.state.open_interrupts.is_empty());
+    assert!(agg.state.open_interrupts().is_empty());
 }
 
 #[test]
@@ -1609,6 +1609,52 @@ fn submit_messages_with_tool_results_and_a_user_message_settles_and_delivers_onc
         .expect("tool call present");
     assert_eq!(tc.tracking.status(), EffectStatus::Completed);
     assert_eq!(tc.tool().unwrap().result.as_deref(), Some("R"));
+}
+
+#[test]
+fn an_open_interrupt_is_work_that_is_not_a_call() {
+    let mut agg = create_session("sess-1", "tenant-a", "user-1");
+    let events = dispatch(
+        &mut agg,
+        CommandPayload::Interrupt {
+            interrupt_id: "int-1".to_string(),
+            reason: "paused".to_string(),
+            payload: serde_json::Value::Null,
+        },
+        &system(),
+    );
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, EventPayload::SessionInterrupted(_))));
+    let effect = agg
+        .state
+        .effect(EffectKind::Interrupt, "int-1")
+        .expect("the interrupt is work");
+    assert!(effect.tracking.is_unsettled());
+    assert!(
+        effect.tracking.deadline.is_none(),
+        "a person has no deadline"
+    );
+    assert!(
+        agg.state
+            .event_meta(Utc::now())
+            .calls
+            .iter()
+            .all(|c| c.kind != EffectKind::Interrupt),
+        "and it is not one of the calls"
+    );
+    let mut s = agg.state.clone();
+    let b = BranchId::from("b");
+    s.branches.insert(b.clone(), crate::state::Open::default());
+    s.put_interrupt(crate::state::OpenInterrupt {
+        interrupt_id: "int-2".to_string(),
+        origin: crate::protocol::InterruptOrigin::Machine,
+        reason: "ask".to_string(),
+        payload: serde_json::Value::Null,
+        anchor: None,
+        branch: b.clone(),
+    });
+    assert!(s.names(&b), "an open interrupt keeps its branch");
 }
 
 #[test]
@@ -11545,7 +11591,7 @@ fn two_parked_branches_coexist_and_resume_independently() {
     assert!(!agg.state.head_parked(), "the new branch starts unparked");
 
     interrupt(&mut agg, "int-2");
-    assert_eq!(agg.state.open_interrupts.len(), 2);
+    assert_eq!(agg.state.open_interrupts().len(), 2);
     assert!(agg.state.head_parked());
 
     let events = resume(&mut agg, "int-1");
@@ -11567,7 +11613,7 @@ fn two_parked_branches_coexist_and_resume_independently() {
         ),
         "on-head resume fires the trigger; got {events:?}"
     );
-    assert!(agg.state.open_interrupts.is_empty());
+    assert!(agg.state.open_interrupts().is_empty());
     assert!(!agg.state.head_parked());
 }
 
@@ -11811,7 +11857,7 @@ fn worker_interrupt_on_an_escaped_branch_is_not_deduped_by_the_old_one() {
             .any(|e| matches!(e, EventPayload::SessionInterrupted(_))),
         "idempotence is per-path, not per-session; got {events:?}"
     );
-    assert_eq!(agg.state.open_interrupts.len(), 2);
+    assert_eq!(agg.state.open_interrupts().len(), 2);
 }
 
 #[test]

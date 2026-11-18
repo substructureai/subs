@@ -40,7 +40,7 @@ pub fn open_interrupts(session: &View) -> Vec<AgUiInterrupt> {
     session
         .on(&BranchId::MAIN)
         .interrupts_for()
-        .into_iter()
+        .iter()
         .map(AgUiInterrupt::from_open)
         .collect()
 }
@@ -292,13 +292,12 @@ mod tests {
     fn parked_head_reports_every_open_interrupt_on_its_path() {
         let mut s = session_of(linear(vec![user("send the email")]));
         let head = s.leaf(&BranchId::MAIN).map(str::to_string);
-        s.open_interrupts.push(open(
+        s.put_interrupt(open(
             "int-1",
             head.as_deref(),
             json!({"message": "Send the email?"}),
         ));
-        s.open_interrupts
-            .push(open("int-2", head.as_deref(), Value::Null));
+        s.put_interrupt(open("int-2", head.as_deref(), Value::Null));
 
         let out = snapshot_events("thread-1".into(), "snap-1".into(), Some(&s));
         let finished = serde_json::to_value(&out[2]).unwrap();
@@ -315,8 +314,7 @@ mod tests {
     #[test]
     fn escaped_head_reports_no_outcome() {
         let mut s = session_of(linear(vec![user("hi"), assistant_text("hello")]));
-        s.open_interrupts
-            .push(open("int-1", Some("m-elsewhere"), Value::Null));
+        s.put_interrupt(open("int-1", Some("m-elsewhere"), Value::Null));
 
         let out = snapshot_events("thread-1".into(), "snap-1".into(), Some(&s));
         let finished = serde_json::to_value(&out[2]).unwrap();

@@ -105,9 +105,9 @@ pub struct WaitingMerge<'a> {
     pub turn_id: &'a str,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum DecisionPark<'a> {
-    Interrupt(&'a OpenInterrupt),
+    Interrupt(OpenInterrupt),
     Turn(&'a str),
     Work(EffectKind, &'a str),
 }
@@ -124,32 +124,6 @@ impl<T> std::ops::Deref for Logged<T> {
     fn deref(&self) -> &T {
         &self.entry
     }
-}
-
-pub trait Anchored {
-    fn anchor(&self) -> Option<&str>;
-}
-
-impl<T: Anchored> Anchored for Logged<T> {
-    fn anchor(&self) -> Option<&str> {
-        self.entry.anchor()
-    }
-}
-
-impl Anchored for OpenInterrupt {
-    fn anchor(&self) -> Option<&str> {
-        self.anchor.as_deref()
-    }
-}
-
-pub fn resolve_on_path<'a, V: Anchored>(
-    versions: &'a [V],
-    on_path: &std::collections::HashSet<String>,
-) -> Option<&'a V> {
-    versions.iter().rev().find(|v| match v.anchor() {
-        None => true,
-        Some(a) => on_path.contains(a),
-    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -503,9 +477,6 @@ pub struct SessionState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deliveries: BTreeMap<String, crate::delivery::Delivery>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub open_interrupts: Vec<OpenInterrupt>,
-
     pub session_start_failed: bool,
 
     #[serde(with = "branch_table")]
@@ -540,7 +511,6 @@ impl SessionState {
             recent_turns: Vec::new(),
             last_turn_failed: false,
             detached_turns: Vec::new(),
-            open_interrupts: Vec::new(),
             session_start_failed: false,
             branches: BTreeMap::from([(BranchId::MAIN, Open::default())]),
         }
@@ -552,7 +522,6 @@ impl SessionState {
 
     pub fn names(&self, branch: &BranchId) -> bool {
         self.effects.values().any(|e| e.branch == *branch)
-            || self.open_interrupts.iter().any(|i| i.branch == *branch)
     }
 
     pub fn side_branches(&self) -> impl Iterator<Item = (&str, &Run)> {
@@ -611,12 +580,55 @@ impl SessionState {
         self.turn.as_ref()?.ending.as_ref()
     }
 
-    pub fn open_interrupt(&self, id: &str) -> Option<&OpenInterrupt> {
-        self.open_interrupts.iter().find(|i| i.interrupt_id == id)
+    #[cfg(any(test, feature = "testing"))]
+    pub fn put_interrupt(&mut self, open: OpenInterrupt) {
+        let seq = self.effects_of(EffectKind::Interrupt).count() as u64;
+        self.put_effect(EffectState {
+            id: open.interrupt_id,
+            tracking: EffectTracking::new(crate::protocol::RetryPolicy::no_retry(), Utc::now()),
+            asked_at: open.anchor,
+            branch: open.branch,
+            turn: None,
+            payload: EffectPayload::Interrupt(InterruptState {
+                origin: open.origin,
+                reason: open.reason,
+                payload: open.payload,
+                seq,
+            }),
+        });
     }
 
-    pub fn branch_interrupt(&self) -> Option<&OpenInterrupt> {
-        self.open_interrupts.iter().find(|i| {
+    /// The open interrupts, oldest first.
+    pub fn open_interrupts(&self) -> Vec<OpenInterrupt> {
+        let mut open: Vec<(u64, OpenInterrupt)> = self
+            .effects_of(EffectKind::Interrupt)
+            .filter_map(|e| {
+                let i = e.interrupt()?;
+                Some((
+                    i.seq,
+                    OpenInterrupt {
+                        interrupt_id: e.id.clone(),
+                        origin: i.origin,
+                        reason: i.reason.clone(),
+                        payload: i.payload.clone(),
+                        anchor: e.asked_at.clone(),
+                        branch: e.branch.clone(),
+                    },
+                ))
+            })
+            .collect();
+        open.sort_by_key(|(seq, _)| *seq);
+        open.into_iter().map(|(_, i)| i).collect()
+    }
+
+    pub fn open_interrupt(&self, id: &str) -> Option<OpenInterrupt> {
+        self.open_interrupts()
+            .into_iter()
+            .find(|i| i.interrupt_id == id)
+    }
+
+    pub fn branch_interrupt(&self) -> Option<OpenInterrupt> {
+        self.open_interrupts().into_iter().find(|i| {
             i.anchor.is_some() && self.open_run(&i.branch).is_some() && !self.detached(&i.branch)
         })
     }
@@ -851,7 +863,7 @@ impl View {
     }
 
     /// The interrupt that holds work anchored at `anchor`, if one does.
-    pub fn anchor_interrupt(&self, anchor: Option<&str>) -> Option<&OpenInterrupt> {
+    pub fn anchor_interrupt(&self, anchor: Option<&str>) -> Option<OpenInterrupt> {
         match anchor {
             Some(a) if !self.on(&BranchId::MAIN).anchor_on_path(Some(a)) => {
                 self.at(Some(a)).active_interrupt_for()
@@ -860,7 +872,7 @@ impl View {
         }
     }
 
-    fn decision_park_interrupt(&self, trigger: &Trigger) -> Option<&OpenInterrupt> {
+    fn decision_park_interrupt(&self, trigger: &Trigger) -> Option<OpenInterrupt> {
         if matches!(trigger, Trigger::ClientAction { .. }) {
             return None;
         }

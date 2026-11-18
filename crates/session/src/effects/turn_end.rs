@@ -95,8 +95,8 @@ impl SessionState {
         })
         .unwrap_or_default();
         let mut events: Vec<EventPayload> = self
-            .open_interrupts
-            .iter()
+            .open_interrupts()
+            .into_iter()
             .map(|i| {
                 EventPayload::InterruptResumed(InterruptResumed {
                     interrupt_id: i.interrupt_id.clone(),
@@ -129,7 +129,7 @@ impl SessionState {
 
     pub fn cancellable(&self) -> bool {
         self.turn.is_some()
-            || !self.open_interrupts.is_empty()
+            || !self.open_interrupts().is_empty()
             || self.effects.values().any(|e| {
                 e.tracking.is_unsettled()
                     && !self.detached(&e.branch)

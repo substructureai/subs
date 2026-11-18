@@ -1456,6 +1456,44 @@ fn a_branch_whose_run_failed_is_promoted_from_its_stored_leaf() {
 }
 
 #[test]
+fn a_branch_waiting_on_a_person_cannot_be_promoted() {
+    let mut agg = turn_with_side_call(BranchMode::Detached);
+    reply(&mut agg, "t1", said("Paris weather", 10));
+    let (d, _) = live_decision(&agg);
+    submit_decision(
+        &mut agg,
+        d,
+        vec![],
+        vec![Action::Fail {
+            error: ErrorInfo::new(ErrorCode::HandlerError, "no title"),
+        }],
+    );
+    agg.state.put_interrupt(crate::state::OpenInterrupt {
+        interrupt_id: "int-1".to_string(),
+        origin: crate::protocol::InterruptOrigin::Machine,
+        reason: "which title?".to_string(),
+        payload: serde_json::Value::Null,
+        anchor: None,
+        branch: BranchId::from("title"),
+    });
+    let main = agg.state.leaf(&BranchId::MAIN).map(str::to_string);
+    let (d, _) = live_decision(&agg);
+    submit_decision(
+        &mut agg,
+        d,
+        vec![],
+        vec![Action::PromoteBranch {
+            id: "title".to_string(),
+        }],
+    );
+    assert_eq!(
+        agg.state.leaf(&BranchId::MAIN).map(str::to_string),
+        main,
+        "its open question is open work"
+    );
+}
+
+#[test]
 fn a_call_that_brings_its_messages_again_without_ids_writes_only_what_is_new() {
     let mut agg = configured();
     let ask = |agg: &mut Session, messages: Vec<DraftMessage>| {

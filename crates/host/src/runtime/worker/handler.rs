@@ -540,7 +540,7 @@ mod tests {
                 .open_interrupt("mcp-approve:tc-1")
                 .is_some(),
             "the first call is asked about; open: {:?}",
-            agg.session.view().open_interrupts
+            agg.session.view().open_interrupts()
         );
         assert!(
             agg.session.view().tool_call("tc-1").is_none()
@@ -560,7 +560,7 @@ mod tests {
                 .open_interrupt("mcp-approve:tc-2")
                 .is_some(),
             "and the next question follows it; open: {:?}",
-            agg.session.view().open_interrupts
+            agg.session.view().open_interrupts()
         );
 
         let events = dispatch(
@@ -586,9 +586,9 @@ mod tests {
         drive(&mut agg, events).await;
 
         assert!(
-            agg.session.view().open_interrupts.is_empty(),
+            agg.session.view().open_interrupts().is_empty(),
             "a call already away must not be asked about again; open: {:?}",
-            agg.session.view().open_interrupts
+            agg.session.view().open_interrupts()
         );
         assert!(
             agg.session.view().tool_call("tc-2").is_none(),
