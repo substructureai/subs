@@ -248,7 +248,9 @@ impl SessionState {
                         wire.stream = Some(c.stream);
                     }
                     EffectPayload::ConnectorSync => wire.name = Some(e.id.clone()),
-                    EffectPayload::System1Call(c) => wire.name = Some(c.system1.clone()),
+                    EffectPayload::System1Call => {
+                        wire.name = e.system1().map(|c| c.system1.clone())
+                    }
                     EffectPayload::Decision(_) | EffectPayload::Interrupt => return None,
                 }
                 Some(wire)
@@ -482,7 +484,7 @@ pub enum EffectPayload {
     Subagent,
     ConnectorSync,
     Decision(Box<WorkerDecisionState>),
-    System1Call(System1CallState),
+    System1Call,
     /// A person is asked. The effect's `asked_at` is the node it pauses;
     /// without one, every branch pauses.
     Interrupt,
@@ -535,6 +537,13 @@ impl EffectState {
         }
     }
 
+    pub fn system1(&self) -> Option<&System1CallRequested> {
+        match self.asked()? {
+            EventPayload::System1CallRequested(p) => Some(p),
+            _ => None,
+        }
+    }
+
     pub fn tool(&self) -> Option<&ToolCallRequested> {
         match self.asked()? {
             EventPayload::ToolCallRequested(p) => Some(p),
@@ -560,7 +569,7 @@ impl EffectPayload {
             EffectPayload::Subagent => EffectKind::Subagent,
             EffectPayload::ConnectorSync => EffectKind::ConnectorSync,
             EffectPayload::Decision(_) => EffectKind::Decision,
-            EffectPayload::System1Call(_) => EffectKind::System1Call,
+            EffectPayload::System1Call => EffectKind::System1Call,
             EffectPayload::Interrupt => EffectKind::Interrupt,
         }
     }
@@ -595,7 +604,6 @@ payload_views! {
     llm, llm_mut => LlmCall(LlmCallState),
     tool_state, tool_state_mut => ToolCall(ToolCallState),
     decision, decision_mut => Decision(WorkerDecisionState),
-    system1, system1_mut => System1Call(System1CallState),
 }
 
 impl EffectState {
@@ -709,12 +717,6 @@ impl ToolCallRequested {
 
 pub(crate) fn is_zero(n: &u64) -> bool {
     *n == 0
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct System1CallState {
-    pub system1: String,
-    pub request: System1Request,
 }
 
 /// What a connection answered when it was last synced.

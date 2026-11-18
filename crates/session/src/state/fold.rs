@@ -163,12 +163,7 @@ impl SessionState {
 
     fn apply_system1_requested(&mut self, p: &System1CallRequested, ctx: &ApplyContext) {
         match self.effect_mut(EffectKind::System1Call, &p.id) {
-            Some(existing) => {
-                existing.tracking.requeue();
-                if let Some(call) = existing.system1_mut() {
-                    call.request = p.request.clone();
-                }
-            }
+            Some(existing) => existing.tracking.requeue(),
             None => {
                 if !self.detached(&BranchId::from(p.branch.clone())) {
                     self.on_turn(|t| t.calls.system1.count += 1);
@@ -176,10 +171,7 @@ impl SessionState {
                 self.insert_effect(
                     &p.id,
                     EffectTracking::new_queued(p.retry.clone()),
-                    EffectPayload::System1Call(System1CallState {
-                        system1: p.system1.clone(),
-                        request: p.request.clone(),
-                    }),
+                    EffectPayload::System1Call,
                     &BranchId::from(p.branch.clone()),
                 )
             }

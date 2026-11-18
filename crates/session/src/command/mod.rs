@@ -1617,29 +1617,15 @@ impl View {
 #[cfg(test)]
 fn asked_as(payload: &super::state::EffectPayload, by: &EventPayload) -> bool {
     use super::state::EffectPayload as P;
-    let same = |a: &dyn erased::Json, b: &dyn erased::Json| a.json() == b.json();
-    match (payload, by) {
-        (P::ToolCall(_), EventPayload::ToolCallRequested(_)) => true,
-        (P::Subagent, EventPayload::SubagentRequested(_)) => true,
-        (P::Interrupt, EventPayload::SessionInterrupted(_)) => true,
-        (P::System1Call(s), EventPayload::System1CallRequested(p)) => same(&s.request, &p.request),
-        (P::ConnectorSync, EventPayload::ConnectorSyncRequested(_)) => true,
-        (P::Decision(_), EventPayload::DecisionDispatched(_)) => true,
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-mod erased {
-    pub trait Json {
-        fn json(&self) -> serde_json::Value;
-    }
-
-    impl<T: serde::Serialize> Json for T {
-        fn json(&self) -> serde_json::Value {
-            serde_json::to_value(self).unwrap_or_default()
-        }
-    }
+    matches!(
+        (payload, by),
+        (P::ToolCall(_), EventPayload::ToolCallRequested(_))
+            | (P::Subagent, EventPayload::SubagentRequested(_))
+            | (P::Interrupt, EventPayload::SessionInterrupted(_))
+            | (P::System1Call, EventPayload::System1CallRequested(_))
+            | (P::ConnectorSync, EventPayload::ConnectorSyncRequested(_))
+            | (P::Decision(_), EventPayload::DecisionDispatched(_))
+    )
 }
 
 #[cfg(test)]

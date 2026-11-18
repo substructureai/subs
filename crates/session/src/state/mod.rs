@@ -31,8 +31,6 @@ use crate::protocol::{
     McpServer, QueueMode, StoredResult, SubagentToolsStrategy, CALL_TOOL, RUN_CODE, SKILL,
 };
 
-use crate::system1::System1Request;
-
 use rust_decimal::Decimal;
 
 pub use crate::protocol::EffectKind;
