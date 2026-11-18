@@ -1,8 +1,7 @@
 use super::*;
 
 impl SessionState {
-    /// An effect leaves when it is settled and, for a tool call outside a
-    /// script, its result is recorded.
+    /// An effect leaves when it is settled.
     pub(super) fn release(&mut self) {
         let released: Vec<(EffectKind, String)> = self
             .effects
@@ -10,9 +9,6 @@ impl SessionState {
             .filter(|(key, e)| {
                 !e.tracking.is_unsettled()
                     && !matches!(key.0, EffectKind::Decision | EffectKind::Subagent)
-                    && e.tool_state().is_none_or(|state| {
-                        state.recorded || e.tool().is_some_and(|t| t.script.is_some())
-                    })
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -29,19 +25,6 @@ impl SessionState {
         for id in ended {
             self.branches.remove(&id);
         }
-    }
-
-    pub(super) fn answered(&mut self, message: &Message, branch: &BranchId) {
-        let Some(answer) = message.tool_call_id.as_deref() else {
-            return;
-        };
-        for e in self.effects.values_mut().filter(|e| e.branch == *branch) {
-            match &mut e.payload {
-                EffectPayload::ToolCall(tool) if e.id == answer => tool.recorded = true,
-                _ => {}
-            }
-        }
-        self.release();
     }
 
     pub fn effect(&self, kind: EffectKind, id: &str) -> Option<&EffectState> {
@@ -157,16 +140,6 @@ impl SessionState {
     pub fn worker_decision(&self, id: &str) -> Option<&WorkerDecisionState> {
         self.effect(EffectKind::Decision, id)
             .and_then(|e| e.decision())
-    }
-
-    pub fn dispatched_calls(&self) -> Vec<String> {
-        self.effects
-            .values()
-            .filter_map(|e| match e.kind() {
-                EffectKind::ToolCall | EffectKind::Subagent => Some(e.id.clone()),
-                _ => None,
-            })
-            .collect()
     }
 
     pub fn effects(&self) -> Vec<Effect> {
@@ -660,8 +633,6 @@ pub struct ToolCallState {
     /// For `run_code`: the calls its script made, in script order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub script_made: Vec<ScriptMade>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub recorded: bool,
 }
 
 fn tool_result(by: &EventPayload) -> Option<(String, bool)> {

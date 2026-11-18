@@ -10277,6 +10277,35 @@ fn voided_ids(events: &[EventPayload]) -> Vec<&str> {
 }
 
 #[test]
+fn a_call_answered_before_its_result_lands_is_not_run_again() {
+    let mut agg = create_session("sess-1", "tenant-a", "user-1");
+    let d1 = open_decision(&mut agg, "hi");
+    submit_state(&mut agg, d1, vec![node_msg("u1", Role::User, "hi")], None);
+    request_client_tool(&mut agg, "tc-1");
+    complete_tool(&mut agg, "tc-1", "done");
+    agg.state
+        .state
+        .effects
+        .remove(&(EffectKind::ToolCall, "tc-1".to_string()));
+    let events = dispatch(
+        &mut agg,
+        CommandPayload::RequestToolCall {
+            tool_call_id: "tc-1".to_string(),
+            name: "tool_tc-1".to_string(),
+            arguments: "{}".to_string(),
+            retry: None,
+        },
+        &system(),
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EventPayload::ToolCallRequested(_))),
+        "the answer stands until its result reaches the chat; got {events:?}"
+    );
+}
+
+#[test]
 fn work_left_behind_and_work_cancelled_end_differently() {
     let outcome = |agg: &Session, events: &[EventPayload], id: &str| {
         let place = events.iter().find_map(|e| match e {

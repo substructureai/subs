@@ -165,7 +165,6 @@ impl SessionState {
                     script_file_bytes: 0,
                     script_skill_files: None,
                     script_asked: Vec::new(),
-                    recorded: false,
                     script_made: Vec::new(),
                 }),
                 &BranchId::from(payload.branch.clone()),
@@ -315,14 +314,6 @@ impl SessionState {
         if kind != EffectKind::ConnectorSync {
             if let Some(effect) = self.effect_mut(kind, &p.id) {
                 effect.tracking.void();
-            }
-        }
-        if kind == EffectKind::ToolCall {
-            for e in self.effects.values_mut() {
-                match &mut e.payload {
-                    EffectPayload::ToolCall(tool) if e.id == p.id => tool.recorded = true,
-                    _ => {}
-                }
             }
         }
         self.dequeue(kind, &p.id);
@@ -728,9 +719,6 @@ impl SessionState {
         let indexed = crate::tree::index(ctx.sequence, event);
         if let Some(node) = &indexed.node {
             match &node.fact {
-                crate::tree::Fact::Message { message, .. } => {
-                    self.answered(message, &BranchId::from(node.branch()))
-                }
                 crate::tree::Fact::Context { call, .. } => {
                     if let Some(effect) = self.effect_mut(EffectKind::LlmCall, call) {
                         effect.question = Some(node.clone());

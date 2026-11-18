@@ -24,7 +24,12 @@ impl InterruptKind for Approval {
     fn resumed(&self, tail: &str, payload: &Value, p: &Proposing<'_>) -> Option<DecisionResponse> {
         let transcript = p.state.transcript();
         let transcript = transcript.as_slice();
-        let dispatched = p.state.session().dispatched_calls();
+        let dispatched: Vec<String> = transcript
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .map(|c| c.id.clone())
+            .filter(|id| p.state.session().dispatched(id))
+            .collect();
         let dispatched = dispatched.as_slice();
         let config = p.state.config();
         let config = config.as_ref();

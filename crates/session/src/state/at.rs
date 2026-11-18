@@ -290,15 +290,26 @@ impl<'a, 'n> At<'a, 'n> {
             .collect()
     }
 
-    /// The skills loaded on this path: each `skill` call that answered.
+    /// The skills loaded on this path: each `skill` call answered on it.
     pub fn loaded_skills(&self) -> std::collections::HashSet<String> {
         let named = |arguments: &str| -> Option<String> {
             let arguments: serde_json::Value = serde_json::from_str(arguments).ok()?;
             Some(arguments.get("name")?.as_str()?.to_string())
         };
         let mut answered = std::collections::HashSet::new();
+        let mut done = std::collections::HashSet::new();
         let mut loaded = std::collections::HashSet::new();
         for node in self.up() {
+            if let (Some((EffectKind::ToolCall, call)), Some(crate::tree::Outcome::Done)) =
+                (node.fact.answer(), node.fact.outcome())
+            {
+                done.insert(call.to_string());
+            }
+            if let Some(EventPayload::ToolCallRequested(asked)) = node.fact.by() {
+                if asked.name == SKILL && done.contains(&asked.id) {
+                    loaded.extend(named(&asked.arguments));
+                }
+            }
             let Some(m) = node.message() else { continue };
             if let Some(id) = &m.tool_call_id {
                 answered.insert(id.clone());
@@ -310,17 +321,6 @@ impl<'a, 'n> At<'a, 'n> {
                     .filter_map(|c| named(&c.function.arguments)),
             );
         }
-        let path = self.path_set();
-        loaded.extend(
-            self.state
-                .effects
-                .values()
-                .filter(|e| SessionState::anchored_on(&path, e.asked_at.as_deref()))
-                .filter(|e| e.tracking.status() == EffectStatus::Completed)
-                .filter_map(EffectState::tool)
-                .filter(|asked| asked.name == SKILL)
-                .filter_map(|asked| named(&asked.arguments)),
-        );
         loaded
     }
 

@@ -28,6 +28,23 @@ impl View {
         self.tree.turn_finished(turn_id)
     }
 
+    /// Whether a tool or subagent call has gone out: it is live, or answered.
+    pub fn dispatched(&self, id: &str) -> bool {
+        let sent = |kind: EffectKind| kind == EffectKind::ToolCall || kind == EffectKind::Subagent;
+        self.state
+            .effects
+            .contains_key(&(EffectKind::ToolCall, id.to_string()))
+            || self
+                .state
+                .effects
+                .contains_key(&(EffectKind::Subagent, id.to_string()))
+            || self
+                .tree
+                .answers(id)
+                .iter()
+                .any(|n| n.fact.answer().is_some_and(|(kind, _)| sent(kind)))
+    }
+
     /// Where `branch` points: its leaf while open, else the leaf stored
     /// for it.
     pub fn pointer(&self, branch: &BranchId) -> Option<String> {

@@ -464,7 +464,9 @@ pub fn request(
             AskAnswer::Run(Some((name, arguments))),
         ));
     }
-    if state.has_effect(EffectKind::ToolCall, &tool_call_id) {
+    if state.has_effect(EffectKind::ToolCall, &tool_call_id)
+        || answered_unrecorded(state, &tool_call_id, branch)
+    {
         return Ok(Vec::new());
     }
     let call = requested(
@@ -477,6 +479,24 @@ pub fn request(
         branch,
     );
     Ok(vec![EventPayload::ToolCallRequested(call)])
+}
+
+/// Whether a call is answered and its result has not reached `branch` yet.
+fn answered_unrecorded(state: &View, id: &str, branch: &BranchId) -> bool {
+    let answers = state.tree.answers(id);
+    if !answers
+        .iter()
+        .any(|n| n.fact.answer() == Some((EffectKind::ToolCall, id)))
+    {
+        return false;
+    }
+    let path = state
+        .pointer(branch)
+        .map(|leaf| state.path_ids(&leaf))
+        .unwrap_or_default();
+    !answers
+        .iter()
+        .any(|n| n.message().is_some() && path.contains(n.id()))
 }
 
 fn requested(
