@@ -839,3 +839,131 @@ fn a_cancel_that_drops_queued_names_the_joined_messages() {
         "{events:?}"
     );
 }
+
+#[test]
+fn a_cancel_keeps_a_joined_message_the_worker_already_holds() {
+    let mut t = asking("hi");
+    t.join(with_id("m1", "one more thing"), "turn-2", &[]);
+    t.answer("call-1", vec![]);
+    t.joined(reply("call-1", "hello", vec![]), vec![]);
+    assert!(matches!(
+        t.live_trigger(),
+        Trigger::ClientMessage {
+            queue: QueueMode::Join,
+            ..
+        }
+    ));
+    let held = t.live_decision();
+
+    t.run(
+        CommandPayload::CancelSession { drop_queued: false },
+        &frontend(),
+    );
+
+    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_ne!(t.live_decision(), held, "it is asked again");
+    assert!(matches!(
+        t.live_trigger(),
+        Trigger::ClientMessage { ref messages, .. } if texts(messages) == ["one more thing"]
+    ));
+    assert_eq!(t.live_turn().as_deref(), Some("turn-2"));
+}
+
+#[test]
+fn a_late_answer_to_a_cancelled_join_is_ignored() {
+    let mut t = asking("hi");
+    t.join(with_id("m1", "one more thing"), "turn-2", &[]);
+    t.answer("call-1", vec![]);
+    t.joined(reply("call-1", "hello", vec![]), vec![]);
+    let held = t.live_decision();
+    t.run(
+        CommandPayload::CancelSession { drop_queued: false },
+        &frontend(),
+    );
+    let before = texts(&t.recorded());
+
+    t.run(
+        CommandPayload::SubmitWorkerDecision {
+            decision_id: held,
+            transcript: vec![with_id("m1", "one more thing")],
+            actions: vec![done()],
+            state: None,
+            agent: None,
+        },
+        &system(),
+    );
+
+    assert_eq!(
+        texts(&t.recorded()),
+        before,
+        "nothing lands from the old asking"
+    );
+    assert!(t.joins().len() == 1, "the message still waits for its turn");
+    assert_eq!(t.live_turn().as_deref(), Some("turn-2"));
+}
+
+#[test]
+fn a_cancel_that_drops_queued_names_a_joined_message_the_worker_holds() {
+    let mut t = asking("hi");
+    t.join(with_id("m1", "one more thing"), "turn-2", &[]);
+    t.answer("call-1", vec![]);
+    t.joined(reply("call-1", "hello", vec![]), vec![]);
+    let events = t.run(
+        CommandPayload::CancelSession { drop_queued: true },
+        &frontend(),
+    );
+    assert!(t.joins().is_empty());
+    assert!(
+        events.iter().any(|e| matches!(e,
+            EventPayload::DecisionDropped(d) if d.messages == vec!["m1".to_string()])),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_cancel_drops_a_joined_message_running_its_own_turn() {
+    let mut t = Trace::create();
+    t.decide(vec![], vec![]);
+    t.submit("hi", Some("turn-1"));
+    t.decide_appending(user_message("hi"), vec![done()]);
+    t.join(with_id("m1", "later"), "turn-2", &[]);
+    t.decide(vec![], vec![done()]);
+    assert_eq!(t.live_turn().as_deref(), Some("turn-2"));
+
+    let events = t.run(
+        CommandPayload::CancelSession { drop_queued: false },
+        &frontend(),
+    );
+
+    assert!(!t.agg.state.has_pending_worker_decision());
+    assert!(
+        events.iter().any(|e| matches!(e,
+            EventPayload::DecisionDropped(d) if d.messages == vec!["m1".to_string()])),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_second_cancel_drops_the_message_the_first_one_kept() {
+    let mut t = asking("hi");
+    t.join(with_id("m1", "one more thing"), "turn-2", &[]);
+    t.answer("call-1", vec![]);
+    t.joined(reply("call-1", "hello", vec![]), vec![]);
+    t.run(
+        CommandPayload::CancelSession { drop_queued: false },
+        &frontend(),
+    );
+    assert_eq!(t.live_turn().as_deref(), Some("turn-2"));
+
+    let events = t.run(
+        CommandPayload::CancelSession { drop_queued: false },
+        &frontend(),
+    );
+
+    assert!(!t.agg.state.has_pending_worker_decision());
+    assert!(
+        events.iter().any(|e| matches!(e,
+            EventPayload::DecisionDropped(d) if d.messages == vec!["m1".to_string()])),
+        "{events:?}"
+    );
+}

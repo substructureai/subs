@@ -180,7 +180,7 @@ Engine bookkeeping. Useful for monitoring.
 | `decision.dispatched` | The request went to the worker. |
 | `decision.completed` | The worker answered. |
 | `decision.errored` | The decision failed. |
-| `decision.dropped` | The decision was abandoned: `{ id, messages?, reason? }`. `messages` holds the ids of the client messages that it held. |
+| `decision.dropped` | The decision was abandoned: `{ id, messages?, reason? }`. `messages` holds the ids of the client messages that it held and that were abandoned; it is empty when they wait for the next turn. |
 | `call.voided` | A call ended before it settled: `{ kind, id, reason? }`. |
 
 ## Delivery

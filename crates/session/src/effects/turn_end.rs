@@ -87,7 +87,10 @@ impl SessionState {
         events
     }
 
-    pub fn cancel_run(&self, drop_queued: bool) -> Vec<EventPayload> {
+    /// Stops the run. A joined message the worker already holds in the
+    /// running turn is asked again, to run as the next turn, unless queued
+    /// work is dropped too.
+    pub fn cancel_run(&self, ids: &Ids, drop_queued: bool) -> Vec<EventPayload> {
         let cancelled = serde_json::to_value(InterruptResolution {
             status: ResumeStatus::Cancelled,
             payload: serde_json::Value::Null,
@@ -107,19 +110,38 @@ impl SessionState {
             .collect();
         events.extend(self.void_turn_branches());
         events.extend(self.void_effects(|_, tracking, _| tracking.is_unsettled()));
-        events.extend(
-            self.effects_of(EffectKind::Decision)
-                .filter(|e| !self.detached(&e.branch))
-                .filter(|e| {
-                    let Some(d) = e.decision() else { return false };
-                    let waits =
-                        e.tracking.status() == EffectStatus::Queued && !d.trigger.is_turn_work();
-                    e.tracking.is_unsettled()
-                        && !matches!(d.trigger, Trigger::SessionStart)
-                        && (drop_queued || !waits)
-                })
-                .map(|e| self.decision_dropped(&e.id)),
-        );
+        for e in self
+            .effects_of(EffectKind::Decision)
+            .filter(|e| !self.detached(&e.branch))
+        {
+            let Some(d) = e.decision() else { continue };
+            let waits = e.tracking.status() == EffectStatus::Queued && !d.trigger.is_turn_work();
+            if !e.tracking.is_unsettled()
+                || matches!(d.trigger, Trigger::SessionStart)
+                || (waits && !drop_queued)
+            {
+                continue;
+            }
+            let owns = d
+                .turn
+                .as_ref()
+                .is_some_and(|t| d.trigger.owns_turn(&e.id, &t.id));
+            if d.trigger.is_join() && !drop_queued && !owns {
+                events.push(EventPayload::DecisionDropped(DecisionDropped {
+                    id: e.id.clone(),
+                    reason: Default::default(),
+                    messages: Vec::new(),
+                    node: None,
+                }));
+                events.push(super::decision_queued_on(
+                    ids,
+                    d.trigger.clone(),
+                    e.branch.clone().into(),
+                ));
+                continue;
+            }
+            events.push(self.decision_dropped(&e.id));
+        }
         let error = ErrorInfo::new(ErrorCode::Cancelled, "cancelled");
         if let Some(turn) = &self.turn {
             events.push(completed(turn, Some(&error)));

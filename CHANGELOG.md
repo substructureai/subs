@@ -42,6 +42,7 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - A reset after a summary now runs, and keeps only the running turn's messages. It used to be skipped.
 - A tool call made while its connection is listed again now goes to the connection, not the worker.
 - A branch can list a connection its own config names again. It used to need the conversation's config to name it.
+- A cancel keeps a joined message that the worker already holds, and it runs as the next turn. It used to be dropped.
 - AG-UI shows a subagent whose run fails as a failed tool result. It used to show a successful one with `null` content.
 - A side call no longer reaches the chat over AG-UI or Slack, no longer counts as the conversation's read for the context limit, and is no longer taken for the summary while the engine makes room.
 - A user message that a client sends with a recorded id and other words is now an edit. Before, the engine ignored it.

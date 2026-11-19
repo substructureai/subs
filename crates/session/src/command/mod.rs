@@ -1623,7 +1623,7 @@ impl Working {
                 }
                 self.emit(EventPayload::SessionCancelled);
                 self.then(|s| cancelled(s.close_open_calls(s.ids(), None)))
-                    .then(|s| cancelled(s.cancel_run(drop_queued)));
+                    .then(|s| cancelled(s.cancel_run(s.ids(), drop_queued)));
                 Ok(())
             }
 
