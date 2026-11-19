@@ -33,11 +33,13 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - A task handed out three times without finishing is dropped and logged, instead of taking the process down on every restart. Each task logs its session and kind when it starts.
 - A call now leaves the session's state as soon as it is answered. A subagent's call leaves when its run answers it, or when a detached run starts. A model call requested again with the id of an answered one runs again. A subagent requested again with the id of an answered one does nothing. Settling answered work does nothing when the engine does it, or for an interrupt or a decision. Otherwise it returns `effect_not_pending`.
 - `decision.queued` now has an `anchor`, the node that its trigger's call was asked at, and the call's `branch`.
+- `message.new` and every event's `node` carry the `turn` they were written in. A copy keeps its original's.
 
 ### Fixed
 
 - A decision that answers a script's calls and also moves off the script no longer runs those calls on their own.
 - A subagent that runs past its deadline now ends its run with the error, and its call is answered once. It used to be answered again when the run finished.
+- A reset after a summary now runs, and keeps only the running turn's messages. It used to be skipped.
 - AG-UI shows a subagent whose run fails as a failed tool result. It used to show a successful one with `null` content.
 - A side call no longer reaches the chat over AG-UI or Slack, no longer counts as the conversation's read for the context limit, and is no longer taken for the summary while the engine makes room.
 - A user message that a client sends with a recorded id and other words is now an edit. Before, the engine ignored it.

@@ -240,6 +240,7 @@ mod tests {
                     parent_id: None,
                     branch: None,
                     aside: false,
+                    turn: None,
                 },
             }),
             &ApplyContext {

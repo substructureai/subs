@@ -1280,6 +1280,7 @@ mod tests {
                 parent_id: (i > 0).then(|| messages[i - 1].id.clone()),
                 copied_from: None,
                 branch: None,
+                turn: None,
             })
             .collect();
         MessageTree {

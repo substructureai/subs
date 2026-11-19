@@ -122,6 +122,7 @@ impl Working {
                 parent_id: parent_id.replace(id),
                 copied_from,
                 branch: Some(start.id.clone()),
+                turn: None,
             }));
         }
         Ok(start.id)
@@ -224,6 +225,7 @@ impl Working {
                 parent_id: from,
                 branch: Some(branch.to_string()),
                 aside: false,
+                turn: None,
             },
         }));
     }
@@ -407,6 +409,7 @@ impl Working {
                 parent_id: own.replace(id),
                 copied_from: None,
                 branch: Some(branch.clone()),
+                turn: None,
             }));
         }
         let name = self.open_run(&key).and_then(|b| b.name.clone());

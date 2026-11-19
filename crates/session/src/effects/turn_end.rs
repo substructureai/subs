@@ -231,6 +231,7 @@ impl View {
                 parent_id: parent.replace(id),
                 copied_from: None,
                 branch: None,
+                turn: None,
             }));
         }
         let voided: Vec<(EffectKind, String)> = self

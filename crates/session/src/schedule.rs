@@ -546,6 +546,7 @@ mod tests {
             parent_id: None,
             copied_from: None,
             branch: None,
+            turn: None,
         });
         s.branches.insert(
             BranchId::MAIN,
@@ -585,7 +586,6 @@ mod tests {
             "turn-1".to_string(),
             0,
             epoch(),
-            None,
             Default::default(),
         ));
         add_decision(&mut s, "d-2", EffectStatus::Queued, deferred("turn-2"));
@@ -622,7 +622,6 @@ mod tests {
             "turn-2".to_string(),
             0,
             epoch(),
-            None,
             Default::default(),
         ));
         add_decision(&mut s, "d-2", EffectStatus::Queued, deferred("turn-2"));

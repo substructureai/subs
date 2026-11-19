@@ -628,7 +628,6 @@ impl SessionState {
                     p.turn_id.clone(),
                     ctx.sequence,
                     now,
-                    self.leaf(&BranchId::MAIN).map(str::to_string),
                     p.metadata.clone(),
                 ));
             }

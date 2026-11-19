@@ -178,18 +178,26 @@ pub fn overflow(state: &View, id: &str) -> Option<ContextLimited> {
     })
 }
 
+/// The messages the running turn wrote, or the whole history when it wrote
+/// none on this path.
 pub fn turn_messages(state: &View, path: &[Message]) -> Vec<DraftMessage> {
-    let from = state
-        .turn
-        .as_ref()
-        .and_then(|t| state.tree.message_at(t.head.as_deref()))
-        .and_then(|head| path.iter().position(|m| m.id == head))
-        .map_or(0, |at| at + 1);
-    history(&path[from..])
-        .into_iter()
-        .cloned()
-        .map(DraftMessage::from)
-        .collect()
+    let history = history(path);
+    let turn = state.turn.as_ref().map(|t| t.id.as_str());
+    let ours: Vec<&Message> = history
+        .iter()
+        .copied()
+        .filter(|m| {
+            state
+                .tree
+                .get(&m.id)
+                .is_some_and(|n| n.place.turn.as_deref() == turn)
+        })
+        .collect();
+    let kept = match turn.is_some() && !ours.is_empty() {
+        true => ours,
+        false => history,
+    };
+    kept.into_iter().cloned().map(DraftMessage::from).collect()
 }
 
 fn cut(messages: &[&Message], keep: u64) -> usize {

@@ -20,6 +20,9 @@ pub struct Place {
     /// Hung off a path no pointer is on, so it moves no leaf.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub aside: bool,
+    /// The turn it was written in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
 }
 
 /// How a piece of work ended.
@@ -232,6 +235,7 @@ impl Node {
                 parent_id: m.parent_id.clone(),
                 branch: m.branch.clone(),
                 aside: false,
+                turn: m.turn.clone(),
             },
             fact: Fact::Message {
                 message: m.message.clone(),
@@ -744,8 +748,41 @@ fn answer(node: &Option<Place>, work: EffectKind, call: &str, by: &EventPayload)
     })
 }
 
+/// Where an event puts its node, for an event that writes one.
+pub fn place_mut(payload: &mut EventPayload) -> Option<&mut Place> {
+    match payload {
+        EventPayload::StateUpdated(v) => Some(&mut v.node),
+        EventPayload::ConfigUpdated(v) => Some(&mut v.node),
+        EventPayload::ConfigReset(v) => Some(&mut v.node),
+        EventPayload::ContextPlaced(c) => Some(&mut c.node),
+        EventPayload::ToolCallRequested(p) => p.node.as_mut(),
+        EventPayload::SubagentRequested(p) => p.node.as_mut(),
+        EventPayload::SubagentStarted(p) => p.node.as_mut(),
+        EventPayload::SubagentTurnCompleted(p) => p.node.as_mut(),
+        EventPayload::SubagentErrored(p) => p.node.as_mut(),
+        EventPayload::SessionInterrupted(p) => p.node.as_mut(),
+        EventPayload::InterruptResumed(p) => p.node.as_mut(),
+        EventPayload::ConnectorSyncRequested(p) => p.node.as_mut(),
+        EventPayload::ConnectorSyncCompleted(p) => p.node.as_mut(),
+        EventPayload::ConnectorSyncErrored(p) => p.node.as_mut(),
+        EventPayload::System1CallRequested(p) => p.node.as_mut(),
+        EventPayload::System1CallCompleted(p) => p.node.as_mut(),
+        EventPayload::System1CallErrored(p) => p.node.as_mut(),
+        EventPayload::DecisionDispatched(p) => p.node.as_mut(),
+        EventPayload::DecisionCompleted(p) => p.node.as_mut(),
+        EventPayload::DecisionErrored(p) => p.node.as_mut(),
+        EventPayload::DecisionDropped(p) => p.node.as_mut(),
+        EventPayload::CallVoided(p) => p.node.as_mut(),
+        EventPayload::ToolCallCompleted(p) => p.node.as_mut(),
+        EventPayload::ToolCallErrored(p) => p.node.as_mut(),
+        EventPayload::LlmCallCompleted(p) => p.node.as_mut(),
+        EventPayload::LlmCallErrored(p) => p.node.as_mut(),
+        _ => None,
+    }
+}
+
 impl Node {
-    fn of_event(payload: &EventPayload) -> Option<Node> {
+    pub(crate) fn of_event(payload: &EventPayload) -> Option<Node> {
         Some(match payload {
             EventPayload::NewMessage(m) => Node::of_message(m),
             EventPayload::StateUpdated(v) => Node {
@@ -871,6 +908,7 @@ mod tests {
             parent_id: parent.map(str::to_string),
             branch: None,
             aside,
+            turn: None,
         };
         let fact = Fact::Ask {
             work,
@@ -890,6 +928,7 @@ mod tests {
             parent_id: None,
             branch: None,
             aside: false,
+            turn: None,
         };
         let asked = Asked {
             llm: "claude".to_string(),

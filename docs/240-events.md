@@ -49,7 +49,7 @@ type Event = {
 
 `seq` orders the log. It starts at 1 and never repeats.
 
-An event that asks a question or answers one carries `node: { id, parent_id?, branch? }`, its place in the conversation's tree. Asking: a model call's `context.placed`, `tool.call.requested`, `subagent.requested`, `session.interrupted`, `connector.sync.requested`, `system1.call.requested` and `decision.dispatched`. Answering: their `*.completed`, `subagent.started` for a detached call, `session.interrupt_resumed`, an `*.errored` that ends its work, `call.voided` and `decision.dropped`, whose `reason` is `cancelled` when the session was cancelled and absent when the work was left behind by a move or a closed branch. A question is placed once, when first asked. An answer sits at its branch's leaf while its question is on that path; otherwise it hangs directly below the question with `aside: true` and moves no leaf. A `decision.queued` whose trigger names a call carries that call's `branch` and, as `anchor`, the node it was asked at, so the decision does not depend on the call still being open.
+An event that asks a question or answers one carries `node: { id, parent_id?, branch?, turn? }`, its place in the conversation's tree. `turn` is the turn it was written in. Asking: a model call's `context.placed`, `tool.call.requested`, `subagent.requested`, `session.interrupted`, `connector.sync.requested`, `system1.call.requested` and `decision.dispatched`. Answering: their `*.completed`, `subagent.started` for a detached call, `session.interrupt_resumed`, an `*.errored` that ends its work, `call.voided` and `decision.dropped`, whose `reason` is `cancelled` when the session was cancelled and absent when the work was left behind by a move or a closed branch. A question is placed once, when first asked. An answer sits at its branch's leaf while its question is on that path; otherwise it hangs directly below the question with `aside: true` and moves no leaf. A `decision.queued` whose trigger names a call carries that call's `branch` and, as `anchor`, the node it was asked at, so the decision does not depend on the call still being open.
 
 ## Conversation
 
@@ -58,7 +58,7 @@ Render a chat from these.
 | Event | Payload |
 | --- | --- |
 | `session.created` | The session exists. |
-| `message.new` | A message joined the tree: `{ message, parent_id?, copied_from? }`. `copied_from` names the original of a copy. |
+| `message.new` | A message joined the tree: `{ message, parent_id?, copied_from?, turn? }`. `copied_from` names the original of a copy. `turn` is the turn it was written in; a copy keeps its original's. A snapshot's message tree leaves it out. |
 | `branch.moved` | The active leaf changed: `{ leaf, branch? }`. A client switched versions, or a reply dropped messages. With `branch`, that branch's leaf moved. |
 | `context.placed` | `{ id, parent_id?, branch?, call, placed?, tools, asked }`. Written at the branch's leaf when a model call is first dispatched: what it put into its prompt, the tools it was sent, and what it asked for (`llm`, `model`, its settings, `stream`, `retry` and its own `tools`), so later calls send the same prefix and a call is read from the path once it is gone. Each `tools` is `{ "set": [...] }`, or `{ "as": id }` naming the context node above that holds the same set. A retry reads the node it has and writes none. |
 | `turn.started` | A turn began: `{ turn_id, metadata? }`. `metadata` is the `metadata` the turn was submitted with. For a merged turn, a later submit's key wins. |

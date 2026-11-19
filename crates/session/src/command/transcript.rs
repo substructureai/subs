@@ -70,6 +70,7 @@ impl View {
                 parent_id: cursor.replace(id),
                 copied_from,
                 branch: branch.clone(),
+                turn: None,
             }));
         }
         let place = |cursor: &mut Option<String>| {
@@ -79,6 +80,7 @@ impl View {
                 parent_id: cursor.replace(id),
                 branch: branch.clone(),
                 aside: false,
+                turn: None,
             }
         };
         let forks = self

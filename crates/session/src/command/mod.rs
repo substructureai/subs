@@ -426,6 +426,14 @@ impl Working {
     fn emit(&mut self, mut payload: EventPayload) {
         self.stamp(&mut payload);
         self.place(&mut payload);
+        self.stamp_turn(&mut payload);
+        #[cfg(test)]
+        assert!(
+            matches!(payload, EventPayload::NewMessage(_))
+                || crate::tree::Node::of_event(&payload).is_none()
+                || crate::tree::place_mut(&mut payload.clone()).is_some(),
+            "a node this event writes is not stamped: {payload:?}"
+        );
         self.seq += 1;
         self.state.apply(
             &payload,
@@ -438,6 +446,29 @@ impl Working {
         self.events.push((payload, meta));
         #[cfg(test)]
         self.check_invariants();
+    }
+
+    /// Stamps a node with the turn its branch is running for, and a copy
+    /// with its original's.
+    fn stamp_turn(&self, payload: &mut EventPayload) {
+        let turn = |branch: Option<&str>| match branch {
+            None => self.turn.as_ref().map(|t| t.id.clone()),
+            Some(b) => self
+                .open_run(&BranchId::from(b))
+                .and_then(|r| r.turn_id.clone()),
+        };
+        if let EventPayload::NewMessage(m) = payload {
+            if m.turn.is_none() {
+                m.turn = match &m.copied_from {
+                    Some(original) => self.tree.get(original).and_then(|n| n.place.turn.clone()),
+                    None => turn(m.branch.as_deref()),
+                };
+            }
+        } else if let Some(place) = crate::tree::place_mut(payload) {
+            if place.turn.is_none() {
+                place.turn = turn(place.branch.as_deref());
+            }
+        }
     }
 
     /// Puts a question or an answer in the tree: a question at its branch's
@@ -542,6 +573,7 @@ impl Working {
             parent_id: leaf,
             branch: branch.clone().into(),
             aside,
+            turn: None,
         })
     }
 
@@ -565,6 +597,7 @@ impl Working {
             },
             branch: effect.branch.clone().into(),
             aside: !on_path,
+            turn: None,
         })
     }
 
@@ -583,6 +616,7 @@ impl Working {
             parent_id: Some(question.id().to_string()),
             branch: question.place.branch.clone(),
             aside: true,
+            turn: None,
         })
     }
 

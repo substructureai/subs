@@ -431,6 +431,7 @@ mod tests {
                     parent_id: None,
                     branch: None,
                     aside: false,
+                    turn: None,
                 },
             }),
         );
@@ -507,6 +508,7 @@ mod tests {
                     parent_id: None,
                     branch: None,
                     aside: false,
+                    turn: None,
                 },
             }),
         );
@@ -519,6 +521,7 @@ mod tests {
                     parent_id: None,
                     branch: None,
                     aside: true,
+                    turn: None,
                 }),
                 path: sentry(),
                 attempt: 0,
@@ -534,6 +537,7 @@ mod tests {
                     parent_id: Some("sync-0".to_string()),
                     branch: None,
                     aside: true,
+                    turn: None,
                 }),
                 path: sentry(),
                 error: ErrorInfo::new(
@@ -603,6 +607,7 @@ mod tests {
                     parent_id: None,
                     branch: None,
                     aside: false,
+                    turn: None,
                 },
             }),
         );
@@ -621,6 +626,7 @@ mod tests {
                     parent_id: None,
                     branch: None,
                     aside: true,
+                    turn: None,
                 }),
                 path: sentry(),
                 attempt: 1,
@@ -678,6 +684,7 @@ mod tests {
                     parent_id: None,
                     branch: None,
                     aside: false,
+                    turn: None,
                 },
             }),
         );
@@ -1091,6 +1098,7 @@ mod tests {
                     parent_id: None,
                     branch: None,
                     aside: false,
+                    turn: None,
                 },
             }),
         );

@@ -406,6 +406,7 @@ max_inline = "1kb"
                     reasoning: None,
                 },
                 branch: None,
+                turn: None,
             }],
         };
         mark(

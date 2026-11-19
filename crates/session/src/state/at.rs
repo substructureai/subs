@@ -109,6 +109,7 @@ impl<'a, 'n> At<'a, 'n> {
                 parent_id: None,
                 copied_from: copied_from.clone(),
                 branch: node.branch().map(str::to_string),
+                turn: None,
             });
         }
         nodes.reverse();
@@ -555,6 +556,7 @@ mod tree_tests {
                 parent_id: parent.map(str::to_string),
                 branch: None,
                 aside: false,
+                turn: None,
             },
             fact,
         });

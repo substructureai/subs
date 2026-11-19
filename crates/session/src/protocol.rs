@@ -683,6 +683,9 @@ pub struct NewMessage {
     /// the head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The turn the message was written in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
 }
 
 impl NewMessage {
@@ -692,6 +695,7 @@ impl NewMessage {
             parent_id,
             copied_from: None,
             branch: None,
+            turn: None,
         }
     }
 }

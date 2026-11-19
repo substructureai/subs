@@ -3530,6 +3530,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "turn": {
+                "description": "The turn the message was written in.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [

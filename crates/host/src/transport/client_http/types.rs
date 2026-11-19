@@ -209,6 +209,7 @@ mod tests {
                 parent_id: parent.map(str::to_string),
                 copied_from: None,
                 branch: None,
+                turn: None,
             }),
         };
         let mut s = View::new("s1".to_string());

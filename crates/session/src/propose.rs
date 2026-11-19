@@ -945,6 +945,7 @@ mod tests {
                         parent_id: parent.take(),
                         branch: None,
                         aside: false,
+                        turn: None,
                     },
                     fact: crate::tree::Fact::Context {
                         call: m.id.clone(),
@@ -969,6 +970,7 @@ mod tests {
                 parent_id: parent.take(),
                 copied_from: None,
                 branch: None,
+                turn: None,
             });
             parent = Some(m.id.clone());
         }

@@ -203,6 +203,7 @@ impl View {
                 parent_id: parent,
                 branch: None,
                 aside: false,
+                turn: None,
             },
             fact: crate::tree::Fact::Config { config },
         });

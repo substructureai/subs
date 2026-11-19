@@ -244,8 +244,6 @@ pub struct Turn {
     pub id: String,
     pub started_seq: u64,
     pub started_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub head: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -266,14 +264,12 @@ impl Turn {
         id: String,
         started_seq: u64,
         started_at: DateTime<Utc>,
-        head: Option<String>,
         metadata: BTreeMap<String, String>,
     ) -> Self {
         Turn {
             id,
             started_seq,
             started_at,
-            head,
             metadata,
             called: false,
             context_kept: false,
@@ -586,6 +582,7 @@ impl SessionState {
             parent_id: open.anchor.clone(),
             branch: open.branch.clone().into(),
             aside: false,
+            turn: None,
         };
         let question = crate::tree::Node {
             place,

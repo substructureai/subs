@@ -7676,6 +7676,7 @@ fn a_search_answers_at_the_anchor_of_the_call() {
             parent_id: agg.state.leaf(&BranchId::MAIN).map(str::to_string),
             copied_from: None,
             branch: None,
+            turn: None,
         })],
         &ctx,
     );
@@ -7690,6 +7691,7 @@ fn a_search_answers_at_the_anchor_of_the_call() {
                 parent_id: agg.state.leaf(&BranchId::MAIN).map(str::to_string),
                 branch: None,
                 aside: false,
+                turn: None,
             },
         })],
         &ctx,
@@ -11119,6 +11121,7 @@ fn a_closed_branch_reads_its_own_leaf_until_nothing_names_it() {
             parent_id: Some(parent.to_string()),
             copied_from: None,
             branch: branch.map(str::to_string),
+            turn: None,
         })
     };
     agg.commit(
@@ -11127,6 +11130,7 @@ fn a_closed_branch_reads_its_own_leaf_until_nothing_names_it() {
             parent_id: None,
             copied_from: None,
             branch: None,
+            turn: None,
         })],
         &ctx,
     );
@@ -11219,6 +11223,7 @@ fn interrupt_voiding_is_scoped_to_the_parked_path() {
             parent_id: parent.map(str::to_string),
             copied_from: None,
             branch: None,
+            turn: None,
         })
     };
     let llm = |id: &str, at: &str| {

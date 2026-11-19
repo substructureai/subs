@@ -648,3 +648,55 @@ fn a_held_tree_call_starts_over_on_the_turns_own_messages() {
     assert_eq!((read[0].as_str(), read[2].as_str()), ("be brief", "q2"));
     assert_eq!(listings(&t, "call-2"), 1);
 }
+
+#[test]
+fn a_summary_keeps_earlier_turns_out_of_the_running_one() {
+    let mut t = started(vec![ContextStrategy {
+        over_tokens: Some(1000),
+        keep_tokens: Some(100),
+        ..strategy(ContextStrategyKind::Summarize)
+    }]);
+    turn(&mut t, 1, 100);
+    turn(&mut t, 2, 2000);
+    ask(&mut t, 3);
+    plan(&mut t, "sum-1");
+    answered(&mut t, "sum-1", "they asked twice", 50);
+    summarized(&mut t);
+    let summary = "The earlier conversation was summarized:\n\nthey asked twice";
+    assert_eq!(path(&t), [summary, "q2", "a2", "q3"]);
+
+    let tree = t.agg.state.message_tree();
+    let chat = tree.path_to(tree.head_id.as_deref().unwrap());
+    let running = texts(&crate::context::turn_messages(&t.agg.state, &chat));
+
+    assert_eq!(
+        running,
+        [summary, "q3"],
+        "a kept copy stays in its own turn"
+    );
+}
+
+#[test]
+fn a_turn_that_wrote_nothing_on_the_path_keeps_the_whole_history() {
+    let mut t = started(vec![ContextStrategy {
+        idle_secs: Some(3600),
+        ..strategy(ContextStrategyKind::Reset)
+    }]);
+    turn(&mut t, 1, 100);
+    t.agg.state.state.turn = Some(crate::state::Turn::new(
+        "turn-regenerated".to_string(),
+        0,
+        chrono::Utc::now(),
+        Default::default(),
+    ));
+
+    let tree = t.agg.state.message_tree();
+    let chat = tree.path_to(tree.head_id.as_deref().unwrap());
+    let running = texts(&crate::context::turn_messages(&t.agg.state, &chat));
+
+    assert_eq!(
+        running,
+        ["q1", "a1"],
+        "a reset makes no room rather than none"
+    );
+}
