@@ -721,6 +721,7 @@ mod tests {
                 id: "d1".into(),
                 trigger: crate::session::decision::Trigger::SessionStart,
                 branch: None,
+                anchor: None,
             }),
             meta: EventMeta {
                 status: crate::session::state::SessionStatus::Idle,

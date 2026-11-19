@@ -770,6 +770,9 @@ pub struct DecisionQueued {
     pub trigger: Trigger,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Where the work its trigger names was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
 }
 
 /// Why work ended with no answer of its own.

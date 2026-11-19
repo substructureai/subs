@@ -176,7 +176,10 @@ impl View {
                 .question_id()
                 .or(effect.asked_at.as_deref())
                 .map(str::to_string),
-            None => Some(self.at(Some(id)).context(id)?.id().to_string()),
+            None => match self.question(EffectKind::LlmCall, id) {
+                Some(asked) => Some(asked.id().to_string()),
+                None => Some(self.at(Some(id)).context(id)?.id().to_string()),
+            },
         };
         Some(self.at(node.as_deref()).prompt(id))
     }
@@ -190,7 +193,10 @@ impl View {
                 Some(node) => self.tree.tools(node),
                 None => effect.llm()?.spec.tools.clone(),
             },
-            None => self.at(Some(id)).sent(id)?.tools,
+            None => match self.question(EffectKind::LlmCall, id) {
+                Some(asked) => self.tree.tools(asked.id()),
+                None => self.at(Some(id)).sent(id)?.tools,
+            },
         }
     }
 }

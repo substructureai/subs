@@ -31,6 +31,8 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - `llm.call.dispatched` now has a `fingerprint` of the prompt that the engine sent.
 - A call keeps its prompt in the session only while it is open, and its tools only until its tool calls are answered. A session's state now grows with its conversation, not with its calls times its conversation. A snapshot written before is compacted when it loads. On 161 production sessions, state fell from 163MB to 22MB.
 - A task handed out three times without finishing is dropped and logged, instead of taking the process down on every restart. Each task logs its session and kind when it starts.
+- A call now leaves the session's state as soon as it is answered. A model call requested again with the id of an answered one runs again. Settling answered work does nothing when the engine does it, or for an interrupt or a decision. Otherwise it returns `effect_not_pending`.
+- `decision.queued` now has an `anchor`, the node that its trigger's call was asked at, and the call's `branch`.
 
 ### Fixed
 

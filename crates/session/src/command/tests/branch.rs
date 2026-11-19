@@ -362,11 +362,8 @@ fn a_turn_that_ends_takes_its_blocking_branches_with_it() {
     assert_eq!(branch_closed(&events, "title"), Some(RunEnd::Voided));
     assert!(branch_finished(&events).is_none(), "nobody waits for it");
     assert_eq!(
-        agg.state
-            .tracking(EffectKind::LlmCall, "t1")
-            .unwrap()
-            .status(),
-        EffectStatus::Failed
+        agg.state.ended(EffectKind::LlmCall, "t1"),
+        Some(crate::tree::Outcome::Left)
     );
 }
 
@@ -386,11 +383,8 @@ fn a_detached_branch_outlives_a_cancel() {
         .unwrap()
         .is_unsettled());
     assert_eq!(
-        agg.state
-            .tracking(EffectKind::LlmCall, "c1")
-            .unwrap()
-            .status(),
-        EffectStatus::Failed
+        agg.state.ended(EffectKind::LlmCall, "c1"),
+        Some(crate::tree::Outcome::Cancelled)
     );
 }
 
@@ -1104,7 +1098,7 @@ fn a_message_a_client_edits_in_place_starts_a_new_path() {
 }
 
 #[test]
-fn a_settled_call_stays_until_its_calls_are_answered() {
+fn the_next_call_asks_for_the_tools_an_answered_call_asked_for() {
     let tools = Some(vec![crate::protocol::LlmTool {
         name: "lookup".to_string(),
         description: "Looks it up.".to_string(),
@@ -1148,8 +1142,8 @@ fn a_settled_call_stays_until_its_calls_are_answered() {
     );
     reply(&mut agg, "c1", calling("lookup", "tc-1"));
     assert!(
-        agg.state.llm_call("c1").unwrap().spec.tools.is_some(),
-        "its call is not answered"
+        agg.state.llm_call("c1").is_none(),
+        "answered, it leaves the table"
     );
     echo(&mut agg);
     while live_decision_kind(&agg).is_some_and(|t| matches!(t, Trigger::ToolExecute { .. })) {
@@ -1165,8 +1159,6 @@ fn a_settled_call_stays_until_its_calls_are_answered() {
         ),
         "the next call asks for the same tools"
     );
-    echo(&mut agg);
-    assert!(agg.state.llm_call("c1").is_none(), "answered: released");
 }
 
 #[test]

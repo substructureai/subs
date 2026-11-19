@@ -424,6 +424,7 @@ impl Working {
     }
 
     fn emit(&mut self, mut payload: EventPayload) {
+        self.stamp(&mut payload);
         self.place(&mut payload);
         self.seq += 1;
         self.state.apply(
@@ -606,9 +607,37 @@ impl Working {
         }
     }
 
-    fn emit_all(&mut self, events: Vec<EventPayload>) {
+    fn emit_all(&mut self, mut events: Vec<EventPayload>) {
+        for event in &mut events {
+            self.stamp(event);
+        }
         for event in events {
             self.emit(event);
+        }
+    }
+
+    /// Gives a queued decision the branch and anchor of the work its trigger
+    /// names, read before the batch settles that work.
+    fn stamp(&self, payload: &mut EventPayload) {
+        let EventPayload::DecisionQueued(p) = payload else {
+            return;
+        };
+        let asked = crate::state::trigger_effect(&p.trigger)
+            .filter(|(kind, id)| self.effect(*kind, id).is_none())
+            .and_then(|(kind, id)| self.question(kind, id));
+        if p.branch.is_none() {
+            p.branch = match &asked {
+                Some(node) => node.branch().map(str::to_string),
+                None => self
+                    .trigger_branch(&p.trigger)
+                    .and_then(|b| b.name().map(str::to_string)),
+            };
+        }
+        if p.anchor.is_none() {
+            p.anchor = match &asked {
+                Some(node) => node.parent().map(str::to_string),
+                None => self.trigger_anchor(&p.trigger).map(str::to_string),
+            };
         }
     }
 
@@ -832,6 +861,9 @@ impl Working {
     ) -> Result<(), SessionError> {
         let spec = kind.spec();
         self.try_then(|s| {
+            if s.effect(kind, &id).is_none() && s.answer(kind, &id).is_some() {
+                return s.settled_late(kind, &id, caller).map(|()| Vec::new());
+            }
             spec.authorize(s, &id, caller)?;
             Ok(match spec.resolve(s, &id, attempt, caller)? {
                 Settle::Live => spec.settle(s, &id, outcome),
@@ -851,6 +883,7 @@ impl Working {
             id: decision_id.clone(),
             trigger,
             branch,
+            anchor: None,
         }));
         decision_id
     }

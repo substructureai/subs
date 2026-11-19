@@ -576,11 +576,8 @@ fn done_closes_the_calls_still_open() {
         Some(crate::effects::turn_end::CANCELLED_AT_TURN_END)
     );
     assert_eq!(
-        t.agg
-            .state
-            .effect(EffectKind::ToolCall, "tc-1")
-            .map(|e| e.tracking.status()),
-        Some(EffectStatus::Failed),
+        t.agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Left),
         "the call is voided"
     );
     assert!(matches!(t.live_trigger(), Trigger::TurnFinished { .. }));
@@ -1613,13 +1610,8 @@ fn flow_fork_voids_stranded_work() -> Trace {
 fn trace_fork_voids_stranded_work() {
     let t = flow_fork_voids_stranded_work();
     assert_eq!(
-        t.agg
-            .state
-            .effect(EffectKind::ToolCall, "tc-1")
-            .unwrap()
-            .tracking
-            .status(),
-        EffectStatus::Failed,
+        t.agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Left),
         "the stranded call is voided"
     );
     t.assert_trace(&[

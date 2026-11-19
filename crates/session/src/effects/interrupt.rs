@@ -67,6 +67,7 @@ impl KindSpec for InterruptSpec {
                 id: state.next_id(),
                 trigger,
                 branch: branch.and_then(|b| b.name().map(str::to_string)),
+                anchor: None,
             }));
         }
         events

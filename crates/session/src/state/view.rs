@@ -45,6 +45,71 @@ impl View {
                 .any(|n| n.fact.answer().is_some_and(|(kind, _)| sent(kind)))
     }
 
+    /// The newest answer to `call` as `kind`, from the log.
+    pub fn answer(&self, kind: EffectKind, call: &str) -> Option<crate::tree::NodeRef> {
+        self.tree
+            .answers(call)
+            .into_iter()
+            .rev()
+            .find(|n| n.fact.answer() == Some((kind, call)))
+    }
+
+    /// The question `call` was asked as `kind`: its live asking's, or the one
+    /// above its newest answer once it has left the table.
+    pub fn question(&self, kind: EffectKind, call: &str) -> Option<crate::tree::NodeRef> {
+        if let Some(live) = self.state.effect(kind, call) {
+            return live.question.clone();
+        }
+        let answer = self.answer(kind, call)?;
+        self.tree
+            .up(answer.parent())
+            .find(|n| n.fact.question() == Some((kind, call)))
+    }
+
+    /// A settle of work already answered: refused as its live settle would
+    /// be, then dropped for the engine and for idempotent kinds, and not
+    /// pending for anyone else.
+    pub fn settled_late(
+        &self,
+        kind: EffectKind,
+        id: &str,
+        caller: &crate::Caller,
+    ) -> Result<(), crate::command::SessionError> {
+        match kind {
+            EffectKind::ToolCall => {
+                let asked = self.question(kind, id);
+                if let Some(crate::events::EventPayload::ToolCallRequested(tc)) =
+                    asked.as_ref().and_then(|n| n.fact.by())
+                {
+                    self.check_tool_call_caller(tc, caller)?;
+                }
+            }
+            EffectKind::LlmCall => {
+                if let crate::Caller::Operator { .. } | crate::Caller::Frontend { .. } = caller {
+                    return Err(crate::command::SessionError::EffectWrongHandler);
+                }
+            }
+            EffectKind::Interrupt | EffectKind::Decision => {
+                return kind.spec().authorize(self, id, caller);
+            }
+            _ => kind.spec().authorize(self, id, caller)?,
+        }
+        match caller {
+            crate::Caller::System { .. } => Ok(()),
+            _ => Err(crate::command::SessionError::EffectNotPending),
+        }
+    }
+
+    /// What a tool call's newest answer said, and whether it was an error.
+    pub fn tool_result(&self, id: &str) -> Option<(String, bool)> {
+        super::effects::tool_result(self.answer(EffectKind::ToolCall, id)?.fact.by()?)
+    }
+
+    /// How `call` last ended as `kind`, once it has left the table.
+    pub fn ended(&self, kind: EffectKind, call: &str) -> Option<crate::tree::Outcome> {
+        self.answer(kind, call)?.fact.outcome()
+    }
+
     /// Where `branch` points: its leaf while open, else the leaf stored
     /// for it.
     pub fn pointer(&self, branch: &BranchId) -> Option<String> {

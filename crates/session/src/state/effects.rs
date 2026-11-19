@@ -56,10 +56,6 @@ impl SessionState {
         self.effect(EffectKind::LlmCall, id).and_then(|e| e.llm())
     }
 
-    pub fn tool_result(&self, id: &str) -> Option<(String, bool)> {
-        self.effect(EffectKind::ToolCall, id)?.tool_result()
-    }
-
     pub fn tool_call(&self, id: &str) -> Option<&ToolCallRequested> {
         self.effect(EffectKind::ToolCall, id)?.tool()
     }
@@ -483,11 +479,6 @@ impl EffectState {
             _ => None,
         }
     }
-
-    /// A tool's result and whether it is an error, once it has one.
-    pub fn tool_result(&self) -> Option<(String, bool)> {
-        tool_result(self.answered()?)
-    }
 }
 
 impl EffectPayload {
@@ -635,7 +626,7 @@ pub struct ToolCallState {
     pub script_made: Vec<ScriptMade>,
 }
 
-fn tool_result(by: &EventPayload) -> Option<(String, bool)> {
+pub(crate) fn tool_result(by: &EventPayload) -> Option<(String, bool)> {
     match by {
         EventPayload::ToolCallCompleted(p) => Some((p.result.rendered(), false)),
         EventPayload::ToolCallErrored(p) => Some((p.error.message.clone(), true)),
@@ -718,7 +709,7 @@ pub enum Synced {
     Failed,
 }
 
-pub(super) fn trigger_effect(trigger: &Trigger) -> Option<(EffectKind, &str)> {
+pub(crate) fn trigger_effect(trigger: &Trigger) -> Option<(EffectKind, &str)> {
     match trigger {
         Trigger::ToolFinished { id, .. }
         | Trigger::ToolExecute { id, .. }

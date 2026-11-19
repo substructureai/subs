@@ -220,6 +220,7 @@ pub fn decision_queued_on(ids: &Ids, trigger: Trigger, branch: Option<String>) -
         id: ids.next(),
         trigger,
         branch,
+        anchor: None,
     })
 }
 

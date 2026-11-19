@@ -256,7 +256,7 @@ impl SessionState {
     }
 
     fn apply_decision_queued(&mut self, p: &DecisionQueued, ctx: &ApplyContext) {
-        let anchor = self.trigger_anchor(&p.trigger).map(str::to_string);
+        let anchor = p.anchor.clone();
         if let Some(queued) = self
             .effect_mut(EffectKind::Decision, &p.id)
             .and_then(|e| e.decision_mut())
@@ -273,7 +273,7 @@ impl SessionState {
         let retry_policy = self.worker_retry.clone().unwrap_or(RetryPolicy::no_retry());
         let branch = match &p.branch {
             Some(b) => BranchId::from(b.as_str()),
-            None => self.trigger_branch(&p.trigger).unwrap_or_default(),
+            None => BranchId::MAIN,
         };
         self.insert_effect(
             &p.id,
@@ -737,11 +737,16 @@ impl SessionState {
                     }
                 }
                 crate::tree::Fact::Answer { work, call, .. } => {
-                    if let Some(effect) = self.effect_mut(*work, call) {
-                        effect.answer = Some(node.clone());
-                    }
                     if *work == EffectKind::ToolCall {
                         self.script_answered(call, node);
+                    }
+                    if *work == EffectKind::Subagent {
+                        if let Some(effect) = self.effect_mut(*work, call) {
+                            effect.answer = Some(node.clone());
+                        }
+                    } else {
+                        self.remove_effect(*work, call);
+                        self.dequeue(*work, call);
                     }
                 }
                 _ => {}

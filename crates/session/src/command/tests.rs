@@ -213,13 +213,15 @@ fn frontend_can_complete_own_client_handled_tool_call() {
     );
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert_eq!(tc.tracking.status(), EffectStatus::Completed);
-    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("ok"));
-    assert!(!tc.tool_result().unwrap().1);
+    assert_eq!(
+        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Done)
+    );
+    assert_eq!(
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        Some("ok")
+    );
+    assert!(!agg.state.tool_result("tc-1").unwrap().1);
 }
 
 #[test]
@@ -430,11 +432,7 @@ fn a_result_violating_the_declared_output_schema_settles_as_an_error() {
         .is_some(),
         "the violation reaches the model as the tool's error; got {events:?}"
     );
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert!(tc.tool_result().unwrap().1);
+    assert!(agg.state.tool_result("tc-1").unwrap().1);
 }
 
 #[test]
@@ -445,13 +443,9 @@ fn a_result_satisfying_the_declared_output_schema_settles_normally() {
         matches!(events.as_slice(), [EventPayload::ToolCallCompleted(_), ..]),
         "a conforming result completes; got {events:?}"
     );
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert!(!tc.tool_result().unwrap().1);
+    assert!(!agg.state.tool_result("tc-1").unwrap().1);
     assert_eq!(
-        tc.tool_result().map(|r| r.0).as_deref(),
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some(r#"{"temp_c": 21}"#)
     );
 }
@@ -597,11 +591,10 @@ fn machine_completes_worker_handled_tool_call_after_worker_releases_decision() {
     );
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert_eq!(tc.tracking.status(), EffectStatus::Completed);
+    assert_eq!(
+        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Done)
+    );
 }
 
 #[test]
@@ -648,11 +641,10 @@ fn machine_completes_worker_handled_tool_call_before_worker_releases_decision() 
     );
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert_eq!(tc.tracking.status(), EffectStatus::Completed);
+    assert_eq!(
+        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Done)
+    );
 }
 
 #[test]
@@ -1479,12 +1471,14 @@ fn submit_messages_single_answer_takes_the_fast_path() {
         "the fast path fires tool.finished, not a transcript; got {events:?}"
     );
 
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert_eq!(tc.tracking.status(), EffectStatus::Completed);
-    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("the answer"));
+    assert_eq!(
+        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Done)
+    );
+    assert_eq!(
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        Some("the answer")
+    );
 }
 
 #[test]
@@ -1591,12 +1585,14 @@ fn submit_messages_with_tool_results_and_a_user_message_settles_and_delivers_onc
         "one decision carries the whole submission"
     );
 
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert_eq!(tc.tracking.status(), EffectStatus::Completed);
-    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("R"));
+    assert_eq!(
+        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Done)
+    );
+    assert_eq!(
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        Some("R")
+    );
 }
 
 #[test]
@@ -1843,12 +1839,8 @@ fn scrambled_answer_takes_the_bedrock_path() {
         "a scrambled view delivers as a transcript; got {events:?}"
     );
     assert_eq!(
-        agg.state
-            .effect(EffectKind::ToolCall, "tc-1")
-            .unwrap()
-            .tracking
-            .status(),
-        EffectStatus::Completed
+        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Done)
     );
 }
 
@@ -2147,11 +2139,10 @@ fn complete_llm_call_emits_completed() {
         .is_some(),
         "completion fires an llm.finished trigger; got {events:?}"
     );
-    let call = agg
-        .state
-        .effect(EffectKind::LlmCall, "llm-1")
-        .expect("llm call present");
-    assert_eq!(call.tracking.status(), EffectStatus::Completed);
+    assert_eq!(
+        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        Some(crate::tree::Outcome::Done)
+    );
 }
 
 #[test]
@@ -2287,11 +2278,10 @@ fn fail_llm_call_emits_errored() {
         ),
         "expected [LlmCallErrored, DecisionDispatched]; got {events:?}"
     );
-    let call = agg
-        .state
-        .effect(EffectKind::LlmCall, "llm-1")
-        .expect("llm call present");
-    assert_eq!(call.tracking.status(), EffectStatus::Failed);
+    assert_eq!(
+        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        Some(crate::tree::Outcome::Failed)
+    );
 }
 
 #[test]
@@ -2685,11 +2675,10 @@ fn return_llm_result_completes_worker_handled_call() {
         .is_some(),
         "completion fires an llm.finished trigger; got {events:?}"
     );
-    let call = agg
-        .state
-        .effect(EffectKind::LlmCall, "llm-1")
-        .expect("llm call present");
-    assert_eq!(call.tracking.status(), EffectStatus::Completed);
+    assert_eq!(
+        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        Some(crate::tree::Outcome::Done)
+    );
 }
 
 #[test]
@@ -2768,13 +2757,15 @@ fn fail_tool_call_emits_errored() {
         ),
         "expected an errored tool.finished for tc-1; got {trigger:?}"
     );
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert_eq!(tc.tracking.status(), EffectStatus::Failed);
-    assert!(tc.tool_result().unwrap().1);
-    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("boom"));
+    assert_eq!(
+        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Failed)
+    );
+    assert!(agg.state.tool_result("tc-1").unwrap().1);
+    assert_eq!(
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        Some("boom")
+    );
     assert!(
         agg.state.turn.is_none(),
         "a call made outside a turn counts toward none"
@@ -3783,6 +3774,39 @@ fn resume_interrupt_emits_resumed() {
         "expected [InterruptResumed, DecisionDispatched]; got {events:?}"
     );
     assert_eq!(agg.state.status, SessionStatus::Idle);
+}
+
+#[test]
+fn resuming_an_answered_interrupt_again_is_a_no_op_for_its_owner_only() {
+    let mut agg = create_session("sess-1", "tenant-a", "user-1");
+    let owner = frontend_caller("tenant-a", "user-1");
+    let resume = || CommandPayload::ResumeInterrupt {
+        interrupt_id: "int-1".to_string(),
+        payload: serde_json::Value::Null,
+    };
+    dispatch(
+        &mut agg,
+        CommandPayload::Interrupt {
+            interrupt_id: "int-1".to_string(),
+            reason: "paused".to_string(),
+            payload: serde_json::Value::Null,
+        },
+        &owner,
+    );
+    dispatch(&mut agg, resume(), &owner);
+    assert!(agg.state.effect(EffectKind::Interrupt, "int-1").is_none());
+
+    let again = agg
+        .try_handle(resume(), &owner)
+        .expect("a retry is accepted");
+    assert!(again.is_empty(), "and changes nothing; got {again:?}");
+    let stranger = agg
+        .try_handle(resume(), &frontend_caller("tenant-a", "user-2"))
+        .expect_err("someone else is refused");
+    assert!(
+        !matches!(stranger, SessionError::EffectNotPending),
+        "without learning it was answered; got {stranger:?}"
+    );
 }
 
 #[test]
@@ -5350,13 +5374,15 @@ fn complete_tool_call_fires_tool_result_without_appending() {
     );
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
-    let tc = agg
-        .state
-        .effect(EffectKind::ToolCall, "tc-1")
-        .expect("tool call present");
-    assert_eq!(tc.tracking.status(), EffectStatus::Completed);
-    assert_eq!(tc.tool_result().map(|r| r.0).as_deref(), Some("ok"));
-    assert!(!tc.tool_result().unwrap().1);
+    assert_eq!(
+        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        Some(crate::tree::Outcome::Done)
+    );
+    assert_eq!(
+        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        Some("ok")
+    );
+    assert!(!agg.state.tool_result("tc-1").unwrap().1);
 }
 
 fn submit_decision(
@@ -5840,14 +5866,21 @@ fn reverse_order_llm_completion_settles_independently() {
 }
 
 #[test]
-fn re_requesting_a_completed_llm_id_noops() {
+fn re_requesting_a_live_llm_id_noops_and_an_answered_one_asks_again() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     request_llm(&mut agg, "llm-1", LlmHandler::Server);
+    let live = request_llm(&mut agg, "llm-1", LlmHandler::Server);
+    assert!(
+        live.is_empty(),
+        "a live id is an idempotent no-op; got {live:?}"
+    );
     complete_llm(&mut agg, "llm-1", 0, &system());
     let again = request_llm(&mut agg, "llm-1", LlmHandler::Server);
     assert!(
-        again.is_empty(),
-        "re-request of a Completed id is an idempotent no-op; got {again:?}"
+        again
+            .iter()
+            .any(|e| matches!(e, EventPayload::LlmCallRequested(_))),
+        "an answered id is asked again; got {again:?}"
     );
 }
 
@@ -5879,12 +5912,8 @@ fn reissue_llm_after_interrupt_with_the_same_id() {
         &system(),
     );
     assert_eq!(
-        agg.state
-            .effect(EffectKind::LlmCall, "llm-1")
-            .unwrap()
-            .tracking
-            .status(),
-        EffectStatus::Failed,
+        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        Some(crate::tree::Outcome::Left),
         "interrupt voids the pending call"
     );
     dispatch(
@@ -5922,12 +5951,8 @@ fn machine_settles_worker_handled_llm_call() {
         .any(|e| matches!(e, EventPayload::LlmCallCompleted(_))));
     assert!(settled_llm_ids(&events).contains(&"llm-1".to_string()));
     assert_eq!(
-        agg.state
-            .effect(EffectKind::LlmCall, "llm-1")
-            .unwrap()
-            .tracking
-            .status(),
-        EffectStatus::Completed
+        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        Some(crate::tree::Outcome::Done)
     );
 }
 
@@ -7526,7 +7551,7 @@ fn connector_tools_reach_the_model_and_route_to_the_engine() {
         "the engine executes it; the worker is not asked to; got {events:?}"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().handler,
+        asked_tool(&agg.state, "tc-1").unwrap().handler,
         ToolHandler::Server,
         "the handler is frozen onto the call"
     );
@@ -7581,6 +7606,25 @@ fn held(agg: &Session) -> Vec<String> {
         .into_iter()
         .map(|t| t.name)
         .collect()
+}
+
+fn asked_tool(state: &crate::state::View, id: &str) -> Option<ToolCallRequested> {
+    match state.question(EffectKind::ToolCall, id)?.fact.by()? {
+        EventPayload::ToolCallRequested(p) => Some(p.clone()),
+        _ => None,
+    }
+}
+
+fn engine_answer(state: &crate::state::View, id: &str) -> Option<crate::protocol::StoredResult> {
+    state.local_connector_answer(id).or_else(|| {
+        match state.answer(EffectKind::ToolCall, id)?.fact.by()? {
+            EventPayload::ToolCallCompleted(c) => Some(c.result.clone()),
+            EventPayload::ToolCallErrored(e) => Some(crate::protocol::StoredResult::error(
+                e.error.message.clone(),
+            )),
+            _ => None,
+        }
+    })
 }
 
 fn call(agg: &mut Session, id: &str, name: &str, arguments: &str) -> Vec<EventPayload> {
@@ -7638,10 +7682,7 @@ fn a_search_answers_at_the_anchor_of_the_call() {
         "the head has dropped the connection, so a new call would find nothing"
     );
 
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -7926,17 +7967,14 @@ fn find_tools_is_answered_from_the_recorded_offer_without_the_connection() {
         "the engine answers it in the same step; got {events:?}"
     );
 
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result, not an error");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
     assert_eq!(answer["tools"][0]["name"], "sentry__search_issues");
     assert_eq!(answer["matched"], 1);
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().target,
+        asked_tool(&agg.state, "tc-1").unwrap().target,
         Some(ConnectorTarget::Find),
         "the route is frozen, so a config change cannot turn this into a remote call, \
          and it stands for no tool on the connection"
@@ -7969,12 +8007,12 @@ fn call_tool_becomes_the_call_it_names() {
          and the executor calls the tool the model named"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().name,
+        asked_tool(&agg.state, "tc-1").unwrap().name,
         "sentry__search_issues",
         "the recorded call names the tool that ran, not the wrapper"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().arguments,
+        asked_tool(&agg.state, "tc-1").unwrap().arguments,
         r#"{"q":"boom"}"#,
         "and carries that tool's own arguments"
     );
@@ -8009,10 +8047,7 @@ fn call_tool_refuses_a_name_the_filter_removed_and_never_dials() {
         "call_tool",
         r#"{"name":"sentry__resolve_issue","arguments":{}}"#,
     );
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error, "a refused name is an error, not a result");
     let message = settled.as_text();
     assert!(
@@ -8024,7 +8059,7 @@ fn call_tool_refuses_a_name_the_filter_removed_and_never_dials() {
         "and what it could have asked for: {message}"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().target,
+        asked_tool(&agg.state, "tc-1").unwrap().target,
         Some(ConnectorTarget::Call),
         "a target naming no connection is what keeps the connection out of it"
     );
@@ -8097,10 +8132,7 @@ fn a_session_at_the_depth_limit_holds_no_subagent_tools() {
 fn tool_search_finds_a_deferred_subagent() {
     let mut agg = subagent_session(Some(true), None);
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"work"}"#);
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     let answer: serde_json::Value = serde_json::from_str(&settled.as_text()).expect("json");
     assert_eq!(answer["tools"][0]["name"], "helper");
     assert_eq!(
@@ -8135,7 +8167,7 @@ fn call_tool_faults_read_a_subagents_message_schema() {
 fn a_direct_tool_call_on_a_subagent_name_stays_with_the_worker() {
     let mut agg = subagent_session(None, None);
     call(&mut agg, "tc-1", "helper", r#"{"message":"go"}"#);
-    let tc = agg.state.tool_call("tc-1").expect("recorded");
+    let tc = asked_tool(&agg.state, "tc-1").expect("recorded");
     assert_eq!(
         tc.handler,
         ToolHandler::Worker,
@@ -8208,10 +8240,7 @@ fn two_searched_connections_share_one_pair_and_one_search() {
     );
 
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"issues"}"#);
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result, not an error");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -8252,10 +8281,7 @@ fn a_connection_added_during_a_session_does_not_move_the_tool_list() {
     );
 
     call(&mut agg, "tc-9", "tool_search", r#"{"query":"issues"}"#);
-    let settled = agg
-        .state
-        .local_connector_answer("tc-9")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-9").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -8308,10 +8334,7 @@ fn a_search_covers_a_connection_that_lists_its_own_tools() {
     );
 
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"issues"}"#);
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -8330,7 +8353,11 @@ fn a_search_covers_a_connection_that_lists_its_own_tools() {
         "call_tool",
         r#"{"name":"sentry__search_issues","arguments":{}}"#,
     );
-    let target = agg.state.tool_call("tc-2").unwrap().target.clone().unwrap();
+    let target = asked_tool(&agg.state, "tc-2")
+        .unwrap()
+        .target
+        .clone()
+        .unwrap();
     assert_eq!(
         target,
         ConnectorTarget::Remote {
@@ -8531,10 +8558,7 @@ fn call_tool_refuses_arguments_that_break_the_tools_own_schema() {
         "call_tool",
         r#"{"name":"sentry__search_issues","arguments":{"query":7}}"#,
     );
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error, "bad arguments are an error");
     let message = settled.as_text();
     assert!(
@@ -8542,7 +8566,7 @@ fn call_tool_refuses_arguments_that_break_the_tools_own_schema() {
         "the message names the field: {message}"
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").unwrap().target,
+        asked_tool(&agg.state, "tc-1").unwrap().target,
         Some(ConnectorTarget::Call),
         "the provider held no schema for the inner tool, so the engine stops the call"
     );
@@ -8557,10 +8581,7 @@ fn call_tool_without_arguments_says_where_they_go() {
         "call_tool",
         r#"{"name":"sentry__search_issues"}"#,
     );
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error);
     let message = settled.as_text();
     assert!(
@@ -8693,10 +8714,7 @@ fn a_worker_tool_can_defer_and_the_search_finds_it() {
     );
 
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"email"}"#);
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a search is a result");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -8712,10 +8730,10 @@ fn a_worker_tool_can_defer_and_the_search_finds_it() {
         "call_tool",
         r#"{"name":"send_email","arguments":{"to":"ops@example.com"}}"#,
     );
-    let asked = agg.state.tool_call("tc-2").unwrap();
+    let asked = asked_tool(&agg.state, "tc-2").unwrap();
     assert_eq!(asked.name, "send_email");
     assert_eq!(asked.arguments, r#"{"to":"ops@example.com"}"#);
-    let tc = agg.state.tool_call("tc-2").unwrap();
+    let tc = asked_tool(&agg.state, "tc-2").unwrap();
     assert_eq!(tc.handler, ToolHandler::Worker);
     assert!(tc.target.is_none(), "no connection is involved");
 }
@@ -8749,10 +8767,7 @@ fn a_deferred_worker_tool_still_checks_its_arguments() {
         "call_tool",
         r#"{"name":"send_email","arguments":{"to":7}}"#,
     );
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error, "bad arguments are an error");
     let message = settled.as_text();
     assert!(
@@ -8782,10 +8797,7 @@ fn call_tool_refuses_a_connection_this_agent_does_not_have() {
         "call_tool",
         r#"{"name":"github__search_issues","arguments":{}}"#,
     );
-    let settled = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers this one");
+    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error, "an unknown connection is an error");
     let message = settled.as_text();
     assert!(
@@ -10689,12 +10701,8 @@ fn submit_settling_a_call_its_own_interrupt_voided_swallows_it() {
         "the settle dies with the voided call; got {events:?}"
     );
     assert_eq!(
-        agg.state
-            .effect(EffectKind::LlmCall, "llm-1")
-            .unwrap()
-            .tracking
-            .status(),
-        EffectStatus::Failed,
+        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        Some(crate::tree::Outcome::Left),
     );
 }
 
@@ -11353,6 +11361,7 @@ fn wake_promotes_a_queued_decision_on_an_unparked_branch() {
                 metadata: Default::default(),
             },
             branch: None,
+            anchor: None,
         })],
         &CommitContext {
             span: SpanContext::root(),
@@ -12368,7 +12377,7 @@ fn an_attachment_call_is_answered_by_the_engine() {
         "attachment_read",
         r#"{"attachment":"sales.csv"}"#,
     );
-    let tc = agg.state.tool_call("tc-1").expect("requested");
+    let tc = asked_tool(&agg.state, "tc-1").expect("requested");
     assert_eq!(tc.handler, ToolHandler::Server);
     assert_eq!(tc.target, Some(ConnectorTarget::Attachment));
     let call = agg
@@ -12840,7 +12849,7 @@ fn finish_llm(agg: &mut Session, call_id: &str) {
 fn load_worker_skill(agg: &mut Session, id: &str, named: &str) {
     call(agg, id, "skill", &format!(r#"{{"name":"{named}"}}"#));
     assert_eq!(
-        agg.state.tool_call(id).map(|t| t.handler),
+        asked_tool(&agg.state, id).map(|t| t.handler),
         Some(ToolHandler::Worker),
         "the worker answers its own skill"
     );
@@ -12884,10 +12893,8 @@ fn a_skills_tools_wait_until_it_loads() {
     );
 
     call(&mut agg, "tc-0", "find_bookings", "{}");
-    let refused = agg
-        .state
-        .local_connector_answer("tc-0")
-        .expect("the engine answers a locked call itself");
+    let refused =
+        engine_answer(&agg.state, "tc-0").expect("the engine answers a locked call itself");
     assert!(refused.is_error);
     assert!(
         refused.as_text().contains("comes with the skill `visits`"),
@@ -12968,8 +12975,7 @@ fn searched_skills_are_found_beside_tools_and_not_listed() {
 
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"bookings"}"#);
     let answer: serde_json::Value = serde_json::from_str(
-        &agg.state
-            .local_connector_answer("tc-1")
+        &engine_answer(&agg.state, "tc-1")
             .expect("the engine answers a search")
             .as_text(),
     )
@@ -12994,10 +13000,7 @@ fn searched_skills_are_found_beside_tools_and_not_listed() {
         "call_tool",
         r#"{"name":"find_bookings","arguments":{}}"#,
     );
-    let refused = agg
-        .state
-        .local_connector_answer("tc-2")
-        .expect("the engine answers it");
+    let refused = engine_answer(&agg.state, "tc-2").expect("the engine answers it");
     assert!(
         refused.as_text().contains("comes with the skill `visits`"),
         "call_tool refuses it the same way: {}",
@@ -13015,14 +13018,11 @@ fn call_tool_on_an_engine_tool_is_that_tools_call() {
         r#"{"name":"tool_search","arguments":{"query":"issues"}}"#,
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").map(|t| t.name.as_str()),
-        Some("tool_search"),
+        asked_tool(&agg.state, "tc-1").map(|t| t.name),
+        Some("tool_search".to_string()),
         "recorded as the search it names"
     );
-    let answer = agg
-        .state
-        .local_connector_answer("tc-1")
-        .expect("the engine answers it");
+    let answer = engine_answer(&agg.state, "tc-1").expect("the engine answers it");
     assert!(!answer.is_error, "{}", answer.as_text());
     assert!(answer.as_text().contains("sentry__search_issues"));
 
@@ -13032,10 +13032,7 @@ fn call_tool_on_an_engine_tool_is_that_tools_call() {
         "call_tool",
         r#"{"name":"call_tool","arguments":{}}"#,
     );
-    let refused = agg
-        .state
-        .local_connector_answer("tc-2")
-        .expect("the engine answers it");
+    let refused = engine_answer(&agg.state, "tc-2").expect("the engine answers it");
     assert!(refused.as_text().contains("can't call itself"));
 }
 
@@ -13051,7 +13048,7 @@ fn a_skill_loaded_through_call_tool_unlocks_its_tools() {
         r#"{"name":"skill","arguments":{"name":"visits"}}"#,
     );
     assert_eq!(
-        agg.state.tool_call("tc-1").map(|t| t.handler),
+        asked_tool(&agg.state, "tc-1").map(|t| t.handler),
         Some(ToolHandler::Worker),
         "the worker answers its own skill, however it was called"
     );
@@ -13525,7 +13522,7 @@ fn the_engine_proposes_running_a_scripts_calls() {
     let events = step_asks(&mut agg, 0, &[("weather", r#"{"city":"Oslo"}"#)]);
     let (decision, asked) = codemode_calls(&events).expect("the step asks about its calls");
     assert!(
-        agg.state.tool_call(&asked[0].id).is_none(),
+        asked_tool(&agg.state, &asked[0].id).is_none(),
         "no call starts before the decision"
     );
     let proposed = agg

@@ -536,6 +536,7 @@ mod ends_run_tests {
                 id: "d1".into(),
                 trigger: crate::decision::Trigger::SessionStart,
                 branch: None,
+                anchor: None,
             }),
             calls,
         )

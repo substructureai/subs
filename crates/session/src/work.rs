@@ -408,18 +408,11 @@ impl Session {
 
     /// A script runs again once every call it made has settled.
     fn script_resumed(&self, id: &str) -> Option<Work> {
-        let state = &self.state;
-        let effect = state.effect(EffectKind::ToolCall, id)?;
-        let parent = &effect.tool()?.script.as_ref()?.parent;
-        if effect.tracking.is_unsettled() {
-            return None;
-        }
-        let attempt = state
-            .effect(EffectKind::ToolCall, parent)?
-            .tracking
-            .retry
-            .attempts;
-        self.tool(parent, attempt)
+        let parent = self.state.effects_of(EffectKind::ToolCall).find(|e| {
+            e.tool_state()
+                .is_some_and(|t| t.script_made.iter().any(|m| m.id() == id && !m.open()))
+        })?;
+        self.tool(&parent.id, parent.tracking.retry.attempts)
     }
 
     /// The steps of scripts an interrupt held, now that it is resumed.

@@ -445,6 +445,7 @@ impl View {
             id: waiting.decision_id.to_string(),
             trigger,
             branch: decision.branch.clone().into(),
+            anchor: None,
         })];
         (queued, Some(waiting.turn_id.to_string()))
     }
