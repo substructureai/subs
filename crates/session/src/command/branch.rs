@@ -81,67 +81,6 @@ impl SessionState {
         events
     }
 
-    pub fn finish_branch(
-        &self,
-        ids: &Ids,
-        id: &str,
-        data: serde_json::Value,
-        error: Option<ErrorInfo>,
-    ) -> Vec<EventPayload> {
-        let key = BranchId::from(id);
-        let Some(branch) = self.open_run(&key) else {
-            return Vec::new();
-        };
-        let reason = match error {
-            Some(_) => RunEnd::Failed,
-            None => RunEnd::Done,
-        };
-        let trigger = Trigger::BranchFinished {
-            id: id.to_string(),
-            name: branch.name.clone(),
-            mode: branch.mode,
-            ok: error.is_none(),
-            data: data.clone(),
-            error: error.clone(),
-            from: branch.from.clone(),
-            leaf: self.branches.get(&key).and_then(|open| open.leaf.clone()),
-        };
-        let parent = branch.parent.clone();
-        let waiters: Vec<String> = self
-            .effects_of(EffectKind::Subagent)
-            .filter(|e| e.tracking.is_unsettled())
-            .filter(|e| {
-                e.subagent()
-                    .is_some_and(|sa| sa.session_id == id && sa.on_branch.is_none())
-            })
-            .map(|e| e.id.clone())
-            .collect();
-        if let Some(call) = branch.subagent.clone() {
-            let mut events = self.close_branch(id, reason, data.clone(), error.clone());
-            let waited = self
-                .effect(EffectKind::Subagent, &call)
-                .is_some_and(|e| e.tracking.is_unsettled());
-            if waited || waiters.is_empty() {
-                events.extend(self.subagent_branch_answer(ids, &call, data.clone(), error.clone()));
-            }
-            for waiter in &waiters {
-                events.extend(self.subagent_branch_answer(
-                    ids,
-                    waiter,
-                    data.clone(),
-                    error.clone(),
-                ));
-            }
-            return events;
-        }
-        let mut events = self.close_branch(id, reason, data, error);
-        let voided = !parent.is_main() && self.open_run(&parent).is_none();
-        if !voided {
-            events.push(decision_queued_on(ids, trigger, parent.into()));
-        }
-        events
-    }
-
     pub fn void_turn_branches(&self) -> Vec<EventPayload> {
         self.side_branches()
             .filter(|(_, b)| b.mode == BranchMode::Blocking)
@@ -583,6 +522,70 @@ impl View {
 }
 
 impl View {
+    pub fn finish_branch(
+        &self,
+        ids: &Ids,
+        id: &str,
+        data: serde_json::Value,
+        error: Option<ErrorInfo>,
+    ) -> Vec<EventPayload> {
+        let key = BranchId::from(id);
+        let Some(branch) = self.open_run(&key) else {
+            return Vec::new();
+        };
+        let reason = match error {
+            Some(_) => RunEnd::Failed,
+            None => RunEnd::Done,
+        };
+        let trigger = Trigger::BranchFinished {
+            id: id.to_string(),
+            name: branch.name.clone(),
+            mode: branch.mode,
+            ok: error.is_none(),
+            data: data.clone(),
+            error: error.clone(),
+            from: branch.from.clone(),
+            leaf: self.branches.get(&key).and_then(|open| open.leaf.clone()),
+        };
+        let parent = branch.parent.clone();
+        let waiters: Vec<String> = self
+            .effects_of(EffectKind::Subagent)
+            .filter(|e| e.tracking.is_unsettled())
+            .filter(|e| {
+                e.subagent()
+                    .is_some_and(|sa| sa.session_id == id && sa.on_branch.is_none())
+            })
+            .map(|e| e.id.clone())
+            .collect();
+        if let Some(call) = branch.subagent.clone() {
+            let mut events = self.close_branch(id, reason, data.clone(), error.clone());
+            let waited = self
+                .effect(EffectKind::Subagent, &call)
+                .is_some_and(|e| e.tracking.is_unsettled());
+            let detached = self
+                .spawned(&call)
+                .is_some_and(|sa| sa.mode == crate::protocol::SpawnMode::Detached);
+            if waited || (detached && waiters.is_empty()) {
+                events.extend(self.subagent_branch_answer(ids, &call, data.clone(), error.clone()));
+            }
+            for waiter in &waiters {
+                events.extend(self.subagent_branch_answer(
+                    ids,
+                    waiter,
+                    data.clone(),
+                    error.clone(),
+                ));
+            }
+            return events;
+        }
+        let mut events = self.close_branch(id, reason, data, error);
+        let voided = !parent.is_main() && self.open_run(&parent).is_none();
+        if !voided {
+            events.push(decision_queued_on(ids, trigger, parent.into()));
+        }
+        events
+    }
+
     pub fn void_stranded_branches(&self, scope: &BranchId) -> Vec<EventPayload> {
         let at = self.on(scope);
         self.side_branches()

@@ -316,9 +316,10 @@ impl AgUiTranslator {
                 }
                 None => vec![],
             },
-            EventPayload::SubagentTurnCompleted(s) => {
-                self.settle_subagent(&s.id, subagent_result(&s.data), false, ends_run)
-            }
+            EventPayload::SubagentTurnCompleted(s) => match s.error {
+                Some(e) => self.settle_subagent(&s.id, e.message, true, ends_run),
+                None => self.settle_subagent(&s.id, subagent_result(&s.data), false, ends_run),
+            },
             EventPayload::SubagentErrored(s) => {
                 self.settle_subagent(&s.id, s.error.message, true, ends_run)
             }

@@ -311,14 +311,14 @@ impl SessionState {
 
     fn apply_call_voided(&mut self, p: &CallVoided) {
         match p.kind {
-            EffectKind::LlmCall | EffectKind::ToolCall | EffectKind::System1Call => {
+            EffectKind::LlmCall
+            | EffectKind::ToolCall
+            | EffectKind::System1Call
+            | EffectKind::Subagent => {
                 self.remove_effect(p.kind, &p.id);
             }
             EffectKind::ConnectorSync => {}
-            EffectKind::Subagent
-            | EffectKind::Decision
-            | EffectKind::Interrupt
-            | EffectKind::TurnEnd => {
+            EffectKind::Decision | EffectKind::Interrupt | EffectKind::TurnEnd => {
                 if let Some(effect) = self.effect_mut(p.kind, &p.id) {
                     effect.tracking.void();
                 }
@@ -489,13 +489,7 @@ impl SessionState {
             }
             EventPayload::SubagentStarted(payload) => {
                 if let Some(e) = self.effect_mut(EffectKind::Subagent, &payload.id) {
-                    match e
-                        .subagent()
-                        .is_some_and(|sa| sa.mode == SpawnMode::Detached)
-                    {
-                        true => e.tracking.complete(),
-                        false => e.tracking.run(),
-                    }
+                    e.tracking.run();
                 }
             }
             EventPayload::SubagentErrored(payload) => {
@@ -626,16 +620,6 @@ impl SessionState {
                 self.on_turn(|t| t.calls.subagent.cost += payload.cost);
                 self.on_turn(|t| t.calls.subagent.tokens.add(&payload.token_usage));
                 self.on_turn(|t| t.calls.subagent.errors += u32::from(payload.error.is_some()));
-                if let Some(e) = self.effect_mut(EffectKind::Subagent, &payload.id) {
-                    match e.tracking.status() {
-                        EffectStatus::Queued | EffectStatus::RetryScheduled => {
-                            e.tracking.dispatch(now);
-                            e.tracking.complete();
-                        }
-                        EffectStatus::Pending | EffectStatus::Running => e.tracking.complete(),
-                        _ => {}
-                    }
-                }
                 self.dequeue(EffectKind::Subagent, &payload.id);
             }
             EventPayload::TurnJoined(p) => self.on_turn(|t| t.metadata.extend(p.metadata.clone())),
@@ -748,14 +732,8 @@ impl SessionState {
                     if *work == EffectKind::ToolCall {
                         self.script_answered(call, node);
                     }
-                    if *work == EffectKind::Subagent {
-                        if let Some(effect) = self.effect_mut(*work, call) {
-                            effect.answer = Some(node.clone());
-                        }
-                    } else {
-                        self.remove_effect(*work, call);
-                        self.dequeue(*work, call);
-                    }
+                    self.remove_effect(*work, call);
+                    self.dequeue(*work, call);
                 }
                 _ => {}
             }

@@ -810,6 +810,84 @@ fn delegated(agent: &str, branch: crate::protocol::SubagentBranch) -> (Session, 
     (agg, branch)
 }
 
+#[test]
+fn a_running_subagent_past_its_deadline_ends_its_run_and_answers_once() {
+    let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
+    let call = branch_call_id(&agg, &branch);
+    agg.state
+        .state
+        .effects
+        .get_mut(&(EffectKind::Subagent, "tc-r".to_string()))
+        .unwrap()
+        .tracking
+        .retry_policy
+        .total_timeout_secs = Some(60);
+    let later = chrono::Utc::now() + chrono::Duration::days(30);
+    let failed = dispatch(&mut agg, CommandPayload::Wake { now: later }, &system());
+    let finished = |events: &[EventPayload]| {
+        events
+            .iter()
+            .filter(|e| {
+                matches!(e, EventPayload::DecisionQueued(q)
+                    if matches!(&q.trigger, Trigger::SubagentFinished { id, .. } if id == "tc-r"))
+            })
+            .count()
+    };
+    assert_eq!(finished(&failed), 1, "the deadline answers the call");
+    assert_eq!(branch_closed(&failed, &branch), Some(RunEnd::Failed));
+    assert!(!agg.state.has_effect(EffectKind::LlmCall, &call));
+    assert_eq!(
+        agg.state.ended(EffectKind::Subagent, "tc-r"),
+        Some(crate::tree::Outcome::Failed)
+    );
+
+    let events = echo(&mut agg);
+
+    assert_eq!(finished(&events), 0, "got {events:?}");
+}
+
+#[test]
+fn a_running_subagent_whose_run_was_closed_still_answers_at_its_deadline() {
+    let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
+    agg.state
+        .state
+        .effects
+        .get_mut(&(EffectKind::Subagent, "tc-r".to_string()))
+        .unwrap()
+        .tracking
+        .retry_policy
+        .total_timeout_secs = Some(60);
+    let closed = agg
+        .state
+        .close_branch(&branch, RunEnd::Stopped, serde_json::Value::Null, None);
+    agg.commit(
+        closed,
+        &CommitContext {
+            span: SpanContext::root(),
+            occurred_at: chrono::Utc::now(),
+        },
+    );
+    assert!(agg.state.open_run(&BranchId::from(&branch)).is_none());
+    assert!(agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+
+    let later = chrono::Utc::now() + chrono::Duration::days(30);
+    let events = dispatch(&mut agg, CommandPayload::Wake { now: later }, &system());
+
+    let finished = events
+        .iter()
+        .filter(|e| {
+            matches!(e, EventPayload::DecisionQueued(q)
+                if matches!(&q.trigger, Trigger::SubagentFinished { id, ok: false, .. } if id == "tc-r"))
+        })
+        .count();
+    assert_eq!(finished, 1, "got {events:?}");
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+    assert_eq!(
+        agg.state.ended(EffectKind::Subagent, "tc-r"),
+        Some(crate::tree::Outcome::Failed)
+    );
+}
+
 fn branch_call_id(agg: &Session, branch: &str) -> String {
     agg.state
         .effects_of(EffectKind::LlmCall)
@@ -894,12 +972,10 @@ fn a_subagent_on_a_branch_ends_with_its_turn() {
         &frontend(),
     );
     assert!(agg.state.open_run(&BranchId::from(&branch)).is_none());
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-r"));
     assert_eq!(
-        agg.state
-            .tracking(EffectKind::Subagent, "tc-r")
-            .unwrap()
-            .status(),
-        EffectStatus::Failed
+        agg.state.ended(EffectKind::Subagent, "tc-r"),
+        Some(crate::tree::Outcome::Cancelled)
     );
 }
 
@@ -927,7 +1003,7 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
     };
     reply(&mut agg, "c1", call);
     echo(&mut agg);
-    let branch = agg.state.subagent("tc-r").unwrap().session_id.clone();
+    let branch = agg.state.spawned("tc-r").unwrap().session_id.clone();
     assert_eq!(
         agg.state.open_run(&BranchId::from(&branch)).unwrap().mode,
         BranchMode::Detached
@@ -965,16 +1041,22 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
         .expect("the result waits for the conversation's turn");
     assert!(notice.0.is_main());
     assert!(text_of(&notice.1[0].clone().recorded(String::new())).contains("Found it."));
-    let effect = agg.state.effect(EffectKind::Subagent, "tc-r").unwrap();
-    assert!(effect
-        .subagent_result()
-        .is_some_and(|(text, error)| !error && text.contains("Found it.")));
-    let answer = effect.answer.as_ref().expect("the result answers the call");
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+    let answer = agg
+        .state
+        .answer(EffectKind::Subagent, "tc-r")
+        .expect("the result answers the call");
+    assert!(matches!(
+        answer.fact.by(),
+        Some(EventPayload::SubagentTurnCompleted(p))
+            if p.error.is_none() && p.data.to_string().contains("Found it.")
+    ));
     assert!(
         answer.place.aside,
         "after the call settled, the result hangs aside"
     );
-    assert_eq!(answer.parent(), effect.question_id());
+    let question = agg.state.question(EffectKind::Subagent, "tc-r");
+    assert_eq!(answer.parent(), question.as_ref().map(|q| q.id()));
 }
 
 fn pending_lanes(agg: &Session) -> Vec<BranchId> {
@@ -1708,7 +1790,7 @@ fn a_subagent_from_root_is_run_by_its_agent_and_a_fork_by_the_caller() {
         ),
         &system(),
     );
-    let branch = agg.state.subagent("tc-r").unwrap().session_id.clone();
+    let branch = agg.state.spawned("tc-r").unwrap().session_id.clone();
     let on = BranchId::from(&branch);
     assert!(agg.state.open_run(&on).is_some(), "the resolved agent runs");
     assert_eq!(agg.state.on(&on).agent().as_deref(), Some("researcher"));
@@ -1873,7 +1955,7 @@ fn a_call_waiting_on_a_detached_run_takes_its_answer_and_no_notice_is_posted() {
     };
     reply(&mut agg, "c1", call);
     echo(&mut agg);
-    let branch = agg.state.subagent("tc-r").unwrap().session_id.clone();
+    let branch = agg.state.spawned("tc-r").unwrap().session_id.clone();
     for _ in 0..8 {
         let Some(trigger) = live_decision_kind(&agg) else {
             break;

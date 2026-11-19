@@ -85,37 +85,6 @@ impl SessionState {
             .and_then(|e| e.subagent())
     }
 
-    pub fn subagent_awaiting(&self, session_id: &str) -> Option<(&str, &SubagentRequested)> {
-        self.effects_of(EffectKind::Subagent)
-            .filter(|e| e.tracking.is_unsettled())
-            .find_map(|e| {
-                let sa = e.subagent()?;
-                (sa.session_id == session_id).then_some((e.id.as_str(), sa))
-            })
-    }
-
-    pub fn subagent_session(&self, session_id: &str) -> Option<&SubagentRequested> {
-        self.effects_of(EffectKind::Subagent)
-            .find_map(|e| e.subagent().filter(|sa| sa.session_id == session_id))
-    }
-
-    pub fn subagent_detached(&self, session_id: &str) -> Option<(&str, &SubagentRequested)> {
-        let mut answered = None;
-        for e in self.effects_of(EffectKind::Subagent) {
-            let Some(sa) = e
-                .subagent()
-                .filter(|sa| sa.mode == SpawnMode::Detached && sa.session_id == session_id)
-            else {
-                continue;
-            };
-            match e.subagent_result() {
-                None => return Some((e.id.as_str(), sa)),
-                Some(_) => answered = answered.or(Some((e.id.as_str(), sa))),
-            }
-        }
-        answered
-    }
-
     pub fn connection(&self, path: &ConnectionPath) -> Option<&Connection> {
         self.connections.get(path)
     }
@@ -437,18 +406,6 @@ impl EffectState {
     pub fn subagent(&self) -> Option<&SubagentRequested> {
         match self.asked()? {
             EventPayload::SubagentRequested(p) => Some(p),
-            _ => None,
-        }
-    }
-
-    /// A subagent's result and whether it is an error, once it has one.
-    pub fn subagent_result(&self) -> Option<(String, bool)> {
-        match self.answered()? {
-            EventPayload::SubagentTurnCompleted(p) => Some(match &p.error {
-                Some(error) => (error.message.clone(), true),
-                None => (super::json_to_string(&p.data), false),
-            }),
-            EventPayload::SubagentErrored(p) => Some((p.error.message.clone(), true)),
             _ => None,
         }
     }

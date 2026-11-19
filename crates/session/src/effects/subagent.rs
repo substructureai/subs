@@ -9,8 +9,8 @@ use crate::command::SessionError;
 use crate::decision::{BranchConfig, Trigger};
 use crate::events::*;
 use crate::protocol::{
-    Content, DraftMessage, ErrorCode, ErrorInfo, RetryPolicy, Role, SpawnMode, SubagentBranch,
-    SubagentMode, Usage,
+    Content, DraftMessage, EffectStatus, ErrorCode, ErrorInfo, RetryPolicy, Role, SpawnMode,
+    SubagentBranch, SubagentMode, Usage,
 };
 use crate::state::{json_to_string, BranchId, EffectKind, SessionState};
 use crate::Caller;
@@ -53,7 +53,31 @@ impl KindSpec for SubagentSpec {
                 }
                 events
             }
-            Outcome::Error(e) => fail(self, state, id, &e),
+            Outcome::Error(e) => {
+                let running = state
+                    .tracking(EffectKind::Subagent, id)
+                    .is_some_and(|t| t.status() == EffectStatus::Running);
+                let Some(sa) = state.subagent(id).filter(|_| running) else {
+                    return fail(self, state, id, &e);
+                };
+                let owned = state
+                    .open_run(&BranchId::from(sa.session_id.as_str()))
+                    .is_some_and(|b| b.subagent.as_deref() == Some(id));
+                match owned {
+                    true => state.finish_branch(
+                        state.ids(),
+                        &sa.session_id,
+                        serde_json::Value::Null,
+                        Some(e.error),
+                    ),
+                    false => state.subagent_branch_answer(
+                        state.ids(),
+                        id,
+                        serde_json::Value::Null,
+                        Some(e.error),
+                    ),
+                }
+            }
             Outcome::Agent { .. } => Vec::new(),
             other => mismatched(self.kind(), &other),
         }
@@ -143,7 +167,11 @@ pub fn request(
     caller: &Caller,
 ) -> Result<Vec<EventPayload>, SessionError> {
     SessionState::ensure_internal(caller)?;
-    if state.has_effect(EffectKind::Subagent, &spawn.tool_call_id) {
+    if state.has_effect(EffectKind::Subagent, &spawn.tool_call_id)
+        || state
+            .answer(EffectKind::Subagent, &spawn.tool_call_id)
+            .is_some()
+    {
         return Ok(Vec::new());
     }
     let session_id = spawn
@@ -300,7 +328,9 @@ impl SessionState {
         ));
         events
     }
+}
 
+impl crate::state::View {
     pub fn subagent_branch_answer(
         &self,
         ids: &Ids,
@@ -308,7 +338,7 @@ impl SessionState {
         data: serde_json::Value,
         error: Option<ErrorInfo>,
     ) -> Vec<EventPayload> {
-        let Some(sa) = self.subagent(call) else {
+        let Some(sa) = self.spawned(call) else {
             return Vec::new();
         };
         let completed = SubagentTurnCompleted {

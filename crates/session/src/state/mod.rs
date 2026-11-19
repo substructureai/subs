@@ -39,7 +39,7 @@ use crate::protocol::{
     AgentConfig, BranchMode, BranchView, ClientContext, ContextReason, DecisionTurn, DraftMessage,
     Effect, EffectStatus, HeldCall, InterruptOrigin, LlmFormat, LlmRequest, LlmTool, Message,
     MessageTree, NewMessage, ReasoningConfig, RetryConfig, RetryPolicy, Role, SessionOwner,
-    SpawnMode, SubagentTools, Usage, WorkerRef, WorkerState,
+    SubagentTools, Usage, WorkerRef, WorkerState,
 };
 
 use crate::retry::RetryState;

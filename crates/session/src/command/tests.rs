@@ -2867,15 +2867,15 @@ fn fail_subagent_emits_errored() {
         "expected [SubagentErrored, DecisionDispatched]; got {events:?}"
     );
     assert_eq!(fired_tool_result(&events), vec!["call-sa".to_string()]);
-    let sa = agg
-        .state
-        .effect(EffectKind::Subagent, "call-sa")
-        .expect("subagent present");
-    assert_eq!(sa.tracking.status(), EffectStatus::Failed);
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "call-sa"));
     assert_eq!(
-        sa.subagent_result(),
-        Some(("child crashed".to_string(), true))
+        agg.state.ended(EffectKind::Subagent, "call-sa"),
+        Some(crate::tree::Outcome::Failed)
     );
+    assert!(matches!(
+        agg.state.answer(EffectKind::Subagent, "call-sa").unwrap().fact.by(),
+        Some(EventPayload::SubagentErrored(p)) if p.error.message == "child crashed"
+    ));
 }
 
 #[test]
@@ -3015,7 +3015,7 @@ fn cancelling_voids_a_running_subagent() {
         "the void cancels the child session; got {events:?}"
     );
     assert!(
-        agg.state.subagent("call-sa").is_some(),
+        agg.state.spawned("call-sa").is_some(),
         "the void names the tool call, so the state still says which child to cancel"
     );
 }
@@ -3161,15 +3161,36 @@ fn a_detached_spawn_answers_at_start_and_frees_the_turn() {
         }
         other => panic!("expected the started acknowledgement; got {other:?}"),
     }
-    assert_eq!(
-        agg.state
-            .effect(EffectKind::Subagent, "call-d")
-            .expect("subagent present")
-            .tracking
-            .status(),
-        EffectStatus::Completed,
+    assert!(
+        !agg.state.has_effect(EffectKind::Subagent, "call-d"),
         "a settled call holds nothing open"
     );
+    assert_eq!(
+        agg.state.ended(EffectKind::Subagent, "call-d"),
+        Some(crate::tree::Outcome::Acknowledged)
+    );
+}
+
+#[test]
+fn a_spawn_requested_again_with_an_answered_id_does_nothing() {
+    let mut agg = create_session("sess-1", "tenant-a", "user-1");
+    dispatch(&mut agg, spawn_detached("call-d"), &system());
+    dispatch(
+        &mut agg,
+        CommandPayload::settle(
+            EffectKind::Subagent,
+            "call-d".to_string(),
+            None,
+            Outcome::SubagentStarted,
+        ),
+        &system(),
+    );
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "call-d"));
+
+    let events = dispatch(&mut agg, spawn_detached("call-d"), &system());
+
+    assert!(events.is_empty(), "got {events:?}");
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "call-d"));
 }
 
 #[test]

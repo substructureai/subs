@@ -571,14 +571,17 @@ impl Working {
     /// A detached run's result, after its call settled: aside below the
     /// question.
     fn result_place(&self, id: &str) -> Option<crate::tree::Place> {
-        let effect = self.effect(EffectKind::Subagent, id)?;
-        effect
-            .subagent()
-            .filter(|a| a.mode == crate::protocol::SpawnMode::Detached)?;
+        let question = self.question(EffectKind::Subagent, id)?;
+        let Some(EventPayload::SubagentRequested(asked)) = question.fact.by() else {
+            return None;
+        };
+        if asked.mode != crate::protocol::SpawnMode::Detached {
+            return None;
+        }
         Some(crate::tree::Place {
             id: self.ids.next(),
-            parent_id: Some(effect.question_id()?.to_string()),
-            branch: effect.branch.clone().into(),
+            parent_id: Some(question.id().to_string()),
+            branch: question.place.branch.clone(),
             aside: true,
         })
     }
@@ -686,8 +689,7 @@ impl Working {
     fn check_open_work(&self) {
         for ((work, call), e) in &self.state.effects {
             assert!(
-                matches!(work, EffectKind::Decision | EffectKind::Subagent)
-                    || e.tracking.is_unsettled(),
+                *work == EffectKind::Decision || e.tracking.is_unsettled(),
                 "{work:?} {call} is settled but still in the table"
             );
         }
@@ -733,10 +735,8 @@ impl Working {
             }
             for asked in &owed {
                 let effect = &self.state.effects[&(asked.work, asked.call.clone())];
-                let acknowledged =
-                    matches!(effect.answered(), Some(EventPayload::SubagentStarted(_)));
                 assert!(
-                    effect.answer.is_none() || acknowledged,
+                    effect.answer.is_none(),
                     "{:?} {} is owed but holds an answer",
                     asked.work,
                     asked.call

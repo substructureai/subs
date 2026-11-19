@@ -105,6 +105,18 @@ impl View {
         super::effects::tool_result(self.answer(EffectKind::ToolCall, id)?.fact.by()?)
     }
 
+    /// What spawned subagent `call`: its live request, or the question it
+    /// was asked as once it has left the table.
+    pub fn spawned(&self, call: &str) -> Option<SubagentRequested> {
+        if let Some(live) = self.state.subagent(call) {
+            return Some(live.clone());
+        }
+        match self.question(EffectKind::Subagent, call)?.fact.by()? {
+            EventPayload::SubagentRequested(p) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
     /// How `call` last ended as `kind`, once it has left the table.
     pub fn ended(&self, kind: EffectKind, call: &str) -> Option<crate::tree::Outcome> {
         self.answer(kind, call)?.fact.outcome()

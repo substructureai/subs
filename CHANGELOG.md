@@ -31,12 +31,14 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - `llm.call.dispatched` now has a `fingerprint` of the prompt that the engine sent.
 - A call keeps its prompt in the session only while it is open, and its tools only until its tool calls are answered. A session's state now grows with its conversation, not with its calls times its conversation. A snapshot written before is compacted when it loads. On 161 production sessions, state fell from 163MB to 22MB.
 - A task handed out three times without finishing is dropped and logged, instead of taking the process down on every restart. Each task logs its session and kind when it starts.
-- A call now leaves the session's state as soon as it is answered. A model call requested again with the id of an answered one runs again. Settling answered work does nothing when the engine does it, or for an interrupt or a decision. Otherwise it returns `effect_not_pending`.
+- A call now leaves the session's state as soon as it is answered. A subagent's call leaves when its run answers it, or when a detached run starts. A model call requested again with the id of an answered one runs again. A subagent requested again with the id of an answered one does nothing. Settling answered work does nothing when the engine does it, or for an interrupt or a decision. Otherwise it returns `effect_not_pending`.
 - `decision.queued` now has an `anchor`, the node that its trigger's call was asked at, and the call's `branch`.
 
 ### Fixed
 
 - A decision that answers a script's calls and also moves off the script no longer runs those calls on their own.
+- A subagent that runs past its deadline now ends its run with the error, and its call is answered once. It used to be answered again when the run finished.
+- AG-UI shows a subagent whose run fails as a failed tool result. It used to show a successful one with `null` content.
 - A side call no longer reaches the chat over AG-UI or Slack, no longer counts as the conversation's read for the context limit, and is no longer taken for the summary while the engine makes room.
 - A user message that a client sends with a recorded id and other words is now an edit. Before, the engine ignored it.
 
