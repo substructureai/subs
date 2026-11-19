@@ -4608,13 +4608,9 @@ fn interrupt_action_voids_llm_calls_requested_in_the_same_submit() {
         &machine(),
     );
     assert_eq!(voided_ids(&events), vec!["llm-1"], "got {events:?}");
-    assert_eq!(
-        agg.state
-            .effect(EffectKind::LlmCall, "llm-1")
-            .unwrap()
-            .tracking
-            .status(),
-        EffectStatus::Failed,
+    assert!(
+        agg.state.effect(EffectKind::LlmCall, "llm-1").is_none(),
+        "a call voided before it was asked leaves the table"
     );
 }
 
@@ -14145,6 +14141,49 @@ fn assert_script_gone(agg: &mut Session, events: &[EventPayload], child: &str) {
         "a late answer lands nowhere"
     );
     assert!(script_work(agg).is_none(), "the script does not run again");
+}
+
+#[test]
+fn an_answer_to_a_voided_scripts_ask_runs_nothing() {
+    let mut agg = coding_session();
+    let decision = open_decision(&mut agg, "go");
+    submit_state(
+        &mut agg,
+        decision,
+        vec![
+            node_msg("u1", Role::User, "go"),
+            node_msg("a1", Role::Assistant, "on it"),
+        ],
+        None,
+    );
+    run_code(&mut agg, "...");
+    let events = step_asks(&mut agg, 0, &[("weather", "{}")]);
+    let (decision, asked) = codemode_calls(&events).expect("the script asks");
+    let run = asked
+        .iter()
+        .map(|c| Action::CallTool {
+            id: c.id.clone(),
+            name: c.function.name.clone(),
+            arguments: c.function.arguments.clone(),
+            retry: None,
+        })
+        .collect();
+    let events = submit_decision(
+        &mut agg,
+        decision,
+        vec![node_msg("u1", Role::User, "go")],
+        run,
+    );
+    assert!(
+        voided_ids(&events).contains(&"tc-1"),
+        "moving off the script voids it; got {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EventPayload::ToolCallRequested(_))),
+        "the ask died with its script; got {events:?}"
+    );
 }
 
 #[test]

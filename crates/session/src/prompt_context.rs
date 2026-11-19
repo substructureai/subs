@@ -514,7 +514,12 @@ mod tests {
             &mut s,
             2,
             EventPayload::ConnectorSyncRequested(ConnectorSyncRequested {
-                node: None,
+                node: Some(crate::tree::Place {
+                    id: "sync-0".to_string(),
+                    parent_id: None,
+                    branch: None,
+                    aside: true,
+                }),
                 path: sentry(),
                 attempt: 0,
                 retry: RetryPolicy::no_retry(),
@@ -524,7 +529,12 @@ mod tests {
             &mut s,
             3,
             EventPayload::ConnectorSyncErrored(ConnectorSyncErrored {
-                node: None,
+                node: Some(crate::tree::Place {
+                    id: "sync-0-failed".to_string(),
+                    parent_id: Some("sync-0".to_string()),
+                    branch: None,
+                    aside: true,
+                }),
                 path: sentry(),
                 error: ErrorInfo::new(
                     ErrorCode::Internal,
@@ -606,7 +616,12 @@ mod tests {
             &mut s,
             4,
             EventPayload::ConnectorSyncRequested(ConnectorSyncRequested {
-                node: None,
+                node: Some(crate::tree::Place {
+                    id: "sync-1".to_string(),
+                    parent_id: None,
+                    branch: None,
+                    aside: true,
+                }),
                 path: sentry(),
                 attempt: 1,
                 retry: RetryPolicy::no_retry(),

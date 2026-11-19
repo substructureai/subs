@@ -684,6 +684,13 @@ impl Working {
 
     #[cfg(test)]
     fn check_open_work(&self) {
+        for ((work, call), e) in &self.state.effects {
+            assert!(
+                matches!(work, EffectKind::Decision | EffectKind::Subagent)
+                    || e.tracking.is_unsettled(),
+                "{work:?} {call} is settled but still in the table"
+            );
+        }
         let mut branches: std::collections::BTreeSet<BranchId> =
             self.state.branches.keys().cloned().collect();
         branches.insert(BranchId::MAIN);
@@ -1047,7 +1054,25 @@ impl Working {
         answered: Option<Trigger>,
     ) {
         let system = self.system();
+        let orphaned: Vec<String> = match &answered {
+            Some(Trigger::CodemodeCalls { tool_calls, .. }) => tool_calls
+                .iter()
+                .map(|t| t.id.clone())
+                .filter(|id| self.script_ask(id).is_none())
+                .collect(),
+            _ => Vec::new(),
+        };
         for action in actions {
+            let asked = match &action {
+                Action::CallTool { id, .. }
+                | Action::ToolResult { id, .. }
+                | Action::ToolError { id, .. } => Some(id),
+                Action::SpawnSubagent { tool_call_id, .. } => Some(tool_call_id),
+                _ => None,
+            };
+            if asked.is_some_and(|id| orphaned.contains(id)) {
+                continue;
+            }
             if let Action::SpawnSubagent { tool_call_id, .. } = &action {
                 if self.script_ask(tool_call_id).is_some() {
                     let id = tool_call_id.clone();

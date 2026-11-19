@@ -1,21 +1,8 @@
 use super::*;
 
 impl SessionState {
-    /// An effect leaves when it is settled.
-    pub(super) fn release(&mut self) {
-        let released: Vec<(EffectKind, String)> = self
-            .effects
-            .iter()
-            .filter(|(key, e)| {
-                !e.tracking.is_unsettled()
-                    && !matches!(key.0, EffectKind::Decision | EffectKind::Subagent)
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for (kind, id) in released {
-            self.remove_effect(kind, &id);
-            self.dequeue(kind, &id);
-        }
+    /// A side branch leaves once its run has ended and nothing names it.
+    pub(super) fn drop_ended_branches(&mut self) {
         let ended: Vec<BranchId> = self
             .branches
             .iter()

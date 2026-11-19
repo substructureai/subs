@@ -310,13 +310,21 @@ impl SessionState {
     }
 
     fn apply_call_voided(&mut self, p: &CallVoided) {
-        let kind = p.kind;
-        if kind != EffectKind::ConnectorSync {
-            if let Some(effect) = self.effect_mut(kind, &p.id) {
-                effect.tracking.void();
+        match p.kind {
+            EffectKind::LlmCall | EffectKind::ToolCall | EffectKind::System1Call => {
+                self.remove_effect(p.kind, &p.id);
+            }
+            EffectKind::ConnectorSync => {}
+            EffectKind::Subagent
+            | EffectKind::Decision
+            | EffectKind::Interrupt
+            | EffectKind::TurnEnd => {
+                if let Some(effect) = self.effect_mut(p.kind, &p.id) {
+                    effect.tracking.void();
+                }
             }
         }
-        self.dequeue(kind, &p.id);
+        self.dequeue(p.kind, &p.id);
     }
 
     pub fn apply<'e>(
@@ -499,7 +507,7 @@ impl SessionState {
             EventPayload::SessionInterrupted(payload) => self.apply_interrupted(payload, ctx),
             EventPayload::InterruptResumed(p) => {
                 self.remove_effect(EffectKind::Interrupt, &p.interrupt_id);
-                self.release();
+                self.drop_ended_branches();
             }
             EventPayload::DecisionDispatched(p) => {
                 let turnless = self.detached(self.decision_branch(&p.id))
@@ -540,14 +548,14 @@ impl SessionState {
                 }
                 self.remove_effect(EffectKind::Decision, &p.id);
                 self.dequeue(EffectKind::Decision, &p.id);
-                self.release();
+                self.drop_ended_branches();
             }
             EventPayload::DecisionErrored(p) => self.apply_decision_errored(p, now),
             EventPayload::DecisionQueued(p) => self.apply_decision_queued(p, ctx),
             EventPayload::DecisionDropped(p) => {
                 self.remove_effect(EffectKind::Decision, &p.id);
                 self.dequeue(EffectKind::Decision, &p.id);
-                self.release();
+                self.drop_ended_branches();
             }
             EventPayload::CallVoided(p) => self.apply_call_voided(p),
             EventPayload::ConnectorSyncRequested(p) => {
@@ -575,7 +583,7 @@ impl SessionState {
                 if let Some(e) = self.effect_mut(EffectKind::ConnectorSync, &p.path.to_string()) {
                     e.tracking.complete();
                 }
-                self.release();
+                self.drop_ended_branches();
             }
             EventPayload::ConnectorSyncErrored(p) => {
                 let failed = self
@@ -590,7 +598,7 @@ impl SessionState {
                 connection.auth = p.auth;
                 if failed {
                     connection.status = Synced::Failed;
-                    self.release();
+                    self.drop_ended_branches();
                 }
             }
             EventPayload::ConnectorAuthFailed(p) => {
