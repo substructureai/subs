@@ -85,6 +85,17 @@ impl SessionState {
             .and_then(|e| e.subagent())
     }
 
+    #[cfg(test)]
+    pub fn seed_connection(&mut self, path: ConnectionPath, connection: Connection) {
+        self.connections.insert(path, connection);
+    }
+
+    /// Whether a listing of `path` is in flight.
+    pub fn syncing(&self, path: &ConnectionPath) -> bool {
+        self.tracking(EffectKind::ConnectorSync, &path.to_string())
+            .is_some_and(EffectTracking::is_in_flight)
+    }
+
     pub fn connection(&self, path: &ConnectionPath) -> Option<&Connection> {
         self.connections.get(path)
     }
@@ -638,8 +649,6 @@ pub struct Connection {
     pub prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthNeed>,
 }

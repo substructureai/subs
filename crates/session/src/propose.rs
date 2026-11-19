@@ -1048,8 +1048,7 @@ mod tests {
             Some(_) => Synced::Failed,
             None => Synced::Ready,
         };
-        s.connections
-            .insert(ConnectionPath::Mcp("sentry".into()), connection);
+        s.seed_connection(ConnectionPath::Mcp("sentry".into()), connection);
     }
 
     fn gated_state(
@@ -1066,7 +1065,6 @@ mod tests {
                 tools: vec![remote("search", false), remote("delete", true)],
                 prefix: Some("sentry".to_string()),
                 instructions: None,
-                error: None,
                 auth: None,
                 ..Default::default()
             },
@@ -2809,7 +2807,6 @@ mod tests {
                 tools: Vec::new(),
                 prefix: None,
                 instructions: None,
-                error: Some("401".to_string()),
                 auth: Some(AuthNeed::Reauthorize),
                 ..Default::default()
             },

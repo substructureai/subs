@@ -2486,6 +2486,61 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
     assert_eq!(agg.state.tools_sent("llm-1"), sent);
 }
 
+#[test]
+fn a_connection_listed_again_with_the_same_tools_changes_no_prompt() {
+    let mut agg = session_with_connectors(&["sentry"], &["search_issues"]);
+    append_via_worker(&mut agg, vec![node_msg("u1", Role::User, "hi")]);
+    let ask = |agg: &mut Session, id: &str| {
+        dispatch(
+            agg,
+            CommandPayload::RequestLlmCall {
+                llm: "claude".to_string(),
+                call_id: id.to_string(),
+                request: test_llm_request(),
+                stream: false,
+                retry: RetryPolicy::no_retry(),
+                handler: LlmHandler::Server,
+                format: None,
+            },
+            &system(),
+        )
+    };
+    ask(&mut agg, "llm-1");
+    let sent = agg.state.tools_sent("llm-1");
+    assert!(
+        !sent.unwrap_or_default().is_empty(),
+        "the server's tools are sent"
+    );
+    let d = open_decision(&mut agg, "again");
+    submit_decision(
+        &mut agg,
+        d,
+        vec![],
+        vec![Action::SyncConnector {
+            path: ConnectionPath::Mcp("sentry".into()),
+        }],
+    );
+    assert!(agg.state.syncing(&ConnectionPath::Mcp("sentry".into())));
+    settle_sync(&mut agg, "sentry", &["search_issues"]);
+
+    let events = ask(&mut agg, "llm-2");
+
+    let placed = events
+        .iter()
+        .find_map(|e| match e {
+            EventPayload::ContextPlaced(c) if c.call == "llm-2" => Some(c),
+            _ => None,
+        })
+        .expect("the call is placed");
+    assert!(placed.placed.is_empty(), "nothing is announced again");
+    assert!(
+        matches!(&placed.tools, crate::tree::Tools::As(_)),
+        "it sends tools already sent; got {:?}",
+        placed.tools
+    );
+    assert_eq!(agg.state.tools_sent("llm-2"), agg.state.tools_sent("llm-1"));
+}
+
 fn sent_texts(agg: &Session, id: &str) -> Vec<String> {
     agg.open_work()
         .unwrap()
@@ -7149,6 +7204,50 @@ fn syncing_a_connection_again_clears_an_auth_failure_a_call_found() {
 }
 
 #[test]
+fn a_call_beside_a_re_sync_still_routes_to_its_connection() {
+    let mut agg = session_with_connectors(&["sentry"], &["search_issues"]);
+    let d = open_decision(&mut agg, "hi");
+    let events = dispatch(
+        &mut agg,
+        CommandPayload::SubmitWorkerDecision {
+            decision_id: d,
+            transcript: vec![node_msg("u1", Role::User, "hi")],
+            actions: vec![
+                Action::SyncConnector {
+                    path: ConnectionPath::Mcp("sentry".into()),
+                },
+                Action::CallTool {
+                    id: "tc-1".to_string(),
+                    name: "sentry__search_issues".to_string(),
+                    arguments: "{}".to_string(),
+                    retry: None,
+                },
+            ],
+            state: None,
+            agent: None,
+        },
+        &machine(),
+    );
+
+    let asked = events
+        .iter()
+        .find_map(|e| match e {
+            EventPayload::ToolCallRequested(p) if p.id == "tc-1" => Some(p),
+            _ => None,
+        })
+        .expect("the call is asked");
+    assert_eq!(
+        asked.target,
+        Some(ConnectorTarget::Remote {
+            path: ConnectionPath::Mcp("sentry".into()),
+            remote_name: "search_issues".into(),
+        }),
+        "the last listing stands while the next is asked"
+    );
+    assert_eq!(asked.handler, ToolHandler::Server);
+}
+
+#[test]
 fn syncing_a_connection_the_config_does_not_name_is_refused() {
     let mut agg = session_with_connectors(&["sentry"], &["search_issues"]);
     let d = open_decision(&mut agg, "hi");
@@ -7426,7 +7525,10 @@ fn a_terminally_failed_fetch_releases_the_turn_rather_than_parking_it() {
         "an unreachable connector unblocks the worker to decide; got {events:?}"
     );
     assert!(
-        !agg.state.on(&BranchId::MAIN).has_pending_connector_sync(),
+        agg.state
+            .on(&BranchId::MAIN)
+            .syncing_connectors()
+            .is_empty(),
         "a terminal failure is settled, so it parks nothing further"
     );
     assert!(
@@ -7461,7 +7563,11 @@ fn a_retryable_failure_keeps_parking_until_it_is_exhausted() {
         promotions(&events).is_empty(),
         "a retry is still unsettled, so it still parks; got {events:?}"
     );
-    assert!(agg.state.on(&BranchId::MAIN).has_pending_connector_sync());
+    assert!(!agg
+        .state
+        .on(&BranchId::MAIN)
+        .syncing_connectors()
+        .is_empty());
     assert!(
         super::schedule::wake_at(&agg.state, Utc::now()).is_some(),
         "the retry is scheduled, so the session wakes for it"

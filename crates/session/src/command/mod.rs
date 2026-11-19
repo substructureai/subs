@@ -1210,10 +1210,10 @@ impl Working {
                 }
                 Action::SyncConnector { path: id } => {
                     let named = self
-                        .on(&BranchId::MAIN)
+                        .on(&scope)
                         .config()
                         .is_some_and(|c| self.state.servers_for(&c).iter().any(|m| m.path == id));
-                    let settled = self.connections.contains_key(&id)
+                    let settled = self.connection(&id).is_some()
                         && self
                             .tracking(EffectKind::ConnectorSync, &id.to_string())
                             .is_none_or(|t| !t.is_in_flight());

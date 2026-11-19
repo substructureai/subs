@@ -449,7 +449,7 @@ pub struct SessionState {
     pub effects: BTreeMap<(EffectKind, String), EffectState>,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub connections: BTreeMap<ConnectionPath, Connection>,
+    pub(in crate::state) connections: BTreeMap<ConnectionPath, Connection>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedule_queue: Vec<QueueEntry>,
@@ -955,10 +955,11 @@ impl View {
             .effects_of(EffectKind::Decision)
             .filter(|e| e.tracking.status == EffectStatus::Pending)
             .filter_map(|e| e.decision())
-            .any(|d| self.on(&d.branch).has_pending_connector_sync())
+            .any(|d| self.on(&d.branch).has_unanswered_connector())
         {
             return Err(
-                "a decision is live while a fetch its config owes is in flight".to_string(),
+                "a decision is live while a connection its config names has never answered"
+                    .to_string(),
             );
         }
         let queued_statuses = self

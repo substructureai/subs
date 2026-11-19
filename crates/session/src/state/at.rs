@@ -357,6 +357,7 @@ impl<'a, 'n> At<'a, 'n> {
             .servers_for(config)
             .into_iter()
             .filter(|c| c.tool_sync_failure.warns())
+            .filter(|c| !self.state.syncing(&c.path))
             .filter_map(|c| {
                 let connection = self.state.connection(&c.path)?;
                 (connection.status == Synced::Failed).then(|| (c.path.clone(), connection.auth))
@@ -458,20 +459,34 @@ impl<'a, 'n> At<'a, 'n> {
         self.state
             .servers_for(&config)
             .iter()
-            .filter(|c| !self.state.connections.contains_key(&c.path))
+            .filter(|c| self.state.connection(&c.path).is_none())
             .map(|c| c.path.clone())
             .collect()
     }
 
-    pub fn has_pending_connector_sync(&self) -> bool {
+    /// Whether a connection this config names has never answered a listing.
+    pub fn has_unanswered_connector(&self) -> bool {
         let Some(config) = self.config() else {
             return false;
         };
         self.state.servers_for(&config).iter().any(|c| {
             self.state
-                .tracking(EffectKind::ConnectorSync, &c.path.to_string())
-                .is_some_and(EffectTracking::is_in_flight)
+                .connection(&c.path)
+                .is_some_and(|s| s.status == Synced::Asked)
         })
+    }
+
+    /// The connections this config names whose listing is in flight.
+    pub fn syncing_connectors(&self) -> Vec<ConnectionPath> {
+        let Some(config) = self.config() else {
+            return Vec::new();
+        };
+        self.state
+            .servers_for(&config)
+            .iter()
+            .filter(|c| self.state.syncing(&c.path))
+            .map(|c| c.path.clone())
+            .collect()
     }
 
     pub fn transcript(&self) -> Vec<Message> {

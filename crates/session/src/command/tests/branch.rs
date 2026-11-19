@@ -1071,11 +1071,18 @@ fn pending_lanes(agg: &Session) -> Vec<BranchId> {
 }
 
 fn two_drafts(parallel: bool) -> Session {
-    let config = AgentConfig {
+    drafts_with(AgentConfig {
         parallel_branches: parallel.then_some(true),
         ..agent_config("m1")
-    };
+    })
+}
+
+fn drafts_with(config: AgentConfig) -> Session {
+    let servers = config.mcp.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
     let mut agg = create_session_with_config("sess-p", "tenant-a", "user-1", Some(config));
+    for id in &servers {
+        settle_sync(&mut agg, id, &["search_issues"]);
+    }
     user_turn(&mut agg, "u1", "write a haiku", "turn-1");
     let (d, _) = live_decision(&agg);
     submit_decision(
@@ -1106,6 +1113,101 @@ fn branches_in_parallel_are_decided_at_once() {
     assert_eq!(
         pending_lanes(&agg),
         vec![BranchId::from("draft-a"), BranchId::from("draft-b")]
+    );
+}
+
+#[test]
+fn a_branch_deciding_while_another_syncs_keeps_its_tools() {
+    let mut agg = drafts_with(AgentConfig {
+        parallel_branches: Some(true),
+        ..connector_config(&["sentry"])
+    });
+    let live = |agg: &Session, branch: &str| {
+        agg.state
+            .effects_of(EffectKind::Decision)
+            .find(|e| {
+                e.branch.name() == Some(branch) && e.tracking.status() == EffectStatus::Pending
+            })
+            .map(|e| e.id.clone())
+            .expect("a live decision")
+    };
+    let (a, b) = (live(&agg, "draft-a"), live(&agg, "draft-b"));
+    submit_decision(
+        &mut agg,
+        a,
+        vec![],
+        vec![Action::SyncConnector {
+            path: ConnectionPath::Mcp("sentry".into()),
+        }],
+    );
+    assert!(agg
+        .state
+        .has_effect(EffectKind::ConnectorSync, "mcp.sentry"));
+
+    let events = submit_decision(
+        &mut agg,
+        b,
+        vec![],
+        vec![Action::CallTool {
+            id: "tc-b".to_string(),
+            name: "sentry__search_issues".to_string(),
+            arguments: "{}".to_string(),
+            retry: None,
+        }],
+    );
+
+    let asked = events
+        .iter()
+        .find_map(|e| match e {
+            EventPayload::ToolCallRequested(p) if p.id == "tc-b" => Some(p),
+            _ => None,
+        })
+        .expect("the call is asked");
+    assert!(matches!(
+        &asked.target,
+        Some(ConnectorTarget::Remote { remote_name, .. }) if remote_name == "search_issues"
+    ));
+}
+
+#[test]
+fn a_branch_lists_again_a_connection_only_its_own_config_names() {
+    let mut agg =
+        create_session_with_config("sess-c", "tenant-a", "user-1", Some(agent_config("m1")));
+    user_turn(&mut agg, "u1", "look into it", "turn-1");
+    let (d, _) = live_decision(&agg);
+    let side = BranchStart {
+        agent: BranchConfig::Config(Box::new(connector_config(&["sentry"]))),
+        ..start("side", BranchFrom::Head, BranchMode::Blocking)
+    };
+    submit_decision(
+        &mut agg,
+        d,
+        vec![node_msg("u1", Role::User, "look into it")],
+        vec![branch_call("a1", side, vec![])],
+    );
+    settle_sync(&mut agg, "sentry", &["search_issues"]);
+    reply(&mut agg, "a1", said("Looking.", 10));
+    let d = agg
+        .state
+        .effects_of(EffectKind::Decision)
+        .find(|e| e.branch.name() == Some("side") && e.tracking.status() == EffectStatus::Pending)
+        .map(|e| e.id.clone())
+        .expect("the branch decides");
+
+    let events = submit_decision(
+        &mut agg,
+        d,
+        vec![],
+        vec![Action::SyncConnector {
+            path: ConnectionPath::Mcp("sentry".into()),
+        }],
+    );
+
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EventPayload::ConnectorSyncRequested(_))),
+        "got {events:?}"
     );
 }
 

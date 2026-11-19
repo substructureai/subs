@@ -479,8 +479,7 @@ mod tests {
             tracking(EffectStatus::Pending),
             EffectPayload::ConnectorSync,
         ));
-        s.connections
-            .insert(ConnectionPath::Mcp("conn-1".into()), Default::default());
+        s.seed_connection(ConnectionPath::Mcp("conn-1".into()), Default::default());
         add_llm(&mut s, "call-1", EffectStatus::Queued);
         add_tool(&mut s, "tc-1", EffectStatus::Queued);
         queue(&mut s, EffectKind::LlmCall, "call-1");

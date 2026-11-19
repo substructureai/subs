@@ -40,6 +40,8 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - A decision that answers a script's calls and also moves off the script no longer runs those calls on their own.
 - A subagent that runs past its deadline now ends its run with the error, and its call is answered once. It used to be answered again when the run finished.
 - A reset after a summary now runs, and keeps only the running turn's messages. It used to be skipped.
+- A tool call made while its connection is listed again now goes to the connection, not the worker.
+- A branch can list a connection its own config names again. It used to need the conversation's config to name it.
 - AG-UI shows a subagent whose run fails as a failed tool result. It used to show a successful one with `null` content.
 - A side call no longer reaches the chat over AG-UI or Slack, no longer counts as the conversation's read for the context limit, and is no longer taken for the summary while the engine makes room.
 - A user message that a client sends with a recorded id and other words is now an edit. Before, the engine ignored it.

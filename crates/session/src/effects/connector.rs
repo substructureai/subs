@@ -6,7 +6,6 @@ use crate::events::*;
 use crate::protocol::{AgentConfig, RetryPolicy};
 use crate::retry::RetryTarget;
 use crate::schedule::Dep;
-use crate::state::EffectTracking;
 use crate::state::View;
 use crate::state::{At, BranchId, EffectKind, SessionState};
 
@@ -99,21 +98,9 @@ pub fn owed(at: At) -> Vec<Dep> {
     let mut deps: Vec<Dep> = at
         .unsynced_connectors()
         .into_iter()
+        .chain(at.syncing_connectors())
         .map(|connection_id| Dep::ConnectorSettled { connection_id })
         .collect();
-    if let Some(config) = at.config() {
-        for c in at.session().servers_for(&config) {
-            if at
-                .session()
-                .tracking(EffectKind::ConnectorSync, &c.path.to_string())
-                .is_some_and(EffectTracking::is_in_flight)
-            {
-                deps.push(Dep::ConnectorSettled {
-                    connection_id: c.path.clone(),
-                });
-            }
-        }
-    }
     deps.sort_by_key(Dep::label);
     deps.dedup();
     deps
@@ -124,7 +111,7 @@ pub fn sync(state: &SessionState, config: &AgentConfig) -> Vec<EventPayload> {
     state
         .servers_for(config)
         .iter()
-        .filter(|c| !state.connections.contains_key(&c.path))
+        .filter(|c| state.connection(&c.path).is_none())
         .map(|c| {
             EventPayload::ConnectorSyncRequested(ConnectorSyncRequested {
                 node: None,

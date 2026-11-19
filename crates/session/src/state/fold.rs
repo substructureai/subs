@@ -553,7 +553,7 @@ impl SessionState {
             }
             EventPayload::CallVoided(p) => self.apply_call_voided(p),
             EventPayload::ConnectorSyncRequested(p) => {
-                self.connections.entry(p.path.clone()).or_default().status = Synced::Asked;
+                self.connections.entry(p.path.clone()).or_default();
                 if !self.has_effect(EffectKind::ConnectorSync, &p.path.to_string()) {
                     self.insert_effect(
                         &p.path.to_string(),
@@ -572,7 +572,6 @@ impl SessionState {
                 connection.tools = p.tools.clone();
                 connection.prefix = p.prefix.clone();
                 connection.instructions = p.instructions.clone();
-                connection.error = None;
                 connection.auth = None;
                 if let Some(e) = self.effect_mut(EffectKind::ConnectorSync, &p.path.to_string()) {
                     e.tracking.complete();
@@ -588,7 +587,6 @@ impl SessionState {
                     })
                     .unwrap_or(false);
                 let connection = self.connections.entry(p.path.clone()).or_default();
-                connection.error = Some(p.error.message.clone());
                 connection.auth = p.auth;
                 if failed {
                     connection.status = Synced::Failed;
