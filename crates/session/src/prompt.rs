@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
 
+use crate::events::EventPayload;
 use crate::prompt_context;
 use crate::protocol::{ConnectorTool, DraftMessage, LlmRequest, LlmTool, Message};
+use crate::state::At;
 use crate::state::View;
-use crate::state::{At, SessionState};
 use crate::work::WorkKind;
 
-/// A model call as its context node records it.
+/// A model call as the tree records it: what it asked for, and the tools
+/// it was sent.
 #[derive(Debug, Clone)]
 pub struct Call {
-    pub asked: crate::tree::Asked,
-    pub asked_tools: Option<Vec<LlmTool>>,
+    pub asked: crate::events::LlmCallRequested,
     pub tools: Option<Vec<LlmTool>>,
 }
 
@@ -19,8 +20,6 @@ pub struct Placing {
     pub prompt: Vec<Message>,
     pub placed: Vec<prompt_context::Placed>,
 }
-
-impl SessionState {}
 
 impl At<'_, '_> {
     pub fn prompt(&self, call: &str) -> Vec<Message> {
@@ -117,25 +116,33 @@ impl At<'_, '_> {
         }
     }
 
-    /// `call`'s context node on this path.
+    /// `call`'s context node on this path, placed since it was last asked.
     pub fn context(&self, call: &str) -> Option<crate::tree::NodeRef> {
-        self.up().find(|node| {
-            matches!(&node.fact, crate::tree::Fact::Context { call: here, .. } if here == call)
-        })
+        self.up()
+            .take_while(|node| node.fact.question() != Some((WorkKind::LlmCall, call)))
+            .find(|node| {
+                matches!(&node.fact, crate::tree::Fact::Context { call: here, .. } if here == call)
+            })
     }
 
-    /// What `call` asked for and was sent, from its context node on this
-    /// path.
+    /// What `call` asked for and was sent: its question and its context
+    /// node on this path.
     pub fn call(&self, call: &str) -> Option<Call> {
         let node = self.context(call)?;
-        let crate::tree::Fact::Context { asked, .. } = &node.fact else {
-            return None;
-        };
-        let tree = &self.session().tree;
+        let session = self.session();
+        let asked = session.at(Some(node.id())).up().find_map(|n| {
+            match (n.fact.question(), n.fact.by()) {
+                (Some((WorkKind::LlmCall, here)), Some(EventPayload::LlmCallRequested(p)))
+                    if here == call =>
+                {
+                    Some(p.clone())
+                }
+                _ => None,
+            }
+        })?;
         Some(Call {
-            asked: asked.clone(),
-            asked_tools: tree.resolve(node.id(), crate::tree::Fact::asked_tools),
-            tools: tree.tools(node.id()),
+            asked,
+            tools: session.tree.tools(node.id()),
         })
     }
 }
@@ -175,33 +182,35 @@ pub fn fingerprint(prompt: &[Message], tools: &Option<Vec<crate::protocol::LlmTo
 }
 
 impl View {
+    /// `id`'s context node: on its branch while it is open, else above its
+    /// answer or its reply.
+    pub fn context_of(&self, id: &str) -> Option<crate::tree::NodeRef> {
+        match self.effect(WorkKind::LlmCall, id) {
+            Some(effect) => self.on(&effect.branch).context(id),
+            None => {
+                let from = self
+                    .answer(WorkKind::LlmCall, id)
+                    .map_or_else(|| id.to_string(), |a| a.id().to_string());
+                self.at(Some(&from)).context(id)
+            }
+        }
+    }
+
     pub fn prompt(&self, id: &str) -> Option<Vec<Message>> {
-        let node = match self.effect(WorkKind::LlmCall, id) {
-            Some(effect) => effect
-                .question_id()
-                .or(effect.asked_at.as_deref())
-                .map(str::to_string),
-            None => match self.question(WorkKind::LlmCall, id) {
-                Some(asked) => Some(asked.id().to_string()),
-                None => Some(self.at(Some(id)).context(id)?.id().to_string()),
-            },
+        let node = match (self.context_of(id), self.effect(WorkKind::LlmCall, id)) {
+            (Some(context), _) => Some(context.id().to_string()),
+            (None, Some(effect)) => effect.asked_at.clone(),
+            (None, None) => return None,
         };
         Some(self.at(node.as_deref()).prompt(id))
     }
-}
 
-impl View {
     /// The tools a call was sent, or asked for before it was dispatched.
     pub fn call_tools(&self, id: &str) -> Option<Vec<LlmTool>> {
-        match self.effect(WorkKind::LlmCall, id) {
-            Some(effect) => match effect.question_id() {
-                Some(node) => self.tree.tools(node),
-                None => effect.llm()?.spec.tools.clone(),
-            },
-            None => match self.question(WorkKind::LlmCall, id) {
-                Some(asked) => self.tree.tools(asked.id()),
-                None => self.at(Some(id)).call(id)?.tools,
-            },
+        match (self.context_of(id), self.effect(WorkKind::LlmCall, id)) {
+            (Some(context), _) => self.tree.tools(context.id()),
+            (None, Some(effect)) => effect.llm()?.spec.tools.clone(),
+            (None, None) => None,
         }
     }
 }

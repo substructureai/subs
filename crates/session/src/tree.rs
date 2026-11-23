@@ -65,15 +65,15 @@ pub enum Fact {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
     },
+    /// What a model call was sent: the context placed for it and its tools.
     Context {
         call: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         placed: Vec<crate::prompt_context::Placed>,
         tools: Tools,
-        asked: Asked,
     },
-    /// Work asked of a tool, a person or the engine, with the event that
-    /// asked it. A model call's question is its context node.
+    /// Work asked of the model, a tool, a person or the engine, with the
+    /// event that asked it.
     Ask {
         work: WorkKind,
         call: String,
@@ -92,7 +92,6 @@ impl Fact {
     pub fn question(&self) -> Option<(WorkKind, &str)> {
         match self {
             Fact::Ask { work, call, .. } => Some((*work, call)),
-            Fact::Context { call, .. } => Some((WorkKind::LlmCall, call)),
             _ => None,
         }
     }
@@ -150,35 +149,37 @@ impl Fact {
             _ => None,
         }
     }
-
-    /// The tools a context node records its call asked for.
-    pub fn asked_tools(&self) -> Option<&Tools> {
-        match self {
-            Fact::Context { asked, .. } => Some(&asked.tools),
-            _ => None,
-        }
-    }
 }
 
-/// What a call asked for. Its tools are recorded as the tools it was sent
-/// are.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Asked {
-    pub llm: String,
-    pub model: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::json::option_f64"
-    )]
-    pub temperature: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_completion_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning: Option<crate::protocol::ReasoningConfig>,
-    pub stream: bool,
-    pub retry: crate::protocol::RetryPolicy,
-    pub tools: Tools,
+#[cfg(test)]
+impl Fact {
+    /// A model call asked with `spec`, as its question.
+    pub fn llm_asked(
+        call: &str,
+        spec: crate::state::LlmCallSpec,
+        retry: crate::protocol::RetryPolicy,
+    ) -> Fact {
+        Fact::Ask {
+            work: WorkKind::LlmCall,
+            call: call.to_string(),
+            by: Box::new(EventPayload::LlmCallRequested(
+                crate::events::LlmCallRequested {
+                    id: call.to_string(),
+                    attempt: 0,
+                    llm: "llm".to_string(),
+                    spec,
+                    at: None,
+                    stream: false,
+                    retry,
+                    handler: crate::decision::LlmHandler::Server,
+                    format: None,
+                    defer_tools_strategy: Default::default(),
+                    branch: None,
+                    node: None,
+                },
+            )),
+        }
+    }
 }
 
 /// The tools a call was sent. `As` names the context node that holds the
@@ -756,6 +757,7 @@ pub fn place_mut(payload: &mut EventPayload) -> Option<&mut Place> {
         EventPayload::ConfigUpdated(v) => Some(&mut v.node),
         EventPayload::ConfigReset(v) => Some(&mut v.node),
         EventPayload::ContextPlaced(c) => Some(&mut c.node),
+        EventPayload::LlmCallRequested(p) => p.node.as_mut(),
         EventPayload::ToolCallRequested(p) => p.node.as_mut(),
         EventPayload::SubagentRequested(p) => p.node.as_mut(),
         EventPayload::SubagentStarted(p) => p.node.as_mut(),
@@ -805,6 +807,7 @@ impl Node {
                     agent: v.agent.clone(),
                 },
             },
+            EventPayload::LlmCallRequested(p) => ask(&p.node, WorkKind::LlmCall, &p.id, payload)?,
             EventPayload::ToolCallRequested(p) => ask(&p.node, WorkKind::ToolCall, &p.id, payload)?,
             EventPayload::SubagentRequested(p) => ask(&p.node, WorkKind::Subagent, &p.id, payload)?,
             EventPayload::SubagentStarted(p) => {
@@ -878,7 +881,6 @@ impl Node {
                     call: c.call.clone(),
                     placed: c.placed.clone(),
                     tools: c.tools.clone(),
-                    asked: c.asked.clone(),
                 },
             },
             _ => return None,
@@ -918,15 +920,12 @@ mod tests {
             aside: false,
             turn: None,
         };
-        let asked = Asked {
-            llm: "claude".to_string(),
+        let spec = crate::state::LlmCallSpec {
             model: "m".to_string(),
+            tools: None,
             temperature: Some(0.7),
             max_completion_tokens: Some(512),
             reasoning: None,
-            stream: false,
-            retry: crate::protocol::RetryPolicy::no_retry(),
-            tools: Tools::Set(None),
         };
         let usage = crate::protocol::Usage {
             input: 10,
@@ -943,11 +942,14 @@ mod tests {
         let nodes = [
             Node {
                 place: place("q"),
+                fact: Fact::llm_asked("c1", spec, crate::protocol::RetryPolicy::no_retry()),
+            },
+            Node {
+                place: place("x"),
                 fact: Fact::Context {
                     call: "c1".to_string(),
                     placed: Vec::new(),
                     tools: Tools::Set(None),
-                    asked,
                 },
             },
             Node {

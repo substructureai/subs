@@ -9074,21 +9074,28 @@ fn a_call_held_behind_a_sync_reads_what_landed_on_its_branch_meanwhile() {
         &machine(),
     );
     let asked = |call: &str| {
-        agg.view
+        let at = agg
+            .view
             .effect(WorkKind::LlmCall, call)
-            .and_then(|e| e.asked_at.clone())
+            .and_then(|e| e.asked_at.clone());
+        agg.view
+            .at(at.as_deref())
+            .transcript()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>()
     };
     assert_eq!(
         asked("call-1"),
         asked("call-2"),
-        "both are asked at one node"
+        "both read the same conversation"
     );
     settle_sync(&mut agg, "sentry", &["search_issues"]);
     let node = |call: &str| {
         let id = agg
             .view
-            .effect(WorkKind::LlmCall, call)
-            .and_then(|e| e.question_id().map(str::to_string))
+            .context_of(call)
+            .map(|n| n.id().to_string())
             .expect("dispatched");
         agg.view.tree.get(&id).expect("the node")
     };
@@ -11180,6 +11187,7 @@ fn a_closed_branch_reads_its_own_leaf_until_nothing_names_it() {
                 retry: RetryPolicy::no_retry(),
                 handler: LlmHandler::Server,
                 branch: Some("b".to_string()),
+                node: None,
             }),
             msg("x1", "u1", Some("b")),
             EventPayload::BranchFinished(BranchFinished {
@@ -11259,6 +11267,7 @@ fn interrupt_voiding_is_scoped_to_the_parked_path() {
             retry: RetryPolicy::no_retry(),
             handler: LlmHandler::Server,
             branch: None,
+            node: None,
         })
     };
     agg.commit(vec![msg("u1", None), msg("a1", Some("u1"))], &ctx);
@@ -13735,8 +13744,8 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     let first = agg.view.call_tools("call-1");
     let first_node = agg
         .view
-        .effect(WorkKind::LlmCall, "call-1")
-        .and_then(|e| e.question_id().map(str::to_string))
+        .context_of("call-1")
+        .map(|n| n.id().to_string())
         .expect("placed");
     let asked = call.spec.tools.clone();
     assert!(
@@ -13768,9 +13777,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
         &system(),
     );
     assert!(
-        agg.view
-            .effect(WorkKind::LlmCall, "call-2")
-            .is_some_and(|e| e.question.is_some()),
+        agg.view.context_of("call-2").is_some(),
         "the next call dispatches"
     );
     let second = agg.view.call_tools("call-2");
@@ -13779,12 +13786,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
         serde_json::to_string(&second).unwrap(),
         "a skill that loads changes nothing the model is sent, so the cache holds"
     );
-    let second_node = agg
-        .view
-        .effect(WorkKind::LlmCall, "call-2")
-        .and_then(|e| e.question_id().map(str::to_string))
-        .and_then(|id| agg.view.tree.get(&id))
-        .expect("placed");
+    let second_node = agg.view.context_of("call-2").expect("placed");
     assert!(
         matches!(
             &second_node.fact,
@@ -13844,9 +13846,7 @@ fn code_mode_lists_each_skill_with_its_tools_once_in_the_conversation() {
     }
     dispatched_tools(&mut agg, "call-2");
     assert!(
-        agg.view
-            .effect(WorkKind::LlmCall, "call-2")
-            .is_some_and(|e| e.question.is_some()),
+        agg.view.context_of("call-2").is_some(),
         "the next call dispatches"
     );
     assert_eq!(
@@ -14468,7 +14468,7 @@ fn a_call_leaves_once_its_answer_is_decided_and_the_next_asks_as_it_did() {
         temperature,
         tools,
         ..
-    } = crate::propose::reissue("tc-1", &[], &transcript, agg.view.on(&BranchId::MAIN))
+    } = crate::propose::reissue("tc-1", &transcript, agg.view.on(&BranchId::MAIN))
         .expect("the next call")
     else {
         panic!("an llm.call");
@@ -14498,7 +14498,7 @@ fn a_continuation_of_a_tree_call_leaves_the_prompt_to_the_tree() {
     record(&mut agg, "tool done", vec![u1, a1, t1]);
     let transcript = agg.view.on(&BranchId::MAIN).transcript();
     let crate::protocol::DecisionAction::CallLlm { messages, .. } =
-        crate::propose::reissue("tc-1", &[], &transcript, agg.view.on(&BranchId::MAIN))
+        crate::propose::reissue("tc-1", &transcript, agg.view.on(&BranchId::MAIN))
             .expect("a continuation")
     else {
         panic!("an llm.call");

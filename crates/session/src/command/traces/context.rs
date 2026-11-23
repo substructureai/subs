@@ -549,17 +549,10 @@ fn a_held_tree_call_runs_on_the_new_branch_and_is_told_its_context_once() {
     assert_eq!(read[0], "be brief");
     assert_eq!(listings(&t, "call-3"), 1, "{read:?}");
     assert_eq!(read[2..], path(&t), "then the new branch");
-    let head = t
-        .agg
-        .view
-        .leaf(&BranchId::MAIN)
-        .map(str::to_string)
-        .unwrap();
     let read_at = t
         .agg
         .view
-        .tree
-        .get(&head)
+        .question(WorkKind::LlmCall, "call-3")
         .and_then(|n| n.parent().map(str::to_string));
     assert_eq!(
         t.agg

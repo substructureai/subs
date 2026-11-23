@@ -84,23 +84,13 @@ impl KindSpec for LlmSpec {
             return void_events(WorkKind::LlmCall, id.to_string());
         };
         let mut events = Vec::new();
-        let (prompt, tools) = match effect.question_id() {
-            Some(node) => (state.at(Some(node)).prompt(id), state.call_tools(id)),
+        let (prompt, tools) = match state.context_of(id) {
+            Some(node) => (state.at(Some(node.id())).prompt(id), state.call_tools(id)),
             None => {
-                let leaf = state.leaf(&effect.branch).map(str::to_string);
+                let leaf = state.pointer(&effect.branch);
                 let at = state.at(leaf.as_deref());
                 let placing = at.place(id);
                 let (tools, record) = at.tools_for(call.spec.tools.clone());
-                let asked = crate::tree::Asked {
-                    llm: call.llm.clone(),
-                    model: call.spec.model.clone(),
-                    temperature: call.spec.temperature,
-                    max_completion_tokens: call.spec.max_completion_tokens,
-                    reasoning: call.spec.reasoning.clone(),
-                    stream: call.stream,
-                    retry: effect.tracking.retry_policy.clone(),
-                    tools: at.record(&call.spec.tools, crate::tree::Fact::asked_tools),
-                };
                 events.push(EventPayload::ContextPlaced(ContextPlaced {
                     node: crate::tree::Place {
                         id: state.ids().next(),
@@ -112,7 +102,6 @@ impl KindSpec for LlmSpec {
                     call: id.to_string(),
                     placed: placing.placed,
                     tools: record,
-                    asked,
                 }));
                 (placing.prompt, tools)
             }
@@ -168,6 +157,7 @@ impl KindSpec for LlmSpec {
             format: call.format,
             defer_tools_strategy: call.defer_tools_strategy,
             branch: effect.branch.clone().into(),
+            node: None,
         })]
     }
 }
@@ -239,13 +229,14 @@ pub fn request(
         attempt: 0,
         llm,
         spec: crate::state::LlmCallSpec::from(&request),
-        at: state.leaf(state.scope()).map(str::to_string),
+        at: state.pointer(state.scope()),
         stream,
         retry,
         handler,
         format,
         defer_tools_strategy,
         branch: state.scope().clone().into(),
+        node: None,
     })])
 }
 

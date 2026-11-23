@@ -245,7 +245,10 @@ fn a_fork_reads_the_conversation_and_then_its_own_messages() {
         .view
         .open_run(&BranchId::from("title"))
         .expect("the branch started");
-    assert_eq!(branch.from.as_deref(), Some("u1"));
+    assert_eq!(
+        agg.view.tree.message_at(branch.from.as_deref()).as_deref(),
+        Some("u1")
+    );
     assert_eq!(
         agg.view
             .on(&BranchId::MAIN)

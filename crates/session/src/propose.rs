@@ -817,12 +817,7 @@ fn tool_finished(
     let actions = if pending_calls > 0 || !siblings_answered(id, transcript) {
         Vec::new()
     } else {
-        vec![reissue(
-            id,
-            std::slice::from_ref(&tool_message),
-            transcript,
-            state,
-        )?]
+        vec![reissue(id, transcript, state)?]
     };
     Some(DecisionResponse {
         messages: appended(transcript, tool_message),
@@ -833,7 +828,6 @@ fn tool_finished(
 
 pub(super) fn reissue(
     tool_call_id: &str,
-    tool_messages: &[DraftMessage],
     transcript: &[Message],
     state: At<'_, '_>,
 ) -> Option<DecisionAction> {
@@ -844,19 +838,18 @@ pub(super) fn reissue(
         .session()
         .at(Some(&assistant.id))
         .call(&assistant.id)?;
-    let _ = tool_messages;
-
+    let asked = call.asked;
     Some(DecisionAction::CallLlm {
         id: None,
-        llm: Some(call.asked.llm),
-        model: Some(call.asked.model),
+        llm: Some(asked.llm),
+        model: Some(asked.spec.model),
         messages: None,
-        tools: call.asked_tools,
-        temperature: call.asked.temperature,
-        max_completion_tokens: call.asked.max_completion_tokens,
-        reasoning: call.asked.reasoning,
-        stream: Some(call.asked.stream),
-        retry: Some(call.asked.retry.as_override()),
+        tools: asked.spec.tools,
+        temperature: asked.spec.temperature,
+        max_completion_tokens: asked.spec.max_completion_tokens,
+        reasoning: asked.spec.reasoning,
+        stream: Some(asked.stream),
+        retry: Some(asked.retry.as_override()),
         branch: None,
     })
 }
@@ -938,6 +931,37 @@ mod tests {
         }
         for m in transcript {
             if let Some((effect, call)) = llm_calls.get(&m.id).and_then(|e| Some((e, e.llm()?))) {
+                let asked = format!("{}-asked", m.id);
+                s.seed(crate::tree::Node {
+                    place: crate::tree::Place {
+                        id: asked.clone(),
+                        parent_id: parent.take(),
+                        branch: None,
+                        aside: false,
+                        turn: None,
+                    },
+                    fact: crate::tree::Fact::Ask {
+                        work: crate::work::WorkKind::LlmCall,
+                        call: m.id.clone(),
+                        by: Box::new(crate::events::EventPayload::LlmCallRequested(
+                            crate::events::LlmCallRequested {
+                                id: m.id.clone(),
+                                attempt: 0,
+                                llm: call.llm.clone(),
+                                spec: call.spec.clone(),
+                                at: None,
+                                stream: call.stream,
+                                retry: effect.tracking.retry_policy.clone(),
+                                handler: call.handler,
+                                format: call.format,
+                                defer_tools_strategy: call.defer_tools_strategy,
+                                branch: None,
+                                node: None,
+                            },
+                        )),
+                    },
+                });
+                parent = Some(asked);
                 let id = format!("{}-ctx", m.id);
                 s.seed(crate::tree::Node {
                     place: crate::tree::Place {
@@ -951,16 +975,6 @@ mod tests {
                         call: m.id.clone(),
                         placed: Vec::new(),
                         tools: crate::tree::Tools::Set(call.spec.tools.clone()),
-                        asked: crate::tree::Asked {
-                            llm: call.llm.clone(),
-                            model: call.spec.model.clone(),
-                            temperature: call.spec.temperature,
-                            max_completion_tokens: call.spec.max_completion_tokens,
-                            reasoning: call.spec.reasoning.clone(),
-                            stream: call.stream,
-                            retry: effect.tracking.retry_policy.clone(),
-                            tools: crate::tree::Tools::Set(call.spec.tools.clone()),
-                        },
                     },
                 });
                 parent = Some(id);

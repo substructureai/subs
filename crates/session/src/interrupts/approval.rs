@@ -82,7 +82,7 @@ impl InterruptKind for Approval {
         }
 
         if actions.is_empty() && pending_calls == 0 && siblings_answered(&call.id, transcript) {
-            actions.extend(reissue(&call.id, &refusals, transcript, p.at));
+            actions.extend(reissue(&call.id, transcript, p.at));
         }
         let mut messages = recorded(transcript);
         messages.extend(refusals);

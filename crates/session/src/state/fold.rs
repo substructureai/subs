@@ -687,12 +687,6 @@ impl SessionState {
         let indexed = crate::tree::index(ctx.sequence, event);
         if let Some(node) = &indexed.node {
             match &node.fact {
-                crate::tree::Fact::Context { call, .. } => {
-                    if let Some(effect) = self.effect_mut(WorkKind::LlmCall, call) {
-                        effect.question = Some(node.clone());
-                        effect.answer = None;
-                    }
-                }
                 crate::tree::Fact::Ask { work, call, by } => {
                     if let Some(effect) = self.effect_mut(*work, call) {
                         effect.question = Some(node.clone());

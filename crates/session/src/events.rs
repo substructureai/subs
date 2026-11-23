@@ -299,6 +299,8 @@ pub struct LlmCallRequested {
     pub defer_tools_strategy: DeferToolsStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::tree::Place>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,7 +311,6 @@ pub struct ContextPlaced {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placed: Vec<crate::prompt_context::Placed>,
     pub tools: crate::tree::Tools,
-    pub asked: crate::tree::Asked,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -886,6 +886,7 @@ mod tests {
                 format: None,
                 defer_tools_strategy: Default::default(),
                 branch: None,
+                node: None,
             }),
         );
         let ids = crate::ids::Ids::new("s", seq, chrono::Utc::now());

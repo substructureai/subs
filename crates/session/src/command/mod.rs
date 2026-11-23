@@ -476,6 +476,13 @@ impl Working {
     fn place(&self, payload: &mut EventPayload) {
         use WorkKind as K;
         match payload {
+            EventPayload::LlmCallRequested(p) => {
+                let branch = p.branch.clone().into();
+                p.node = match p.attempt {
+                    0 => Some(self.pointer_place(&branch, false)),
+                    _ => self.ask_place(K::LlmCall, &p.id, &branch, false),
+                }
+            }
             EventPayload::ToolCallRequested(p) => {
                 p.node = self.ask_place(K::ToolCall, &p.id, &p.branch.clone().into(), false)
             }
@@ -567,13 +574,18 @@ impl Working {
                 return None;
             }
         }
-        Some(crate::tree::Place {
+        Some(self.pointer_place(branch, aside))
+    }
+
+    /// A new node at `branch`'s pointer.
+    fn pointer_place(&self, branch: &BranchId, aside: bool) -> crate::tree::Place {
+        crate::tree::Place {
             id: self.ids.next(),
-            parent_id: leaf,
+            parent_id: self.pointer(branch),
             branch: branch.clone().into(),
             aside,
             turn: None,
-        })
+        }
     }
 
     fn terminal(&self, kind: WorkKind, id: &str, retryable: bool) -> bool {
@@ -1722,7 +1734,8 @@ fn asked_as(payload: &super::state::EffectPayload, by: &EventPayload) -> bool {
     use super::state::EffectPayload as P;
     matches!(
         (payload, by),
-        (P::ToolCall(_), EventPayload::ToolCallRequested(_))
+        (P::LlmCall(_), EventPayload::LlmCallRequested(_))
+            | (P::ToolCall(_), EventPayload::ToolCallRequested(_))
             | (P::Subagent, EventPayload::SubagentRequested(_))
             | (P::Interrupt, EventPayload::SessionInterrupted(_))
             | (P::System1Call, EventPayload::System1CallRequested(_))
