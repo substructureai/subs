@@ -179,12 +179,11 @@ pub async fn stream_session_events(
     Query(params): Query<StreamSessionEventsParams>,
     headers: HeaderMap,
 ) -> Response {
-    let root_session_id = session_id.clone();
     let scope_turn_id = params.turn_id.clone();
 
     let delta_rx = state
         .runtime
-        .subscribe_token_deltas(&caller, &root_session_id)
+        .subscribe_token_deltas(&caller, &session_id)
         .await;
 
     let spec = SessionSubscriptionSpec {

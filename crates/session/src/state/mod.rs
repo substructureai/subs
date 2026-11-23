@@ -299,8 +299,6 @@ pub struct EventMeta {
     pub owner: Option<SessionOwner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ancestry: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     pub cost: Decimal,
@@ -426,9 +424,6 @@ pub struct SessionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limited: Option<Limited>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ancestry: Vec<String>,
-
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub data: serde_json::Value,
 
@@ -482,7 +477,6 @@ impl SessionState {
             last_turn_at: None,
             last_read: None,
             limited: None,
-            ancestry: Vec::new(),
             data: serde_json::Value::Null,
             worker_retry: None,
             worker: None,
@@ -748,7 +742,7 @@ impl SessionState {
 
     pub fn connector_tools_for_config(&self, config: &AgentConfig) -> filter::Merged {
         let servers = self.servers_for(config);
-        let may_spawn = config.may_spawn_subagent(self.depth());
+        let may_spawn = config.may_spawn_subagent(0);
         let mut resolutions: Vec<filter::Resolution> = Vec::new();
         if may_spawn {
             resolutions.push(filter::subagent_tools(
@@ -822,10 +816,6 @@ impl SessionState {
         anchor: Option<&str>,
     ) -> bool {
         anchor.is_none_or(|a| path.contains(a))
-    }
-
-    pub fn depth(&self) -> u32 {
-        self.ancestry.len() as u32
     }
 
     pub fn servers_for(&self, config: &AgentConfig) -> Vec<BoundServer> {
@@ -1112,7 +1102,6 @@ impl View {
                 .min(),
             owner: self.owner.clone(),
             agent_id: self.agent_id.clone(),
-            ancestry: self.ancestry.clone(),
             turn_id: self.turn_id().map(str::to_string),
             cost: self.cost,
             calls: self.effects(),

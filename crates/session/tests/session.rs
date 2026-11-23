@@ -34,7 +34,6 @@ fn create(id: &str) -> Command {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: None,

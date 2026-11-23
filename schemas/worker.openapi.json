@@ -1500,12 +1500,6 @@
           "agent_id": {
             "type": "string"
           },
-          "ancestry": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "attempts": {
             "format": "uint32",
             "minimum": 0,
@@ -1604,7 +1598,6 @@
           "calls",
           "pending_calls",
           "messages",
-          "ancestry",
           "attempts"
         ],
         "title": "DecisionRequest",

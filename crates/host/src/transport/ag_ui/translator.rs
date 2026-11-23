@@ -620,7 +620,6 @@ mod tests {
     fn base_delta(call_id: &str, run_id: &str) -> TokenDelta {
         TokenDelta {
             tenant_id: "t".into(),
-            root_session_id: "s".into(),
             session_id: "s".into(),
             agent_id: "a".into(),
             turn_id: Some(run_id.into()),

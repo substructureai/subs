@@ -364,11 +364,6 @@ async fn publish_worker_delta(
     token_delta_transport
         .publish(TokenDelta {
             tenant_id: decision.tenant_id().to_string(),
-            root_session_id: decision
-                .ancestry
-                .first()
-                .cloned()
-                .unwrap_or_else(|| decision.session_id.clone()),
             session_id: decision.session_id.clone(),
             agent_id: decision.agent_id.clone(),
             turn_id: decision.turn.as_ref().map(|t| t.id.clone()),
@@ -448,7 +443,6 @@ mod tests {
             pending_calls: 0,
             joining: false,
             transcript: vec![],
-            ancestry: vec![],
             span: SpanContext::root(),
             attempts: 0,
             deadline: None,
@@ -526,7 +520,7 @@ mod tests {
         assert_eq!(deltas[0].text.as_deref(), Some("héllo 🎉"));
         assert_eq!(deltas[0].seq, 0);
         assert_eq!(deltas[0].call_id, "llm-1");
-        assert_eq!(deltas[0].root_session_id, "sess-1");
+        assert_eq!(deltas[0].session_id, "sess-1");
         assert_eq!(deltas[1].reasoning.as_deref(), Some("hmm"));
         assert_eq!(deltas[1].seq, 1);
     }

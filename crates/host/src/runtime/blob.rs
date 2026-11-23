@@ -746,7 +746,6 @@ mod tests {
             call_id: "c1",
             attempt: 0,
             owner,
-            ancestry: &[],
             defer_tools_strategy: Default::default(),
         }
     }

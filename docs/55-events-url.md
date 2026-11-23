@@ -55,8 +55,7 @@ batch at a time.
 ```
 
 The top of the POST holds what never changes in a session: `session_id`,
-`agent_id`, the `metadata` that the submit set, and `ancestry` for a subagent's
-session. Use `metadata` to know where the session lives. Each event holds its
+`agent_id`, and the `metadata` that the submit set. Use `metadata` to know where the session lives. Each event holds its
 `seq`, its time, its turn, and its [payload](./240-events.md). Skip the events
 you do not need.
 

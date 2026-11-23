@@ -245,8 +245,6 @@ pub struct DeliveryResumed {
 pub struct SessionCreated {
     pub agent_id: String,
     pub identity: SessionOwner,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ancestry: Vec<String>,
     pub worker_retry: RetryPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerRef>,

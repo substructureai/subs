@@ -63,7 +63,6 @@ async fn handle_task(
                 call_id: &task.call_id,
                 attempt: task.attempt,
                 owner: &task.owner,
-                ancestry: &task.ancestry,
                 defer_tools_strategy: task.defer_tools_strategy,
             };
             let prompt = crate::runtime::blob::resolve(&task.request, blobs, &task.tenant_id).await;
@@ -113,11 +112,6 @@ fn spawn_delta_pump(
     mut rx: mpsc::UnboundedReceiver<StreamDelta>,
 ) -> JoinHandle<()> {
     let template = TokenDelta {
-        root_session_id: task
-            .ancestry
-            .first()
-            .cloned()
-            .unwrap_or_else(|| task.session_id.clone()),
         session_id: task.session_id.clone(),
         tenant_id: task.tenant_id.clone(),
         agent_id: task.agent_id.clone(),

@@ -237,7 +237,6 @@ impl Trace {
                     ),
                     metadata: HashMap::new(),
                 },
-                ancestry: vec![],
                 worker_retry,
                 agent: None,
                 worker: None,

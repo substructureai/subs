@@ -78,10 +78,10 @@ impl ChannelContext {
     pub async fn subscribe_token_deltas(
         &self,
         caller: &Caller,
-        root_session_id: &str,
+        session_id: &str,
     ) -> mpsc::Receiver<TokenDelta> {
         self.runtime
-            .subscribe_token_deltas(caller, root_session_id)
+            .subscribe_token_deltas(caller, session_id)
             .await
     }
 

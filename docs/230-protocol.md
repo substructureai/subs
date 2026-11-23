@@ -53,7 +53,6 @@ The model called your `get_weather` tool.
     { "id": "m1", "role": "user", "content": "weather in Tokyo?" },
     { "id": "m2", "role": "assistant", "tool_calls": [ { "id": "call_abc", "type": "function", "function": { "name": "get_weather", "arguments": "{\"city\":\"Tokyo\"}" } } ] }
   ],
-  "ancestry": [],
   "attempts": 1,
   "deadline": "2026-08-05T18:04:00Z",
   "turn": { "id": "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60", "metadata": {} }
@@ -93,7 +92,6 @@ type DecisionRequest = {
     pending_calls: number
     joining?: boolean
     messages: Message[]
-    ancestry: string[]
     attempts: number
     deadline: string | null
     turn: { id: string, metadata: Record<string, string> } | null
@@ -124,7 +122,6 @@ type BranchView = {
 | `pending_calls` | How many tool and subagent calls are in flight. |
 | `joining` | `true` when a message waits to join the turn. Its `client.messages` decision calls the model next. Do not call the model or end the turn. |
 | `messages` | The active conversation, root to head. This is what the model sees. |
-| `ancestry` | Parent session IDs, for a subagent. Empty for a root session. |
 | `attempts` | How many times the engine has delivered this decision. |
 | `deadline` | When this attempt expires. |
 | `turn` | The turn this decision belongs to. `null` for `session.start` and the work it starts, and for a detached branch. `metadata` is what the submit of the turn set. It is empty when the submit set none. |

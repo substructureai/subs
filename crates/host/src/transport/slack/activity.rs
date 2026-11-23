@@ -279,7 +279,6 @@ pub(in crate::transport::slack) mod tests {
                 wake_at: None,
                 owner: None,
                 agent_id: None,
-                ancestry: Vec::new(),
                 turn_id: None,
                 cost: Default::default(),
                 calls: Vec::new(),

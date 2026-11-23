@@ -77,12 +77,8 @@ impl TokenDeltaTransport for LocalTap {
         self.inner.publish(delta).await;
     }
 
-    async fn subscribe(
-        &self,
-        tenant_id: &str,
-        root_session_id: &str,
-    ) -> mpsc::Receiver<TokenDelta> {
-        self.inner.subscribe(tenant_id, root_session_id).await
+    async fn subscribe(&self, tenant_id: &str, session_id: &str) -> mpsc::Receiver<TokenDelta> {
+        self.inner.subscribe(tenant_id, session_id).await
     }
 }
 
@@ -410,7 +406,6 @@ mod tests {
     fn delta(session_id: &str, seq: u32, text: &str, finish: bool) -> TokenDelta {
         TokenDelta {
             tenant_id: "t".into(),
-            root_session_id: session_id.into(),
             session_id: session_id.into(),
             agent_id: "agent".into(),
             turn_id: Some("turn-1".into()),

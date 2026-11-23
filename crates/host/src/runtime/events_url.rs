@@ -63,8 +63,6 @@ pub struct About {
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub metadata: HashMap<String, String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub ancestry: Vec<String>,
 }
 
 impl About {
@@ -78,7 +76,6 @@ impl About {
                 .as_ref()
                 .map(|owner| owner.metadata.clone())
                 .unwrap_or_default(),
-            ancestry: state.ancestry.clone(),
         }
     }
 }
@@ -378,7 +375,6 @@ mod tests {
                     ),
                     metadata: HashMap::from([("room".to_string(), "r1".to_string())]),
                 },
-                ancestry: vec![],
                 worker_retry: RetryPolicy::no_retry(),
                 agent: None,
                 worker: None,

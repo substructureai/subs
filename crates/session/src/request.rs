@@ -65,8 +65,6 @@ pub struct WorkerDecisionRequest {
 
     #[serde(default, rename = "messages")]
     pub transcript: Vec<Message>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ancestry: Vec<String>,
 
     #[serde(skip_serializing, default = "SpanContext::root")]
     pub span: SpanContext,
@@ -103,7 +101,6 @@ impl<'a> From<&'a WorkerDecisionRequest> for DecisionRequest<'a> {
             pending_calls: r.pending_calls,
             joining: r.joining,
             messages: &r.transcript,
-            ancestry: &r.ancestry,
             attempts: r.attempts,
             deadline: &r.deadline,
             turn: &r.turn,
@@ -207,7 +204,6 @@ impl Session {
             pending_calls,
             joining: branch_id.is_main() && self.state.waiting_join().is_some(),
             transcript,
-            ancestry: meta.ancestry.clone(),
             span: span.clone(),
             attempts: decision.attempts,
             deadline: decision.deadline,

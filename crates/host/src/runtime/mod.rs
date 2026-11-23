@@ -319,7 +319,6 @@ impl Runtime {
                     &*self.agents,
                     agent_id,
                     owner,
-                    vec![],
                     worker_retry,
                     seed,
                 )
@@ -681,10 +680,10 @@ impl Runtime {
     pub async fn subscribe_token_deltas(
         &self,
         caller: &Caller,
-        root_session_id: &str,
+        session_id: &str,
     ) -> mpsc::Receiver<TokenDelta> {
         self.token_delta_transport
-            .subscribe(caller.tenant_id(), root_session_id)
+            .subscribe(caller.tenant_id(), session_id)
             .await
     }
 

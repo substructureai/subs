@@ -517,7 +517,6 @@ mod ends_run_tests {
                 wake_at: None,
                 owner: None,
                 agent_id: None,
-                ancestry: Vec::new(),
                 turn_id: None,
                 cost: Default::default(),
                 calls,

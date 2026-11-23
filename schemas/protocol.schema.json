@@ -1832,12 +1832,6 @@
         "agent_id": {
           "type": "string"
         },
-        "ancestry": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "attempts": {
           "format": "uint32",
           "minimum": 0,
@@ -1936,7 +1930,6 @@
         "calls",
         "pending_calls",
         "messages",
-        "ancestry",
         "attempts"
       ],
       "title": "DecisionRequest",
@@ -4312,10 +4305,6 @@
             "null"
           ]
         },
-        "root_session_id": {
-          "description": "Transport routing key.",
-          "type": "string"
-        },
         "seq": {
           "description": "Per-call counter, distinct from event-store sequence.",
           "format": "uint32",
@@ -4323,7 +4312,7 @@
           "type": "integer"
         },
         "session_id": {
-          "description": "May be a subagent of root.",
+          "description": "Transport routing key.",
           "type": "string"
         },
         "tenant_id": {
@@ -4351,7 +4340,6 @@
       },
       "required": [
         "tenant_id",
-        "root_session_id",
         "session_id",
         "agent_id",
         "call_id",

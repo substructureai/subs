@@ -193,7 +193,7 @@ pub fn request(
     };
     let config = state.on(state.scope()).config().unwrap_or_default();
     let budget = state.on(&BranchId::MAIN).config().unwrap_or_default();
-    if !budget.may_spawn_subagent(state.depth() + state.branch_depth(state.scope()) as u32) {
+    if !budget.may_spawn_subagent(state.branch_depth(state.scope()) as u32) {
         let limit = budget.depth_limit();
         return answer(ErrorInfo::new(
             ErrorCode::BudgetExceeded,

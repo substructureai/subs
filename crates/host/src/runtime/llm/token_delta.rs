@@ -6,8 +6,7 @@ use crate::protocol::TokenDelta;
 #[async_trait]
 pub trait TokenDeltaTransport: Send + Sync + 'static {
     async fn publish(&self, delta: TokenDelta);
-    async fn subscribe(&self, tenant_id: &str, root_session_id: &str)
-        -> mpsc::Receiver<TokenDelta>;
+    async fn subscribe(&self, tenant_id: &str, session_id: &str) -> mpsc::Receiver<TokenDelta>;
 }
 
 const IN_MEMORY_BROADCAST_CAPACITY: usize = 1024;
@@ -36,20 +35,16 @@ impl TokenDeltaTransport for InMemoryTokenDeltaTransport {
         let _ = self.tx.send(delta);
     }
 
-    async fn subscribe(
-        &self,
-        tenant_id: &str,
-        root_session_id: &str,
-    ) -> mpsc::Receiver<TokenDelta> {
+    async fn subscribe(&self, tenant_id: &str, session_id: &str) -> mpsc::Receiver<TokenDelta> {
         let mut rx = self.tx.subscribe();
         let (out_tx, out_rx) = mpsc::channel(PER_SUBSCRIBER_CAPACITY);
         let tenant = tenant_id.to_owned();
-        let target = root_session_id.to_owned();
+        let target = session_id.to_owned();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(delta) => {
-                        if delta.tenant_id != tenant || delta.root_session_id != target {
+                        if delta.tenant_id != tenant || delta.session_id != target {
                             continue;
                         }
                         if out_tx.send(delta).await.is_err() {

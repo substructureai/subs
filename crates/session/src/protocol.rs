@@ -2220,8 +2220,6 @@ pub struct TokenDelta {
     /// Tenant isolation key — subscribers must match.
     pub tenant_id: String,
     /// Transport routing key.
-    pub root_session_id: String,
-    /// May be a subagent of root.
     pub session_id: String,
     pub agent_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3148,7 +3146,6 @@ pub struct DecisionRequest<'a> {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joining: bool,
     pub messages: &'a [Message],
-    pub ancestry: &'a [String],
     pub attempts: u32,
     pub deadline: &'a Option<DateTime<Utc>>,
     /// The turn this decision belongs to. `null` outside a turn.

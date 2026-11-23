@@ -140,7 +140,6 @@ pub async fn create_session_command(
     agents: &dyn AgentDirectory,
     agent_id: String,
     owner: SessionOwner,
-    ancestry: Vec<String>,
     worker_retry: RetryPolicy,
     seed: SessionSeed,
 ) -> Result<CommandPayload, String> {
@@ -164,7 +163,6 @@ pub async fn create_session_command(
             .or(seed.events),
         agent_id,
         owner,
-        ancestry,
         worker_retry,
         agent: agent.map(Box::new),
         state: seed.state,
@@ -311,7 +309,6 @@ mod tests {
             pending_calls: 0,
             joining: false,
             transcript: Vec::new(),
-            ancestry: Vec::new(),
             span: SpanContext::root(),
             attempts: 0,
             deadline: None,
@@ -321,7 +318,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_sends_to_its_agents_events_url_or_else_its_parents() {
+    async fn a_session_sends_to_its_agents_events_url_or_else_the_one_it_was_given() {
         let mut agents = BTreeMap::new();
         for (id, events) in [("bodi", Some("app")), ("helper", None)] {
             agents.insert(
@@ -345,10 +342,9 @@ mod tests {
                         tenant_id: "default".to_string(),
                         ..SessionOwner::default()
                     },
-                    vec!["parent".to_string()],
                     RetryPolicy::no_retry(),
                     SessionSeed {
-                        events: Some("parent-app".to_string()),
+                        events: Some("given-app".to_string()),
                         ..SessionSeed::default()
                     },
                 )
@@ -361,7 +357,7 @@ mod tests {
         };
 
         assert_eq!(events_of("bodi").await.as_deref(), Some("app"));
-        assert_eq!(events_of("helper").await.as_deref(), Some("parent-app"));
+        assert_eq!(events_of("helper").await.as_deref(), Some("given-app"));
     }
 
     async fn created_with(agent_id: &str, patch: AgentConfigPatch) -> Result<AgentConfig, String> {
@@ -372,7 +368,6 @@ mod tests {
                 tenant_id: "default".to_string(),
                 ..SessionOwner::default()
             },
-            vec![],
             RetryPolicy::no_retry(),
             SessionSeed {
                 agent: Some(patch),

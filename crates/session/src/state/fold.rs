@@ -338,7 +338,6 @@ impl SessionState {
                 self.status = SessionStatus::Idle;
                 self.agent_id = Some(payload.agent_id.clone());
                 self.owner = Some(payload.identity.clone());
-                self.ancestry = payload.ancestry.clone();
                 self.worker_retry = Some(payload.worker_retry.clone());
                 self.worker = payload.worker.clone();
                 self.events = payload.events.clone();
@@ -602,11 +601,7 @@ impl SessionState {
                 self.limited = None;
             }
             EventPayload::SessionDone(_) => {
-                if !self.ancestry.is_empty() {
-                    self.status = SessionStatus::Done;
-                } else {
-                    self.status = SessionStatus::Idle;
-                }
+                self.status = SessionStatus::Idle;
                 self.schedule_queue
                     .retain(|e| e.kind != EffectKind::TurnEnd);
             }

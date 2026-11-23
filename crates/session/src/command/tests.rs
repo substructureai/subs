@@ -109,7 +109,6 @@ fn create_session_with_config(
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: None,
@@ -2986,55 +2985,6 @@ fn a_spawn_past_the_depth_limit_settles_as_a_tool_error() {
 }
 
 #[test]
-fn the_default_depth_limit_stops_a_spawn_five_deep() {
-    let mut agg = Session::with_state(
-        "sess-4".to_string(),
-        "tenant-a".to_string(),
-        View::new("sess-4".to_string()),
-    );
-    dispatch(
-        &mut agg,
-        CommandPayload::CreateSession {
-            agent_id: "agent-1".to_string(),
-            owner: SessionOwner {
-                tenant_id: "tenant-a".to_string(),
-                requester: Requester::new(
-                    Subject::new(Issuer::app(), "user-1".to_string()),
-                    Default::default(),
-                ),
-                metadata: HashMap::new(),
-            },
-            ancestry: vec![
-                "sess-1".to_string(),
-                "sess-2".to_string(),
-                "sess-3".to_string(),
-                "sess-4a".to_string(),
-                "sess-5".to_string(),
-            ],
-            worker_retry: RetryPolicy::no_retry(),
-            agent: None,
-            worker: None,
-            events: None,
-            state: None,
-        },
-        &system(),
-    );
-
-    let events = dispatch(&mut agg, spawn("call-sa"), &system());
-
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, EventPayload::SubagentRequested(_))),
-        "the default limit is 5; got {events:?}"
-    );
-    assert!(
-        agg.state.effect(EffectKind::Subagent, "call-sa").is_none(),
-        "no child starts"
-    );
-}
-
-#[test]
 fn cancelling_voids_a_running_subagent() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     dispatch(&mut agg, spawn("call-sa"), &system());
@@ -5142,7 +5092,6 @@ fn frontend_caller_with_mismatched_tenant_on_create_session_is_denied() {
                     ),
                     metadata: HashMap::new(),
                 },
-                ancestry: vec![],
                 worker_retry: RetryPolicy::no_retry(),
                 agent: None,
                 worker: None,
@@ -5178,7 +5127,6 @@ fn a_session_opens_with_the_config_its_creation_carries() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: Some(Box::new(agent_config("inline-model"))),
             worker: None,
@@ -5222,7 +5170,6 @@ fn a_session_records_the_worker_its_creation_names() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: Some(named.clone()),
@@ -5249,7 +5196,6 @@ fn a_session_records_the_worker_its_creation_names() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: Some(named.clone()),
@@ -5282,7 +5228,6 @@ fn a_session_records_the_worker_its_creation_names() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: Some(bare.clone()),
@@ -5317,7 +5262,6 @@ fn a_frontend_cannot_open_a_session_with_its_own_config() {
                     ),
                     metadata: HashMap::new(),
                 },
-                ancestry: vec![],
                 worker_retry: RetryPolicy::no_retry(),
                 agent: Some(Box::new(agent_config("inline-model"))),
                 worker: None,
@@ -6161,7 +6105,6 @@ fn create_session_with_retry(retry: RetryPolicy) -> Session {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: retry,
             agent: None,
             worker: None,
@@ -8240,20 +8183,6 @@ fn a_deferred_subagent_is_held_and_costs_the_same_search_pair() {
 }
 
 #[test]
-fn a_session_at_the_depth_limit_holds_no_subagent_tools() {
-    let mut agg = subagent_session(None, None);
-    agg.state.ancestry = (0..5).map(|i| format!("p{i}")).collect();
-    assert!(held(&agg).is_empty(), "the default limit is 5");
-
-    let mut deferred = subagent_session(Some(true), None);
-    deferred.state.ancestry = (0..5).map(|i| format!("p{i}")).collect();
-    assert!(
-        held(&deferred).is_empty(),
-        "at depth a deferred subagent brings no search pair either"
-    );
-}
-
-#[test]
 fn tool_search_finds_a_deferred_subagent() {
     let mut agg = subagent_session(Some(true), None);
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"work"}"#);
@@ -9428,7 +9357,6 @@ fn create_session_emits_session_start_before_client_input() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: None,
@@ -9469,7 +9397,6 @@ fn create_session_writes_seeded_state_before_session_start() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             state: Some(WorkerState(json!({ "plan": "pro" }))),
@@ -9516,7 +9443,6 @@ fn create_session_without_a_seed_writes_no_state() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             state: None,
@@ -9552,7 +9478,6 @@ fn a_frontend_cannot_seed_state() {
             CommandPayload::CreateSession {
                 agent_id: "agent-1".to_string(),
                 owner,
-                ancestry: vec![],
                 worker_retry: RetryPolicy::no_retry(),
                 agent: None,
                 state: Some(WorkerState(json!({ "plan": "pro" }))),
@@ -9588,7 +9513,6 @@ fn session_start_config_is_visible_to_a_queued_client_decision() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: None,
@@ -9675,7 +9599,6 @@ fn client_message_parks_while_session_start_retry_is_scheduled() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy {
                 queue_timeout_secs: None,
                 run_timeout_secs: None,
@@ -9806,7 +9729,6 @@ fn terminal_session_start_failure_restarts_on_the_next_message() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: None,
@@ -10898,7 +10820,6 @@ fn fork_drops_a_retrying_settle_decision() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy {
                 queue_timeout_secs: None,
                 run_timeout_secs: None,
@@ -11528,7 +11449,6 @@ fn escape_decision_retry_fires_while_the_head_is_parked() {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy {
                 queue_timeout_secs: None,
                 run_timeout_secs: None,

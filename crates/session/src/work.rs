@@ -70,7 +70,6 @@ pub struct LlmCall {
     pub stream: bool,
     pub owner: SessionOwner,
     pub agent_id: String,
-    pub ancestry: Vec<String>,
     pub turn_id: Option<String>,
     pub retry: RetryPolicy,
 }
@@ -335,7 +334,6 @@ impl Session {
                 stream: call.stream,
                 owner: state.owner.clone()?,
                 agent_id: state.agent_id.clone()?,
-                ancestry: state.ancestry.clone(),
                 turn_id: effect.turn.clone(),
                 retry: effect.tracking.retry_policy.clone(),
             }),

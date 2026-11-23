@@ -728,7 +728,6 @@ mod tests {
                 wake_at: None,
                 owner: None,
                 agent_id: None,
-                ancestry: Vec::new(),
                 turn_id: turn_id.map(str::to_string),
                 cost: Default::default(),
                 calls: Vec::new(),
@@ -777,7 +776,7 @@ mod cancel_tests {
         }
     }
 
-    fn create(ancestry: Vec<String>) -> CommandPayload {
+    fn create() -> CommandPayload {
         CommandPayload::CreateSession {
             agent_id: "agent".into(),
             owner: SessionOwner {
@@ -785,7 +784,6 @@ mod cancel_tests {
                 requester: Requester::new(Subject::new(Issuer::app(), "u"), Default::default()),
                 metadata: HashMap::new(),
             },
-            ancestry,
             worker_retry: RetryPolicy::no_retry(),
             agent: None,
             worker: None,
@@ -817,7 +815,7 @@ mod cancel_tests {
             session
         };
 
-        run("parent", create(vec![]));
+        run("parent", create());
         run(
             "parent",
             CommandPayload::SendMessage {

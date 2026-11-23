@@ -511,12 +511,7 @@ impl LlmCallable for OpenRouterClient {
         ctx: &CallContext<'_>,
     ) -> Result<LlmResponse, LlmCallError> {
         let resp = self
-            .post_chat_completion(
-                request,
-                ctx.defer_tools_strategy,
-                false,
-                ctx.root_session_id(),
-            )
+            .post_chat_completion(request, ctx.defer_tools_strategy, false, ctx.session_id)
             .await?;
         let status = resp.status();
         let body = resp.text().await.map_err(|e| {
@@ -541,12 +536,7 @@ impl LlmCallable for OpenRouterClient {
         chunk_tx: UnboundedSender<StreamDelta>,
     ) -> Result<LlmResponse, LlmCallError> {
         let resp = self
-            .post_chat_completion(
-                request,
-                ctx.defer_tools_strategy,
-                true,
-                ctx.root_session_id(),
-            )
+            .post_chat_completion(request, ctx.defer_tools_strategy, true, ctx.session_id)
             .await?;
         let status = resp.status();
 
@@ -757,7 +747,6 @@ mod tests {
                     call_id: "c1",
                     attempt: 0,
                     owner: &owner,
-                    ancestry: &[],
                     defer_tools_strategy: Default::default(),
                 },
             )

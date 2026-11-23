@@ -84,7 +84,6 @@ impl WorkRouter {
                     defer_tools_strategy: call.defer_tools_strategy,
                     stream: call.stream,
                     owner: call.owner,
-                    ancestry: call.ancestry,
                     turn_id: call.turn_id,
                     retry: call.retry,
                 };

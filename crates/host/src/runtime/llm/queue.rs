@@ -17,7 +17,6 @@ pub struct LlmTask {
     pub defer_tools_strategy: DeferToolsStrategy,
     pub stream: bool,
     pub owner: SessionOwner,
-    pub ancestry: Vec<String>,
     pub turn_id: Option<String>,
     pub retry: RetryPolicy,
 }

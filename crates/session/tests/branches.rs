@@ -90,7 +90,6 @@ impl Run {
                 ),
                 metadata: HashMap::new(),
             },
-            ancestry: vec![],
             worker_retry: RetryPolicy::no_retry(),
             agent: Some(Box::new(config)),
             worker: None,

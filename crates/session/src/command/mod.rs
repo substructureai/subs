@@ -30,7 +30,6 @@ pub enum CommandPayload {
     CreateSession {
         agent_id: String,
         owner: SessionOwner,
-        ancestry: Vec<String>,
         worker_retry: RetryPolicy,
         agent: Option<Box<AgentConfig>>,
         state: Option<WorkerState>,
@@ -1280,7 +1279,6 @@ impl Working {
                 CommandPayload::CreateSession {
                     agent_id,
                     owner,
-                    ancestry,
                     worker_retry,
                     agent,
                     state,
@@ -1301,7 +1299,6 @@ impl Working {
                 self.emit(EventPayload::SessionCreated(Box::new(SessionCreated {
                     agent_id,
                     identity: owner,
-                    ancestry,
                     worker_retry,
                     worker,
                     events,

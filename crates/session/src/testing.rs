@@ -257,7 +257,6 @@ impl World {
                     ),
                     metadata: HashMap::new(),
                 },
-                ancestry: vec![],
                 worker_retry: policy(),
                 agent: None,
                 worker: None,
