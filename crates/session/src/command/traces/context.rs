@@ -329,7 +329,7 @@ fn a_full_session_is_summarized_and_keeps_its_recent_messages() {
         ]
     );
     assert_eq!(requested(&t, "call-3")[1..], path(&t));
-    assert!(t.agg.view.last_read.is_none());
+    assert!(t.agg.view.on(&BranchId::MAIN).last_read().is_none());
     assert_eq!(emitted(&t), ["context.limited", "context.replaced"]);
 
     answered(&mut t, "call-3", "a3", 300);

@@ -4,8 +4,8 @@ use crate::decision::Trigger;
 use crate::events::*;
 use crate::ids::Ids;
 use crate::protocol::{DraftMessage, HeldCall, NewMessage, Role, WorkerState};
+use crate::state::BranchId;
 use crate::state::View;
-use crate::state::{BranchId, SessionState};
 
 impl Working {
     pub(super) fn held_for_room(&mut self, call: &HeldCall) -> bool {
@@ -56,8 +56,6 @@ impl Working {
         }));
     }
 }
-
-impl SessionState {}
 
 impl View {
     fn restart(

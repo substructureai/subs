@@ -289,6 +289,20 @@ impl<'a, 'n> At<'a, 'n> {
             .collect()
     }
 
+    /// The newest model call answered on this path with its usage: how much
+    /// of the prompt that call read.
+    pub fn last_read(&self) -> Option<LastRead> {
+        self.up().find_map(|node| match node.fact.by() {
+            Some(EventPayload::LlmCallCompleted(p)) if node.fact.answer().is_some() => {
+                Some(LastRead {
+                    call_id: p.id.clone(),
+                    tokens: p.response.usage.as_ref()?.input,
+                })
+            }
+            _ => None,
+        })
+    }
+
     /// The skills loaded on this path: each `skill` call answered on it.
     pub fn loaded_skills(&self) -> std::collections::HashSet<String> {
         let named = |arguments: &str| -> Option<String> {

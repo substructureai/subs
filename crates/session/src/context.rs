@@ -7,7 +7,7 @@ use crate::protocol::{
     ContextStrategyKind, DecisionAction, DraftMessage, HeldCall, LlmRequest, Message, Role,
 };
 use crate::state::View;
-use crate::state::{BranchId, SessionState, WorkKind};
+use crate::state::{At, BranchId, WorkKind};
 
 pub const RESERVE_TOKENS: u64 = 16_000;
 pub const KEEP_TOKENS: u64 = 20_000;
@@ -46,8 +46,8 @@ fn history(path: &[Message]) -> Vec<&Message> {
     path.iter().filter(|m| m.role != Role::System).collect()
 }
 
-fn read_tokens(state: &SessionState, request: &LlmRequest) -> u64 {
-    let last = state.last_read.as_ref().and_then(|read| {
+fn read_tokens(at: &At, request: &LlmRequest) -> u64 {
+    let last = at.last_read().and_then(|read| {
         let at = request
             .messages
             .iter()
@@ -133,7 +133,7 @@ pub fn limit(state: &View, call: &HeldCall, now: DateTime<Utc>) -> Option<Contex
     let path = at.transcript();
     let window = context.window;
     let call = held(state, call);
-    let tokens = read_tokens(state, &call.request);
+    let tokens = read_tokens(&at, &call.request);
     let idle_for = match (turn.is_some_and(|t| t.called), state.last_turn_at) {
         (false, Some(at)) => Some(u64::try_from((now - at).num_seconds()).unwrap_or_default()),
         _ => None,
@@ -167,7 +167,7 @@ pub fn overflow(state: &View, id: &str) -> Option<ContextLimited> {
     Some(ContextLimited {
         reason: ContextReason::Overflow,
         strategy: Some(ContextStrategyKind::Summarize),
-        tokens: read_tokens(state, &request),
+        tokens: read_tokens(&state.on(&BranchId::MAIN), &request),
         window: context_of(config.as_ref()).and_then(|c| c.window),
         call: HeldCall {
             id: id.to_string(),

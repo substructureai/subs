@@ -420,9 +420,6 @@ pub struct SessionState {
     pub last_turn_at: Option<DateTime<Utc>>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_read: Option<LastRead>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limited: Option<Limited>,
 
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
@@ -476,7 +473,6 @@ impl SessionState {
             token_usage: Usage::default(),
             cost: Decimal::ZERO,
             last_turn_at: None,
-            last_read: None,
             limited: None,
             data: serde_json::Value::Null,
             worker_retry: None,

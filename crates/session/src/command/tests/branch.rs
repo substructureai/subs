@@ -449,7 +449,11 @@ fn a_side_call_neither_counts_as_the_conversations_read_nor_its_turn() {
     let mut agg = turn_with_side_call(BranchMode::Detached);
     reply(&mut agg, "c1", said("Sunny.", 9_000));
     reply(&mut agg, "t1", said("Paris weather", 50));
-    let read = agg.view.last_read.clone().expect("the conversation's read");
+    let read = agg
+        .view
+        .on(&BranchId::MAIN)
+        .last_read()
+        .expect("the conversation's read");
     assert_eq!((read.call_id.as_str(), read.tokens), ("c1", 9_000));
     assert_eq!(
         agg.view.turn.as_ref().unwrap().calls.llm.count,
@@ -1490,7 +1494,7 @@ fn a_call_with_messages_neither_counts_as_the_conversations_read_nor_its_turn() 
         )],
     );
     reply(&mut agg, "sum-1", said("a summary", 9_000));
-    assert!(agg.view.last_read.is_none());
+    assert!(agg.view.on(&BranchId::MAIN).last_read().is_none());
     assert!(!agg.view.turn.as_ref().unwrap().called);
 }
 

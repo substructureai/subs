@@ -380,15 +380,6 @@ impl SessionState {
                     .effect(WorkKind::LlmCall, &payload.id)
                     .map(|e| e.branch.clone())
                     .unwrap_or_default();
-                match &payload.response.usage {
-                    Some(usage) if branch.is_main() => {
-                        self.last_read = Some(LastRead {
-                            call_id: payload.id.clone(),
-                            tokens: usage.input,
-                        });
-                    }
-                    _ => {}
-                }
                 let in_turn = !self.detached(&branch);
                 self.track_usage(&payload.response.usage);
                 if in_turn {
@@ -675,7 +666,6 @@ impl SessionState {
                 });
             }
             EventPayload::ContextReplaced(_) => {
-                self.last_read = None;
                 if let Some(l) = &mut self.limited {
                     l.released = true;
                 }
