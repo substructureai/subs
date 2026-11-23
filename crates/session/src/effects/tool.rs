@@ -687,7 +687,7 @@ impl View {
         }
         let tree = self.message_tree();
         let path = tree.path_to(tree.head_id.as_deref()?);
-        match declared_tool(tool_call_id, name, &path, |id| self.tools_sent(id)) {
+        match declared_tool(tool_call_id, name, &path, |id| self.call_tools(id)) {
             DeclaredTool::Declared(tool) => tool.output,
             _ => None,
         }

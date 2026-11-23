@@ -329,7 +329,7 @@ impl Session {
                 call_id: id.to_string(),
                 attempt,
                 llm: call.llm.clone(),
-                request: state.sent_request(id)?,
+                request: state.call_request(id)?,
                 defer_tools_strategy: call.defer_tools_strategy,
                 stream: call.stream,
                 owner: state.owner.clone()?,

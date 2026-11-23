@@ -16,19 +16,19 @@ use crate::span::SpanContext;
 use crate::state::EventMeta;
 use crate::tool_contract::{classify_arguments, declared_tool, DeclaredTool};
 
-/// What a call was sent, read where a decision is built.
-pub trait Sent {
+/// The model calls a decision's trigger reads: what each was sent.
+pub trait Calls {
     fn tools(&self, call: &str) -> Option<Vec<LlmTool>>;
     fn request(&self, call: &str) -> Option<LlmRequest>;
 }
 
-impl Sent for crate::state::View {
+impl Calls for crate::state::View {
     fn tools(&self, call: &str) -> Option<Vec<LlmTool>> {
-        self.tools_sent(call)
+        self.call_tools(call)
     }
 
     fn request(&self, call: &str) -> Option<LlmRequest> {
-        self.sent_request(call)
+        self.call_request(call)
     }
 }
 
@@ -257,7 +257,7 @@ pub fn wire_trigger(
     trigger: Trigger,
     active_path: &[Message],
     tree: &MessageTree,
-    sent: &dyn Sent,
+    calls: &dyn Calls,
 ) -> Option<(DecisionTrigger, Option<PendingPrompt>)> {
     let mut pending = None;
     let trigger = match trigger {
@@ -309,7 +309,7 @@ pub fn wire_trigger(
             attempt,
             deadline,
         } => {
-            let schema = match declared_tool(&id, &name, active_path, |id| sent.tools(id)) {
+            let schema = match declared_tool(&id, &name, active_path, |id| calls.tools(id)) {
                 DeclaredTool::Declared(t) => t.input,
                 _ => None,
             };
@@ -331,7 +331,7 @@ pub fn wire_trigger(
             attempt,
             deadline,
         } => {
-            let Some(request) = sent.request(&id) else {
+            let Some(request) = calls.request(&id) else {
                 tracing::warn!(call_id = %id, "an execute decision for a call that cannot be read");
                 return None;
             };

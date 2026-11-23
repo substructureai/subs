@@ -144,13 +144,15 @@ impl Fact {
         }
     }
 
-    pub fn sent_tools(&self) -> Option<&Tools> {
+    /// The tools a context node records its call was sent.
+    pub fn tools(&self) -> Option<&Tools> {
         match self {
             Fact::Context { tools, .. } => Some(tools),
             _ => None,
         }
     }
 
+    /// The tools a context node records its call asked for.
     pub fn asked_tools(&self) -> Option<&Tools> {
         match self {
             Fact::Context { asked, .. } => Some(&asked.tools),
@@ -331,7 +333,7 @@ impl Tree {
     }
 
     pub fn tools(&self, id: &str) -> Option<Vec<LlmTool>> {
-        self.resolve(id, Fact::sent_tools)
+        self.resolve(id, Fact::tools)
     }
 
     pub fn resolve(&self, id: &str, pick: fn(&Fact) -> Option<&Tools>) -> Option<Vec<LlmTool>> {

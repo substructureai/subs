@@ -311,7 +311,7 @@ impl World {
             if let EventPayload::LlmCallDispatched(d) = payload {
                 let built = state
                     .prompt(&d.id)
-                    .map(|prompt| crate::prompt::fingerprint(&prompt, &state.tools_sent(&d.id)));
+                    .map(|prompt| crate::prompt::fingerprint(&prompt, &state.call_tools(&d.id)));
                 if d.fingerprint.is_some() && d.fingerprint != built {
                     return Some(d.id.clone());
                 }

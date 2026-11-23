@@ -797,16 +797,15 @@ impl SessionState {
 
     pub fn skill_call(&self, tool_call_id: &str) -> Option<SkillCall> {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
-        let tc = effect.tool()?;
-        let asked = effect.tool()?;
-        let ConnectorTarget::Skill { plugin, .. } = tc.target.as_ref()? else {
+        let call = effect.tool()?;
+        let ConnectorTarget::Skill { plugin, .. } = call.target.as_ref()? else {
             return None;
         };
         Some(SkillCall {
             node: effect.asked_at.clone(),
             plugin_id: plugin.clone(),
-            arguments: asked.arguments.clone(),
-            scripted: tc.script.is_some(),
+            arguments: call.arguments.clone(),
+            scripted: call.script.is_some(),
         })
     }
 
@@ -884,13 +883,12 @@ impl View {
     pub fn local_connector_answer(&self, tool_call_id: &str) -> Option<StoredResult> {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
         let node = effect.asked_at.clone();
-        let tc = effect.tool()?;
-        let asked = effect.tool()?;
-        let target = tc.target.as_ref()?;
+        let call = effect.tool()?;
+        let target = call.target.as_ref()?;
         let at = self.at(node.as_deref());
         if *target == ConnectorTarget::Locked {
             return Some(StoredResult::error(
-                at.locked_fault(&asked.name)
+                at.locked_fault(&call.name)
                     .unwrap_or_else(|| crate::prompts::errors::CALL_NOT_ROUTED.to_string()),
             ));
         }
@@ -898,7 +896,7 @@ impl View {
             return Some(StoredResult::error(reason.clone()));
         }
         if *target == ConnectorTarget::ScriptSearch {
-            let language = tc
+            let language = call
                 .script
                 .as_ref()
                 .and_then(|s| self.tool_call(&s.parent))
@@ -907,10 +905,10 @@ impl View {
             return Some(super::engine_tools::script_find(
                 at,
                 language,
-                &asked.arguments,
+                &call.arguments,
             ));
         }
-        super::engine_tools::answer(at, target.kind(), &asked.arguments)
+        super::engine_tools::answer(at, target.kind(), &call.arguments)
     }
 }
 
@@ -1045,14 +1043,13 @@ impl View {
 
     pub fn attachment_call(&self, tool_call_id: &str) -> Option<crate::attachments::tools::Call> {
         let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
-        let tc = effect.tool()?;
-        let asked = effect.tool()?;
-        if tc.target.as_ref()? != &ConnectorTarget::Attachment {
+        let call = effect.tool()?;
+        if call.target.as_ref()? != &ConnectorTarget::Attachment {
             return None;
         }
         Some(crate::attachments::tools::Call {
-            tool: crate::attachments::Tool::of_name(&asked.name)?,
-            arguments: asked.arguments.clone(),
+            tool: crate::attachments::Tool::of_name(&call.name)?,
+            arguments: call.arguments.clone(),
             attachments: crate::attachments::on_path(
                 &self.message_tree(),
                 self.tree.message_at(effect.asked_at.as_deref()).as_deref(),

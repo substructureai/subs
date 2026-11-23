@@ -619,7 +619,7 @@ mod tests {
         request: Option<crate::protocol::LlmRequest>,
     }
 
-    impl substructure_session::request::Sent for Asked {
+    impl substructure_session::request::Calls for Asked {
         fn tools(&self, call: &str) -> Option<Vec<crate::protocol::LlmTool>> {
             self.calls
                 .get(call)

@@ -795,7 +795,7 @@ mod tree_tests {
         put(&mut s, "u1", Some("c0"), message("u1"));
         let at = s.at(Some("u1"));
         assert_eq!(
-            at.sends(Some(vec![tool("a")])).1,
+            at.tools_for(Some(vec![tool("a")])).1,
             crate::tree::Tools::Set(Some(vec![tool("a")]))
         );
         put(
@@ -812,11 +812,11 @@ mod tree_tests {
         );
         let at = s.at(Some("x2"));
         assert_eq!(
-            at.sends(Some(vec![tool("a")])).1,
+            at.tools_for(Some(vec![tool("a")])).1,
             crate::tree::Tools::As("x1".into())
         );
         assert_eq!(
-            at.sends(Some(vec![tool("b")])).1,
+            at.tools_for(Some(vec![tool("b")])).1,
             crate::tree::Tools::Set(Some(vec![tool("b")]))
         );
         assert_eq!(s.tree.tools("x2"), Some(vec![tool("a")]));
@@ -851,14 +851,14 @@ mod tree_tests {
         put(&mut s, "call-1", Some("x1"), message("call-1"));
         put(&mut s, "u2", Some("call-1"), message("u2"));
 
-        let sent = s.at(Some("u2")).sent("call-1").expect("on the path");
+        let sent = s.at(Some("u2")).call("call-1").expect("on the path");
         assert_eq!(sent.asked.model, "m1");
         assert_eq!(sent.asked.temperature, Some(0.5));
         assert_eq!(sent.asked_tools, Some(vec![tool("find"), tool("skill")]));
         assert_eq!(sent.tools, Some(vec![tool("skill")]));
         assert!(s.llm_call("call-1").is_none(), "no effect holds the call");
-        assert_eq!(s.tools_sent("call-1"), Some(vec![tool("skill")]));
-        assert!(s.at(Some("u1")).sent("call-1").is_none(), "nor above it");
+        assert_eq!(s.call_tools("call-1"), Some(vec![tool("skill")]));
+        assert!(s.at(Some("u1")).call("call-1").is_none(), "nor above it");
     }
 
     fn land(s: &View, view: &[&str], leaf: &str, floor: Option<&str>, regenerate: bool) -> Landing {

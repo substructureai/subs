@@ -2327,7 +2327,7 @@ fn a_retried_call_sends_what_it_sent_before() {
         ),
         &system(),
     );
-    let tools = agg.view.tools_sent("llm-1");
+    let tools = agg.view.call_tools("llm-1");
     let later = Utc::now() + chrono::Duration::seconds(120);
     let events = dispatch(&mut agg, CommandPayload::Wake { now: later }, &system());
     assert_eq!(
@@ -2349,7 +2349,7 @@ fn a_retried_call_sends_what_it_sent_before() {
         "a retry reads the node it has and writes none"
     );
     assert_eq!(sent_texts(&agg, "llm-1"), sent);
-    assert_eq!(agg.view.tools_sent("llm-1"), tools);
+    assert_eq!(agg.view.call_tools("llm-1"), tools);
 }
 
 #[test]
@@ -2443,7 +2443,7 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
         },
         &system(),
     );
-    let sent = agg.view.tools_sent("llm-1");
+    let sent = agg.view.call_tools("llm-1");
     dispatch(
         &mut agg,
         CommandPayload::settle(
@@ -2470,7 +2470,7 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
     let leaf = agg.view.leaf(&BranchId::MAIN).map(str::to_string);
     let spec = agg.view.llm_call("llm-1").unwrap().spec.tools.clone();
     assert_ne!(
-        agg.view.at(leaf.as_deref()).sends(spec).0,
+        agg.view.at(leaf.as_deref()).tools_for(spec).0,
         sent,
         "worked out again, the tools would differ"
     );
@@ -2482,7 +2482,7 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
         fingerprint(&first),
         "the retry sends what it sent"
     );
-    assert_eq!(agg.view.tools_sent("llm-1"), sent);
+    assert_eq!(agg.view.call_tools("llm-1"), sent);
 }
 
 #[test]
@@ -2505,7 +2505,7 @@ fn a_connection_listed_again_with_the_same_tools_changes_no_prompt() {
         )
     };
     ask(&mut agg, "llm-1");
-    let sent = agg.view.tools_sent("llm-1");
+    let sent = agg.view.call_tools("llm-1");
     assert!(
         !sent.unwrap_or_default().is_empty(),
         "the server's tools are sent"
@@ -2537,7 +2537,7 @@ fn a_connection_listed_again_with_the_same_tools_changes_no_prompt() {
         "it sends tools already sent; got {:?}",
         placed.tools
     );
-    assert_eq!(agg.view.tools_sent("llm-2"), agg.view.tools_sent("llm-1"));
+    assert_eq!(agg.view.call_tools("llm-2"), agg.view.call_tools("llm-1"));
 }
 
 fn sent_texts(agg: &Session, id: &str) -> Vec<String> {
@@ -7579,7 +7579,7 @@ fn connector_tools_reach_the_model_and_route_to_the_engine() {
     );
     let offered: Vec<String> = agg
         .view
-        .tools_sent("call-1")
+        .call_tools("call-1")
         .expect("tools offered")
         .into_iter()
         .map(|t| t.name)
@@ -7988,7 +7988,7 @@ fn a_searched_connector_offers_two_tools_however_many_it_has() {
             .any(|e| matches!(e, EventPayload::LlmCallDispatched(_))),
         "the call dispatches; got {events:?}"
     );
-    let sent = agg.view.tools_sent("call-1");
+    let sent = agg.view.call_tools("call-1");
     let carried: Vec<String> = sent
         .as_ref()
         .expect("tools offered")
@@ -8955,7 +8955,7 @@ fn a_call_beside_a_new_connector_waits_for_the_fetch_and_gets_its_tools() {
     );
     let offered: Vec<String> = agg
         .view
-        .tools_sent("call-1")
+        .call_tools("call-1")
         .unwrap_or_default()
         .into_iter()
         .map(|t| t.name)
@@ -8998,7 +8998,7 @@ fn a_dead_connection_dispatches_the_call_without_its_tools() {
             .any(|e| matches!(e, EventPayload::LlmCallDispatched(_))),
         "a settled failure opens the gate rather than parking forever; got {events:?}"
     );
-    assert!(agg.view.tools_sent("call-1").is_none(), "no tools to offer");
+    assert!(agg.view.call_tools("call-1").is_none(), "no tools to offer");
 }
 
 #[test]
@@ -9126,7 +9126,7 @@ fn a_worker_run_call_gets_its_execute_decision_at_dispatch_with_the_tools() {
         )),
         "dispatch queues the execute decision"
     );
-    let request = agg.view.sent_request("call-1").expect("the call");
+    let request = agg.view.call_request("call-1").expect("the call");
     let offered: Vec<String> = request
         .tools
         .unwrap_or_default()
@@ -12835,7 +12835,7 @@ fn dispatched_tools(agg: &mut Session, call_id: &str) -> Vec<String> {
         &system(),
     );
     agg.view
-        .tools_sent(call_id)
+        .call_tools(call_id)
         .iter()
         .flatten()
         .map(|t| t.name.clone())
@@ -13287,7 +13287,7 @@ fn tools_a_script_can_call_reach_the_model_only_through_run_code() {
     assert_eq!(tools, ["run_code"], "code mode is all or nothing");
     let run_code = agg
         .view
-        .tools_sent("llm-1")
+        .call_tools("llm-1")
         .into_iter()
         .flatten()
         .find(|t| t.name == "run_code")
@@ -13726,7 +13726,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     let mut agg = create_session_with_config("sess-1", "tenant-a", "user-1", Some(config));
     dispatched_tools(&mut agg, "call-1");
     let call = agg.view.llm_call("call-1").expect("the call");
-    let first = agg.view.tools_sent("call-1");
+    let first = agg.view.call_tools("call-1");
     let first_node = agg
         .view
         .effect(EffectKind::LlmCall, "call-1")
@@ -13767,7 +13767,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
             .is_some_and(|e| e.question.is_some()),
         "the next call dispatches"
     );
-    let second = agg.view.tools_sent("call-2");
+    let second = agg.view.call_tools("call-2");
     assert_eq!(
         serde_json::to_string(&first).unwrap(),
         serde_json::to_string(&second).unwrap(),
@@ -14450,7 +14450,7 @@ fn a_call_leaves_once_its_answer_is_decided_and_the_next_asks_as_it_did() {
     );
     assert!(
         agg.view
-            .tools_sent("call-1")
+            .call_tools("call-1")
             .is_some_and(|t| t.iter().any(|t| t.name == "get_time")),
         "what it was sent is read from its node"
     );
@@ -14575,7 +14575,7 @@ fn a_dispatch_records_a_fingerprint_of_the_prompt() {
         })
         .expect("a fingerprint");
     let prompt = agg.view.prompt("call-1").unwrap();
-    let tools = agg.view.tools_sent("call-1");
+    let tools = agg.view.call_tools("call-1");
     assert_eq!(recorded, crate::prompt::fingerprint(&prompt, &tools));
     let mut renamed = prompt.clone();
     renamed[0].id = "other".to_string();

@@ -85,12 +85,12 @@ impl KindSpec for LlmSpec {
         };
         let mut events = Vec::new();
         let (prompt, tools) = match effect.question_id() {
-            Some(node) => (state.at(Some(node)).prompt(id), state.tools_sent(id)),
+            Some(node) => (state.at(Some(node)).prompt(id), state.call_tools(id)),
             None => {
                 let leaf = state.leaf(&effect.branch).map(str::to_string);
                 let at = state.at(leaf.as_deref());
                 let placing = at.place(id);
-                let (tools, record) = at.sends(call.spec.tools.clone());
+                let (tools, record) = at.tools_for(call.spec.tools.clone());
                 let asked = crate::tree::Asked {
                     llm: call.llm.clone(),
                     model: call.spec.model.clone(),

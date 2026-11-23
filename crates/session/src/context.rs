@@ -162,7 +162,7 @@ pub fn overflow(state: &View, id: &str) -> Option<ContextLimited> {
         .effect(EffectKind::LlmCall, id)
         .filter(|e| e.branch.is_main())?;
     let call = effect.llm()?;
-    let request = state.sent_request(id)?;
+    let request = state.call_request(id)?;
     let config = state.on(&BranchId::MAIN).config();
     Some(ContextLimited {
         reason: ContextReason::Overflow,

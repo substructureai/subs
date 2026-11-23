@@ -731,7 +731,7 @@ fn the_state_holds_no_text_of_a_call_in_flight() {
         assert_eq!(
             Some(crate::prompt::fingerprint(
                 &prompt,
-                &agg.view.tools_sent(id)
+                &agg.view.call_tools(id)
             )),
             dispatched_fingerprint(&events, id),
             "{id}: the reader builds what was sent"

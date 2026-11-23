@@ -5,8 +5,9 @@ use crate::protocol::{ConnectorTool, DraftMessage, EffectKind, LlmRequest, LlmTo
 use crate::state::View;
 use crate::state::{At, SessionState};
 
+/// A model call as its context node records it.
 #[derive(Debug, Clone)]
-pub struct CallSent {
+pub struct Call {
     pub asked: crate::tree::Asked,
     pub asked_tools: Option<Vec<LlmTool>>,
     pub tools: Option<Vec<LlmTool>>,
@@ -83,12 +84,15 @@ impl At<'_, '_> {
     /// the session runs, but for tools that connect later.
     /// The tools a call asking for `asked` is sent from here, and how its
     /// context node records them.
-    pub fn sends(&self, asked: Option<Vec<LlmTool>>) -> (Option<Vec<LlmTool>>, crate::tree::Tools) {
+    pub fn tools_for(
+        &self,
+        asked: Option<Vec<LlmTool>>,
+    ) -> (Option<Vec<LlmTool>>, crate::tree::Tools) {
         let tools = match self.run_code() {
             Some(run_code) => Some(vec![run_code]),
-            None => sent_tools(asked, &self.connector_tools().tools, &self.locked_tools()),
+            None => merge_tools(asked, &self.connector_tools().tools, &self.locked_tools()),
         };
-        let record = self.record(&tools, crate::tree::Fact::sent_tools);
+        let record = self.record(&tools, crate::tree::Fact::tools);
         (tools, record)
     }
 
@@ -112,8 +116,6 @@ impl At<'_, '_> {
         }
     }
 
-    /// What `call` asked for and was sent, from its context node on this
-    /// path.
     /// `call`'s context node on this path.
     pub fn context(&self, call: &str) -> Option<crate::tree::NodeRef> {
         self.up().find(|node| {
@@ -121,13 +123,15 @@ impl At<'_, '_> {
         })
     }
 
-    pub fn sent(&self, call: &str) -> Option<CallSent> {
+    /// What `call` asked for and was sent, from its context node on this
+    /// path.
+    pub fn call(&self, call: &str) -> Option<Call> {
         let node = self.context(call)?;
         let crate::tree::Fact::Context { asked, .. } = &node.fact else {
             return None;
         };
         let tree = &self.session().tree;
-        Some(CallSent {
+        Some(Call {
             asked: asked.clone(),
             asked_tools: tree.resolve(node.id(), crate::tree::Fact::asked_tools),
             tools: tree.tools(node.id()),
@@ -137,7 +141,7 @@ impl At<'_, '_> {
 
 /// The tools a call sends: those it asked for, then its connections', but
 /// those a skill holds back.
-fn sent_tools(
+fn merge_tools(
     asked: Option<Vec<LlmTool>>,
     connector_tools: &[ConnectorTool],
     locked: &BTreeMap<String, Vec<String>>,
@@ -187,7 +191,7 @@ impl View {
 
 impl View {
     /// The tools a call was sent, or asked for before it was dispatched.
-    pub fn tools_sent(&self, id: &str) -> Option<Vec<LlmTool>> {
+    pub fn call_tools(&self, id: &str) -> Option<Vec<LlmTool>> {
         match self.effect(EffectKind::LlmCall, id) {
             Some(effect) => match effect.question_id() {
                 Some(node) => self.tree.tools(node),
@@ -195,7 +199,7 @@ impl View {
             },
             None => match self.question(EffectKind::LlmCall, id) {
                 Some(asked) => self.tree.tools(asked.id()),
-                None => self.at(Some(id)).sent(id)?.tools,
+                None => self.at(Some(id)).call(id)?.tools,
             },
         }
     }
@@ -203,10 +207,10 @@ impl View {
 
 impl View {
     /// The request the model gets: its prompt, and the tools it was sent.
-    pub fn sent_request(&self, id: &str) -> Option<LlmRequest> {
+    pub fn call_request(&self, id: &str) -> Option<LlmRequest> {
         let call = self.llm_call(id)?;
         let mut request = call.spec.to_request(self.prompt(id)?);
-        request.tools = self.tools_sent(id);
+        request.tools = self.call_tools(id);
         Some(request)
     }
 }

@@ -313,7 +313,7 @@ fn derive(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionRespon
         ),
         DecisionTrigger::ToolExecute {
             id, name, input, ..
-        } => match declared_tool(id, name, transcript, |id| p.at.session().tools_sent(id)) {
+        } => match declared_tool(id, name, transcript, |id| p.at.session().call_tools(id)) {
             DeclaredTool::Undeclared => Some(tool_error(
                 id,
                 crate::prompts::errors::unknown_tool(name),
@@ -840,23 +840,23 @@ pub(super) fn reissue(
     let assistant = transcript
         .iter()
         .rfind(|m| m.tool_calls.iter().any(|c| c.id == tool_call_id))?;
-    let sent = state
+    let call = state
         .session()
         .at(Some(&assistant.id))
-        .sent(&assistant.id)?;
+        .call(&assistant.id)?;
     let _ = tool_messages;
 
     Some(DecisionAction::CallLlm {
         id: None,
-        llm: Some(sent.asked.llm),
-        model: Some(sent.asked.model),
+        llm: Some(call.asked.llm),
+        model: Some(call.asked.model),
         messages: None,
-        tools: sent.asked_tools,
-        temperature: sent.asked.temperature,
-        max_completion_tokens: sent.asked.max_completion_tokens,
-        reasoning: sent.asked.reasoning,
-        stream: Some(sent.asked.stream),
-        retry: Some(sent.asked.retry.as_override()),
+        tools: call.asked_tools,
+        temperature: call.asked.temperature,
+        max_completion_tokens: call.asked.max_completion_tokens,
+        reasoning: call.asked.reasoning,
+        stream: Some(call.asked.stream),
+        retry: Some(call.asked.retry.as_override()),
         branch: None,
     })
 }
