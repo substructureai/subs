@@ -24,11 +24,8 @@ enum SessionIndex {
     FirstEventAt,
     LastEventAt,
     WakeAt,
-    TopLevel,
     AgentId,
     Cost,
-    #[iden = "sub_agent_cost"]
-    SubagentCost,
     StatusJson,
     TurnId,
     Title,
@@ -75,8 +72,8 @@ fn cache_rate(cache_read: u64, input: u64) -> f64 {
 }
 
 /// Stored beside the decimal cost so it sorts, filters and sums.
-fn spend(cost: Decimal, subagent_cost: Decimal) -> f64 {
-    (cost + subagent_cost).to_f64().unwrap_or(0.0)
+fn spend(cost: Decimal) -> f64 {
+    cost.to_f64().unwrap_or(0.0)
 }
 
 /// The predicates `list` and `count` share.
@@ -128,9 +125,6 @@ fn apply_filter(q: &mut SelectStatement, filter: &SessionFilter) {
     }
     if let Some(v) = filter.started_before {
         q.and_where(Expr::col(SessionIndex::FirstEventAt).lt(v.to_rfc3339()));
-    }
-    if filter.top_level {
-        q.and_where(Expr::col(SessionIndex::TopLevel).eq(1));
     }
 }
 
@@ -209,10 +203,8 @@ fn do_list_sessions(
             SessionIndex::FirstEventAt,
             SessionIndex::LastEventAt,
             SessionIndex::WakeAt,
-            SessionIndex::TopLevel,
             SessionIndex::AgentId,
             SessionIndex::Cost,
-            SessionIndex::SubagentCost,
             SessionIndex::StatusJson,
             SessionIndex::TurnId,
             SessionIndex::Title,
@@ -273,20 +265,18 @@ fn do_list_sessions(
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, Option<String>>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
-                row.get::<_, String>(9)?,
-                row.get::<_, String>(10)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
                 row.get::<_, Option<String>>(11)?,
-                row.get::<_, Option<String>>(12)?,
-                row.get::<_, Option<String>>(13)?,
+                row.get::<_, u64>(12)?,
+                row.get::<_, String>(13)?,
                 row.get::<_, u64>(14)?,
-                row.get::<_, String>(15)?,
+                row.get::<_, u64>(15)?,
                 row.get::<_, u64>(16)?,
                 row.get::<_, u64>(17)?,
-                row.get::<_, u64>(18)?,
-                row.get::<_, u64>(19)?,
             ))
         })
         .map_err(|e| StoreError::Other(e.to_string()))?;
@@ -300,10 +290,8 @@ fn do_list_sessions(
             first_event_at,
             last_event_at,
             wake_at,
-            top_level,
             agent_id,
             cost,
-            subagent_cost,
             status_json,
             turn_id,
             title,
@@ -319,9 +307,6 @@ fn do_list_sessions(
         let cost = cost
             .parse()
             .map_err(|e: rust_decimal::Error| StoreError::Other(e.to_string()))?;
-        let subagent_cost = subagent_cost
-            .parse()
-            .map_err(|e: rust_decimal::Error| StoreError::Other(e.to_string()))?;
         let status =
             serde_json::from_str(&status_json).map_err(|e| StoreError::Other(e.to_string()))?;
 
@@ -332,10 +317,8 @@ fn do_list_sessions(
             first_event_at: first_event_at.as_deref().and_then(parse_dt),
             last_event_at: last_event_at.as_deref().and_then(parse_dt),
             wake_at: wake_at.as_deref().and_then(parse_dt),
-            top_level: top_level != 0,
             agent_id,
             cost,
-            subagent_cost,
             status,
             turn_id,
             title,
@@ -356,9 +339,7 @@ fn do_list_sessions(
             SessionSort::LastEventDesc | SessionSort::LastEventAsc => (last.last_event_at, None),
             SessionSort::FirstEventAsc | SessionSort::FirstEventDesc => (last.first_event_at, None),
             SessionSort::WakeAtAsc => (last.wake_at, None),
-            SessionSort::SpendDesc | SessionSort::SpendAsc => {
-                (None, Some(spend(last.cost, last.subagent_cost)))
-            }
+            SessionSort::SpendDesc | SessionSort::SpendAsc => (None, Some(spend(last.cost))),
             SessionSort::TurnsDesc | SessionSort::TurnsAsc => (None, Some(last.turns as f64)),
             SessionSort::TokensDesc | SessionSort::TokensAsc => {
                 (None, Some(last.total_tokens as f64))
@@ -468,10 +449,8 @@ fn do_upsert_session_index(
             first_event_at,
             last_event_at,
             wake_at,
-            top_level,
             agent_id,
             cost,
-            sub_agent_cost,
             status_json,
             turn_id,
             updated_at,
@@ -485,16 +464,14 @@ fn do_upsert_session_index(
             total_tokens,
             spend
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                   ?18, ?19, ?20, ?21, ?22)
+                   ?18, ?19, ?20)
          ON CONFLICT(tenant_id, session_id) DO UPDATE SET
             seq = excluded.seq,
             first_event_at = COALESCE(session_index.first_event_at, excluded.first_event_at),
             last_event_at = excluded.last_event_at,
             wake_at = excluded.wake_at,
-            top_level = excluded.top_level,
             agent_id = excluded.agent_id,
             cost = excluded.cost,
-            sub_agent_cost = excluded.sub_agent_cost,
             status_json = excluded.status_json,
             turn_id = excluded.turn_id,
             updated_at = excluded.updated_at,
@@ -515,10 +492,8 @@ fn do_upsert_session_index(
             record.first_event_at.map(|t| t.to_rfc3339()),
             record.last_event_at.map(|t| t.to_rfc3339()),
             record.wake_at.map(|t| t.to_rfc3339()),
-            if record.top_level { 1i64 } else { 0i64 },
             record.agent_id,
             record.cost.to_string(),
-            record.subagent_cost.to_string(),
             status_json,
             record.turn_id,
             Utc::now().to_rfc3339(),
@@ -530,7 +505,7 @@ fn do_upsert_session_index(
             record.output_tokens,
             record.cache_read_tokens,
             record.total_tokens,
-            spend(record.cost, record.subagent_cost),
+            spend(record.cost),
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -571,10 +546,8 @@ mod tests {
             first_event_at: Some(at(minute)),
             last_event_at: Some(at(60 - minute)),
             wake_at: None,
-            top_level: true,
             agent_id: Some("support".into()),
             cost: Default::default(),
-            subagent_cost: Default::default(),
             status: SessionStatus::Idle,
             turn_id: None,
             title: Some(title.into()),
@@ -591,7 +564,6 @@ mod tests {
     fn filter() -> SessionFilter {
         SessionFilter {
             tenant_id: Some("t".into()),
-            top_level: true,
             ..Default::default()
         }
     }

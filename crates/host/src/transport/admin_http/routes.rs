@@ -20,8 +20,6 @@ use super::AdminHttpState;
 
 #[derive(Debug, Deserialize)]
 pub struct ListSessionsParams {
-    #[serde(default = "default_true")]
-    pub top_level: bool,
     #[serde(default)]
     pub sort: SessionSort,
     pub limit: Option<usize>,
@@ -31,10 +29,6 @@ pub struct ListSessionsParams {
     pub user_id: Option<String>,
     pub activity: Option<SessionActivity>,
     pub query: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 pub async fn list_sessions(
@@ -64,7 +58,6 @@ pub async fn list_sessions(
         user_id: params.user_id,
         activity: params.activity,
         query: params.query,
-        top_level: params.top_level,
         sort: params.sort,
         limit: params.limit,
         cursor,

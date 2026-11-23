@@ -10,6 +10,7 @@ mod m009_session_index_usage;
 mod m010_queue_leases;
 mod m011_tie_nodes;
 mod m012_session_events;
+mod m013_index_without_subagents;
 
 use chrono::Utc;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -86,6 +87,11 @@ pub const CORE_MIGRATIONS: &[Migration] = &[
         version: 12,
         name: "session_events",
         up: m012_session_events::up,
+    },
+    Migration {
+        version: 13,
+        name: "index_without_subagents",
+        up: m013_index_without_subagents::up,
     },
 ];
 
@@ -345,6 +351,36 @@ mod tests {
             .unwrap();
         assert_eq!(data, "{\"token\":\"tok\"}");
         assert_eq!(key_version, None);
+
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn an_indexed_session_keeps_its_row_and_spends_only_its_own_cost() {
+        let path = std::env::temp_dir().join(format!("migrate-index-{}.db", Uuid::now_v7()));
+        let mut conn = Connection::open(&path).unwrap();
+        run_on_conn(&mut conn, CORE_LEDGER, &CORE_MIGRATIONS[..12]).unwrap();
+        conn.execute(
+            "INSERT INTO session_index (tenant_id, session_id, seq, top_level, cost,
+                sub_agent_cost, status_json, updated_at, spend)
+             VALUES ('t', 's', 3, 1, '0.5', '0.25', '\"idle\"', '2026-01-01', 0.75)",
+            [],
+        )
+        .unwrap();
+
+        run_on_conn(&mut conn, CORE_LEDGER, CORE_MIGRATIONS).unwrap();
+
+        let (seq, spend): (i64, f64) = conn
+            .query_row(
+                "SELECT seq, spend FROM session_index WHERE session_id = 's'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((seq, spend), (3, 0.5));
 
         drop(conn);
         for suffix in ["", "-wal", "-shm"] {

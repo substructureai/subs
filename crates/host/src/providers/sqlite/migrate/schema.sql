@@ -23,22 +23,19 @@ CREATE INDEX idx_session_events_versions
             ON session_events (tenant_id, session_id, prev, branch, seq) WHERE kind = 0;
 
 CREATE INDEX idx_session_index_activity
-             ON session_index (tenant_id, top_level, activity, last_event_at DESC, session_id DESC);
+             ON session_index (tenant_id, activity, last_event_at DESC, session_id DESC);
 
 CREATE INDEX idx_session_index_last_event
   ON session_index (tenant_id, last_event_at DESC, session_id DESC);
 
 CREATE INDEX idx_session_index_spend
-             ON session_index (tenant_id, top_level, spend DESC, session_id DESC);
+             ON session_index (tenant_id, spend DESC, session_id DESC);
 
 CREATE INDEX idx_session_index_tokens
-             ON session_index (tenant_id, top_level, total_tokens DESC, session_id DESC);
-
-CREATE INDEX idx_session_index_top_level_last_event
-  ON session_index (tenant_id, top_level, last_event_at DESC, session_id DESC);
+             ON session_index (tenant_id, total_tokens DESC, session_id DESC);
 
 CREATE INDEX idx_session_index_turns
-             ON session_index (tenant_id, top_level, turns DESC, session_id DESC);
+             ON session_index (tenant_id, turns DESC, session_id DESC);
 
 CREATE INDEX idx_session_index_user
              ON session_index (tenant_id, user_id, last_event_at DESC, session_id DESC);
@@ -163,10 +160,8 @@ CREATE TABLE session_index (
     first_event_at  TEXT,
     last_event_at   TEXT,
     wake_at         TEXT,
-    top_level       INTEGER NOT NULL,
     agent_id        TEXT,
     cost            TEXT NOT NULL,
-    sub_agent_cost  TEXT NOT NULL,
     status_json     TEXT NOT NULL,
     turn_id         TEXT,
     updated_at      TEXT NOT NULL, title TEXT, user_id TEXT, turns INTEGER NOT NULL DEFAULT 0, activity TEXT NOT NULL DEFAULT 'idle', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0, spend REAL NOT NULL DEFAULT 0,

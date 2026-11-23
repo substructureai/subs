@@ -279,10 +279,8 @@ impl Reader for IndexReader {
                 first_event_at: summary.first_event_at,
                 last_event_at: summary.last_event_at,
                 wake_at: summary.wake_at,
-                top_level: summary.top_level,
                 agent_id: summary.agent_id,
                 cost: summary.cost,
-                subagent_cost: summary.subagent_cost,
                 activity: SessionActivity::of(
                     &summary.status,
                     summary.running,

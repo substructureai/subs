@@ -304,7 +304,6 @@ pub struct EventMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     pub cost: Decimal,
-    pub subagent_cost: Decimal,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<Effect>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -418,8 +417,6 @@ pub struct SessionState {
 
     pub cost: Decimal,
 
-    pub subagent_cost: Decimal,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_at: Option<DateTime<Utc>>,
 
@@ -428,8 +425,6 @@ pub struct SessionState {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limited: Option<Limited>,
-
-    pub subagent_token_usage: Usage,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ancestry: Vec<String>,
@@ -484,11 +479,9 @@ impl SessionState {
             owner: None,
             token_usage: Usage::default(),
             cost: Decimal::ZERO,
-            subagent_cost: Decimal::ZERO,
             last_turn_at: None,
             last_read: None,
             limited: None,
-            subagent_token_usage: Usage::default(),
             ancestry: Vec::new(),
             data: serde_json::Value::Null,
             worker_retry: None,
@@ -1122,7 +1115,6 @@ impl View {
             ancestry: self.ancestry.clone(),
             turn_id: self.turn_id().map(str::to_string),
             cost: self.cost,
-            subagent_cost: self.subagent_cost,
             calls: self.effects(),
             decisions,
         }

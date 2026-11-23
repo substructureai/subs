@@ -14,6 +14,7 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - An `llm.call` with `messages` now runs on a branch of its own, and its reply no longer lands in the conversation. It comes back as `branch.finished`, with the reply in `data`. A worker that builds the conversation's prompt itself now leaves out `messages`, and sets its system prompt in the agent config. A worker that makes a call beside the conversation, such as a title, reads the reply from `branch.finished`, or uses `branch` to fork the conversation.
 - The model call after a tool result, and a call held for room, now always read the conversation. Before, they copied the prompt of an `llm.call` with `messages`.
 - A summary the engine proposes now runs on a branch named `<call id>.summary`. Its `llm.finished` proposes `done`, and `branch.finished` then proposes `context.replace` and the held call.
+- `GET /api/admin/sessions` no longer takes `top_level`, and its items no longer have `top_level` or `subagent_cost`. An event's `meta` no longer has `subagent_cost`. A subagent's cost is its session's cost.
 
 ### Added
 

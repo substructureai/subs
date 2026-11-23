@@ -124,10 +124,8 @@ pub struct Summary {
     pub seq: u64,
     pub status: SessionStatus,
     pub agent_id: Option<String>,
-    pub top_level: bool,
     pub turn_id: Option<String>,
     pub cost: Decimal,
-    pub subagent_cost: Decimal,
     pub first_event_at: Option<DateTime<Utc>>,
     pub last_event_at: Option<DateTime<Utc>>,
     pub wake_at: Option<DateTime<Utc>>,
@@ -137,7 +135,6 @@ pub struct Summary {
     pub turns: u64,
     pub running: bool,
     pub last_turn_failed: bool,
-    /// The session's own usage and its subagents' together.
     pub usage: Usage,
 }
 
@@ -185,10 +182,8 @@ impl Session {
             seq: self.seq,
             status: state.status.clone(),
             agent_id: state.agent_id.clone(),
-            top_level: state.ancestry.is_empty(),
             turn_id: state.turn_id().map(str::to_string),
             cost: meta.cost,
-            subagent_cost: meta.subagent_cost,
             first_event_at: self.first_event_at,
             last_event_at: self.last_event_at,
             wake_at: self.wake_at,
@@ -200,11 +195,7 @@ impl Session {
             turns: state.turns + u64::from(running),
             running,
             last_turn_failed: state.last_turn_failed,
-            usage: {
-                let mut usage = state.token_usage.clone();
-                usage.add(&state.subagent_token_usage);
-                usage
-            },
+            usage: state.token_usage.clone(),
         }
     }
 

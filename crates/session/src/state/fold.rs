@@ -611,9 +611,7 @@ impl SessionState {
                     .retain(|e| e.kind != EffectKind::TurnEnd);
             }
             EventPayload::SubagentTurnCompleted(payload) => {
-                self.subagent_cost += payload.cost;
                 self.on_turn(|t| t.cost += payload.cost);
-                self.subagent_token_usage.add(&payload.token_usage);
                 self.on_turn(|t| t.usage.add(&payload.token_usage));
                 self.on_turn(|t| t.calls.subagent.cost += payload.cost);
                 self.on_turn(|t| t.calls.subagent.tokens.add(&payload.token_usage));

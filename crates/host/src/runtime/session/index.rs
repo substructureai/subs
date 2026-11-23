@@ -83,15 +83,13 @@ pub struct SessionFilter {
     pub activity: Option<SessionActivity>,
     /// Matched, case-insensitively, anywhere in the title.
     pub query: Option<String>,
-    /// Spend is the session's cost and its subagents', in dollars.
+    /// Spend is the session's cost, in dollars.
     pub spend_gt: Option<f64>,
     pub spend_lt: Option<f64>,
     pub turns_gt: Option<u64>,
     pub turns_lt: Option<u64>,
     pub started_after: Option<DateTime<Utc>>,
     pub started_before: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub top_level: bool,
     #[serde(default)]
     pub sort: SessionSort,
     pub limit: Option<usize>,
@@ -137,10 +135,8 @@ pub struct SessionItem {
     pub first_event_at: Option<DateTime<Utc>>,
     pub last_event_at: Option<DateTime<Utc>>,
     pub wake_at: Option<DateTime<Utc>>,
-    pub top_level: bool,
     pub agent_id: Option<String>,
     pub cost: Decimal,
-    pub subagent_cost: Decimal,
     pub status: SessionStatus,
     pub turn_id: Option<String>,
     pub title: Option<String>,
@@ -161,10 +157,8 @@ pub struct SessionIndexRecord {
     pub first_event_at: Option<DateTime<Utc>>,
     pub last_event_at: Option<DateTime<Utc>>,
     pub wake_at: Option<DateTime<Utc>>,
-    pub top_level: bool,
     pub agent_id: Option<String>,
     pub cost: Decimal,
-    pub subagent_cost: Decimal,
     pub status: SessionStatus,
     pub turn_id: Option<String>,
     pub title: Option<String>,

@@ -520,7 +520,6 @@ mod ends_run_tests {
                 ancestry: Vec::new(),
                 turn_id: None,
                 cost: Default::default(),
-                subagent_cost: Default::default(),
                 calls,
                 decisions: Vec::new(),
             },

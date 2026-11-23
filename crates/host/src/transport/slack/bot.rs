@@ -3088,7 +3088,6 @@ mod tests {
             ancestry: Vec::new(),
             turn_id: turn_id.map(str::to_string),
             cost: Default::default(),
-            subagent_cost: Default::default(),
             calls: Vec::new(),
             decisions: Vec::new(),
         };
@@ -3147,7 +3146,6 @@ mod tests {
             ancestry: Vec::new(),
             turn_id: None,
             cost: Default::default(),
-            subagent_cost: Default::default(),
             calls: Vec::new(),
             decisions: Vec::new(),
         };

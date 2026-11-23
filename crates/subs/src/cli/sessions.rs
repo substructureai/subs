@@ -269,7 +269,6 @@ async fn local_page(cmd: &ListCommand, db: &str) -> Result<Page> {
         tenant_id: Some(DEFAULT_TENANT.to_string()),
         session_id: cmd.session_id.clone(),
         agent_id: cmd.agent_id.clone(),
-        top_level: true,
         sort: SessionSort::LastEventDesc,
         limit: Some(cmd.limit as usize),
         cursor: cmd
@@ -589,10 +588,8 @@ mod tests {
             first_event_at: Some(chrono::DateTime::UNIX_EPOCH),
             last_event_at: Some(chrono::DateTime::UNIX_EPOCH),
             wake_at: None,
-            top_level: true,
             agent_id: Some("assistant".into()),
             cost: Default::default(),
-            subagent_cost: Default::default(),
             status: crate::session::state::SessionStatus::Done,
             turn_id: None,
             title: None,
@@ -626,7 +623,7 @@ mod tests {
         }
     }
 
-    fn indexed(session_id: &str, agent_id: &str, top_level: bool) -> SessionIndexRecord {
+    fn indexed(session_id: &str, agent_id: &str) -> SessionIndexRecord {
         SessionIndexRecord {
             tenant_id: DEFAULT_TENANT.into(),
             session_id: session_id.into(),
@@ -634,10 +631,8 @@ mod tests {
             first_event_at: Some(chrono::DateTime::UNIX_EPOCH),
             last_event_at: Some(chrono::DateTime::UNIX_EPOCH),
             wake_at: None,
-            top_level,
             agent_id: Some(agent_id.into()),
             cost: Default::default(),
-            subagent_cost: Default::default(),
             status: crate::session::state::SessionStatus::Done,
             turn_id: None,
             title: None,
@@ -657,11 +652,11 @@ mod tests {
         let index =
             SqliteSessionIndexStore::new(SqliteDb::open(&db, BUSY_TIMEOUT).unwrap()).unwrap();
         index
-            .upsert_session_index(indexed("sess-1", "assistant", true))
+            .upsert_session_index(indexed("sess-1", "assistant"))
             .await
             .unwrap();
         index
-            .upsert_session_index(indexed("sess-2", "researcher", false))
+            .upsert_session_index(indexed("sess-2", "researcher"))
             .await
             .unwrap();
 
@@ -671,8 +666,13 @@ mod tests {
             .iter()
             .map(|r| r.session_id.clone().unwrap())
             .collect();
-        assert_eq!(listed, vec!["sess-1".to_string()]);
-        assert_eq!(page.items[0].agent_id.as_deref(), Some("assistant"));
+        assert_eq!(listed, vec!["sess-2".to_string(), "sess-1".to_string()]);
+
+        let researcher = local_page(&list_command(&db, Some("researcher")), &db)
+            .await
+            .unwrap();
+        assert_eq!(researcher.items.len(), 1);
+        assert_eq!(researcher.items[0].agent_id.as_deref(), Some("researcher"));
 
         let none = local_page(&list_command(&db, Some("nobody")), &db)
             .await
@@ -731,7 +731,6 @@ mod tests {
                 ancestry: Vec::new(),
                 turn_id: turn_id.map(str::to_string),
                 cost: Default::default(),
-                subagent_cost: Default::default(),
                 calls: Vec::new(),
                 decisions: Vec::new(),
             },
