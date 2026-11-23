@@ -24,7 +24,7 @@ use crate::Caller;
 use crate::{CommitContext, Session};
 
 fn placed_by(agg: &Session, id: &str) -> Vec<crate::prompt_context::Placed> {
-    agg.state
+    agg.view
         .placed()
         .into_iter()
         .filter(|p| p.call == id)
@@ -49,7 +49,7 @@ fn create_session(session_id: &str, tenant_id: &str, user_id: &str) -> Session {
 const SPAWN_DECISION: &str = "d-spawn";
 
 fn child_of(agg: &Session, call: &str) -> String {
-    agg.state
+    agg.view
         .subagent(call)
         .expect("the spawn recorded a child")
         .session_id
@@ -92,7 +92,7 @@ fn create_session_with_config(
     user_id: &str,
     agent: Option<AgentConfig>,
 ) -> Session {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         session_id.to_string(),
         tenant_id.to_string(),
         View::new(session_id.to_string()),
@@ -144,7 +144,7 @@ fn create_session_with_config(
 
 fn drain_session_start(agg: &mut Session) {
     let start = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .find(|d| {
             d.decision()
@@ -213,14 +213,14 @@ fn frontend_can_complete_own_client_handled_tool_call() {
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
     assert_eq!(
-        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("ok")
     );
-    assert!(!agg.state.tool_result("tc-1").unwrap().1);
+    assert!(!agg.view.tool_result("tc-1").unwrap().1);
 }
 
 #[test]
@@ -431,7 +431,7 @@ fn a_result_violating_the_declared_output_schema_settles_as_an_error() {
         .is_some(),
         "the violation reaches the model as the tool's error; got {events:?}"
     );
-    assert!(agg.state.tool_result("tc-1").unwrap().1);
+    assert!(agg.view.tool_result("tc-1").unwrap().1);
 }
 
 #[test]
@@ -442,9 +442,9 @@ fn a_result_satisfying_the_declared_output_schema_settles_normally() {
         matches!(events.as_slice(), [EventPayload::ToolCallCompleted(_), ..]),
         "a conforming result completes; got {events:?}"
     );
-    assert!(!agg.state.tool_result("tc-1").unwrap().1);
+    assert!(!agg.view.tool_result("tc-1").unwrap().1);
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some(r#"{"temp_c": 21}"#)
     );
 }
@@ -479,12 +479,12 @@ fn request_tool_call_with_client_handler_does_not_queue_worker_decision() {
     );
 
     let tc = agg
-        .state
+        .view
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tracking.status(), EffectStatus::Pending);
     assert_eq!(tc.tool().unwrap().handler, ToolHandler::Client);
-    assert_eq!(agg.state.status, SessionStatus::Idle);
+    assert_eq!(agg.view.status, SessionStatus::Idle);
 }
 
 #[test]
@@ -518,7 +518,7 @@ fn request_tool_call_with_worker_handler_emits_decision_to_execute() {
     );
 
     let tc = agg
-        .state
+        .view
         .effect(EffectKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tool().unwrap().handler, ToolHandler::Worker);
@@ -591,7 +591,7 @@ fn machine_completes_worker_handled_tool_call_after_worker_releases_decision() {
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
     assert_eq!(
-        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -641,7 +641,7 @@ fn machine_completes_worker_handled_tool_call_before_worker_releases_decision() 
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
     assert_eq!(
-        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -994,7 +994,7 @@ fn send_message_wakes_a_decision() {
         ),
         "expected [DecisionDispatched]; got {events:?}"
     );
-    assert_eq!(agg.state.status, SessionStatus::Idle);
+    assert_eq!(agg.view.status, SessionStatus::Idle);
 }
 
 #[test]
@@ -1032,7 +1032,7 @@ fn cancelling_ends_the_run_and_keeps_the_session() {
         Some(crate::protocol::ErrorCode::Cancelled)
     );
     assert!(
-        agg.state.effects_of(EffectKind::Decision).next().is_none(),
+        agg.view.effects_of(EffectKind::Decision).next().is_none(),
         "the waiting turn is dropped"
     );
 
@@ -1049,7 +1049,7 @@ fn cancelling_ends_the_run_and_keeps_the_session() {
         },
         &frontend(),
     );
-    assert_eq!(agg.state.open_turn(), Some("turn-3"));
+    assert_eq!(agg.view.open_turn(), Some("turn-3"));
 }
 
 #[test]
@@ -1088,7 +1088,7 @@ fn cancelling_resolves_the_open_interrupts_as_cancelled() {
         Some(&serde_json::json!("cancelled")),
         "got {events:?}"
     );
-    assert!(agg.state.open_interrupts().is_empty());
+    assert!(agg.view.open_interrupts().is_empty());
 }
 
 #[test]
@@ -1121,7 +1121,7 @@ fn mark_done_emits_session_done() {
         matches!(events.as_slice(), [EventPayload::SessionDone(_)]),
         "expected [SessionDone]; got {events:?}"
     );
-    assert_eq!(agg.state.status, SessionStatus::Idle);
+    assert_eq!(agg.view.status, SessionStatus::Idle);
 }
 
 #[test]
@@ -1182,7 +1182,7 @@ fn request_llm_call_emits_requested() {
         "expected [LlmCallRequested, ContextPlaced, LlmCallDispatched]; got {events:?}"
     );
     let call = agg
-        .state
+        .view
         .effect(EffectKind::LlmCall, "llm-1")
         .expect("llm call present");
     assert_eq!(call.tracking.status(), EffectStatus::Pending);
@@ -1471,11 +1471,11 @@ fn submit_messages_single_answer_takes_the_fast_path() {
     );
 
     assert_eq!(
-        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("the answer")
     );
 }
@@ -1489,11 +1489,11 @@ fn submit_messages_settles_client_tools_across_submissions() {
     let first = submit_messages(&mut agg, vec![tool_msg("a", "RA")]);
     assert_eq!(fired_tool_result(&first), vec!["a".to_string()]);
     assert_eq!(
-        agg.state.tool_result("a").map(|r| r.0).as_deref(),
+        agg.view.tool_result("a").map(|r| r.0).as_deref(),
         Some("RA")
     );
     assert_eq!(
-        agg.state
+        agg.view
             .effect(EffectKind::ToolCall, "b")
             .unwrap()
             .tracking
@@ -1504,7 +1504,7 @@ fn submit_messages_settles_client_tools_across_submissions() {
     let second = submit_messages(&mut agg, vec![tool_msg("b", "RB")]);
     assert_eq!(fired_tool_result(&second), vec!["b".to_string()]);
     assert_eq!(
-        agg.state.tool_result("b").map(|r| r.0).as_deref(),
+        agg.view.tool_result("b").map(|r| r.0).as_deref(),
         Some("RB")
     );
 }
@@ -1527,11 +1527,11 @@ fn submit_messages_settles_all_client_tools_with_one_decision() {
         .collect();
     assert_eq!(sequence, vec!["complete", "complete", "queued", "live"]);
     assert_eq!(
-        agg.state.tool_result("a").map(|r| r.0).as_deref(),
+        agg.view.tool_result("a").map(|r| r.0).as_deref(),
         Some("RA")
     );
     assert_eq!(
-        agg.state.tool_result("b").map(|r| r.0).as_deref(),
+        agg.view.tool_result("b").map(|r| r.0).as_deref(),
         Some("RB")
     );
 }
@@ -1585,11 +1585,11 @@ fn submit_messages_with_tool_results_and_a_user_message_settles_and_delivers_onc
     );
 
     assert_eq!(
-        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("R")
     );
 }
@@ -1610,7 +1610,7 @@ fn an_open_interrupt_is_work_that_is_not_a_call() {
         .iter()
         .any(|e| matches!(e, EventPayload::SessionInterrupted(_))));
     let effect = agg
-        .state
+        .view
         .effect(EffectKind::Interrupt, "int-1")
         .expect("the interrupt is work");
     assert!(effect.tracking.is_unsettled());
@@ -1619,14 +1619,14 @@ fn an_open_interrupt_is_work_that_is_not_a_call() {
         "a person has no deadline"
     );
     assert!(
-        agg.state
+        agg.view
             .event_meta(Utc::now())
             .calls
             .iter()
             .all(|c| c.kind != EffectKind::Interrupt),
         "and it is not one of the calls"
     );
-    let mut s = agg.state.clone();
+    let mut s = agg.view.clone();
     let b = BranchId::from("b");
     s.branches.insert(b.clone(), crate::state::Open::default());
     s.put_interrupt(crate::state::OpenInterrupt {
@@ -1732,7 +1732,7 @@ fn normalize_folds_a_client_tool_echo_onto_its_recorded_node() {
         "tool echo adopts the recorded node id"
     );
     assert_eq!(
-        agg.state.land(&messages, &BranchId::MAIN).shared,
+        agg.view.land(&messages, &BranchId::MAIN).shared,
         3,
         "only the new user turn is news"
     );
@@ -1771,7 +1771,7 @@ fn tool_echo_frozen_before_recording_folds_at_the_write_seam() {
         })
         .collect();
     assert_eq!(new_ids, ["u2"], "only the new turn is news; got {events:?}");
-    let tree = agg.state.message_tree();
+    let tree = agg.view.message_tree();
     let u2 = tree.nodes.iter().find(|n| n.message.id == "u2").unwrap();
     assert_eq!(
         u2.parent_id.as_deref(),
@@ -1810,7 +1810,7 @@ fn edit_with_tail_replay_keeps_the_tool_result() {
         "the replayed tool result folds onto w1"
     );
     assert_eq!(
-        agg.state.land(&messages, &BranchId::MAIN).shared,
+        agg.view.land(&messages, &BranchId::MAIN).shared,
         0,
         "the whole edited branch is news, the tool result with it"
     );
@@ -1838,7 +1838,7 @@ fn scrambled_answer_takes_the_bedrock_path() {
         "a scrambled view delivers as a transcript; got {events:?}"
     );
     assert_eq!(
-        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -1862,7 +1862,7 @@ fn duplicate_answers_in_one_view_settle_once() {
         "one settle for the one call; got {events:?}"
     );
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("first")
     );
 }
@@ -1896,7 +1896,7 @@ fn recorded_echo_beside_a_new_answer_fast_paths_the_new_one() {
         "run 2 reduces to a single live answer; got {events:?}"
     );
     assert_eq!(
-        agg.state.tool_result("tc-2").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-2").map(|r| r.0).as_deref(),
         Some("RB")
     );
 }
@@ -2011,7 +2011,7 @@ fn a_merge_re_records_known_ids_past_the_first_new_node() {
         },
         &machine(),
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("u2"));
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("u2"));
 
     let events = dispatch(
         &mut agg,
@@ -2068,7 +2068,7 @@ fn a_merge_re_records_known_ids_past_the_first_new_node() {
         copy.content.as_ref().map(Content::text_owned).as_deref(),
         Some("more")
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some(copy_id));
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some(copy_id));
 }
 
 #[test]
@@ -2139,7 +2139,7 @@ fn complete_llm_call_emits_completed() {
         "completion fires an llm.finished trigger; got {events:?}"
     );
     assert_eq!(
-        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(EffectKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -2209,7 +2209,7 @@ fn a_resend_of_a_prior_assistant_turn_appends_without_forking() {
         },
         &machine(),
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("call-1"));
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("call-1"));
 
     let events = submit_messages(
         &mut agg,
@@ -2221,7 +2221,7 @@ fn a_resend_of_a_prior_assistant_turn_appends_without_forking() {
     );
     let messages = transcript_messages(&events).expect("a transcript decision");
     assert_eq!(
-        agg.state.land(&messages, &BranchId::MAIN).shared,
+        agg.view.land(&messages, &BranchId::MAIN).shared,
         2,
         "only the new user turn is news"
     );
@@ -2278,7 +2278,7 @@ fn fail_llm_call_emits_errored() {
         "expected [LlmCallErrored, DecisionDispatched]; got {events:?}"
     );
     assert_eq!(
-        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(EffectKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Failed)
     );
 }
@@ -2327,11 +2327,11 @@ fn a_retried_call_sends_what_it_sent_before() {
         ),
         &system(),
     );
-    let tools = agg.state.tools_sent("llm-1");
+    let tools = agg.view.tools_sent("llm-1");
     let later = Utc::now() + chrono::Duration::seconds(120);
     let events = dispatch(&mut agg, CommandPayload::Wake { now: later }, &system());
     assert_eq!(
-        agg.state
+        agg.view
             .tracking(EffectKind::LlmCall, "llm-1")
             .map(|t| t.retry.attempts),
         Some(1)
@@ -2349,7 +2349,7 @@ fn a_retried_call_sends_what_it_sent_before() {
         "a retry reads the node it has and writes none"
     );
     assert_eq!(sent_texts(&agg, "llm-1"), sent);
-    assert_eq!(agg.state.tools_sent("llm-1"), tools);
+    assert_eq!(agg.view.tools_sent("llm-1"), tools);
 }
 
 #[test]
@@ -2443,7 +2443,7 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
         },
         &system(),
     );
-    let sent = agg.state.tools_sent("llm-1");
+    let sent = agg.view.tools_sent("llm-1");
     dispatch(
         &mut agg,
         CommandPayload::settle(
@@ -2461,16 +2461,16 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
         output: None,
         defer: false,
     };
-    agg.state
+    agg.view
         .effect_mut(EffectKind::LlmCall, "llm-1")
         .and_then(|e| e.llm_mut())
         .expect("held for its retry")
         .spec
         .tools = Some(vec![other]);
-    let leaf = agg.state.leaf(&BranchId::MAIN).map(str::to_string);
-    let spec = agg.state.llm_call("llm-1").unwrap().spec.tools.clone();
+    let leaf = agg.view.leaf(&BranchId::MAIN).map(str::to_string);
+    let spec = agg.view.llm_call("llm-1").unwrap().spec.tools.clone();
     assert_ne!(
-        agg.state.at(leaf.as_deref()).sends(spec).0,
+        agg.view.at(leaf.as_deref()).sends(spec).0,
         sent,
         "worked out again, the tools would differ"
     );
@@ -2482,7 +2482,7 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
         fingerprint(&first),
         "the retry sends what it sent"
     );
-    assert_eq!(agg.state.tools_sent("llm-1"), sent);
+    assert_eq!(agg.view.tools_sent("llm-1"), sent);
 }
 
 #[test]
@@ -2505,7 +2505,7 @@ fn a_connection_listed_again_with_the_same_tools_changes_no_prompt() {
         )
     };
     ask(&mut agg, "llm-1");
-    let sent = agg.state.tools_sent("llm-1");
+    let sent = agg.view.tools_sent("llm-1");
     assert!(
         !sent.unwrap_or_default().is_empty(),
         "the server's tools are sent"
@@ -2519,7 +2519,7 @@ fn a_connection_listed_again_with_the_same_tools_changes_no_prompt() {
             path: ConnectionPath::Mcp("sentry".into()),
         }],
     );
-    assert!(agg.state.syncing(&ConnectionPath::Mcp("sentry".into())));
+    assert!(agg.view.syncing(&ConnectionPath::Mcp("sentry".into())));
     settle_sync(&mut agg, "sentry", &["search_issues"]);
 
     let events = ask(&mut agg, "llm-2");
@@ -2537,7 +2537,7 @@ fn a_connection_listed_again_with_the_same_tools_changes_no_prompt() {
         "it sends tools already sent; got {:?}",
         placed.tools
     );
-    assert_eq!(agg.state.tools_sent("llm-2"), agg.state.tools_sent("llm-1"));
+    assert_eq!(agg.view.tools_sent("llm-2"), agg.view.tools_sent("llm-1"));
 }
 
 fn sent_texts(agg: &Session, id: &str) -> Vec<String> {
@@ -2615,7 +2615,7 @@ fn worker_handled_llm_call_emits_request_trigger() {
         "expected an llm.execute trigger for the llm call; got {trigger:?}"
     );
     let call = agg
-        .state
+        .view
         .effect(EffectKind::LlmCall, "llm-1")
         .expect("llm call present");
     assert_eq!(call.llm().unwrap().handler, LlmHandler::Worker);
@@ -2653,7 +2653,7 @@ fn server_handled_llm_call_does_not_emit_request_trigger() {
         "expected the call queued and dispatched, no execute decision; got {events:?}"
     );
     let call = agg
-        .state
+        .view
         .effect(EffectKind::LlmCall, "llm-1")
         .expect("llm call present");
     assert_eq!(call.llm().unwrap().handler, LlmHandler::Server);
@@ -2730,7 +2730,7 @@ fn return_llm_result_completes_worker_handled_call() {
         "completion fires an llm.finished trigger; got {events:?}"
     );
     assert_eq!(
-        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(EffectKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -2812,16 +2812,16 @@ fn fail_tool_call_emits_errored() {
         "expected an errored tool.finished for tc-1; got {trigger:?}"
     );
     assert_eq!(
-        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Failed)
     );
-    assert!(agg.state.tool_result("tc-1").unwrap().1);
+    assert!(agg.view.tool_result("tc-1").unwrap().1);
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("boom")
     );
     assert!(
-        agg.state.turn.is_none(),
+        agg.view.turn.is_none(),
         "a call made outside a turn counts toward none"
     );
 }
@@ -2849,7 +2849,7 @@ fn request_subagent_emits_requested() {
         "expected [SubagentRequested, SubagentDispatched]; got {events:?}"
     );
     let sa = agg
-        .state
+        .view
         .effect(EffectKind::Subagent, "call-sa")
         .expect("subagent recorded");
     assert_eq!(sa.tracking.status(), EffectStatus::Pending);
@@ -2921,13 +2921,13 @@ fn fail_subagent_emits_errored() {
         "expected [SubagentErrored, DecisionDispatched]; got {events:?}"
     );
     assert_eq!(fired_tool_result(&events), vec!["call-sa".to_string()]);
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "call-sa"));
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "call-sa"));
     assert_eq!(
-        agg.state.ended(EffectKind::Subagent, "call-sa"),
+        agg.view.ended(EffectKind::Subagent, "call-sa"),
         Some(crate::tree::Outcome::Failed)
     );
     assert!(matches!(
-        agg.state.answer(EffectKind::Subagent, "call-sa").unwrap().fact.by(),
+        agg.view.answer(EffectKind::Subagent, "call-sa").unwrap().fact.by(),
         Some(EventPayload::SubagentErrored(p)) if p.error.message == "child crashed"
     ));
 }
@@ -2979,7 +2979,7 @@ fn a_spawn_past_the_depth_limit_settles_as_a_tool_error() {
         other => panic!("expected a failed subagent.finished; got {other:?}"),
     }
     assert!(
-        agg.state.effect(EffectKind::Subagent, "call-sa").is_none(),
+        agg.view.effect(EffectKind::Subagent, "call-sa").is_none(),
         "no subagent effect, so no child starts"
     );
 }
@@ -2999,7 +2999,7 @@ fn cancelling_voids_a_running_subagent() {
         &system(),
     );
     assert_eq!(
-        agg.state
+        agg.view
             .effect(EffectKind::Subagent, "call-sa")
             .expect("subagent present")
             .tracking
@@ -3020,7 +3020,7 @@ fn cancelling_voids_a_running_subagent() {
         "the void cancels the child session; got {events:?}"
     );
     assert!(
-        agg.state.spawned("call-sa").is_some(),
+        agg.view.spawned("call-sa").is_some(),
         "the void names the tool call, so the state still says which child to cancel"
     );
 }
@@ -3167,11 +3167,11 @@ fn a_detached_spawn_answers_at_start_and_frees_the_turn() {
         other => panic!("expected the started acknowledgement; got {other:?}"),
     }
     assert!(
-        !agg.state.has_effect(EffectKind::Subagent, "call-d"),
+        !agg.view.has_effect(EffectKind::Subagent, "call-d"),
         "a settled call holds nothing open"
     );
     assert_eq!(
-        agg.state.ended(EffectKind::Subagent, "call-d"),
+        agg.view.ended(EffectKind::Subagent, "call-d"),
         Some(crate::tree::Outcome::Acknowledged)
     );
 }
@@ -3190,12 +3190,12 @@ fn a_spawn_requested_again_with_an_answered_id_does_nothing() {
         ),
         &system(),
     );
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "call-d"));
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "call-d"));
 
     let events = dispatch(&mut agg, spawn_detached("call-d"), &system());
 
     assert!(events.is_empty(), "got {events:?}");
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "call-d"));
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "call-d"));
 }
 
 #[test]
@@ -3319,7 +3319,7 @@ fn admin() -> Caller {
 
 fn declare_client_tool(agg: &mut Session, name: &str) {
     let declared = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .config()
         .is_some_and(|c| c.tools.iter().any(|t| t.name == name));
@@ -3335,7 +3335,7 @@ fn declare_client_tool(agg: &mut Session, name: &str) {
         handler: Some(Handler::Client),
         defer: None,
     });
-    agg.state.seed_config(agent);
+    agg.view.seed_config(agent);
 }
 
 fn request_client_tool(agg: &mut Session, id: &str) {
@@ -3410,14 +3410,14 @@ fn each_completion_fires_a_tool_result() {
     let first = complete_tool(&mut agg, "a", "RA");
     assert_eq!(fired_tool_result(&first), vec!["a".to_string()]);
     assert_eq!(
-        agg.state.tool_result("a").map(|r| r.0).as_deref(),
+        agg.view.tool_result("a").map(|r| r.0).as_deref(),
         Some("RA")
     );
 
     let second = complete_tool(&mut agg, "b", "RB");
     assert_eq!(fired_tool_result(&second), vec!["b".to_string()]);
     assert_eq!(
-        agg.state.tool_result("b").map(|r| r.0).as_deref(),
+        agg.view.tool_result("b").map(|r| r.0).as_deref(),
         Some("RB")
     );
 }
@@ -3489,7 +3489,7 @@ fn worker_tool_fires_tool_result_in_the_completion_commit() {
         "the finished trigger fires in the completion commit; got {completed:?}"
     );
     assert_eq!(
-        agg.state.tool_result("t1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("t1").map(|r| r.0).as_deref(),
         Some("RA")
     );
     assert!(
@@ -3580,13 +3580,13 @@ fn tool_and_subagent_from_one_turn_dispatch_concurrently() {
     );
 
     assert_eq!(
-        agg.state
+        agg.view
             .tracking(EffectKind::ToolCall, "t1")
             .map(|t| t.status()),
         Some(EffectStatus::Pending)
     );
     assert_eq!(
-        agg.state
+        agg.view
             .tracking(EffectKind::Subagent, "s1")
             .map(|s| s.status()),
         Some(EffectStatus::Pending)
@@ -3799,7 +3799,7 @@ fn resume_interrupt_emits_resumed() {
         ),
         "expected [InterruptResumed, DecisionDispatched]; got {events:?}"
     );
-    assert_eq!(agg.state.status, SessionStatus::Idle);
+    assert_eq!(agg.view.status, SessionStatus::Idle);
 }
 
 #[test]
@@ -3820,7 +3820,7 @@ fn resuming_an_answered_interrupt_again_is_a_no_op_for_its_owner_only() {
         &owner,
     );
     dispatch(&mut agg, resume(), &owner);
-    assert!(agg.state.effect(EffectKind::Interrupt, "int-1").is_none());
+    assert!(agg.view.effect(EffectKind::Interrupt, "int-1").is_none());
 
     let again = agg
         .try_handle(resume(), &owner)
@@ -3907,7 +3907,7 @@ fn machine_resumes_machine_interrupt() {
         &machine,
     );
     assert!(matches!(
-        agg.state.projected_status(),
+        agg.view.projected_status(),
         SessionStatus::Interrupted {
             origin: InterruptOrigin::Machine,
             ..
@@ -3933,7 +3933,7 @@ fn machine_resumes_machine_interrupt() {
         ),
         "machine caller should resume its own interrupt; got {events:?}"
     );
-    assert_eq!(agg.state.status, SessionStatus::Idle);
+    assert_eq!(agg.view.status, SessionStatus::Idle);
 }
 
 fn frontend_caller(tenant_id: &str, user_id: &str) -> Caller {
@@ -3959,7 +3959,7 @@ fn frontend_interrupts_and_resumes_own_session() {
         &frontend,
     );
     assert!(matches!(
-        agg.state.projected_status(),
+        agg.view.projected_status(),
         SessionStatus::Interrupted {
             origin: InterruptOrigin::Frontend,
             ..
@@ -3985,7 +3985,7 @@ fn frontend_interrupts_and_resumes_own_session() {
         ),
         "frontend owner should resume its own interrupt; got {events:?}"
     );
-    assert_eq!(agg.state.status, SessionStatus::Idle);
+    assert_eq!(agg.view.status, SessionStatus::Idle);
 }
 
 #[test]
@@ -4186,9 +4186,9 @@ fn an_action_opens_the_turn_it_names() {
     let decision_id = dispatched_action_decision(&mut agg);
     let turn = "turn-a".to_string();
 
-    assert_eq!(agg.state.open_turn(), Some(turn.as_str()));
+    assert_eq!(agg.view.open_turn(), Some(turn.as_str()));
     assert_eq!(
-        agg.state
+        agg.view
             .worker_decision(&decision_id)
             .and_then(|d| d.turn.as_ref())
             .map(|t| t.id.as_str()),
@@ -4284,7 +4284,7 @@ fn an_action_without_a_turn_id_opens_and_ends_its_own_turn() {
     })
     .expect("the action decision dispatches");
     let turn = agg
-        .state
+        .view
         .open_turn()
         .expect("the action opened a turn")
         .to_string();
@@ -4543,7 +4543,7 @@ fn cancel_voids_pending_effects() {
         )),
         "the subagent void names the child session for the cascade; got {events:?}"
     );
-    assert!(!agg.state.has_pending_worker_decision());
+    assert!(!agg.view.has_pending_worker_decision());
 
     let again = dispatch(
         &mut agg,
@@ -4592,7 +4592,7 @@ fn interrupt_voids_llm_calls_but_spares_tools() {
     );
     assert_eq!(voided_ids(&events), vec!["llm-1"], "got {events:?}");
     assert_eq!(
-        agg.state
+        agg.view
             .effect(EffectKind::ToolCall, "tc-1")
             .unwrap()
             .tracking
@@ -4635,7 +4635,7 @@ fn interrupt_action_voids_llm_calls_requested_in_the_same_submit() {
     );
     assert_eq!(voided_ids(&events), vec!["llm-1"], "got {events:?}");
     assert!(
-        agg.state.effect(EffectKind::LlmCall, "llm-1").is_none(),
+        agg.view.effect(EffectKind::LlmCall, "llm-1").is_none(),
         "a call voided before it was asked leaves the table"
     );
 }
@@ -4685,7 +4685,7 @@ fn interrupt_voids_pending_worker_decision() {
             tenant_id: "tenant-a".to_string(),
         },
     );
-    assert!(!agg.state.has_pending_worker_decision());
+    assert!(!agg.view.has_pending_worker_decision());
 
     let stale = dispatch(
         &mut agg,
@@ -4811,7 +4811,7 @@ fn tool_result_during_interrupt_queues_until_resume() {
         "tool result should be recorded; got {events:?}"
     );
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("done")
     );
     assert!(
@@ -4862,7 +4862,7 @@ fn tool_result_during_interrupt_queues_until_resume() {
         .iter()
         .find_map(|e| match e {
             EventPayload::DecisionDispatched(p) => {
-                agg.state.worker_decision(&p.id).map(|d| d.trigger.clone())
+                agg.view.worker_decision(&p.id).map(|d| d.trigger.clone())
             }
             _ => None,
         })
@@ -4931,7 +4931,7 @@ fn worker_interrupt_action_pauses_session_and_resume_carries_payload() {
         "interrupt action should emit SessionInterrupted; got {events:?}"
     );
     assert!(matches!(
-        agg.state.projected_status(),
+        agg.view.projected_status(),
         SessionStatus::Interrupted {
             origin: InterruptOrigin::Frontend,
             ..
@@ -5031,7 +5031,7 @@ fn fail_worker_decision_emits_errored() {
         "the turn carries the failure; got {completed:?}"
     );
     assert!(
-        !agg.state.has_effect(EffectKind::Decision, &decision_id),
+        !agg.view.has_effect(EffectKind::Decision, &decision_id),
         "a settled decision leaves the map"
     );
 }
@@ -5068,7 +5068,7 @@ fn machine_caller_from_wrong_tenant_is_denied() {
 #[test]
 fn frontend_caller_with_mismatched_tenant_on_create_session_is_denied() {
     let session_id = "sess-1".to_string();
-    let agg = Session::with_state(
+    let agg = Session::with_view(
         session_id.clone(),
         "tenant-a".to_string(),
         View::new(session_id),
@@ -5110,7 +5110,7 @@ fn frontend_caller_with_mismatched_tenant_on_create_session_is_denied() {
 
 #[test]
 fn a_session_opens_with_the_config_its_creation_carries() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -5142,14 +5142,14 @@ fn a_session_opens_with_the_config_its_creation_carries() {
         "creation seeds the config: {events:#?}"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config().map(|c| c.model),
+        agg.view.on(&BranchId::MAIN).config().map(|c| c.model),
         Some("inline-model".to_string())
     );
 }
 
 #[test]
 fn a_session_records_the_worker_its_creation_names() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -5178,9 +5178,9 @@ fn a_session_records_the_worker_its_creation_names() {
         },
         &machine(),
     );
-    assert_eq!(agg.state.worker, Some(named.clone()));
+    assert_eq!(agg.view.worker, Some(named.clone()));
 
-    let err = Session::with_state(
+    let err = Session::with_view(
         "sess-2".to_string(),
         "tenant-a".to_string(),
         View::new("sess-2".to_string()),
@@ -5207,7 +5207,7 @@ fn a_session_records_the_worker_its_creation_names() {
     .expect_err("a frontend brings no address");
     assert!(matches!(err, SessionError::SessionAccessDenied));
 
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-3".to_string(),
         "tenant-a".to_string(),
         View::new("sess-3".to_string()),
@@ -5237,7 +5237,7 @@ fn a_session_records_the_worker_its_creation_names() {
         &frontend(),
     );
     assert_eq!(
-        agg.state.worker,
+        agg.view.worker,
         Some(bare),
         "a declared worker's bare id is as open as an agent id"
     );
@@ -5245,7 +5245,7 @@ fn a_session_records_the_worker_its_creation_names() {
 
 #[test]
 fn a_frontend_cannot_open_a_session_with_its_own_config() {
-    let agg = Session::with_state(
+    let agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -5317,14 +5317,14 @@ fn parallel_tool_results_record_in_completion_order() {
     let first = complete(&mut agg, "tc-b");
     assert_eq!(fired_tool_result(&first), vec!["tc-b".to_string()]);
     assert_eq!(
-        agg.state.tool_result("tc-b").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-b").map(|r| r.0).as_deref(),
         Some("result-tc-b")
     );
 
     let second = complete(&mut agg, "tc-a");
     assert_eq!(fired_tool_result(&second), vec!["tc-a".to_string()]);
     assert_eq!(
-        agg.state.tool_result("tc-a").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-a").map(|r| r.0).as_deref(),
         Some("result-tc-a")
     );
 }
@@ -5366,7 +5366,7 @@ fn worker_append_action_writes_a_tree_node() {
             .any(|e| matches!(e, EventPayload::NewMessage(m) if m.message.id == "u1")),
         "append writes a NewMessage; got {events:?}"
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("u1"));
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("u1"));
 }
 
 #[test]
@@ -5391,14 +5391,14 @@ fn complete_tool_call_fires_tool_result_without_appending() {
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
     assert_eq!(
-        agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("ok")
     );
-    assert!(!agg.state.tool_result("tc-1").unwrap().1);
+    assert!(!agg.view.tool_result("tc-1").unwrap().1);
 }
 
 fn submit_decision(
@@ -5438,11 +5438,11 @@ fn tool_result_action(id: &str) -> Action {
 }
 
 fn head_message(agg: &Session) -> Option<String> {
-    agg.state.tree.message_at(agg.state.leaf(&BranchId::MAIN))
+    agg.view.tree.message_at(agg.view.leaf(&BranchId::MAIN))
 }
 
 fn delivered_transcript(agg: &Session) -> Vec<DraftMessage> {
-    agg.state
+    agg.view
         .on(&BranchId::MAIN)
         .transcript()
         .into_iter()
@@ -5451,14 +5451,14 @@ fn delivered_transcript(agg: &Session) -> Vec<DraftMessage> {
 }
 
 fn pending_worker_decisions(agg: &Session) -> usize {
-    agg.state
+    agg.view
         .effects_of(EffectKind::Decision)
         .filter(|d| d.tracking.status() == EffectStatus::Pending)
         .count()
 }
 
 fn live_decision(agg: &Session) -> (String, Trigger) {
-    agg.state
+    agg.view
         .effects_of(EffectKind::Decision)
         .filter(|d| d.tracking.status() == EffectStatus::Pending)
         .min_by_key(|d| d.decision().map(|d| d.source_event_sequence))
@@ -5482,7 +5482,7 @@ fn record_bases(
 fn drive_worker(agg: &mut Session, bases: &mut HashMap<String, Vec<DraftMessage>>) {
     for _ in 0..128 {
         let mut live: Vec<(String, Trigger)> = agg
-            .state
+            .view
             .effects_of(EffectKind::Decision)
             .filter(|d| d.tracking.status() == EffectStatus::Pending)
             .filter_map(|e| Some((e.id.clone(), e.decision()?.trigger.clone())))
@@ -5490,7 +5490,7 @@ fn drive_worker(agg: &mut Session, bases: &mut HashMap<String, Vec<DraftMessage>
         live.sort_by(|a, b| a.0.cmp(&b.0));
 
         let Some((id, trigger)) = live.into_iter().next() else {
-            if !agg.state.has_queued_worker_decision() {
+            if !agg.view.has_queued_worker_decision() {
                 return;
             }
             let woken = wake(agg);
@@ -5537,7 +5537,7 @@ fn a_wake_does_not_promote_a_second_decision_while_one_is_pending() {
         vec![call_tool_action("tc-a"), call_tool_action("tc-b")],
     );
     assert_eq!(pending_worker_decisions(&agg), 1, "one execute live");
-    assert!(agg.state.has_queued_worker_decision(), "one execute queued");
+    assert!(agg.view.has_queued_worker_decision(), "one execute queued");
 
     wake(&mut agg);
 
@@ -5575,11 +5575,11 @@ fn parallel_tool_finishes_keep_results_on_one_path() {
     drive_worker(&mut agg, &mut bases);
 
     let head = agg
-        .state
+        .view
         .leaf(&BranchId::MAIN)
         .map(str::to_string)
         .expect("a head");
-    let path = agg.state.at(Some(head.as_str())).transcript();
+    let path = agg.view.at(Some(head.as_str())).transcript();
     let seen: Vec<&str> = path
         .iter()
         .filter_map(|m| m.tool_call_id.as_deref())
@@ -5616,7 +5616,7 @@ fn only_the_last_parallel_tool_finish_reports_no_pending_work() {
     let (finish_first, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::ToolFinished { .. }));
     assert_eq!(
-        agg.state.event_meta(Utc::now()).pending_work(&finish_first),
+        agg.view.event_meta(Utc::now()).pending_work(&finish_first),
         1,
         "the first finish must wait: a sibling result is still unrecorded"
     );
@@ -5628,7 +5628,7 @@ fn only_the_last_parallel_tool_finish_reports_no_pending_work() {
     let (finish_last, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::ToolFinished { .. }));
     assert_eq!(
-        agg.state.event_meta(Utc::now()).pending_work(&finish_last),
+        agg.view.event_meta(Utc::now()).pending_work(&finish_last),
         0,
         "the last finish prompts: every result is recorded"
     );
@@ -5668,7 +5668,7 @@ fn an_in_flight_async_sibling_keeps_a_fast_tool_from_prompting() {
     let (finish_fast, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::ToolFinished { .. }));
     assert_eq!(
-        agg.state
+        agg.view
             .effect(EffectKind::ToolCall, "tc-async")
             .unwrap()
             .tracking
@@ -5677,7 +5677,7 @@ fn an_in_flight_async_sibling_keeps_a_fast_tool_from_prompting() {
         "the async call stays in flight after its execute"
     );
     assert_eq!(
-        agg.state.event_meta(Utc::now()).pending_work(&finish_fast),
+        agg.view.event_meta(Utc::now()).pending_work(&finish_fast),
         1,
         "the fast tool must wait: an async sibling is still in flight"
     );
@@ -5832,12 +5832,12 @@ fn two_server_llm_calls_in_one_decision_both_issue() {
         vec!["llm-1".to_string(), "llm-2".to_string()],
         "both calls issue — the single-pending gate is gone; got {events:?}"
     );
-    assert_eq!(agg.state.effects_of(EffectKind::LlmCall).count(), 2);
+    assert_eq!(agg.view.effects_of(EffectKind::LlmCall).count(), 2);
     assert!(agg
-        .state
+        .view
         .effects_of(EffectKind::LlmCall)
         .all(|c| c.tracking.status() == EffectStatus::Pending));
-    assert_eq!(agg.state.effects().len(), 2, "both in flight");
+    assert_eq!(agg.view.effects().len(), 2, "both in flight");
 }
 
 #[test]
@@ -5857,7 +5857,7 @@ fn worker_handled_llm_fanout_delegates_both_executes() {
         vec!["llm-1".to_string(), "llm-2".to_string()],
         "each worker-handled call delegates an llm.execute; got {events:?}"
     );
-    assert_eq!(agg.state.effects().len(), 2);
+    assert_eq!(agg.view.effects().len(), 2);
 }
 
 #[test]
@@ -5865,11 +5865,11 @@ fn reverse_order_llm_completion_settles_independently() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     request_llm(&mut agg, "llm-1", LlmHandler::Server);
     request_llm(&mut agg, "llm-2", LlmHandler::Server);
-    assert_eq!(agg.state.effects().len(), 2);
+    assert_eq!(agg.view.effects().len(), 2);
 
     let e2 = complete_llm(&mut agg, "llm-2", 0, &system());
     assert!(settled_llm_ids(&e2).contains(&"llm-2".to_string()));
-    let remaining: Vec<String> = agg.state.effects().iter().map(|e| e.id.clone()).collect();
+    let remaining: Vec<String> = agg.view.effects().iter().map(|e| e.id.clone()).collect();
     assert_eq!(
         remaining,
         vec!["llm-1".to_string()],
@@ -5878,7 +5878,7 @@ fn reverse_order_llm_completion_settles_independently() {
 
     let e1 = complete_llm(&mut agg, "llm-1", 0, &system());
     assert!(settled_llm_ids(&e1).contains(&"llm-1".to_string()));
-    assert!(agg.state.effects().is_empty());
+    assert!(agg.view.effects().is_empty());
 }
 
 #[test]
@@ -5905,10 +5905,10 @@ fn llm_and_tool_with_the_same_id_coexist() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     request_client_tool(&mut agg, "shared");
     request_llm(&mut agg, "shared", LlmHandler::Server);
-    assert!(agg.state.has_effect(EffectKind::ToolCall, "shared"));
-    assert!(agg.state.has_effect(EffectKind::LlmCall, "shared"));
+    assert!(agg.view.has_effect(EffectKind::ToolCall, "shared"));
+    assert!(agg.view.has_effect(EffectKind::LlmCall, "shared"));
     assert_eq!(
-        agg.state.effects().len(),
+        agg.view.effects().len(),
         2,
         "distinct maps keep a tool and an llm call with the same id apart"
     );
@@ -5928,7 +5928,7 @@ fn reissue_llm_after_interrupt_with_the_same_id() {
         &system(),
     );
     assert_eq!(
-        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(EffectKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Left),
         "interrupt voids the pending call"
     );
@@ -5948,7 +5948,7 @@ fn reissue_llm_after_interrupt_with_the_same_id() {
         "a Failed id re-issues on the same key; got {events:?}"
     );
     assert_eq!(
-        agg.state
+        agg.view
             .effect(EffectKind::LlmCall, "llm-1")
             .unwrap()
             .tracking
@@ -5967,7 +5967,7 @@ fn machine_settles_worker_handled_llm_call() {
         .any(|e| matches!(e, EventPayload::LlmCallCompleted(_))));
     assert!(settled_llm_ids(&events).contains(&"llm-1".to_string()));
     assert_eq!(
-        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(EffectKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -6088,7 +6088,7 @@ fn done_then_late_llm_completion_still_settles() {
 }
 
 fn create_session_with_retry(retry: RetryPolicy) -> Session {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -6197,8 +6197,8 @@ fn turn_finished_notifies_worker_and_defers_completion() {
         )),
         "the deferred decision is promoted; got {events:?}"
     );
-    let f = agg.state.ending().expect("finalizing set");
-    assert_eq!(agg.state.open_turn(), Some("t1"));
+    let f = agg.view.ending().expect("finalizing set");
+    assert_eq!(agg.view.open_turn(), Some("t1"));
     assert_eq!(f.data, serde_json::json!("answer"));
 }
 
@@ -6250,9 +6250,9 @@ fn a_submit_during_an_active_turn_is_refused() {
         matches!(err, SessionError::TurnAlreadyActive { ref turn_id } if turn_id == "t1"),
         "the caller is told which turn holds the session; got {err:?}"
     );
-    assert_eq!(agg.state.open_turn(), Some("t1"), "t1 keeps the session");
+    assert_eq!(agg.view.open_turn(), Some("t1"), "t1 keeps the session");
     assert_eq!(
-        agg.state
+        agg.view
             .tracking(EffectKind::LlmCall, "call-1")
             .map(|t| t.status()),
         Some(EffectStatus::Pending),
@@ -6265,7 +6265,7 @@ fn a_new_turn_completes_the_finalizing_one_first() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     drive_turn_done(&mut agg, "t1", serde_json::json!("answer"));
     assert_eq!(
-        agg.state.ending().and(agg.state.open_turn()),
+        agg.view.ending().and(agg.view.open_turn()),
         Some("t1"),
         "t1 is waiting on its finalizer"
     );
@@ -6299,8 +6299,8 @@ fn a_new_turn_completes_the_finalizing_one_first() {
         ended < started,
         "the old turn closes before the new one opens"
     );
-    assert_eq!(agg.state.open_turn(), Some("t2"));
-    assert_eq!(agg.state.last_turn.as_deref(), Some("t1"));
+    assert_eq!(agg.view.open_turn(), Some("t2"));
+    assert_eq!(agg.view.last_turn.as_deref(), Some("t1"));
 }
 
 #[test]
@@ -6356,8 +6356,8 @@ fn a_continuing_submit_joins_the_running_turn() {
         decision_with(&events, |t| matches!(t, Trigger::ClientMessage { .. })).is_some(),
         "the input is still recorded and delivered; got {events:?}"
     );
-    assert_eq!(agg.state.open_turn(), Some("t1"), "t1 keeps the session");
-    assert!(agg.state.last_turn.is_none());
+    assert_eq!(agg.view.open_turn(), Some("t1"), "t1 keeps the session");
+    assert!(agg.view.last_turn.is_none());
 }
 
 #[test]
@@ -6382,7 +6382,7 @@ fn a_continuing_submit_opens_its_fallback_turn_when_none_is_running() {
             .any(|e| matches!(e, EventPayload::TurnStarted(t) if t.turn_id == "t2")),
         "got {events:?}"
     );
-    assert_eq!(agg.state.open_turn(), Some("t2"));
+    assert_eq!(agg.view.open_turn(), Some("t2"));
 }
 
 #[test]
@@ -6425,8 +6425,8 @@ fn turn_finished_echo_completes_the_turn() {
         turn_finished_decision(&p2).is_none(),
         "no new turn.finished queued; got {p2:?}"
     );
-    assert!(agg.state.last_turn.is_some());
-    assert!(agg.state.ending().is_none(), "finalizing cleared");
+    assert!(agg.view.last_turn.is_some());
+    assert!(agg.view.ending().is_none(), "finalizing cleared");
 }
 
 #[test]
@@ -6452,9 +6452,9 @@ fn turn_finished_settled_without_done_still_completes_the_turn() {
     assert_eq!(tc.data, serde_json::json!("answer"));
     assert!(tc.error.is_none());
     assert!(has_session_done(&p2), "SessionDone follows; got {p2:?}");
-    assert!(agg.state.ending().is_none(), "finalizing cleared");
+    assert!(agg.view.ending().is_none(), "finalizing cleared");
     assert!(
-        agg.state.schedule_queue.is_empty(),
+        agg.view.schedule_queue.is_empty(),
         "the TurnEnd entry is consumed"
     );
 }
@@ -6550,9 +6550,9 @@ fn turn_finished_terminal_failure_completes_as_failed_run() {
         Some("worker crashed")
     );
     assert!(has_session_done(&events));
-    assert!(!agg.state.has_effect(EffectKind::Decision, &tf));
-    assert!(agg.state.last_turn.is_some());
-    assert!(agg.state.ending().is_none(), "finalizing cleared");
+    assert!(!agg.view.has_effect(EffectKind::Decision, &tf));
+    assert!(agg.view.last_turn.is_some());
+    assert!(agg.view.ending().is_none(), "finalizing cleared");
 }
 
 #[test]
@@ -6590,14 +6590,14 @@ fn turn_finished_retryable_failure_does_not_complete() {
         "a retryable failure neither completes nor settles; got {events:?}"
     );
     assert_eq!(
-        agg.state
+        agg.view
             .tracking(EffectKind::Decision, &tf)
             .map(|t| t.status()),
         Some(EffectStatus::RetryScheduled),
         "the finalizer is rescheduled for redelivery"
     );
     assert!(
-        agg.state.ending().is_some(),
+        agg.view.ending().is_some(),
         "still finalizing pending redelivery"
     );
 }
@@ -6787,7 +6787,7 @@ fn changed_state_anchors_at_the_merged_head() {
         "the version follows the response's messages"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state().0,
+        agg.view.on(&BranchId::MAIN).worker_state().0,
         json!({"v": 1})
     );
 }
@@ -6814,7 +6814,7 @@ fn omitted_state_keeps_the_current_version() {
     );
     assert!(state_updates(&events).is_empty());
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state().0,
+        agg.view.on(&BranchId::MAIN).worker_state().0,
         json!({"v": 1})
     );
 }
@@ -6961,8 +6961,7 @@ fn declaring_a_connector_fetches_it_and_parks_the_turn() {
         Some(connector_config(&["sentry"])),
     );
     assert!(
-        agg.state
-            .has_effect(EffectKind::ConnectorSync, "mcp.sentry"),
+        agg.view.has_effect(EffectKind::ConnectorSync, "mcp.sentry"),
         "the config write fetches the connection it names"
     );
 
@@ -6984,7 +6983,7 @@ fn declaring_a_connector_fetches_it_and_parks_the_turn() {
         "a decision parks behind an unsettled fetch; got {events:?}"
     );
     assert_eq!(
-        agg.state.queued_decisions().len(),
+        agg.view.queued_decisions().len(),
         1,
         "the decision is queued, not lost"
     );
@@ -7001,7 +7000,7 @@ fn declaring_a_connector_fetches_it_and_parks_the_turn() {
 fn a_finished_sync_leaves_the_work_and_its_tools_are_still_offered() {
     let mut agg = session_with_connectors(&["sentry"], &["search_issues"]);
     assert!(
-        agg.state
+        agg.view
             .tracking(EffectKind::ConnectorSync, "mcp.sentry")
             .is_none(),
         "the sync is done work"
@@ -7034,13 +7033,13 @@ fn syncing_a_connection_again_revives_its_settled_failure() {
         &system(),
     );
     assert!(
-        agg.state
+        agg.view
             .tracking(EffectKind::ConnectorSync, "mcp.sentry")
             .is_none(),
         "a sync that failed for good leaves the work"
     );
     assert_eq!(
-        agg.state
+        agg.view
             .connection(&ConnectionPath::Mcp("sentry".into()))
             .map(|c| c.status),
         Some(crate::state::Synced::Failed),
@@ -7064,7 +7063,7 @@ fn syncing_a_connection_again_revives_its_settled_failure() {
 
     assert_eq!(sync_requests(&events), ["sentry"]);
     let tracking = agg
-        .state
+        .view
         .tracking(EffectKind::ConnectorSync, "mcp.sentry")
         .expect("fresh work");
     assert_eq!(tracking.status(), EffectStatus::Pending);
@@ -7075,7 +7074,7 @@ fn syncing_a_connection_again_revives_its_settled_failure() {
 
     settle_sync(&mut agg, "sentry", &["search_issues"]);
     assert!(
-        agg.state
+        agg.view
             .connection(&ConnectionPath::Mcp("sentry".into()))
             .is_some_and(|c| c.auth.is_none() && !c.tools.is_empty()),
         "the offer lands and the connection is authorized again"
@@ -7114,7 +7113,7 @@ fn syncing_a_connection_again_clears_an_auth_failure_a_call_found() {
         &system(),
     );
     assert_eq!(
-        agg.state
+        agg.view
             .connection(&ConnectionPath::Mcp("sentry".into()))
             .and_then(|c| c.auth),
         Some(AuthNeed::Reauthorize),
@@ -7139,7 +7138,7 @@ fn syncing_a_connection_again_clears_an_auth_failure_a_call_found() {
     settle_sync(&mut agg, "sentry", &["search_issues", "create_issue"]);
 
     let sync = agg
-        .state
+        .view
         .connection(&ConnectionPath::Mcp("sentry".into()))
         .expect("still one entry");
     assert_eq!(sync.auth, None, "the fetch that succeeded proves the fix");
@@ -7209,9 +7208,7 @@ fn syncing_a_connection_the_config_does_not_name_is_refused() {
     );
 
     assert!(sync_requests(&events).is_empty(), "got {events:?}");
-    assert!(!agg
-        .state
-        .has_effect(EffectKind::ConnectorSync, "mcp.linear"));
+    assert!(!agg.view.has_effect(EffectKind::ConnectorSync, "mcp.linear"));
 }
 
 #[test]
@@ -7235,7 +7232,7 @@ fn a_call_refused_for_its_credential_marks_the_connection_not_just_the_call() {
         &machine(),
     );
     assert!(
-        agg.state
+        agg.view
             .connection(&ConnectionPath::Mcp("sentry".into()))
             .is_some_and(|c| c.auth.is_none()),
         "the connection starts clean: its fetch succeeded"
@@ -7257,7 +7254,7 @@ fn a_call_refused_for_its_credential_marks_the_connection_not_just_the_call() {
     );
 
     assert_eq!(
-        agg.state
+        agg.view
             .connection(&ConnectionPath::Mcp("sentry".into()))
             .and_then(|c| c.auth),
         Some(AuthNeed::Reauthorize),
@@ -7297,7 +7294,7 @@ fn a_plain_call_failure_leaves_the_connection_authorized() {
     );
 
     assert!(
-        agg.state
+        agg.view
             .connection(&ConnectionPath::Mcp("sentry".into()))
             .is_some_and(|c| c.auth.is_none()),
         "a tool saying no is not the credential being refused"
@@ -7338,7 +7335,7 @@ fn work_started_beside_a_new_connector_queues_its_decision_rather_than_running_i
         "but not promoted while the fetch is in flight; got {events:?}"
     );
     assert_eq!(
-        agg.state.queued_decisions().len(),
+        agg.view.queued_decisions().len(),
         1,
         "it waits in the queue"
     );
@@ -7468,14 +7465,11 @@ fn a_terminally_failed_fetch_releases_the_turn_rather_than_parking_it() {
         "an unreachable connector unblocks the worker to decide; got {events:?}"
     );
     assert!(
-        agg.state
-            .on(&BranchId::MAIN)
-            .syncing_connectors()
-            .is_empty(),
+        agg.view.on(&BranchId::MAIN).syncing_connectors().is_empty(),
         "a terminal failure is settled, so it parks nothing further"
     );
     assert!(
-        agg.state
+        agg.view
             .on(&BranchId::MAIN)
             .connector_tools()
             .tools
@@ -7506,13 +7500,9 @@ fn a_retryable_failure_keeps_parking_until_it_is_exhausted() {
         promotions(&events).is_empty(),
         "a retry is still unsettled, so it still parks; got {events:?}"
     );
-    assert!(!agg
-        .state
-        .on(&BranchId::MAIN)
-        .syncing_connectors()
-        .is_empty());
+    assert!(!agg.view.on(&BranchId::MAIN).syncing_connectors().is_empty());
     assert!(
-        super::schedule::wake_at(&agg.state, Utc::now()).is_some(),
+        super::schedule::wake_at(&agg.view, Utc::now()).is_some(),
         "the retry is scheduled, so the session wakes for it"
     );
 }
@@ -7526,7 +7516,7 @@ fn a_hung_fetch_times_out_rather_than_parking_the_session_forever() {
         Some(connector_config(&["sentry"])),
     );
     let deadline = agg
-        .state
+        .view
         .tracking(EffectKind::ConnectorSync, "mcp.sentry")
         .and_then(|t| t.deadline)
         .expect("a fetch is bounded");
@@ -7551,12 +7541,12 @@ fn connector_tools_reach_the_model_and_route_to_the_engine() {
     let mut agg = session_with_connectors(&["sentry"], &["search_issues"]);
 
     assert_eq!(
-        agg.state.tool_handler_for("sentry__search_issues"),
+        agg.view.tool_handler_for("sentry__search_issues"),
         ToolHandler::Server,
         "a connector-resolved name runs on the engine"
     );
     assert_eq!(
-        agg.state.tool_handler_for("something_else"),
+        agg.view.tool_handler_for("something_else"),
         ToolHandler::Worker,
         "an undeclared name still gets its contract error on the worker"
     );
@@ -7588,7 +7578,7 @@ fn connector_tools_reach_the_model_and_route_to_the_engine() {
         "the call dispatches; got {events:?}"
     );
     let offered: Vec<String> = agg
-        .state
+        .view
         .tools_sent("call-1")
         .expect("tools offered")
         .into_iter()
@@ -7617,7 +7607,7 @@ fn connector_tools_reach_the_model_and_route_to_the_engine() {
         "the engine executes it; the worker is not asked to; got {events:?}"
     );
     assert_eq!(
-        asked_tool(&agg.state, "tc-1").unwrap().handler,
+        asked_tool(&agg.view, "tc-1").unwrap().handler,
         ToolHandler::Server,
         "the handler is frozen onto the call"
     );
@@ -7654,7 +7644,7 @@ fn session_with_searched_connector(id: &str, tools: &[&str]) -> Session {
 }
 
 fn offered(agg: &Session) -> Vec<String> {
-    agg.state
+    agg.view
         .on(&BranchId::MAIN)
         .connector_tools()
         .tools
@@ -7665,7 +7655,7 @@ fn offered(agg: &Session) -> Vec<String> {
 }
 
 fn held(agg: &Session) -> Vec<String> {
-    agg.state
+    agg.view
         .on(&BranchId::MAIN)
         .connector_tools()
         .tools
@@ -7722,7 +7712,7 @@ fn a_search_answers_at_the_anchor_of_the_call() {
                 0,
                 Utc::now(),
             )),
-            parent_id: agg.state.leaf(&BranchId::MAIN).map(str::to_string),
+            parent_id: agg.view.leaf(&BranchId::MAIN).map(str::to_string),
             copied_from: None,
             branch: None,
             turn: None,
@@ -7737,7 +7727,7 @@ fn a_search_answers_at_the_anchor_of_the_call() {
             },
             node: crate::tree::Place {
                 id: "config-2".to_string(),
-                parent_id: agg.state.leaf(&BranchId::MAIN).map(str::to_string),
+                parent_id: agg.view.leaf(&BranchId::MAIN).map(str::to_string),
                 branch: None,
                 aside: false,
                 turn: None,
@@ -7746,11 +7736,11 @@ fn a_search_answers_at_the_anchor_of_the_call() {
         &ctx,
     );
     assert!(
-        agg.state.on(&BranchId::MAIN).searchable_tools().is_empty(),
+        agg.view.on(&BranchId::MAIN).searchable_tools().is_empty(),
         "the head has dropped the connection, so a new call would find nothing"
     );
 
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -7777,7 +7767,7 @@ fn a_connection_is_announced_once_in_the_system_prefix() {
             },
             &system(),
         );
-        agg.state.prompt(id).unwrap()
+        agg.view.prompt(id).unwrap()
     };
 
     let first = call(&mut agg, "call-1");
@@ -7824,7 +7814,7 @@ fn send_at_head(agg: &mut Session, id: &str) -> Vec<Message> {
         },
         &system(),
     );
-    agg.state.prompt(id).unwrap()
+    agg.view.prompt(id).unwrap()
 }
 
 fn context_ids(prompt: &[Message]) -> Vec<String> {
@@ -7842,7 +7832,7 @@ fn starts_with(prompt: &[Message], prefix: &[Message]) -> bool {
 }
 
 fn parent_of(agg: &Session, id: &str) -> Option<String> {
-    agg.state
+    agg.view
         .tree
         .get(id)
         .and_then(|n| n.parent().map(str::to_string))
@@ -7888,7 +7878,7 @@ fn context_follows_the_branch_a_prompt_is_on() {
     );
     let parent = parent_of(&agg, "u3");
     assert_eq!(
-        agg.state.tree.message_at(parent.as_deref()).as_deref(),
+        agg.view.tree.message_at(parent.as_deref()).as_deref(),
         Some("u2"),
         "the view lands on the first branch"
     );
@@ -7963,7 +7953,7 @@ fn announce_never_says_nothing() {
         &system(),
     );
     assert!(
-        agg.state.prompt("call-1").unwrap().is_empty(),
+        agg.view.prompt("call-1").unwrap().is_empty(),
         "the engine adds nothing"
     );
 }
@@ -7998,7 +7988,7 @@ fn a_searched_connector_offers_two_tools_however_many_it_has() {
             .any(|e| matches!(e, EventPayload::LlmCallDispatched(_))),
         "the call dispatches; got {events:?}"
     );
-    let sent = agg.state.tools_sent("call-1");
+    let sent = agg.view.tools_sent("call-1");
     let carried: Vec<String> = sent
         .as_ref()
         .expect("tools offered")
@@ -8017,7 +8007,7 @@ fn a_searched_connector_offers_two_tools_however_many_it_has() {
         "the engine still holds each one; only the request leaves them out"
     );
     assert_eq!(
-        agg.state.tool_handler_for("tool_search"),
+        agg.view.tool_handler_for("tool_search"),
         ToolHandler::Server,
         "both are the engine's to run"
     );
@@ -8035,14 +8025,14 @@ fn find_tools_is_answered_from_the_recorded_offer_without_the_connection() {
         "the engine answers it in the same step; got {events:?}"
     );
 
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result, not an error");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
     assert_eq!(answer["tools"][0]["name"], "sentry__search_issues");
     assert_eq!(answer["matched"], 1);
     assert_eq!(
-        asked_tool(&agg.state, "tc-1").unwrap().target,
+        asked_tool(&agg.view, "tc-1").unwrap().target,
         Some(ConnectorTarget::Find),
         "the route is frozen, so a config change cannot turn this into a remote call, \
          and it stands for no tool on the connection"
@@ -8059,7 +8049,7 @@ fn call_tool_becomes_the_call_it_names() {
         r#"{"name":"sentry__search_issues","arguments":{"q":"boom"}}"#,
     );
     let target = agg
-        .state
+        .view
         .tool_call("tc-1")
         .unwrap()
         .target
@@ -8075,12 +8065,12 @@ fn call_tool_becomes_the_call_it_names() {
          and the executor calls the tool the model named"
     );
     assert_eq!(
-        asked_tool(&agg.state, "tc-1").unwrap().name,
+        asked_tool(&agg.view, "tc-1").unwrap().name,
         "sentry__search_issues",
         "the recorded call names the tool that ran, not the wrapper"
     );
     assert_eq!(
-        asked_tool(&agg.state, "tc-1").unwrap().arguments,
+        asked_tool(&agg.view, "tc-1").unwrap().arguments,
         r#"{"q":"boom"}"#,
         "and carries that tool's own arguments"
     );
@@ -8115,7 +8105,7 @@ fn call_tool_refuses_a_name_the_filter_removed_and_never_dials() {
         "call_tool",
         r#"{"name":"sentry__resolve_issue","arguments":{}}"#,
     );
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error, "a refused name is an error, not a result");
     let message = settled.as_text();
     assert!(
@@ -8127,7 +8117,7 @@ fn call_tool_refuses_a_name_the_filter_removed_and_never_dials() {
         "and what it could have asked for: {message}"
     );
     assert_eq!(
-        asked_tool(&agg.state, "tc-1").unwrap().target,
+        asked_tool(&agg.view, "tc-1").unwrap().target,
         Some(ConnectorTarget::Call),
         "a target naming no connection is what keeps the connection out of it"
     );
@@ -8160,7 +8150,7 @@ fn subagent_session(defer: Option<bool>, prefix: Option<bool>) -> Session {
 fn a_subagent_is_offered_as_a_connector_tool() {
     let agg = subagent_session(None, None);
     assert_eq!(offered(&agg), ["helper", "subagent_wait"]);
-    let tools = agg.state.on(&BranchId::MAIN).connector_tools().tools;
+    let tools = agg.view.on(&BranchId::MAIN).connector_tools().tools;
     assert_eq!(tools[0].kind, crate::protocol::ConnectorToolKind::Subagent);
     assert_eq!(
         tools[0].connector,
@@ -8186,7 +8176,7 @@ fn a_deferred_subagent_is_held_and_costs_the_same_search_pair() {
 fn tool_search_finds_a_deferred_subagent() {
     let mut agg = subagent_session(Some(true), None);
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"work"}"#);
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     let answer: serde_json::Value = serde_json::from_str(&settled.as_text()).expect("json");
     assert_eq!(answer["tools"][0]["name"], "helper");
     assert_eq!(
@@ -8200,7 +8190,7 @@ fn tool_search_finds_a_deferred_subagent() {
 fn call_tool_faults_read_a_subagents_message_schema() {
     let agg = subagent_session(Some(true), None);
     let fault = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .call_tool_fault(r#"{"name":"helper","arguments":{"question":"x"}}"#)
         .expect("bad arguments fault");
@@ -8209,7 +8199,7 @@ fn call_tool_faults_read_a_subagents_message_schema() {
         "the fault names the schema: {fault}"
     );
     assert!(
-        agg.state
+        agg.view
             .on(&BranchId::MAIN)
             .call_tool_fault(r#"{"name":"helper","arguments":{"message":"go"}}"#)
             .is_none(),
@@ -8221,7 +8211,7 @@ fn call_tool_faults_read_a_subagents_message_schema() {
 fn a_direct_tool_call_on_a_subagent_name_stays_with_the_worker() {
     let mut agg = subagent_session(None, None);
     call(&mut agg, "tc-1", "helper", r#"{"message":"go"}"#);
-    let tc = asked_tool(&agg.state, "tc-1").expect("recorded");
+    let tc = asked_tool(&agg.view, "tc-1").expect("recorded");
     assert_eq!(
         tc.handler,
         ToolHandler::Worker,
@@ -8262,7 +8252,7 @@ fn a_subagent_and_an_unprefixed_connector_tool_both_lose_a_shared_name() {
         ),
         &system(),
     );
-    let merged = agg.state.on(&BranchId::MAIN).connector_tools();
+    let merged = agg.view.on(&BranchId::MAIN).connector_tools();
     assert!(
         merged.tools.iter().all(|t| t.name != "helper"),
         "picking one of the two would route the model arbitrarily"
@@ -8294,7 +8284,7 @@ fn two_searched_connections_share_one_pair_and_one_search() {
     );
 
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"issues"}"#);
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result, not an error");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -8335,7 +8325,7 @@ fn a_connection_added_during_a_session_does_not_move_the_tool_list() {
     );
 
     call(&mut agg, "tc-9", "tool_search", r#"{"query":"issues"}"#);
-    let settled = engine_answer(&agg.state, "tc-9").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-9").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -8388,7 +8378,7 @@ fn a_search_covers_a_connection_that_lists_its_own_tools() {
     );
 
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"issues"}"#);
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a find is a result");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -8407,7 +8397,7 @@ fn a_search_covers_a_connection_that_lists_its_own_tools() {
         "call_tool",
         r#"{"name":"sentry__search_issues","arguments":{}}"#,
     );
-    let target = asked_tool(&agg.state, "tc-2")
+    let target = asked_tool(&agg.view, "tc-2")
         .unwrap()
         .target
         .clone()
@@ -8452,7 +8442,7 @@ fn a_worker_tool_takes_a_search_name_and_the_other_half_survives() {
     );
     settle_sync(&mut agg, "sentry", &["search_issues"]);
 
-    let merged = agg.state.on(&BranchId::MAIN).connector_tools();
+    let merged = agg.view.on(&BranchId::MAIN).connector_tools();
     assert_eq!(
         offered(&agg),
         ["call_tool"],
@@ -8464,12 +8454,12 @@ fn a_worker_tool_takes_a_search_name_and_the_other_half_survives() {
         "the drop is recorded, so a report can name it"
     );
     assert_eq!(
-        agg.state.tool_handler_for("tool_search"),
+        agg.view.tool_handler_for("tool_search"),
         ToolHandler::Worker,
         "the worker runs its own"
     );
     assert_eq!(
-        agg.state.tool_handler_for("call_tool"),
+        agg.view.tool_handler_for("call_tool"),
         ToolHandler::Server,
         "and the engine still runs the executor the worker did not replace"
     );
@@ -8554,7 +8544,7 @@ fn a_connection_overrides_the_agents_default() {
     );
     settle_sync(&mut agg, "sentry", &["search_issues"]);
     assert_eq!(
-        agg.state
+        agg.view
             .on(&BranchId::MAIN)
             .connector_tools()
             .tools
@@ -8612,7 +8602,7 @@ fn call_tool_refuses_arguments_that_break_the_tools_own_schema() {
         "call_tool",
         r#"{"name":"sentry__search_issues","arguments":{"query":7}}"#,
     );
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error, "bad arguments are an error");
     let message = settled.as_text();
     assert!(
@@ -8620,7 +8610,7 @@ fn call_tool_refuses_arguments_that_break_the_tools_own_schema() {
         "the message names the field: {message}"
     );
     assert_eq!(
-        asked_tool(&agg.state, "tc-1").unwrap().target,
+        asked_tool(&agg.view, "tc-1").unwrap().target,
         Some(ConnectorTarget::Call),
         "the provider held no schema for the inner tool, so the engine stops the call"
     );
@@ -8635,7 +8625,7 @@ fn call_tool_without_arguments_says_where_they_go() {
         "call_tool",
         r#"{"name":"sentry__search_issues"}"#,
     );
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error);
     let message = settled.as_text();
     assert!(
@@ -8664,7 +8654,7 @@ fn tool_search_picks_which_engine_tools_the_agent_gets() {
     };
     let offered = |search: DeferToolsStrategy| -> Vec<String> {
         let agg = create_session_with_config("sess-1", "tenant-a", "user-1", Some(agent(search)));
-        agg.state
+        agg.view
             .on(&BranchId::MAIN)
             .connector_tools()
             .tools
@@ -8768,7 +8758,7 @@ fn a_worker_tool_can_defer_and_the_search_finds_it() {
     );
 
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"email"}"#);
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(!settled.is_error, "a search is a result");
     let result = settled.as_text();
     let answer: serde_json::Value = serde_json::from_str(&result).expect("json");
@@ -8784,10 +8774,10 @@ fn a_worker_tool_can_defer_and_the_search_finds_it() {
         "call_tool",
         r#"{"name":"send_email","arguments":{"to":"ops@example.com"}}"#,
     );
-    let asked = asked_tool(&agg.state, "tc-2").unwrap();
+    let asked = asked_tool(&agg.view, "tc-2").unwrap();
     assert_eq!(asked.name, "send_email");
     assert_eq!(asked.arguments, r#"{"to":"ops@example.com"}"#);
-    let tc = asked_tool(&agg.state, "tc-2").unwrap();
+    let tc = asked_tool(&agg.view, "tc-2").unwrap();
     assert_eq!(tc.handler, ToolHandler::Worker);
     assert!(tc.target.is_none(), "no connection is involved");
 }
@@ -8821,7 +8811,7 @@ fn a_deferred_worker_tool_still_checks_its_arguments() {
         "call_tool",
         r#"{"name":"send_email","arguments":{"to":7}}"#,
     );
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error, "bad arguments are an error");
     let message = settled.as_text();
     assert!(
@@ -8851,7 +8841,7 @@ fn call_tool_refuses_a_connection_this_agent_does_not_have() {
         "call_tool",
         r#"{"name":"github__search_issues","arguments":{}}"#,
     );
-    let settled = engine_answer(&agg.state, "tc-1").expect("the engine answers this one");
+    let settled = engine_answer(&agg.view, "tc-1").expect("the engine answers this one");
     assert!(settled.is_error, "an unknown connection is an error");
     let message = settled.as_text();
     assert!(
@@ -8897,7 +8887,7 @@ fn a_deferred_connector_tool_carries_its_output_contract() {
         &system(),
     );
     let tool = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .connector_tools()
         .tools
@@ -8912,7 +8902,7 @@ fn a_deferred_connector_tool_carries_its_output_contract() {
 fn a_deferred_tool_is_still_the_engines_to_run() {
     let agg = session_with_searched_connector("sentry", &["search_issues"]);
     assert_eq!(
-        agg.state.tool_handler_for("sentry__search_issues"),
+        agg.view.tool_handler_for("sentry__search_issues"),
         ToolHandler::Server
     );
     assert!(
@@ -8944,7 +8934,7 @@ fn a_call_beside_a_new_connector_waits_for_the_fetch_and_gets_its_tools() {
         "the call queues behind the fetch; got {events:?}"
     );
     assert_eq!(
-        agg.state
+        agg.view
             .effect(EffectKind::LlmCall, "call-1")
             .unwrap()
             .tracking
@@ -8952,7 +8942,7 @@ fn a_call_beside_a_new_connector_waits_for_the_fetch_and_gets_its_tools() {
         EffectStatus::Queued
     );
     assert_eq!(
-        super::schedule::waiting_on(&agg.state)[&(EffectKind::LlmCall, "call-1".to_string())],
+        super::schedule::waiting_on(&agg.view)[&(EffectKind::LlmCall, "call-1".to_string())],
         vec!["connector_sync:mcp.sentry".to_string()]
     );
 
@@ -8964,7 +8954,7 @@ fn a_call_beside_a_new_connector_waits_for_the_fetch_and_gets_its_tools() {
         "the settled fetch dispatches the call; got {events:?}"
     );
     let offered: Vec<String> = agg
-        .state
+        .view
         .tools_sent("call-1")
         .unwrap_or_default()
         .into_iter()
@@ -9008,10 +8998,7 @@ fn a_dead_connection_dispatches_the_call_without_its_tools() {
             .any(|e| matches!(e, EventPayload::LlmCallDispatched(_))),
         "a settled failure opens the gate rather than parking forever; got {events:?}"
     );
-    assert!(
-        agg.state.tools_sent("call-1").is_none(),
-        "no tools to offer"
-    );
+    assert!(agg.view.tools_sent("call-1").is_none(), "no tools to offer");
 }
 
 #[test]
@@ -9044,7 +9031,7 @@ fn strict_order_holds_work_behind_a_gated_call() {
         "the tool call waits behind the gated llm call; got {events:?}"
     );
     assert_eq!(
-        super::schedule::waiting_on(&agg.state)[&(EffectKind::ToolCall, "tc-1".to_string())],
+        super::schedule::waiting_on(&agg.view)[&(EffectKind::ToolCall, "tc-1".to_string())],
         vec!["queued_behind:llm_call:call-1".to_string()]
     );
 
@@ -9083,7 +9070,7 @@ fn a_call_held_behind_a_sync_reads_what_landed_on_its_branch_meanwhile() {
         &machine(),
     );
     let asked = |call: &str| {
-        agg.state
+        agg.view
             .effect(EffectKind::LlmCall, call)
             .and_then(|e| e.asked_at.clone())
     };
@@ -9095,11 +9082,11 @@ fn a_call_held_behind_a_sync_reads_what_landed_on_its_branch_meanwhile() {
     settle_sync(&mut agg, "sentry", &["search_issues"]);
     let node = |call: &str| {
         let id = agg
-            .state
+            .view
             .effect(EffectKind::LlmCall, call)
             .and_then(|e| e.question_id().map(str::to_string))
             .expect("dispatched");
-        agg.state.tree.get(&id).expect("the node")
+        agg.view.tree.get(&id).expect("the node")
     };
     assert_eq!(
         node("call-2").parent(),
@@ -9139,7 +9126,7 @@ fn a_worker_run_call_gets_its_execute_decision_at_dispatch_with_the_tools() {
         )),
         "dispatch queues the execute decision"
     );
-    let request = agg.state.sent_request("call-1").expect("the call");
+    let request = agg.view.sent_request("call-1").expect("the call");
     let offered: Vec<String> = request
         .tools
         .unwrap_or_default()
@@ -9212,11 +9199,11 @@ fn a_declared_tool_keeps_its_name_and_its_handler_against_a_connector() {
     settle_sync(&mut agg, "sentry", &["search_issues"]);
 
     assert_eq!(
-        agg.state.tool_handler_for("sentry__search_issues"),
+        agg.view.tool_handler_for("sentry__search_issues"),
         ToolHandler::Worker,
         "the config claims the name, so the connector never takes it"
     );
-    let merged = agg.state.on(&BranchId::MAIN).connector_tools();
+    let merged = agg.view.on(&BranchId::MAIN).connector_tools();
     assert!(merged.tools.is_empty());
     assert_eq!(
         merged.collisions,
@@ -9229,7 +9216,7 @@ fn a_declared_tool_keeps_its_name_and_its_handler_against_a_connector() {
 fn a_filter_change_re_derives_without_another_fetch() {
     let mut agg = session_with_connectors(&["sentry"], &["search_issues", "create_issue"]);
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).connector_tools().tools.len(),
+        agg.view.on(&BranchId::MAIN).connector_tools().tools.len(),
         2
     );
 
@@ -9258,7 +9245,7 @@ fn a_filter_change_re_derives_without_another_fetch() {
         "filtering is pure, so narrowing costs no round trip; got {events:?}"
     );
     let names: Vec<String> = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .connector_tools()
         .tools
@@ -9290,7 +9277,7 @@ fn changed_agent_config_anchors_at_head_and_dedups() {
         "the config follows the response's messages"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config(),
+        agg.view.on(&BranchId::MAIN).config(),
         Some(agent_config("m1"))
     );
 
@@ -9333,14 +9320,14 @@ fn omitted_agent_keeps_the_current_config() {
     );
     assert!(agent_updates(&events).is_empty());
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config(),
+        agg.view.on(&BranchId::MAIN).config(),
         Some(agent_config("m1"))
     );
 }
 
 #[test]
 fn create_session_emits_session_start_before_client_input() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -9380,7 +9367,7 @@ fn create_session_emits_session_start_before_client_input() {
 
 #[test]
 fn create_session_writes_seeded_state_before_session_start() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -9418,7 +9405,7 @@ fn create_session_writes_seeded_state_before_session_start() {
         "the seed is written before session.start; got {events:?}"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state().0,
+        agg.view.on(&BranchId::MAIN).worker_state().0,
         json!({ "plan": "pro" }),
         "session.start reads the seeded state"
     );
@@ -9426,7 +9413,7 @@ fn create_session_writes_seeded_state_before_session_start() {
 
 #[test]
 fn create_session_without_a_seed_writes_no_state() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -9453,14 +9440,14 @@ fn create_session_without_a_seed_writes_no_state() {
     );
     assert!(state_updates(&events).is_empty());
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state(),
+        agg.view.on(&BranchId::MAIN).worker_state(),
         WorkerState::default()
     );
 }
 
 #[test]
 fn a_frontend_cannot_seed_state() {
-    let agg = Session::with_state(
+    let agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -9496,7 +9483,7 @@ fn a_frontend_cannot_seed_state() {
 
 #[test]
 fn session_start_config_is_visible_to_a_queued_client_decision() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -9543,7 +9530,7 @@ fn session_start_config_is_visible_to_a_queued_client_decision() {
     );
 
     let start = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .find(|d| {
             d.decision()
@@ -9568,21 +9555,21 @@ fn session_start_config_is_visible_to_a_queued_client_decision() {
             e,
             EventPayload::DecisionDispatched(w)
                 if matches!(
-                    agg.state.worker_decision(&w.id).map(|d| &d.trigger),
+                    agg.view.worker_decision(&w.id).map(|d| &d.trigger),
                     Some(Trigger::ClientMessage { .. })
                 )
         )),
         "the queued client decision is promoted; got {events:?}"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config(),
+        agg.view.on(&BranchId::MAIN).config(),
         Some(agent_config("m1"))
     );
 }
 
 #[test]
 fn client_message_parks_while_session_start_retry_is_scheduled() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -9633,7 +9620,7 @@ fn client_message_parks_while_session_start_retry_is_scheduled() {
         &machine(),
     );
     assert_eq!(
-        agg.state
+        agg.view
             .tracking(EffectKind::Decision, &start)
             .map(|t| t.status()),
         Some(EffectStatus::RetryScheduled),
@@ -9698,21 +9685,21 @@ fn client_message_parks_while_session_start_retry_is_scheduled() {
             e,
             EventPayload::DecisionDispatched(w)
                 if matches!(
-                    agg.state.worker_decision(&w.id).map(|d| &d.trigger),
+                    agg.view.worker_decision(&w.id).map(|d| &d.trigger),
                     Some(Trigger::ClientMessage { .. })
                 )
         )),
         "the queued client decision is promoted; got {events:?}"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config(),
+        agg.view.on(&BranchId::MAIN).config(),
         Some(agent_config("m1"))
     );
 }
 
 #[test]
 fn terminal_session_start_failure_restarts_on_the_next_message() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -9843,7 +9830,7 @@ fn terminal_session_start_failure_restarts_on_the_next_message() {
         "the recovered session promotes the waiting message; got {events:?}"
     );
     assert!(
-        !agg.state.session_start_failed,
+        !agg.view.session_start_failed,
         "the session is no longer poisoned"
     );
 }
@@ -9870,7 +9857,7 @@ fn a_fork_writes_its_state_after_its_messages_and_an_omitted_state_carries() {
         Some(json!({"v": 2})),
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state().0,
+        agg.view.on(&BranchId::MAIN).worker_state().0,
         json!({"v": 2})
     );
 
@@ -9888,7 +9875,7 @@ fn a_fork_writes_its_state_after_its_messages_and_an_omitted_state_carries() {
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].node.parent_id.as_deref(), Some("x1"));
     let above: Vec<crate::tree::NodeRef> = agg
-        .state
+        .view
         .tree
         .up(parent_of(&agg, "x1").as_deref())
         .take_while(|n| n.id() != "u1")
@@ -9900,11 +9887,11 @@ fn a_fork_writes_its_state_after_its_messages_and_an_omitted_state_carries() {
         "the fork keeps the state saved after u1"
     );
     assert_eq!(
-        parent_of(&agg, "x1").map(|p| agg.state.tree.message_at(Some(&p))),
+        parent_of(&agg, "x1").map(|p| agg.view.tree.message_at(Some(&p))),
         Some(Some("u1".to_string()))
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state().0,
+        agg.view.on(&BranchId::MAIN).worker_state().0,
         json!({"v": 3})
     );
 
@@ -9925,7 +9912,7 @@ fn a_fork_writes_its_state_after_its_messages_and_an_omitted_state_carries() {
         "both forks hang after the state saved with u1"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state().0,
+        agg.view.on(&BranchId::MAIN).worker_state().0,
         json!({"v": 3}),
         "an omitted state keeps what the worker saw"
     );
@@ -9986,7 +9973,7 @@ fn a_reset_lands_before_the_first_message_and_keeps_the_state_sent_with_it() {
     );
 
     let texts: Vec<_> = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .transcript()
         .iter()
@@ -9999,11 +9986,11 @@ fn a_reset_lands_before_the_first_message_and_keeps_the_state_sent_with_it() {
         .collect();
     assert_eq!(texts, ["latest"], "the view replaces the conversation");
     assert!(
-        events.is_empty() || agg.state.has_node("u1"),
+        events.is_empty() || agg.view.has_node("u1"),
         "the old line stays in the tree"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state().0,
+        agg.view.on(&BranchId::MAIN).worker_state().0,
         json!({"v": 3})
     );
 }
@@ -10026,7 +10013,7 @@ fn a_compaction_records_the_summary_then_copies_of_the_kept_messages() {
     );
 
     let path: Vec<String> = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .transcript()
         .iter()
@@ -10039,7 +10026,7 @@ fn a_compaction_records_the_summary_then_copies_of_the_kept_messages() {
         .collect();
     assert_eq!(path, vec!["Summary: said hi.", "more"]);
     let kept = agg
-        .state
+        .view
         .leaf(&BranchId::MAIN)
         .map(str::to_string)
         .expect("a head");
@@ -10067,11 +10054,11 @@ fn an_edit_of_the_first_message_reads_the_setup() {
         create_session_with_config("sess-1", "tenant-a", "user-1", Some(agent_config("m1")));
     long_chat(&mut agg);
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).worker_state().0,
+        agg.view.on(&BranchId::MAIN).worker_state().0,
         json!({"v": 1})
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config().map(|c| c.model),
+        agg.view.on(&BranchId::MAIN).config().map(|c| c.model),
         Some("m2".to_string())
     );
 
@@ -10079,21 +10066,21 @@ fn an_edit_of_the_first_message_reads_the_setup() {
     let d3 = open_view(&mut agg, edit.clone());
     submit_state(&mut agg, d3, edit, None);
 
-    let edited = agg.state.tree.get("e1").expect("the edit is recorded");
+    let edited = agg.view.tree.get("e1").expect("the edit is recorded");
     assert!(
         edited
             .parent()
-            .and_then(|p| agg.state.tree.get(p))
+            .and_then(|p| agg.view.tree.get(p))
             .is_some_and(|p| p.message().is_none()),
         "it hangs where the first message hung"
     );
-    assert_eq!(agg.state.on(&BranchId::MAIN).transcript().len(), 1);
+    assert_eq!(agg.view.on(&BranchId::MAIN).transcript().len(), 1);
     assert!(
-        agg.state.on(&BranchId::MAIN).worker_state().0.is_null(),
+        agg.view.on(&BranchId::MAIN).worker_state().0.is_null(),
         "state written on the old branch stays there"
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config().map(|c| c.model),
+        agg.view.on(&BranchId::MAIN).config().map(|c| c.model),
         Some("m1".to_string()),
         "the session.start config holds on every branch"
     );
@@ -10114,7 +10101,7 @@ fn a_reset_that_sends_config_keeps_it() {
     );
 
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config().map(|c| c.model),
+        agg.view.on(&BranchId::MAIN).config().map(|c| c.model),
         Some("m2".to_string())
     );
 }
@@ -10140,7 +10127,7 @@ fn effect_anchor_is_the_merged_head() {
         &machine(),
     );
     assert_eq!(
-        agg.state
+        agg.view
             .effect(EffectKind::ToolCall, "t1")
             .unwrap()
             .asked_at
@@ -10173,12 +10160,12 @@ fn truncating_view_moves_head_and_forks_the_regenerated_reply() {
         ],
         None,
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("a1"));
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("a1"));
 
     let d2 = open_decision(&mut agg, "regen");
     let events = submit_state(&mut agg, d2, vec![node_msg("u1", Role::User, "hi")], None);
     assert_eq!(head_moves(&events), ["u1"], "got {events:?}");
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("u1"));
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("u1"));
 
     let d3 = open_decision(&mut agg, "next");
     submit_state(
@@ -10190,8 +10177,8 @@ fn truncating_view_moves_head_and_forks_the_regenerated_reply() {
         ],
         None,
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("a2"));
-    let tree = agg.state.message_tree();
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("a2"));
+    let tree = agg.view.message_tree();
     let a2 = tree.nodes.iter().find(|n| n.message.id == "a2").unwrap();
     assert_eq!(
         a2.parent_id.as_deref(),
@@ -10256,7 +10243,7 @@ fn truncation_voids_work_anchored_on_the_abandoned_branch() {
     let d2 = open_decision(&mut agg, "regen");
     let events = submit_state(&mut agg, d2, vec![node_msg("u1", Role::User, "hi")], None);
     let path: Vec<String> = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .transcript()
         .into_iter()
@@ -10342,7 +10329,7 @@ fn a_call_answered_before_its_result_lands_is_not_run_again() {
     submit_state(&mut agg, d1, vec![node_msg("u1", Role::User, "hi")], None);
     request_client_tool(&mut agg, "tc-1");
     complete_tool(&mut agg, "tc-1", "done");
-    agg.state
+    agg.view
         .state
         .effects
         .remove(&(EffectKind::ToolCall, "tc-1".to_string()));
@@ -10371,7 +10358,7 @@ fn work_left_behind_and_work_cancelled_end_differently() {
             EventPayload::CallVoided(v) if v.id == id => v.node.clone(),
             _ => None,
         })?;
-        agg.state.tree.get(&place.id)?.fact.outcome()
+        agg.view.tree.get(&place.id)?.fact.outcome()
     };
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     let d1 = open_decision(&mut agg, "hi");
@@ -10404,7 +10391,7 @@ fn a_voided_call_left_behind_is_answered_beside_its_question() {
     submit_state(&mut agg, d1, vec![node_msg("u1", Role::User, "hi")], None);
     request_client_tool(&mut agg, "tc-1");
     let question = agg
-        .state
+        .view
         .effect(EffectKind::ToolCall, "tc-1")
         .and_then(|e| e.question_id().map(str::to_string))
         .expect("the call is asked in the tree");
@@ -10421,9 +10408,9 @@ fn a_voided_call_left_behind_is_answered_beside_its_question() {
     assert_eq!(place.parent_id.as_deref(), Some(question.as_str()));
     assert!(place.aside, "its question is off the chat");
     assert_eq!(
-        agg.state
+        agg.view
             .tree
-            .message_at(agg.state.leaf(&BranchId::MAIN))
+            .message_at(agg.view.leaf(&BranchId::MAIN))
             .as_deref(),
         Some("x1"),
         "the answer does not pull the chat back"
@@ -10587,7 +10574,7 @@ fn promoting_submit_drops_a_queued_settle_for_the_branch_it_forked_away() {
         "the stale settle is not delivered; got {events:?}"
     );
     let promoted = events.iter().find_map(|e| match e {
-        EventPayload::DecisionDispatched(p) => agg.state.worker_decision(&p.id).map(|d| &d.trigger),
+        EventPayload::DecisionDispatched(p) => agg.view.worker_decision(&p.id).map(|d| &d.trigger),
         _ => None,
     });
     assert!(
@@ -10595,7 +10582,7 @@ fn promoting_submit_drops_a_queued_settle_for_the_branch_it_forked_away() {
         "the next live decision is promoted past the dropped settle; got {events:?}"
     );
     assert!(
-        agg.state.queued_decisions().is_empty(),
+        agg.view.queued_decisions().is_empty(),
         "nothing is left queued"
     );
 }
@@ -10748,7 +10735,7 @@ fn submit_settling_a_call_its_own_interrupt_voided_swallows_it() {
         "the settle dies with the voided call; got {events:?}"
     );
     assert_eq!(
-        agg.state.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(EffectKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Left),
     );
 }
@@ -10803,7 +10790,7 @@ fn void_guard_matches_kind_not_just_id() {
 
 #[test]
 fn fork_drops_a_retrying_settle_decision() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -10933,9 +10920,9 @@ fn parked_session() -> Session {
 #[test]
 fn client_interrupt_anchors_at_the_head() {
     let agg = parked_session();
-    let open = agg.state.open_interrupt("int-1").expect("open interrupt");
+    let open = agg.view.open_interrupt("int-1").expect("open interrupt");
     assert_eq!(open.anchor.as_deref(), Some("a1"));
-    assert!(agg.state.head_parked());
+    assert!(agg.view.head_parked());
 }
 
 #[test]
@@ -10959,7 +10946,7 @@ fn edited_view_escapes_a_parked_head_and_the_interrupt_survives() {
         "dispatched live, not queued; got {events:?}"
     );
     assert!(
-        agg.state.open_interrupt("int-1").is_some(),
+        agg.view.open_interrupt("int-1").is_some(),
         "the interrupt stays open on its branch"
     );
 }
@@ -10992,10 +10979,10 @@ fn appending_to_a_parked_branch_is_rejected() {
 #[test]
 fn global_interrupt_gates_all_new_views() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
-    let start = agg.state.leaf(&BranchId::MAIN).map(str::to_string);
+    let start = agg.view.leaf(&BranchId::MAIN).map(str::to_string);
     interrupt(&mut agg, "int-1");
     assert_eq!(
-        agg.state.open_interrupt("int-1").unwrap().anchor,
+        agg.view.open_interrupt("int-1").unwrap().anchor,
         start,
         "it anchors on the conversation's start"
     );
@@ -11079,19 +11066,19 @@ fn escape_to_e1(agg: &mut Session) {
 fn two_parked_branches_coexist_and_resume_independently() {
     let mut agg = parked_session();
     escape_to_e1(&mut agg);
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("e1"));
-    assert!(!agg.state.head_parked(), "the new branch starts unparked");
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("e1"));
+    assert!(!agg.view.head_parked(), "the new branch starts unparked");
 
     interrupt(&mut agg, "int-2");
-    assert_eq!(agg.state.open_interrupts().len(), 2);
-    assert!(agg.state.head_parked());
+    assert_eq!(agg.view.open_interrupts().len(), 2);
+    assert!(agg.view.head_parked());
 
     let events = resume(&mut agg, "int-1");
     assert!(
         matches!(events.as_slice(), [EventPayload::InterruptResumed(_)]),
         "off-head resume clears silently; got {events:?}"
     );
-    assert!(agg.state.head_parked(), "int-2 still parks the head");
+    assert!(agg.view.head_parked(), "int-2 still parks the head");
 
     let events = resume(&mut agg, "int-2");
     assert!(
@@ -11105,8 +11092,8 @@ fn two_parked_branches_coexist_and_resume_independently() {
         ),
         "on-head resume fires the trigger; got {events:?}"
     );
-    assert!(agg.state.open_interrupts().is_empty());
-    assert!(!agg.state.head_parked());
+    assert!(agg.view.open_interrupts().is_empty());
+    assert!(!agg.view.head_parked());
 }
 
 #[test]
@@ -11119,7 +11106,7 @@ fn resume_with_a_live_escape_decision_queues_the_trigger() {
             node_msg("", Role::User, "meanwhile, on another branch"),
         ],
     );
-    assert!(agg.state.has_pending_worker_decision());
+    assert!(agg.view.has_pending_worker_decision());
 
     let events = resume(&mut agg, "int-1");
     assert!(
@@ -11199,10 +11186,10 @@ fn a_closed_branch_reads_its_own_leaf_until_nothing_names_it() {
         &ctx,
     );
     let b = BranchId::from("b");
-    assert!(agg.state.open_run(&b).is_none(), "the branch's run ended");
-    assert_eq!(agg.state.leaf(&b), Some("x1"), "its call still reads it");
+    assert!(agg.view.open_run(&b).is_none(), "the branch's run ended");
+    assert_eq!(agg.view.leaf(&b), Some("x1"), "its call still reads it");
     let path: Vec<String> = agg
-        .state
+        .view
         .on(&b)
         .transcript()
         .into_iter()
@@ -11228,7 +11215,7 @@ fn a_closed_branch_reads_its_own_leaf_until_nothing_names_it() {
         &ctx,
     );
     assert!(
-        !agg.state.branches.contains_key(&b),
+        !agg.view.branches.contains_key(&b),
         "and leaves once nothing names it"
     );
 }
@@ -11311,12 +11298,12 @@ fn worker_interrupt_anchors_at_the_merged_head() {
         })
         .expect("the action raises the interrupt");
     assert_eq!(
-        agg.state.tree.message_at(anchor.as_deref()).as_deref(),
+        agg.view.tree.message_at(anchor.as_deref()).as_deref(),
         Some("x1"),
         "anchored at head_after"
     );
     assert_eq!(head_message(&agg).as_deref(), Some("x1"));
-    assert!(agg.state.head_parked());
+    assert!(agg.view.head_parked());
 }
 
 #[test]
@@ -11360,7 +11347,7 @@ fn worker_interrupt_on_an_escaped_branch_is_not_deduped_by_the_old_one() {
             .any(|e| matches!(e, EventPayload::SessionInterrupted(_))),
         "idempotence is per-path, not per-session; got {events:?}"
     );
-    assert_eq!(agg.state.open_interrupts().len(), 2);
+    assert_eq!(agg.view.open_interrupts().len(), 2);
 }
 
 #[test]
@@ -11376,7 +11363,7 @@ fn promotion_and_wake_skip_parked_branches() {
     );
 
     assert_eq!(
-        super::schedule::wake_at(&agg.state, Utc::now()),
+        super::schedule::wake_at(&agg.view, Utc::now()),
         None,
         "a parked head schedules no wake"
     );
@@ -11418,7 +11405,7 @@ fn wake_promotes_a_queued_decision_on_an_unparked_branch() {
         },
     );
     assert!(
-        super::schedule::wake_at(&agg.state, Utc::now()).is_some(),
+        super::schedule::wake_at(&agg.view, Utc::now()).is_some(),
         "a promotable queued decision wakes immediately"
     );
     let events = wake(&mut agg);
@@ -11432,7 +11419,7 @@ fn wake_promotes_a_queued_decision_on_an_unparked_branch() {
 
 #[test]
 fn escape_decision_retry_fires_while_the_head_is_parked() {
-    let mut agg = Session::with_state(
+    let mut agg = Session::with_view(
         "sess-1".to_string(),
         "tenant-a".to_string(),
         View::new("sess-1".to_string()),
@@ -11503,7 +11490,7 @@ fn escape_decision_retry_fires_while_the_head_is_parked() {
     );
 
     assert!(
-        super::schedule::wake_at(&agg.state, Utc::now()).is_some(),
+        super::schedule::wake_at(&agg.view, Utc::now()).is_some(),
         "the escape's retry schedules a wake despite the parked head"
     );
     let events = dispatch(
@@ -11544,7 +11531,7 @@ fn parked_branch_deadlines_are_suppressed_but_live_branch_timers_run() {
         &system(),
     );
     assert_eq!(
-        super::schedule::wake_at(&agg.state, Utc::now()),
+        super::schedule::wake_at(&agg.view, Utc::now()),
         None,
         "a parked branch's deadline schedules nothing"
     );
@@ -11561,7 +11548,7 @@ fn parked_branch_deadlines_are_suppressed_but_live_branch_timers_run() {
         &system(),
     );
     assert!(
-        super::schedule::wake_at(&agg.state, Utc::now()).is_some(),
+        super::schedule::wake_at(&agg.view, Utc::now()).is_some(),
         "a live branch's deadline keeps running"
     );
 }
@@ -11612,7 +11599,7 @@ fn session_mid_turn() -> Session {
 
 fn decide(agg: &mut Session, actions: Vec<Action>) -> Vec<EventPayload> {
     let id = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .find(|d| d.tracking.status() == EffectStatus::Pending)
         .map(|d| d.id.clone())
@@ -11672,7 +11659,7 @@ fn a_queued_submit_is_taken_without_starting_a_turn() {
             .any(|e| matches!(e, EventPayload::DecisionDispatched(p) if p.id == queued)),
         "and it parks rather than dispatching; got {events:?}"
     );
-    assert_eq!(agg.state.open_turn(), Some("turn-1"));
+    assert_eq!(agg.view.open_turn(), Some("turn-1"));
 }
 
 #[test]
@@ -11700,9 +11687,9 @@ fn a_queued_turn_starts_in_the_batch_that_ends_the_one_before_it() {
         vec!["completed:turn-1", "started:turn-2", "dispatched:queued"],
         "got {events:?}"
     );
-    assert_eq!(agg.state.open_turn(), Some("turn-2"));
+    assert_eq!(agg.view.open_turn(), Some("turn-2"));
     assert!(
-        agg.state.has_pending_worker_decision(),
+        agg.view.has_pending_worker_decision(),
         "and the queued decision is now live"
     );
 }
@@ -11726,8 +11713,8 @@ fn a_fail_completes_the_turn_with_the_error_and_takes_the_next_message() {
         .expect("the turn completes");
     assert_eq!(completed.turn_id, "turn-1");
     assert_eq!(completed.error, Some(error));
-    assert_eq!(agg.state.status, SessionStatus::Idle);
-    assert_eq!(agg.state.open_turn(), None);
+    assert_eq!(agg.view.status, SessionStatus::Idle);
+    assert_eq!(agg.view.open_turn(), None);
 
     let events = dispatch(
         &mut agg,
@@ -11754,7 +11741,7 @@ fn a_queued_submit_defers_while_the_turn_before_it_finalizes() {
             data: serde_json::Value::Null,
         }],
     );
-    assert!(agg.state.ending().is_some(), "turn-1 finalizing");
+    assert!(agg.view.ending().is_some(), "turn-1 finalizing");
 
     let events = submit_queued(&mut agg, "and another thing", "turn-2").expect("queued submit");
     assert!(
@@ -11764,7 +11751,7 @@ fn a_queued_submit_defers_while_the_turn_before_it_finalizes() {
     let queued = decision_with(&events, |t| t.deferred_turn_id() == Some("turn-2"))
         .expect("the message queues as a decision holding turn-2");
     assert_eq!(
-        super::schedule::waiting_on(&agg.state)[&(EffectKind::Decision, queued)],
+        super::schedule::waiting_on(&agg.view)[&(EffectKind::Decision, queued)],
         vec!["turn:turn-1".to_string()],
         "and it waits on the turn, which is still turn-1's"
     );
@@ -11793,7 +11780,7 @@ fn queued_turns_start_one_at_a_time_in_arrival_order() {
 
     let events = end_turn(&mut agg);
     assert_eq!(started_turns(&events), vec!["turn-3"]);
-    assert_eq!(agg.state.open_turn(), Some("turn-3"));
+    assert_eq!(agg.view.open_turn(), Some("turn-3"));
 }
 
 #[test]
@@ -11826,7 +11813,7 @@ fn a_queued_submit_on_an_idle_session_starts_its_turn_now() {
         vec!["turn-1"],
         "nothing holds the phase, so the flag changes nothing; got {events:?}"
     );
-    assert!(agg.state.has_pending_worker_decision());
+    assert!(agg.view.has_pending_worker_decision());
 }
 
 #[test]
@@ -11875,7 +11862,7 @@ fn an_action_mid_turn_joins_the_running_turn() {
             .any(|e| matches!(e, EventPayload::TurnStarted(_))),
         "no second turn opens; got {events:?}"
     );
-    assert_eq!(agg.state.open_turn(), Some("turn-1"));
+    assert_eq!(agg.view.open_turn(), Some("turn-1"));
     assert!(events.iter().any(|e| matches!(
         e,
         EventPayload::DecisionQueued(q)
@@ -11888,7 +11875,7 @@ fn a_failed_turn_does_not_un_ask_the_turn_queued_behind_it() {
     let mut agg = session_mid_turn();
     submit_queued(&mut agg, "and another thing", "turn-2").expect("queued submit");
     let live = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .find(|d| d.tracking.status() == EffectStatus::Pending)
         .map(|d| d.id.clone())
@@ -11972,13 +11959,13 @@ fn an_interrupt_holds_a_queued_turn_until_the_one_before_it_finishes() {
         &frontend(),
     );
     let queued = agg
-        .state
+        .view
         .queued_decisions()
         .first()
         .map(|e| e.id.clone())
         .expect("turn-2's decision is still queued");
     assert_eq!(
-        super::schedule::waiting_on(&agg.state)[&(EffectKind::Decision, queued)],
+        super::schedule::waiting_on(&agg.view)[&(EffectKind::Decision, queued)],
         vec!["interrupt:int-1".to_string()],
         "the branch is what holds it now, not the turn"
     );
@@ -11996,7 +11983,7 @@ fn an_interrupt_holds_a_queued_turn_until_the_one_before_it_finishes() {
         "turn-1 still holds the phase; got {events:?}"
     );
     let live = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .find(|d| d.tracking.status() == EffectStatus::Pending)
         .and_then(|d| d.decision())
@@ -12022,7 +12009,7 @@ fn a_queued_turn_id_cannot_be_opened_by_another_path() {
         }],
     );
     assert!(
-        agg.state.ending().is_some(),
+        agg.view.ending().is_some(),
         "turn-1 is finalizing, so it no longer holds the phase against a new turn"
     );
 
@@ -12162,7 +12149,7 @@ fn a_plugins_server_re_fetches_when_a_person_authorizes_it() {
         &system(),
     );
     assert_eq!(
-        agg.state.connection(&path).map(|c| c.status),
+        agg.view.connection(&path).map(|c| c.status),
         Some(crate::state::Synced::Failed),
     );
 
@@ -12180,7 +12167,7 @@ fn a_plugins_server_re_fetches_when_a_person_authorizes_it() {
     );
 
     assert_eq!(
-        agg.state
+        agg.view
             .tracking(EffectKind::ConnectorSync, &path.to_string())
             .map(|t| t.status()),
         Some(EffectStatus::Pending),
@@ -12201,7 +12188,7 @@ fn a_declared_plugin_offers_the_skill_tool_and_fetches_its_servers() {
         offered(&agg)
     );
     assert!(
-        agg.state
+        agg.view
             .has_effect(EffectKind::ConnectorSync, "plugin.pdf.mcp.renderer"),
         "naming a plugin is what turns it on"
     );
@@ -12218,7 +12205,7 @@ fn using_a_skill_only_freezes_the_call() {
     let mut agg = plugin_session();
     call(&mut agg, "tc-1", "skill", r#"{"name":"pdf:form-filling"}"#);
     assert!(
-        agg.state.skill_call("tc-1").is_some(),
+        agg.view.skill_call("tc-1").is_some(),
         "the call is frozen as a skill call for the executor"
     );
 }
@@ -12262,7 +12249,7 @@ fn a_worker_plugins_skill_is_asked_of_the_worker() {
         &machine(),
     );
     assert!(
-        agg.state.skill_call("tc-1").is_none(),
+        agg.view.skill_call("tc-1").is_none(),
         "no bundle answers it"
     );
     let execute = decision_with(&asked, |t| {
@@ -12293,7 +12280,7 @@ fn a_worker_plugins_skill_is_asked_of_the_worker() {
         "the worker's answer completes the call: {answered:?}"
     );
     assert_eq!(
-        agg.state.tool_result("tc-1").map(|r| r.0).as_deref(),
+        agg.view.tool_result("tc-1").map(|r| r.0).as_deref(),
         Some("Fill each field, then sign.")
     );
 }
@@ -12316,7 +12303,7 @@ fn the_catalog_rides_the_first_prompt_once() {
             },
             &system(),
         );
-        agg.state.prompt(id).unwrap()
+        agg.view.prompt(id).unwrap()
     };
 
     let first = prompt(&mut agg, "call-1");
@@ -12350,7 +12337,7 @@ fn a_worker_adding_a_plugin_mid_session_wakes_its_servers() {
     let mut agg =
         create_session_with_config("sess-1", "tenant-a", "user-1", Some(agent_config("m1")));
     assert!(!agg
-        .state
+        .view
         .has_effect(EffectKind::ConnectorSync, "plugin.pdf.mcp.renderer"));
 
     let d = open_decision(&mut agg, "hi");
@@ -12384,7 +12371,7 @@ fn a_declared_tool_named_skill_shadows_the_engines_and_is_a_collision() {
         defer: None,
     });
     let agg = create_session_with_config("sess-1", "tenant-a", "user-1", Some(cfg));
-    let merged = agg.state.on(&BranchId::MAIN).connector_tools();
+    let merged = agg.view.on(&BranchId::MAIN).connector_tools();
     assert!(
         merged.collisions.contains(&"skill".to_string()),
         "reported, so the warning has something to say: {:?}",
@@ -12425,11 +12412,11 @@ fn an_attachment_call_is_answered_by_the_engine() {
         "attachment_read",
         r#"{"attachment":"sales.csv"}"#,
     );
-    let tc = asked_tool(&agg.state, "tc-1").expect("requested");
+    let tc = asked_tool(&agg.view, "tc-1").expect("requested");
     assert_eq!(tc.handler, ToolHandler::Server);
     assert_eq!(tc.target, Some(ConnectorTarget::Attachment));
     let call = agg
-        .state
+        .view
         .attachment_call("tc-1")
         .expect("the engine reads this one");
     assert_eq!(call.tool, crate::attachments::Tool::Read);
@@ -12545,7 +12532,7 @@ fn system1_finished(events: &[EventPayload]) -> Option<&Trigger> {
 
 fn decide_recording(agg: &mut Session, actions: Vec<Action>) -> Vec<EventPayload> {
     let id = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .find(|d| d.tracking.status() == EffectStatus::Pending)
         .map(|d| d.id.clone())
@@ -12617,14 +12604,14 @@ fn a_system1_call_reads_the_conversation_and_answers_in_a_decision() {
         other => panic!("expected system1.finished, got {other:?}"),
     }
     assert_eq!(
-        agg.state.turn.as_ref().unwrap().cost,
+        agg.view.turn.as_ref().unwrap().cost,
         rust_decimal::Decimal::new(3, 5)
     );
-    let calls = &agg.state.turn.as_ref().unwrap().calls.system1;
+    let calls = &agg.view.turn.as_ref().unwrap().calls.system1;
     assert_eq!((calls.count, calls.errors), (1, 0));
     assert_eq!(calls.cost, rust_decimal::Decimal::new(3, 5));
     assert_eq!(calls.tokens.input, 120);
-    assert_eq!(agg.state.turn.as_ref().unwrap().usage.input, 120);
+    assert_eq!(agg.view.turn.as_ref().unwrap().usage.input, 120);
 }
 
 #[test]
@@ -12697,7 +12684,7 @@ fn an_open_system1_call_holds_the_turn_until_done_voids_it() {
         ),
         &system(),
     );
-    assert_eq!(agg.state.open_turn(), Some("turn-1"));
+    assert_eq!(agg.view.open_turn(), Some("turn-1"));
 
     let events = decide(
         &mut agg,
@@ -12785,9 +12772,7 @@ fn a_call_with_a_temperature_reads_back_from_the_log_and_the_snapshot() {
     let snapshot = agg.to_json().unwrap();
     let back = Session::from_json(&snapshot).expect("the snapshot reads back");
     assert_eq!(
-        back.state
-            .llm_call("llm-1")
-            .and_then(|c| c.spec.temperature),
+        back.view.llm_call("llm-1").and_then(|c| c.spec.temperature),
         Some(0.2)
     );
 }
@@ -12829,7 +12814,7 @@ fn skilled_config(source: crate::protocol::SkillSource) -> AgentConfig {
 
 fn dispatched_tools(agg: &mut Session, call_id: &str) -> Vec<String> {
     let tools = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .config()
         .and_then(|c| c.tools_as_llm());
@@ -12849,7 +12834,7 @@ fn dispatched_tools(agg: &mut Session, call_id: &str) -> Vec<String> {
         },
         &system(),
     );
-    agg.state
+    agg.view
         .tools_sent(call_id)
         .iter()
         .flatten()
@@ -12897,7 +12882,7 @@ fn finish_llm(agg: &mut Session, call_id: &str) {
 fn load_worker_skill(agg: &mut Session, id: &str, named: &str) {
     call(agg, id, "skill", &format!(r#"{{"name":"{named}"}}"#));
     assert_eq!(
-        asked_tool(&agg.state, id).map(|t| t.handler),
+        asked_tool(&agg.view, id).map(|t| t.handler),
         Some(ToolHandler::Worker),
         "the worker answers its own skill"
     );
@@ -12933,7 +12918,7 @@ fn a_skills_tools_wait_until_it_loads() {
         "the skill's tool stays out of the request: {before:?}"
     );
     assert!(
-        agg.state
+        agg.view
             .llm_call("call-1")
             .and_then(|c| c.spec.tools.as_ref())
             .is_some_and(|t| t.iter().any(|t| t.name == "find_bookings")),
@@ -12942,7 +12927,7 @@ fn a_skills_tools_wait_until_it_loads() {
 
     call(&mut agg, "tc-0", "find_bookings", "{}");
     let refused =
-        engine_answer(&agg.state, "tc-0").expect("the engine answers a locked call itself");
+        engine_answer(&agg.view, "tc-0").expect("the engine answers a locked call itself");
     assert!(refused.is_error);
     assert!(
         refused.as_text().contains("comes with the skill `visits`"),
@@ -12952,7 +12937,7 @@ fn a_skills_tools_wait_until_it_loads() {
 
     load_worker_skill(&mut agg, "tc-1", "visits");
     assert!(
-        agg.state.on(&BranchId::MAIN).locked_tools().is_empty(),
+        agg.view.on(&BranchId::MAIN).locked_tools().is_empty(),
         "loading the skill brings its tools"
     );
     finish_llm(&mut agg, "call-1");
@@ -12979,7 +12964,7 @@ fn an_agents_own_skill_is_listed_once_and_answered_from_the_skills_bundle() {
     );
     dispatched_tools(&mut agg, "call-1");
     let listed: Vec<String> = agg
-        .state
+        .view
         .prompt("call-1")
         .expect("the call")
         .iter()
@@ -12990,8 +12975,8 @@ fn an_agents_own_skill_is_listed_once_and_answered_from_the_skills_bundle() {
         .collect();
     assert_eq!(listed.len(), 1, "one entry for the skill: {listed:?}");
     dispatched_tools(&mut agg, "call-2");
-    let second = agg.state.prompt("call-2").expect("the call");
-    let first = agg.state.prompt("call-1").expect("the call");
+    let second = agg.view.prompt("call-2").expect("the call");
+    let first = agg.view.prompt("call-1").expect("the call");
     assert_eq!(
         serde_json::to_value(&second).unwrap(),
         serde_json::to_value(&first).unwrap(),
@@ -13003,7 +12988,7 @@ fn an_agents_own_skill_is_listed_once_and_answered_from_the_skills_bundle() {
     );
 
     call(&mut agg, "tc-1", "skill", r#"{"name":"visits"}"#);
-    let skill = agg.state.skill_call("tc-1").expect("a bundle answers it");
+    let skill = agg.view.skill_call("tc-1").expect("a bundle answers it");
     assert_eq!(skill.plugin_id, crate::plugins::SKILLS_BUNDLE);
 }
 
@@ -13017,13 +13002,13 @@ fn searched_skills_are_found_beside_tools_and_not_listed() {
     let mut agg = create_session_with_config("sess-1", "tenant-a", "user-1", Some(config));
     dispatched_tools(&mut agg, "call-1");
     assert!(
-        agg.state.prompt("call-1").expect("the call").is_empty(),
+        agg.view.prompt("call-1").expect("the call").is_empty(),
         "no skill is listed in the prompt"
     );
 
     call(&mut agg, "tc-1", "tool_search", r#"{"query":"bookings"}"#);
     let answer: serde_json::Value = serde_json::from_str(
-        &engine_answer(&agg.state, "tc-1")
+        &engine_answer(&agg.view, "tc-1")
             .expect("the engine answers a search")
             .as_text(),
     )
@@ -13048,7 +13033,7 @@ fn searched_skills_are_found_beside_tools_and_not_listed() {
         "call_tool",
         r#"{"name":"find_bookings","arguments":{}}"#,
     );
-    let refused = engine_answer(&agg.state, "tc-2").expect("the engine answers it");
+    let refused = engine_answer(&agg.view, "tc-2").expect("the engine answers it");
     assert!(
         refused.as_text().contains("comes with the skill `visits`"),
         "call_tool refuses it the same way: {}",
@@ -13066,11 +13051,11 @@ fn call_tool_on_an_engine_tool_is_that_tools_call() {
         r#"{"name":"tool_search","arguments":{"query":"issues"}}"#,
     );
     assert_eq!(
-        asked_tool(&agg.state, "tc-1").map(|t| t.name),
+        asked_tool(&agg.view, "tc-1").map(|t| t.name),
         Some("tool_search".to_string()),
         "recorded as the search it names"
     );
-    let answer = engine_answer(&agg.state, "tc-1").expect("the engine answers it");
+    let answer = engine_answer(&agg.view, "tc-1").expect("the engine answers it");
     assert!(!answer.is_error, "{}", answer.as_text());
     assert!(answer.as_text().contains("sentry__search_issues"));
 
@@ -13080,7 +13065,7 @@ fn call_tool_on_an_engine_tool_is_that_tools_call() {
         "call_tool",
         r#"{"name":"call_tool","arguments":{}}"#,
     );
-    let refused = engine_answer(&agg.state, "tc-2").expect("the engine answers it");
+    let refused = engine_answer(&agg.view, "tc-2").expect("the engine answers it");
     assert!(refused.as_text().contains("can't call itself"));
 }
 
@@ -13096,7 +13081,7 @@ fn a_skill_loaded_through_call_tool_unlocks_its_tools() {
         r#"{"name":"skill","arguments":{"name":"visits"}}"#,
     );
     assert_eq!(
-        asked_tool(&agg.state, "tc-1").map(|t| t.handler),
+        asked_tool(&agg.view, "tc-1").map(|t| t.handler),
         Some(ToolHandler::Worker),
         "the worker answers its own skill, however it was called"
     );
@@ -13112,7 +13097,7 @@ fn a_skill_loaded_through_call_tool_unlocks_its_tools() {
         ),
         &machine(),
     );
-    assert!(agg.state.on(&BranchId::MAIN).locked_tools().is_empty());
+    assert!(agg.view.on(&BranchId::MAIN).locked_tools().is_empty());
 }
 
 fn coding_session() -> Session {
@@ -13227,7 +13212,7 @@ fn script_work(agg: &Session) -> Option<crate::work::Script> {
 }
 
 fn script_call(agg: &Session, seq: u32) -> String {
-    agg.state
+    agg.view
         .script_calls("tc-1")
         .iter()
         .find(|e| {
@@ -13301,7 +13286,7 @@ fn tools_a_script_can_call_reach_the_model_only_through_run_code() {
     let tools = dispatched_tools(&mut agg, "llm-1");
     assert_eq!(tools, ["run_code"], "code mode is all or nothing");
     let run_code = agg
-        .state
+        .view
         .tools_sent("llm-1")
         .into_iter()
         .flatten()
@@ -13357,7 +13342,7 @@ fn a_scripts_calls_meet_the_tools_contract() {
 #[test]
 fn code_mode_builds_only_what_scripts_reach() {
     let agg = coding_session();
-    let at = agg.state.on(&BranchId::MAIN);
+    let at = agg.view.on(&BranchId::MAIN);
     let engine: Vec<String> = at
         .connector_tools()
         .tools
@@ -13446,7 +13431,7 @@ fn work_from(agg: &Session, events: Vec<EventPayload>) -> Vec<crate::Work> {
             span: SpanContext::root(),
             occurred_at: at,
             payload,
-            meta: agg.state.event_meta(at),
+            meta: agg.view.event_meta(at),
             start_time: at,
             end_time: at,
             command_id: None,
@@ -13556,7 +13541,7 @@ fn run_code_outlives_a_long_interrupt() {
     );
     resume(&mut agg, "int-1");
     assert_ne!(
-        agg.state
+        agg.view
             .effect(EffectKind::ToolCall, "tc-1")
             .map(|e| e.tracking.status()),
         Some(EffectStatus::Failed)
@@ -13570,7 +13555,7 @@ fn the_engine_proposes_running_a_scripts_calls() {
     let events = step_asks(&mut agg, 0, &[("weather", r#"{"city":"Oslo"}"#)]);
     let (decision, asked) = codemode_calls(&events).expect("the step asks about its calls");
     assert!(
-        asked_tool(&agg.state, &asked[0].id).is_none(),
+        asked_tool(&agg.view, &asked[0].id).is_none(),
         "no call starts before the decision"
     );
     let proposed = agg
@@ -13701,7 +13686,7 @@ fn a_skill_a_script_loads_answers_with_the_tools_it_names() {
     config.codemode = Some(crate::codemode::Language::Javascript);
     let mut agg = create_session_with_config("sess-1", "tenant-a", "user-1", Some(config));
     assert!(
-        agg.state.on(&BranchId::MAIN).locked_tools().is_empty(),
+        agg.view.on(&BranchId::MAIN).locked_tools().is_empty(),
         "in code mode a skill holds back nothing"
     );
     run_code(&mut agg, "...");
@@ -13740,10 +13725,10 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     config.codemode = Some(crate::codemode::Language::Javascript);
     let mut agg = create_session_with_config("sess-1", "tenant-a", "user-1", Some(config));
     dispatched_tools(&mut agg, "call-1");
-    let call = agg.state.llm_call("call-1").expect("the call");
-    let first = agg.state.tools_sent("call-1");
+    let call = agg.view.llm_call("call-1").expect("the call");
+    let first = agg.view.tools_sent("call-1");
     let first_node = agg
-        .state
+        .view
         .effect(EffectKind::LlmCall, "call-1")
         .and_then(|e| e.question_id().map(str::to_string))
         .expect("placed");
@@ -13777,22 +13762,22 @@ fn code_mode_sends_the_same_tools_on_every_call() {
         &system(),
     );
     assert!(
-        agg.state
+        agg.view
             .effect(EffectKind::LlmCall, "call-2")
             .is_some_and(|e| e.question.is_some()),
         "the next call dispatches"
     );
-    let second = agg.state.tools_sent("call-2");
+    let second = agg.view.tools_sent("call-2");
     assert_eq!(
         serde_json::to_string(&first).unwrap(),
         serde_json::to_string(&second).unwrap(),
         "a skill that loads changes nothing the model is sent, so the cache holds"
     );
     let second_node = agg
-        .state
+        .view
         .effect(EffectKind::LlmCall, "call-2")
         .and_then(|e| e.question_id().map(str::to_string))
-        .and_then(|id| agg.state.tree.get(&id))
+        .and_then(|id| agg.view.tree.get(&id))
         .expect("placed");
     assert!(
         matches!(
@@ -13813,7 +13798,7 @@ fn code_mode_lists_each_skill_with_its_tools_once_in_the_conversation() {
     });
     let mut agg = create_session_with_config("sess-1", "tenant-a", "user-1", Some(config));
     let catalog = |agg: &Session, call: &str| -> Vec<String> {
-        agg.state
+        agg.view
             .prompt(call)
             .expect("the call")
             .iter()
@@ -13853,7 +13838,7 @@ fn code_mode_lists_each_skill_with_its_tools_once_in_the_conversation() {
     }
     dispatched_tools(&mut agg, "call-2");
     assert!(
-        agg.state
+        agg.view
             .effect(EffectKind::LlmCall, "call-2")
             .is_some_and(|e| e.question.is_some()),
         "the next call dispatches"
@@ -13962,7 +13947,7 @@ fn a_worker_interrupt_holds_a_script_until_resumed() {
         }],
     );
     assert!(
-        agg.state.worker_decision(&second).is_some(),
+        agg.view.worker_decision(&second).is_some(),
         "the other call still waits its turn"
     );
     let events = dispatch(
@@ -14065,7 +14050,7 @@ fn a_script_calls_a_client_tool_and_waits_for_the_client() {
             _ => None,
         })
         .expect("the call goes to the client");
-    assert!(agg.state.waiting_on_client(), "the run waits on the client");
+    assert!(agg.view.waiting_on_client(), "the run waits on the client");
     assert!(script_work(&agg).is_none());
     dispatch(
         &mut agg,
@@ -14143,7 +14128,7 @@ fn the_same_script_step_twice_requests_its_calls_once() {
     run_code(&mut agg, "...");
     script_step(&mut agg, 0, &[("weather", "{}")]);
     assert!(script_step(&mut agg, 0, &[("weather", "{}")]).is_empty());
-    assert_eq!(agg.state.script_calls("tc-1").len(), 1);
+    assert_eq!(agg.view.script_calls("tc-1").len(), 1);
 }
 
 #[test]
@@ -14281,7 +14266,7 @@ fn send(agg: &mut Session, id: &str, messages: Vec<DraftMessage>) {
 }
 
 fn sent(agg: &Session, id: &str) -> Vec<(Role, String)> {
-    agg.state
+    agg.view
         .prompt(id)
         .expect("the call")
         .iter()
@@ -14407,7 +14392,7 @@ fn an_explicit_call_first_leaves_the_context_for_the_tree_call() {
     let title = vec![node_msg("", Role::User, "write a 3-word title")];
     send(&mut agg, "title-1", title);
     assert_eq!(sent(&agg, "title-1").len(), 1, "nothing is merged");
-    assert!(agg.state.placed().is_empty(), "nothing is said");
+    assert!(agg.view.placed().is_empty(), "nothing is said");
 
     send(&mut agg, "call-1", vec![]);
     let first = sent(&agg, "call-1");
@@ -14460,24 +14445,24 @@ fn a_call_leaves_once_its_answer_is_decided_and_the_next_asks_as_it_did() {
     };
     submit_state(&mut agg, decision, vec![u1, a1], None);
     assert!(
-        agg.state.llm_call("call-1").is_none(),
+        agg.view.llm_call("call-1").is_none(),
         "the call leaves while its tool call is open"
     );
     assert!(
-        agg.state
+        agg.view
             .tools_sent("call-1")
             .is_some_and(|t| t.iter().any(|t| t.name == "get_time")),
         "what it was sent is read from its node"
     );
 
-    let transcript = agg.state.on(&BranchId::MAIN).transcript();
+    let transcript = agg.view.on(&BranchId::MAIN).transcript();
     let crate::protocol::DecisionAction::CallLlm {
         llm,
         model,
         temperature,
         tools,
         ..
-    } = crate::propose::reissue("tc-1", &[], &transcript, agg.state.on(&BranchId::MAIN))
+    } = crate::propose::reissue("tc-1", &[], &transcript, agg.view.on(&BranchId::MAIN))
         .expect("the next call")
     else {
         panic!("an llm.call");
@@ -14505,9 +14490,9 @@ fn a_continuation_of_a_tree_call_leaves_the_prompt_to_the_tree() {
         ..node_msg("t1", Role::Tool, "noon")
     };
     record(&mut agg, "tool done", vec![u1, a1, t1]);
-    let transcript = agg.state.on(&BranchId::MAIN).transcript();
+    let transcript = agg.view.on(&BranchId::MAIN).transcript();
     let crate::protocol::DecisionAction::CallLlm { messages, .. } =
-        crate::propose::reissue("tc-1", &[], &transcript, agg.state.on(&BranchId::MAIN))
+        crate::propose::reissue("tc-1", &[], &transcript, agg.view.on(&BranchId::MAIN))
             .expect("a continuation")
     else {
         panic!("an llm.call");
@@ -14529,10 +14514,10 @@ fn a_call_survives_a_snapshot() {
     send(&mut agg, "call-1", vec![]);
     let first = sent(&agg, "call-1");
 
-    let snapshot = serde_json::to_value(&agg.state).unwrap();
-    let tree = agg.state.tree.clone();
-    agg.state = serde_json::from_value(snapshot.clone()).unwrap();
-    agg.state.tree = tree;
+    let snapshot = serde_json::to_value(&agg.view).unwrap();
+    let tree = agg.view.tree.clone();
+    agg.view = serde_json::from_value(snapshot.clone()).unwrap();
+    agg.view.tree = tree;
     let a1 = node_msg("a1", Role::Assistant, "hello");
     let u2 = node_msg("u2", Role::User, "more");
     record(&mut agg, "more", vec![u1, a1, u2]);
@@ -14547,13 +14532,12 @@ fn a_retried_tree_call_is_built_again_and_places_nothing_twice() {
     record(&mut agg, "hi", vec![node_msg("u1", Role::User, "hi")]);
     send(&mut agg, "call-1", vec![]);
     let first = sent(&agg, "call-1");
-    let again =
-        crate::effects::KindSpec::retry(&crate::effects::llm::LlmSpec, &agg.state, "call-1");
+    let again = crate::effects::KindSpec::retry(&crate::effects::llm::LlmSpec, &agg.view, "call-1");
     let [EventPayload::LlmCallRequested(r)] = &again[..] else {
         panic!("a request: {again:?}");
     };
     assert!(r.at.is_some());
-    let prompt = agg.state.prompt("call-1").expect("the call");
+    let prompt = agg.view.prompt("call-1").expect("the call");
     let texts: Vec<_> = prompt
         .iter()
         .map(|m| {
@@ -14590,8 +14574,8 @@ fn a_dispatch_records_a_fingerprint_of_the_prompt() {
             _ => None,
         })
         .expect("a fingerprint");
-    let prompt = agg.state.prompt("call-1").unwrap();
-    let tools = agg.state.tools_sent("call-1");
+    let prompt = agg.view.prompt("call-1").unwrap();
+    let tools = agg.view.tools_sent("call-1");
     assert_eq!(recorded, crate::prompt::fingerprint(&prompt, &tools));
     let mut renamed = prompt.clone();
     renamed[0].id = "other".to_string();

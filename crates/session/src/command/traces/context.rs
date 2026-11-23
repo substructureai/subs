@@ -75,7 +75,7 @@ fn answered(t: &mut Trace, id: &str, text: &str, read: u64) {
             EffectKind::LlmCall,
             id.to_string(),
             t.agg
-                .state
+                .view
                 .tracking(EffectKind::LlmCall, id)
                 .map(|t| t.retry.attempts),
             Outcome::Llm(Box::new(LlmResponse {
@@ -111,14 +111,14 @@ fn turn_saying(t: &mut Trace, n: usize, asked: &str, read: u64) {
 }
 
 fn scope(t: &Trace) -> Option<&str> {
-    t.agg.state.decision_branch(&t.live_decision()).name()
+    t.agg.view.decision_branch(&t.live_decision()).name()
 }
 
 fn proposed(t: &Trace, trigger: &DecisionTrigger) -> DecisionResponse {
     propose(
         trigger,
         &Proposing {
-            state: t.agg.state.on(&BranchId::from(scope(t))),
+            at: t.agg.view.on(&BranchId::from(scope(t))),
             pending_calls: 0,
             scope: scope(t),
             detached: false,
@@ -128,12 +128,12 @@ fn proposed(t: &Trace, trigger: &DecisionTrigger) -> DecisionResponse {
 }
 
 fn wire(t: &Trace) -> DecisionTrigger {
-    let at = t.agg.state.on(&BranchId::from(scope(t)));
+    let at = t.agg.view.on(&BranchId::from(scope(t)));
     crate::request::wire_trigger(
         t.live_trigger(),
         &at.transcript(),
-        &t.agg.state.message_tree(),
-        &t.agg.state,
+        &t.agg.view.message_tree(),
+        &t.agg.view,
     )
     .expect("a readable trigger")
     .0
@@ -181,14 +181,14 @@ fn lowered(action: DecisionAction, id: &str) -> Action {
 }
 
 fn requested(t: &Trace, id: &str) -> Vec<String> {
-    let tree = &t.agg.state.tree;
+    let tree = &t.agg.view.tree;
     let node = tree
         .unwritten()
         .filter(|n| matches!(&n.fact, crate::tree::Fact::Context { call, .. } if call == id))
         .max_by_key(|n| tree.up(Some(n.id())).count())
         .expect("requested");
     t.agg
-        .state
+        .view
         .at(Some(node.id()))
         .prompt(id)
         .iter()
@@ -246,7 +246,7 @@ fn a_quiet_session_starts_over_with_the_turns_own_messages() {
     t.advance(7200);
 
     ask(&mut t, 2);
-    assert!(t.agg.state.llm_call("call-2").is_none(), "the call waits");
+    assert!(t.agg.view.llm_call("call-2").is_none(), "the call waits");
     let DecisionTrigger::ContextLimit {
         reason,
         strategy,
@@ -265,7 +265,7 @@ fn a_quiet_session_starts_over_with_the_turns_own_messages() {
     assert_eq!(requested(&t, "call-2"), ["be brief", "q2"]);
     let copied = t
         .agg
-        .state
+        .view
         .tree
         .unwritten()
         .filter(|n| n.message().is_some())
@@ -276,7 +276,7 @@ fn a_quiet_session_starts_over_with_the_turns_own_messages() {
         });
     assert!(copied.flatten().is_some(), "the turn's message is a copy");
     assert!(
-        t.agg.state.on(&BranchId::MAIN).config().is_some(),
+        t.agg.view.on(&BranchId::MAIN).config().is_some(),
         "the config carries over"
     );
     assert_eq!(emitted(&t), ["context.limited", "context.replaced"]);
@@ -315,7 +315,7 @@ fn a_full_session_is_summarized_and_keeps_its_recent_messages() {
     assert!(!asked.contains("q3"), "the kept message is not summarized");
 
     plan(&mut t, "sum-1");
-    let branch = t.agg.state.effect(EffectKind::LlmCall, "sum-1").unwrap();
+    let branch = t.agg.view.effect(EffectKind::LlmCall, "sum-1").unwrap();
     assert_eq!(branch.branch.name(), Some("call-3.summary"));
     answered(&mut t, "sum-1", "they asked twice", 50);
     assert_eq!(path(&t).len(), 5, "the summary is not an answer");
@@ -329,14 +329,14 @@ fn a_full_session_is_summarized_and_keeps_its_recent_messages() {
         ]
     );
     assert_eq!(requested(&t, "call-3")[1..], path(&t));
-    assert!(t.agg.state.last_read.is_none());
+    assert!(t.agg.view.last_read.is_none());
     assert_eq!(emitted(&t), ["context.limited", "context.replaced"]);
 
     answered(&mut t, "call-3", "a3", 300);
     t.decide_appending(reply("call-3", "a3"), vec![done()]);
     t.decide(vec![], vec![done()]);
     ask(&mut t, 4);
-    assert!(t.agg.state.llm_call("call-4").is_some(), "room enough now");
+    assert!(t.agg.view.llm_call("call-4").is_some(), "room enough now");
 }
 
 #[test]
@@ -355,13 +355,13 @@ fn a_summary_too_long_for_the_model_is_asked_again_shorter() {
     let size = |t: &Trace, call: &str| -> (String, usize) {
         let branch = t
             .agg
-            .state
+            .view
             .effect(EffectKind::LlmCall, call)
             .and_then(|e| e.branch.name().map(str::to_string))
             .expect("on a branch");
         let chars = t
             .agg
-            .state
+            .view
             .on(&BranchId::from(branch.as_str()))
             .transcript()
             .iter()
@@ -409,7 +409,7 @@ fn a_kept_history_runs_the_call_and_is_not_asked_again_this_turn() {
     answered(&mut t, "call-2", "a2", 100);
     let action = reading("call-3");
     t.decide_appending(reply("call-2", "a2"), vec![action]);
-    assert!(t.agg.state.llm_call("call-3").is_some());
+    assert!(t.agg.view.llm_call("call-3").is_some());
 }
 
 #[test]
@@ -421,7 +421,7 @@ fn a_call_the_provider_finds_too_long_is_summarized_then_tried_once_more() {
     let too_long = |t: &Trace| {
         let attempt = t
             .agg
-            .state
+            .view
             .tracking(EffectKind::LlmCall, "call-2")
             .map(|t| t.retry.attempts);
         CommandPayload::settle(
@@ -448,7 +448,7 @@ fn a_call_the_provider_finds_too_long_is_summarized_then_tried_once_more() {
     summarized(&mut t);
     assert_eq!(
         t.agg
-            .state
+            .view
             .tracking(EffectKind::LlmCall, "call-2")
             .map(|e| e.status()),
         Some(EffectStatus::Pending),
@@ -484,7 +484,7 @@ fn a_replace_sets_a_new_branch_any_time() {
         ]
     );
     assert_eq!(emitted(&t), ["context.replaced"]);
-    assert!(t.agg.state.on(&BranchId::MAIN).config().is_some());
+    assert!(t.agg.view.on(&BranchId::MAIN).config().is_some());
 }
 
 fn summarizing() -> Vec<ContextStrategy> {
@@ -519,14 +519,14 @@ fn a_held_tree_call_runs_on_the_new_branch_and_is_told_its_context_once() {
 
     ask(&mut t, 3);
     plan(&mut t, "sum-1");
-    let summary = t.agg.state.effect(EffectKind::LlmCall, "sum-1").unwrap();
+    let summary = t.agg.view.effect(EffectKind::LlmCall, "sum-1").unwrap();
     assert!(
         !summary.branch.is_main(),
         "a summary is written on its own branch"
     );
     assert_eq!(
         t.agg
-            .state
+            .view
             .on(&BranchId::from(summary.branch.name()))
             .config(),
         None
@@ -551,19 +551,19 @@ fn a_held_tree_call_runs_on_the_new_branch_and_is_told_its_context_once() {
     assert_eq!(read[2..], path(&t), "then the new branch");
     let head = t
         .agg
-        .state
+        .view
         .leaf(&BranchId::MAIN)
         .map(str::to_string)
         .unwrap();
     let read_at = t
         .agg
-        .state
+        .view
         .tree
         .get(&head)
         .and_then(|n| n.parent().map(str::to_string));
     assert_eq!(
         t.agg
-            .state
+            .view
             .effect(EffectKind::LlmCall, "call-3")
             .unwrap()
             .asked_at,
@@ -581,7 +581,7 @@ fn a_held_tree_call_runs_on_the_new_branch_and_is_told_its_context_once() {
 fn refused_as_too_long(t: &mut Trace, id: &str) {
     let attempt = t
         .agg
-        .state
+        .view
         .tracking(EffectKind::LlmCall, id)
         .map(|t| t.retry.attempts);
     t.run(
@@ -665,9 +665,9 @@ fn a_summary_keeps_earlier_turns_out_of_the_running_one() {
     let summary = "The earlier conversation was summarized:\n\nthey asked twice";
     assert_eq!(path(&t), [summary, "q2", "a2", "q3"]);
 
-    let tree = t.agg.state.message_tree();
+    let tree = t.agg.view.message_tree();
     let chat = tree.path_to(tree.head_id.as_deref().unwrap());
-    let running = texts(&crate::context::turn_messages(&t.agg.state, &chat));
+    let running = texts(&crate::context::turn_messages(&t.agg.view, &chat));
 
     assert_eq!(
         running,
@@ -683,16 +683,16 @@ fn a_turn_that_wrote_nothing_on_the_path_keeps_the_whole_history() {
         ..strategy(ContextStrategyKind::Reset)
     }]);
     turn(&mut t, 1, 100);
-    t.agg.state.state.turn = Some(crate::state::Turn::new(
+    t.agg.view.state.turn = Some(crate::state::Turn::new(
         "turn-regenerated".to_string(),
         0,
         chrono::Utc::now(),
         Default::default(),
     ));
 
-    let tree = t.agg.state.message_tree();
+    let tree = t.agg.view.message_tree();
     let chat = tree.path_to(tree.head_id.as_deref().unwrap());
-    let running = texts(&crate::context::turn_messages(&t.agg.state, &chat));
+    let running = texts(&crate::context::turn_messages(&t.agg.view, &chat));
 
     assert_eq!(
         running,

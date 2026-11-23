@@ -180,7 +180,7 @@ impl<T> Next<T> {
 
 impl Session {
     pub fn delivery(&self, subscription: &str) -> Option<&Delivery> {
-        self.state.deliveries.get(subscription)
+        self.view.deliveries.get(subscription)
     }
 
     pub fn join(&self, store: &dyn Store, reader: &str) -> Result<(), Error> {

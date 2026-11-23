@@ -22,22 +22,22 @@ impl InterruptKind for Approval {
     }
 
     fn resumed(&self, tail: &str, payload: &Value, p: &Proposing<'_>) -> Option<DecisionResponse> {
-        let transcript = p.state.transcript();
+        let transcript = p.at.transcript();
         let transcript = transcript.as_slice();
         let dispatched: Vec<String> = transcript
             .iter()
             .flat_map(|m| m.tool_calls.iter())
             .map(|c| c.id.clone())
-            .filter(|id| p.state.session().dispatched(id))
+            .filter(|id| p.at.session().dispatched(id))
             .collect();
         let dispatched = dispatched.as_slice();
-        let config = p.state.config();
+        let config = p.at.config();
         let config = config.as_ref();
-        let connector_tools = p.state.connector_tools().tools;
+        let connector_tools = p.at.connector_tools().tools;
         let connector_tools = connector_tools.as_slice();
         let pending_calls = p.waiting_calls();
-        if let Some((parent, _)) = p.state.session().script_ask(tail) {
-            let asked = p.state.session().script_asked(parent);
+        if let Some((parent, _)) = p.at.session().script_ask(tail) {
+            let asked = p.at.session().script_asked(parent);
             return Some(script_resumed(
                 tail,
                 approved(payload),
@@ -82,7 +82,7 @@ impl InterruptKind for Approval {
         }
 
         if actions.is_empty() && pending_calls == 0 && siblings_answered(&call.id, transcript) {
-            actions.extend(reissue(&call.id, &refusals, transcript, p.state));
+            actions.extend(reissue(&call.id, &refusals, transcript, p.at));
         }
         let mut messages = recorded(transcript);
         messages.extend(refusals);

@@ -59,13 +59,13 @@ pub struct SkillCall {
 
 #[derive(Clone, Copy)]
 pub struct At<'a, 'n> {
-    state: &'a View,
+    view: &'a View,
     node: Option<&'n str>,
 }
 
 impl<'a, 'n> At<'a, 'n> {
     pub(super) fn new(state: &'a View, node: Option<&'n str>) -> Self {
-        Self { state, node }
+        Self { view: state, node }
     }
 
     /// The agent that runs here, when it is not the session's: named by the
@@ -80,7 +80,7 @@ impl<'a, 'n> At<'a, 'n> {
     }
 
     pub fn session(&self) -> &'a View {
-        self.state
+        self.view
     }
 
     pub fn node(&self) -> Option<&'n str> {
@@ -88,7 +88,7 @@ impl<'a, 'n> At<'a, 'n> {
     }
 
     pub(crate) fn up(&self) -> crate::tree::Ancestors<'a> {
-        self.state.tree.up(self.node)
+        self.view.tree.up(self.node)
     }
 
     pub fn message_tree(&self) -> MessageTree {
@@ -120,13 +120,11 @@ impl<'a, 'n> At<'a, 'n> {
     }
 
     fn path_set(&self) -> std::collections::HashSet<String> {
-        self.node
-            .map(|n| self.state.path_ids(n))
-            .unwrap_or_default()
+        self.node.map(|n| self.view.path_ids(n)).unwrap_or_default()
     }
 
     pub fn active_interrupt_for(&self) -> Option<OpenInterrupt> {
-        let open = self.state.open_interrupts();
+        let open = self.view.open_interrupts();
         if open.is_empty() {
             return None;
         }
@@ -138,7 +136,7 @@ impl<'a, 'n> At<'a, 'n> {
     }
 
     pub fn interrupts_for(&self) -> Vec<OpenInterrupt> {
-        let open = self.state.open_interrupts();
+        let open = self.view.open_interrupts();
         if open.is_empty() {
             return Vec::new();
         }
@@ -205,17 +203,17 @@ impl<'a, 'n> At<'a, 'n> {
                 collisions: Vec::new(),
             };
         };
-        self.state.connector_tools_for_config(&config)
+        self.view.connector_tools_for_config(&config)
     }
 
     fn connector_source(&self, connector_id: &ConnectionPath) -> Option<Source> {
         let config = self.config()?;
         let server = self
-            .state
+            .view
             .servers_for(&config)
             .into_iter()
             .find(|c| c.path == *connector_id)?;
-        let sync = self.state.connection(connector_id)?;
+        let sync = self.view.connection(connector_id)?;
         Some(Source {
             server,
             offered: sync.tools.clone(),
@@ -227,11 +225,11 @@ impl<'a, 'n> At<'a, 'n> {
         let Some(config) = self.config() else {
             return Vec::new();
         };
-        self.state
+        self.view
             .servers_for(&config)
             .iter()
             .filter(|c| {
-                self.state
+                self.view
                     .connection(&c.path)
                     .is_some_and(|s| s.status == Synced::Ready)
             })
@@ -247,7 +245,7 @@ impl<'a, 'n> At<'a, 'n> {
             return Vec::new();
         };
         let locked = config.locked_tools(&self.loaded_skills());
-        let connector_tools = self.state.connector_tools_for_config(&config).tools;
+        let connector_tools = self.view.connector_tools_for_config(&config).tools;
         let declared = config
             .tools
             .iter()
@@ -353,13 +351,13 @@ impl<'a, 'n> At<'a, 'n> {
         &self,
         config: &AgentConfig,
     ) -> Vec<(ConnectionPath, Option<AuthNeed>)> {
-        self.state
+        self.view
             .servers_for(config)
             .into_iter()
             .filter(|c| c.tool_sync_failure.warns())
-            .filter(|c| !self.state.syncing(&c.path))
+            .filter(|c| !self.view.syncing(&c.path))
             .filter_map(|c| {
-                let connection = self.state.connection(&c.path)?;
+                let connection = self.view.connection(&c.path)?;
                 (connection.status == Synced::Failed).then(|| (c.path.clone(), connection.auth))
             })
             .collect()
@@ -456,10 +454,10 @@ impl<'a, 'n> At<'a, 'n> {
         let Some(config) = self.config() else {
             return Vec::new();
         };
-        self.state
+        self.view
             .servers_for(&config)
             .iter()
-            .filter(|c| self.state.connection(&c.path).is_none())
+            .filter(|c| self.view.connection(&c.path).is_none())
             .map(|c| c.path.clone())
             .collect()
     }
@@ -469,8 +467,8 @@ impl<'a, 'n> At<'a, 'n> {
         let Some(config) = self.config() else {
             return false;
         };
-        self.state.servers_for(&config).iter().any(|c| {
-            self.state
+        self.view.servers_for(&config).iter().any(|c| {
+            self.view
                 .connection(&c.path)
                 .is_some_and(|s| s.status == Synced::Asked)
         })
@@ -481,16 +479,16 @@ impl<'a, 'n> At<'a, 'n> {
         let Some(config) = self.config() else {
             return Vec::new();
         };
-        self.state
+        self.view
             .servers_for(&config)
             .iter()
-            .filter(|c| self.state.syncing(&c.path))
+            .filter(|c| self.view.syncing(&c.path))
             .map(|c| c.path.clone())
             .collect()
     }
 
     pub fn transcript(&self) -> Vec<Message> {
-        self.state.tree.messages(self.node)
+        self.view.tree.messages(self.node)
     }
 }
 

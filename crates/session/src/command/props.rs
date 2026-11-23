@@ -19,7 +19,7 @@ proptest! {
         let mut world = World::new();
         for op in ops {
             world.step(op);
-            let state = &world.agg.state;
+            let state = &world.agg.view;
             let commands = world.trace.join("\n");
 
             if let Err(violation) = state.check_invariants() {

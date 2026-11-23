@@ -13,7 +13,7 @@ impl Working {
             self.emit(EventPayload::ContextKept);
             return false;
         }
-        let Some(limited) = context::limit(&self.state, call, self.now) else {
+        let Some(limited) = context::limit(&self.view, call, self.now) else {
             return false;
         };
         let trigger = Trigger::ContextLimit {

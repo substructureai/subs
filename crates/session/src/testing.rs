@@ -224,7 +224,7 @@ impl World {
     fn with(store: Option<Counted>) -> Self {
         let agg = match &store {
             Some(store) => Session::load(store, SESSION, TENANT, settings()).unwrap(),
-            None => Session::with_state(
+            None => Session::with_view(
                 SESSION.to_string(),
                 TENANT.to_string(),
                 View::new(SESSION.to_string()),
@@ -400,7 +400,7 @@ impl World {
     fn pending_llm(&self) -> Vec<String> {
         self.pending(
             self.agg
-                .state
+                .view
                 .effects_of(EffectKind::LlmCall)
                 .filter(|c| c.tracking.status() == EffectStatus::Pending)
                 .map(|c| c.id.as_str()),
@@ -410,7 +410,7 @@ impl World {
     fn pending_tool(&self) -> Vec<String> {
         self.pending(
             self.agg
-                .state
+                .view
                 .effects_of(EffectKind::ToolCall)
                 .filter(|c| c.tracking.status() == EffectStatus::Pending)
                 .map(|c| c.id.as_str()),
@@ -420,7 +420,7 @@ impl World {
     fn pending_subagent(&self) -> Vec<String> {
         self.pending(
             self.agg
-                .state
+                .view
                 .effects_of(EffectKind::Subagent)
                 .filter(|c| c.tracking.status() == EffectStatus::Pending)
                 .map(|c| c.id.as_str()),
@@ -430,7 +430,7 @@ impl World {
     fn pending_connector(&self) -> Vec<String> {
         self.pending(
             self.agg
-                .state
+                .view
                 .effects_of(EffectKind::ConnectorSync)
                 .filter(|c| c.tracking.status() == EffectStatus::Pending)
                 .map(|c| c.id.as_str()),
@@ -440,7 +440,7 @@ impl World {
     fn live_decision(&self) -> Option<String> {
         let mut ids = self.pending(
             self.agg
-                .state
+                .view
                 .effects_of(EffectKind::Decision)
                 .filter(|d| d.tracking.status() == EffectStatus::Pending)
                 .map(|d| d.id.as_str()),
@@ -449,7 +449,7 @@ impl World {
     }
 
     fn recorded(&self) -> Vec<DraftMessage> {
-        let tree = self.agg.state.message_tree();
+        let tree = self.agg.view.message_tree();
         match tree.head_id.as_deref() {
             Some(head) => tree
                 .path_to(head)
@@ -494,7 +494,7 @@ impl World {
     }
 
     fn promotable(&self) -> Vec<String> {
-        let state = &self.agg.state;
+        let state = &self.agg.view;
         let mut ids: Vec<String> = self
             .branch_ids
             .iter()
@@ -519,7 +519,7 @@ impl World {
     fn branch_id(&mut self, index: usize, new: bool) -> String {
         let mut known: Vec<String> = self
             .agg
-            .state
+            .view
             .side_branches()
             .map(|(id, _)| id.to_string())
             .collect();
@@ -866,7 +866,7 @@ impl World {
                 );
             }
             Op::Resume { index } => {
-                let open = self.agg.state.open_interrupts();
+                let open = self.agg.view.open_interrupts();
                 let ids = self.pending(open.iter().map(|i| i.interrupt_id.as_str()));
                 let Some(interrupt_id) = pick(&ids, index) else {
                     return;
@@ -906,7 +906,7 @@ impl World {
                 let Some(decision_id) = self.live_decision() else {
                     return;
                 };
-                let tree = &self.agg.state.tree;
+                let tree = &self.agg.view.tree;
                 let others: Vec<String> = self
                     .recorded()
                     .iter()
@@ -919,7 +919,7 @@ impl World {
                 let leaf = tree.newest(&other);
                 let messages = self
                     .agg
-                    .state
+                    .view
                     .at(Some(&leaf))
                     .transcript()
                     .into_iter()
@@ -939,7 +939,7 @@ impl World {
             Op::SettleSystem1 { index, ok } => {
                 let ids = self.pending(
                     self.agg
-                        .state
+                        .view
                         .effects_of(EffectKind::System1Call)
                         .filter(|c| c.tracking.status() == EffectStatus::Pending)
                         .map(|c| c.id.as_str()),

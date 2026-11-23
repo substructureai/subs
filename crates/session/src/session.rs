@@ -85,14 +85,14 @@ pub struct Ran {
 
 struct Draft {
     entry: Entry,
-    state: Option<View>,
+    view: Option<View>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub(crate) id: String,
     pub(crate) tenant_id: String,
-    pub(crate) state: View,
+    pub(crate) view: View,
     pub(crate) seq: u64,
     pub(crate) first_event_at: Option<DateTime<Utc>>,
     pub(crate) last_event_at: Option<DateTime<Utc>>,
@@ -106,7 +106,7 @@ impl Session {
     pub fn new(id: impl Into<String>, tenant_id: impl Into<String>, settings: Settings) -> Self {
         let id = id.into();
         Self {
-            state: View::new(id.clone()),
+            view: View::new(id.clone()),
             id,
             tenant_id: tenant_id.into(),
             seq: 0,
@@ -119,9 +119,9 @@ impl Session {
     }
 
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn with_state(id: String, tenant_id: String, state: View) -> Self {
+    pub(crate) fn with_view(id: String, tenant_id: String, view: View) -> Self {
         Self {
-            state,
+            view,
             ..Self::new(id, tenant_id, Settings::default())
         }
     }
@@ -138,7 +138,7 @@ impl Session {
         session.settings = settings;
         let tail = store.read(session.seq)?;
         for event in &tail.events {
-            session.state.state.apply(
+            session.view.state.apply(
                 &event.payload,
                 &ApplyContext {
                     occurred_at: event.occurred_at,
@@ -148,7 +148,7 @@ impl Session {
             session.record_event(event);
         }
         session.version = tail.version;
-        session.state.tree = crate::tree::Tree::over(store.nodes());
+        session.view.tree = crate::tree::Tree::over(store.nodes());
         Ok(session)
     }
 
@@ -161,25 +161,25 @@ impl Session {
     }
 
     pub fn state(&self) -> &SessionState {
-        &self.state.state
+        &self.view.state
     }
 
     pub fn into_state(self) -> SessionState {
-        self.state.state
+        self.view.state
     }
 
     #[cfg(any(test, feature = "testing"))]
     pub fn view(&self) -> &View {
-        &self.state
+        &self.view
     }
 
     /// Reads through the tree. A read the store failed is the error.
     pub fn read<T>(&self, f: impl FnOnce(&View) -> T) -> Result<T, StoreError> {
-        self.checked(f(&self.state))
+        self.checked(f(&self.view))
     }
 
     pub(crate) fn checked<T>(&self, value: T) -> Result<T, StoreError> {
-        match self.state.tree.poisoned() {
+        match self.view.tree.poisoned() {
             Some(error) => Err(error),
             None => Ok(value),
         }
@@ -264,7 +264,7 @@ impl Session {
     ) -> Result<Ran, Error> {
         for _ in 0..self.settings.attempts {
             let (draft, result) = decide(self)?;
-            let Some(Draft { entry, state }) = draft else {
+            let Some(Draft { entry, view }) = draft else {
                 return Ok(Ran {
                     result,
                     written: None,
@@ -281,9 +281,9 @@ impl Session {
                 Err(error) => return Err(error.into()),
             }
             let before = self.wake_at;
-            match state {
-                Some(state) => {
-                    self.state = state;
+            match view {
+                Some(view) => {
+                    self.view = view;
                     self.record(&entry);
                 }
                 None => {
@@ -291,7 +291,7 @@ impl Session {
                     self.version = entry.version;
                 }
             }
-            self.state.tree.written();
+            self.view.tree.written();
             if entry.version % self.settings.snapshot_every.max(1) == 0 {
                 if let Err(error) = store.snapshot(self) {
                     tracing::warn!(session_id = %self.id, %error, "writing a snapshot failed");
@@ -311,7 +311,7 @@ impl Session {
         now: DateTime<Utc>,
         command: &Command,
     ) -> Result<(Option<Draft>, CommandResult), Error> {
-        let mut working = Working::new(self.state.clone(), self.seq, now);
+        let mut working = Working::new(self.view.clone(), self.seq, now);
         let ran = working.run(command.payload.clone(), &command.caller);
         working.checked()?;
         let (state, events, result) = match ran {
@@ -344,14 +344,14 @@ impl Session {
             }],
             events,
         };
-        Ok((Some(Draft { entry, state }), result))
+        Ok((Some(Draft { entry, view: state }), result))
     }
 
     fn woken(&self, now: DateTime<Utc>) -> Result<Option<Draft>, Error> {
         let caller = Caller::System {
             tenant_id: self.tenant_id.clone(),
         };
-        let mut working = Working::new(self.state.clone(), self.seq, now);
+        let mut working = Working::new(self.view.clone(), self.seq, now);
         let ran = working.run(CommandPayload::Wake { now }, &caller);
         working.checked()?;
         if ran.is_err() {
@@ -370,7 +370,7 @@ impl Session {
                 commands: Vec::new(),
                 events,
             },
-            state: Some(state),
+            view: Some(state),
         }))
     }
 
@@ -401,7 +401,7 @@ impl Session {
     }
 
     fn apply_event(&mut self, event: &SessionEvent) {
-        self.state.apply(
+        self.view.apply(
             &event.payload,
             &ApplyContext {
                 occurred_at: event.occurred_at,
@@ -430,7 +430,7 @@ impl Session {
         caller: &Caller,
         now: DateTime<Utc>,
     ) -> Result<Vec<EventPayload>, crate::command::SessionError> {
-        let mut working = Working::new(self.state.clone(), self.seq, now);
+        let mut working = Working::new(self.view.clone(), self.seq, now);
         working.run(cmd, caller)?;
         Ok(working
             .finish()
@@ -457,14 +457,14 @@ impl Session {
     ) -> Vec<SessionEvent> {
         let mut emitted = Vec::with_capacity(events.len());
         for (seq, payload) in (self.seq + 1..).zip(events) {
-            self.state.apply(
+            self.view.apply(
                 &payload,
                 &ApplyContext {
                     occurred_at: context.occurred_at,
                     sequence: seq,
                 },
             );
-            emitted.push((payload, self.state.event_meta(context.occurred_at)));
+            emitted.push((payload, self.view.event_meta(context.occurred_at)));
         }
         let events = self.stamp(emitted, &context.span, context.occurred_at, None);
         self.record(&Entry {

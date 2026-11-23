@@ -123,7 +123,7 @@ impl Session {
             .decisions
             .iter()
             .find(|d| d.decision_id == decision_id)?;
-        let worker_decision = self.state.worker_decision(decision_id)?;
+        let worker_decision = self.view.worker_decision(decision_id)?;
         let mut trigger = worker_decision.trigger.clone();
         if let Trigger::ClientMessage { queue, .. } = &mut trigger {
             let owns = worker_decision
@@ -135,22 +135,22 @@ impl Session {
             }
         }
         let branch_id = &worker_decision.branch;
-        let route = self.state.on(branch_id).agent();
+        let route = self.view.on(branch_id).agent();
         let worker = match route {
             Some(_) => None,
-            None => self.state.worker.clone(),
+            None => self.view.worker.clone(),
         };
         let agent_id = route.as_ref().unwrap_or(agent_id);
         let branch = branch_id.name().and_then(|b| {
-            let leaf = self.state.leaf(branch_id).map(str::to_string);
-            Some(self.state.open_run(branch_id)?.view(b, leaf))
+            let leaf = self.view.leaf(branch_id).map(str::to_string);
+            Some(self.view.open_run(branch_id)?.view(b, leaf))
         });
-        let read = self.state.read_point(&trigger, branch_id);
-        let at = self.state.at(read.at.as_deref());
+        let read = self.view.read_point(&trigger, branch_id);
+        let at = self.view.at(read.at.as_deref());
         let _ = seq;
         let message_tree = at.message_tree();
         let transcript = at.transcript();
-        let pending_calls = meta.pending_work(decision_id) + self.state.held_by_branches(branch_id);
+        let pending_calls = meta.pending_work(decision_id) + self.view.held_by_branches(branch_id);
         let worker_state = at.worker_state();
         let agent_config = at.config();
         if let (
@@ -162,7 +162,7 @@ impl Session {
         ) {
             attachments::mark(messages, rules, &message_tree);
         }
-        let (mut trigger, prompt) = wire_trigger(trigger, &transcript, &message_tree, &self.state)?;
+        let (mut trigger, prompt) = wire_trigger(trigger, &transcript, &message_tree, &self.view)?;
         if let DecisionTrigger::ClientTranscript { new_from, .. } = &mut trigger {
             *new_from = read.shared;
         }
@@ -174,11 +174,11 @@ impl Session {
         {
             *stale = !at.anchor_on_path(Some(from));
         }
-        let detached = self.state.detached(branch_id);
+        let detached = self.view.detached(branch_id);
         let proposed = propose(
             &trigger,
             &Proposing {
-                state: at,
+                at,
                 pending_calls,
                 scope: branch_id.name(),
                 detached,
@@ -202,7 +202,7 @@ impl Session {
                 .cloned()
                 .collect(),
             pending_calls,
-            joining: branch_id.is_main() && self.state.waiting_join().is_some(),
+            joining: branch_id.is_main() && self.view.waiting_join().is_some(),
             transcript,
             span: span.clone(),
             attempts: decision.attempts,
@@ -219,7 +219,7 @@ impl Session {
         seq: u64,
     ) -> Option<(WorkerDecisionRequest, Option<PendingPrompt>)> {
         let at = self.last_event_at.unwrap_or_default();
-        let meta = self.state.event_meta(at);
+        let meta = self.view.event_meta(at);
         let span = Ids::new(&format!("{}/resume", self.id), seq, at).span("resume");
         self.decision_request(decision_id, seq, &meta, &span)
     }

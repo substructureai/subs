@@ -41,7 +41,7 @@ impl Trace {
 
     fn joins(&self) -> Vec<Vec<String>> {
         self.agg
-            .state
+            .view
             .effects_of(EffectKind::Decision)
             .filter_map(|e| match &e.decision()?.trigger {
                 Trigger::ClientMessage {
@@ -188,7 +188,7 @@ fn a_joined_message_waits_for_the_running_work_and_runs_in_the_turn() {
         vec!["render it", "", "rendered", "also make it blue"],
         "the message lands after the tool's result"
     );
-    assert_eq!(t.agg.state.active_turn_id(), Some("turn-1"));
+    assert_eq!(t.agg.view.active_turn_id(), Some("turn-1"));
     assert_eq!(t.started.len(), 1, "no turn starts for it");
 }
 
@@ -208,7 +208,7 @@ fn a_joined_message_on_an_idle_session_starts_a_turn() {
     let mut t = Trace::create();
     t.decide(vec![], vec![]);
     t.join(user_message("hi"), "turn-1", &[("ref", "m1")]);
-    assert_eq!(t.agg.state.active_turn_id(), Some("turn-1"));
+    assert_eq!(t.agg.view.active_turn_id(), Some("turn-1"));
     assert!(matches!(
         t.live_trigger(),
         Trigger::ClientMessage {
@@ -235,7 +235,7 @@ fn a_joined_message_keeps_the_turn_past_the_models_final_answer() {
     assert!(t.asked().joining);
 
     let joined = t.joined(reply("call-1", "hello", vec![]), vec![]);
-    assert!(t.agg.state.last_turn.is_none());
+    assert!(t.agg.view.last_turn.is_none());
     assert!(matches!(
         t.live_trigger(),
         Trigger::ClientMessage {
@@ -272,7 +272,7 @@ fn a_worker_that_ends_the_turn_sends_a_joined_message_to_the_next_turn() {
     assert_eq!(t.joins().len(), 1, "the ending turn keeps the message");
 
     t.decide(vec![], vec![done()]);
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert!(matches!(
         t.live_trigger(),
         Trigger::ClientMessage {
@@ -302,7 +302,7 @@ fn a_worker_that_calls_the_model_anyway_keeps_the_joined_message_in_the_turn() {
         vec![call_llm("call-2", RetryPolicy::no_retry())],
     );
     assert!(
-        !t.agg.state.has_pending_worker_decision(),
+        !t.agg.view.has_pending_worker_decision(),
         "the message waits for the model call"
     );
 
@@ -439,7 +439,7 @@ fn a_joined_message_waits_for_the_whole_script() {
     assert!(matches!(t.live_trigger(), Trigger::ToolExecute { .. }));
     t.decide(vec![], vec![result(&weather)]);
     assert!(
-        !t.agg.state.has_pending_worker_decision(),
+        !t.agg.view.has_pending_worker_decision(),
         "the message waits while the script runs again"
     );
     assert_eq!(t.joins().len(), 1);
@@ -485,9 +485,9 @@ fn a_joined_message_that_fails_fails_the_turn() {
         ),
         &system(),
     );
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert!(t.joins().is_empty());
-    assert!(!t.agg.state.has_pending_worker_decision());
+    assert!(!t.agg.view.has_pending_worker_decision());
 }
 
 #[test]
@@ -496,13 +496,13 @@ fn a_joined_message_while_a_turn_ends_runs_as_the_next_turn() {
     t.decide(vec![], vec![]);
     t.submit("hi", Some("turn-1"));
     t.decide_appending(user_message("hi"), vec![done()]);
-    assert!(t.agg.state.ending().is_some());
+    assert!(t.agg.view.ending().is_some());
 
     t.join(user_message("later"), "turn-2", &[]);
-    assert_eq!(t.agg.state.open_turn(), Some("turn-1"), "turn-1 still ends");
+    assert_eq!(t.agg.view.open_turn(), Some("turn-1"), "turn-1 still ends");
 
     t.decide(vec![], vec![done()]);
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert_eq!(t.live_turn().as_deref(), Some("turn-2"));
 }
 
@@ -516,7 +516,7 @@ fn a_failed_turn_keeps_a_joined_message_for_the_next_turn() {
             error: ErrorInfo::internal("boom".to_string()),
         }],
     );
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert_eq!(t.live_turn().as_deref(), Some("turn-2"));
 }
 
@@ -541,7 +541,7 @@ fn joined_messages_wait_as_one_and_a_resent_one_is_kept_once() {
     let decision = t.live_decision();
     let turn = t
         .agg
-        .state
+        .view
         .worker_decision(&decision)
         .and_then(|d| d.turn.as_deref())
         .cloned()
@@ -605,7 +605,7 @@ fn a_joined_message_waits_out_an_interrupt_raised_after_it() {
         &system(),
     );
     assert!(
-        !t.agg.state.has_pending_worker_decision(),
+        !t.agg.view.has_pending_worker_decision(),
         "the parked head dispatches nothing"
     );
     assert_eq!(t.joins().len(), 1);
@@ -752,7 +752,7 @@ fn a_session_message_with_no_turn_waits_for_the_running_call() {
     t.run(mail(user_message("more"), None), &system());
     assert_eq!(t.joins(), vec![vec!["more".to_string()]]);
     assert!(
-        !t.agg.state.has_pending_worker_decision(),
+        !t.agg.view.has_pending_worker_decision(),
         "no second model call starts beside the running one"
     );
 }
@@ -765,7 +765,7 @@ fn a_session_message_on_an_idle_session_opens_its_turn() {
         mail(user_message("do it"), Some("open:child:call")),
         &system(),
     );
-    assert_eq!(t.agg.state.active_turn_id(), Some("open:child:call"));
+    assert_eq!(t.agg.view.active_turn_id(), Some("open:child:call"));
     assert!(matches!(
         t.live_trigger(),
         Trigger::ClientMessage {
@@ -785,7 +785,7 @@ fn a_session_message_while_a_turn_ends_runs_as_the_next_turn() {
     t.run(mail(user_message("later"), Some("mail-1")), &system());
 
     t.decide(vec![], vec![done()]);
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert_eq!(t.live_turn().as_deref(), Some("mail-1"));
 }
 
@@ -812,7 +812,7 @@ fn a_cancel_keeps_a_joined_message_for_the_next_turn() {
         CommandPayload::CancelSession { drop_queued: false },
         &frontend(),
     );
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert!(matches!(
         t.live_trigger(),
         Trigger::ClientMessage {
@@ -832,7 +832,7 @@ fn a_cancel_that_drops_queued_names_the_joined_messages() {
         &frontend(),
     );
     assert!(t.joins().is_empty());
-    assert!(!t.agg.state.has_pending_worker_decision());
+    assert!(!t.agg.view.has_pending_worker_decision());
     assert!(
         events.iter().any(|e| matches!(e,
             EventPayload::DecisionDropped(d) if d.messages == vec!["m1".to_string()])),
@@ -860,7 +860,7 @@ fn a_cancel_keeps_a_joined_message_the_worker_already_holds() {
         &frontend(),
     );
 
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert_ne!(t.live_decision(), held, "it is asked again");
     assert!(matches!(
         t.live_trigger(),
@@ -935,7 +935,7 @@ fn a_cancel_drops_a_joined_message_running_its_own_turn() {
         &frontend(),
     );
 
-    assert!(!t.agg.state.has_pending_worker_decision());
+    assert!(!t.agg.view.has_pending_worker_decision());
     assert!(
         events.iter().any(|e| matches!(e,
             EventPayload::DecisionDropped(d) if d.messages == vec!["m1".to_string()])),
@@ -960,7 +960,7 @@ fn a_second_cancel_drops_the_message_the_first_one_kept() {
         &frontend(),
     );
 
-    assert!(!t.agg.state.has_pending_worker_decision());
+    assert!(!t.agg.view.has_pending_worker_decision());
     assert!(
         events.iter().any(|e| matches!(e,
             EventPayload::DecisionDropped(d) if d.messages == vec!["m1".to_string()])),

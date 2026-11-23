@@ -214,7 +214,7 @@ impl Trace {
 
     fn create_with(worker_retry: RetryPolicy) -> Self {
         let mut trace = Trace {
-            agg: Session::with_state(
+            agg: Session::with_view(
                 "sess-1".to_string(),
                 TENANT.to_string(),
                 View::new("sess-1".to_string()),
@@ -339,13 +339,13 @@ impl Trace {
 
     fn live_turn(&self) -> Option<String> {
         let id = self.live_decision();
-        let turn = self.agg.state.worker_decision(&id)?.turn.as_ref()?;
+        let turn = self.agg.view.worker_decision(&id)?.turn.as_ref()?;
         Some(turn.id.clone())
     }
 
     fn waiting_turns(&self) -> Vec<(String, Vec<String>)> {
         self.agg
-            .state
+            .view
             .queued_decisions()
             .into_iter()
             .filter_map(|e| match &e.decision()?.trigger {
@@ -363,7 +363,7 @@ impl Trace {
     fn live_decision(&self) -> String {
         let mut live = self
             .agg
-            .state
+            .view
             .effects_of(EffectKind::Decision)
             .filter(|d| d.tracking.status() == EffectStatus::Pending);
         let id = live.next().map(|d| d.id.clone()).expect("a live decision");
@@ -374,11 +374,11 @@ impl Trace {
     #[track_caller]
     fn live_trigger(&self) -> Trigger {
         let id = self.live_decision();
-        self.agg.state.worker_decision(&id).unwrap().trigger.clone()
+        self.agg.view.worker_decision(&id).unwrap().trigger.clone()
     }
 
     fn recorded(&self) -> Vec<DraftMessage> {
-        let tree = self.agg.state.message_tree();
+        let tree = self.agg.view.message_tree();
         match tree.head_id.as_deref() {
             Some(head) => tree
                 .path_to(head)
@@ -575,7 +575,7 @@ fn done_closes_the_calls_still_open() {
         Some(crate::effects::turn_end::CANCELLED_AT_TURN_END)
     );
     assert_eq!(
-        t.agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        t.agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Left),
         "the call is voided"
     );
@@ -652,9 +652,9 @@ fn cancel_closes_the_open_calls_and_keeps_the_session() {
     );
     let last = t.recorded().pop().expect("the call gets a result");
     assert_eq!(last.tool_call_id.as_deref(), Some("tc-1"));
-    assert!(t.agg.state.open_turn().is_none());
+    assert!(t.agg.view.open_turn().is_none());
     t.submit("again", Some("turn-2"));
-    assert_eq!(t.agg.state.open_turn(), Some("turn-2"));
+    assert_eq!(t.agg.view.open_turn(), Some("turn-2"));
 }
 
 #[test]
@@ -757,7 +757,7 @@ fn a_retried_click_opens_its_own_turn_after_the_joined_turn_ends() {
     );
     t.decide(vec![], vec![done()]);
     t.decide(vec![], vec![done()]);
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
 
     t.advance(2);
     t.wake();
@@ -778,11 +778,11 @@ fn a_click_while_a_turn_ends_waits_for_it() {
     assert!(matches!(t.live_trigger(), Trigger::TurnFinished { .. }));
 
     t.click("turn-2", &[("ref", "m1")]);
-    assert_eq!(t.agg.state.open_turn(), Some("turn-1"), "turn-1 still ends");
+    assert_eq!(t.agg.view.open_turn(), Some("turn-1"), "turn-1 still ends");
     assert!(matches!(t.live_trigger(), Trigger::TurnFinished { .. }));
 
     t.decide(vec![], vec![done()]);
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert!(matches!(t.live_trigger(), Trigger::ClientAction { .. }));
     assert_eq!(t.live_turn().as_deref(), Some("turn-2"));
     assert_eq!(
@@ -797,7 +797,7 @@ fn a_joined_click_runs_in_its_own_turn_when_the_turn_ends_first() {
     t.decide(vec![], vec![]);
     t.submit("hi", Some("turn-1"));
     t.click("turn-2", &[("ref", "m2")]);
-    assert_eq!(t.agg.state.open_turn(), Some("turn-1"));
+    assert_eq!(t.agg.view.open_turn(), Some("turn-1"));
 
     t.decide_appending(user_message("hi"), vec![done()]);
     t.decide(vec![], vec![done()]);
@@ -816,7 +816,7 @@ fn a_click_turn_does_not_wait_for_a_connector_sync() {
     t.click("turn-a", &[]);
     t.decide_with(vec![], vec![], Some(config_with_mcp("conn-1")));
     assert_eq!(
-        t.agg.state.ending().and(t.agg.state.open_turn()),
+        t.agg.view.ending().and(t.agg.view.open_turn()),
         Some("turn-a"),
         "a sync is not the turn's work"
     );
@@ -850,8 +850,8 @@ fn an_ending_turn_waits_for_the_work_its_last_step_starts() {
     t.click("turn-2", &[]);
 
     t.decide(vec![], vec![call_llm("call-9", RetryPolicy::no_retry())]);
-    assert!(t.agg.state.last_turn.is_none(), "turn-1 waits");
-    assert_eq!(t.agg.state.open_turn(), Some("turn-1"));
+    assert!(t.agg.view.last_turn.is_none(), "turn-1 waits");
+    assert_eq!(t.agg.view.open_turn(), Some("turn-1"));
 
     t.run(
         CommandPayload::settle(
@@ -866,7 +866,7 @@ fn an_ending_turn_waits_for_the_work_its_last_step_starts() {
     assert_eq!(t.live_turn().as_deref(), Some("turn-1"));
 
     t.decide(vec![], vec![done()]);
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-1"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-1"));
     assert!(matches!(t.live_trigger(), Trigger::ClientAction { .. }));
     assert_eq!(t.live_turn().as_deref(), Some("turn-2"));
 }
@@ -891,7 +891,7 @@ fn a_click_that_resolves_an_interrupt_keeps_its_turn() {
             payload: serde_json::Value::Null,
         }],
     );
-    assert_eq!(t.agg.state.active_turn_id(), Some("turn-a"));
+    assert_eq!(t.agg.view.active_turn_id(), Some("turn-a"));
     assert!(matches!(t.live_trigger(), Trigger::InterruptResumed { .. }));
     assert_eq!(t.live_turn().as_deref(), Some("turn-a"));
 }
@@ -900,7 +900,7 @@ fn a_click_that_resolves_an_interrupt_keeps_its_turn() {
 fn trace_full_loop() {
     let t = flow_full_loop();
     assert_eq!(
-        t.agg.state.data,
+        t.agg.view.data,
         serde_json::json!({"ok": true}),
         "the turn's output survives finalization"
     );
@@ -945,7 +945,7 @@ fn flow_connector_gating() -> Trace {
     t.decide_with(vec![], vec![], Some(config_with_mcp("conn-1")));
     assert!(
         t.agg
-            .state
+            .view
             .tracking(EffectKind::ConnectorSync, "mcp.conn-1")
             .unwrap()
             .is_in_flight(),
@@ -955,11 +955,11 @@ fn flow_connector_gating() -> Trace {
     t.submit("hi", Some("turn-1"));
 
     assert!(
-        !t.agg.state.has_pending_worker_decision(),
+        !t.agg.view.has_pending_worker_decision(),
         "the decision waits for the fetch"
     );
     assert_eq!(
-        super::schedule::waiting_on(&t.agg.state).values().next(),
+        super::schedule::waiting_on(&t.agg.view).values().next(),
         Some(&vec!["connector_sync:mcp.conn-1".to_string()]),
         "and says so"
     );
@@ -996,7 +996,7 @@ fn flow_connector_gating() -> Trace {
 #[test]
 fn trace_connector_fetch_gates_an_llm_call() {
     let t = flow_connector_gating();
-    let merged = t.agg.state.tools_sent("call-1").unwrap_or_default();
+    let merged = t.agg.view.tools_sent("call-1").unwrap_or_default();
     assert_eq!(
         merged.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
         vec!["lookup"],
@@ -1042,7 +1042,7 @@ fn flow_connector_failure_releases_the_gate() -> Trace {
 fn trace_a_failed_fetch_releases_the_gate() {
     let t = flow_connector_failure_releases_the_gate();
     assert!(
-        t.agg.state.has_pending_worker_decision(),
+        t.agg.view.has_pending_worker_decision(),
         "the decision the fetch was holding goes live"
     );
     t.assert_trace(&[
@@ -1107,7 +1107,7 @@ fn flow_interrupt_and_resume() -> Trace {
         &frontend(),
     );
     assert!(
-        !t.agg.state.has_pending_worker_decision(),
+        !t.agg.view.has_pending_worker_decision(),
         "the parked branch dispatches nothing"
     );
 
@@ -1161,7 +1161,7 @@ fn flow_queued_turn() -> Trace {
 
     t.submit_queued("and another thing", "turn-2");
     assert_eq!(
-        t.agg.state.open_turn(),
+        t.agg.view.open_turn(),
         Some("turn-1"),
         "the running turn keeps the phase"
     );
@@ -1187,7 +1187,7 @@ fn flow_queued_turn() -> Trace {
 fn trace_queued_turn() {
     let t = flow_queued_turn();
     assert_eq!(
-        t.agg.state.open_turn(),
+        t.agg.view.open_turn(),
         Some("turn-2"),
         "the queued turn is the one running now"
     );
@@ -1250,7 +1250,7 @@ fn flow_merged_turn() -> Trace {
 #[test]
 fn trace_merged_turn() {
     let t = flow_merged_turn();
-    assert_eq!(t.agg.state.open_turn(), Some("turn-2"));
+    assert_eq!(t.agg.view.open_turn(), Some("turn-2"));
     let Trigger::ClientMessage {
         messages, client, ..
     } = t.live_trigger()
@@ -1303,13 +1303,13 @@ fn a_merge_with_no_turn_running_starts_at_once() {
         serde_json::json!({"ref": "m0"}),
         &[("ref", "m0")],
     );
-    assert_eq!(t.agg.state.open_turn(), Some("turn-1"));
+    assert_eq!(t.agg.view.open_turn(), Some("turn-1"));
     assert_eq!(
         t.started,
         vec![("turn-1".to_string(), meta(&[("ref", "m0")]))]
     );
     assert_eq!(
-        t.agg.state.turn.as_ref().unwrap().metadata,
+        t.agg.view.turn.as_ref().unwrap().metadata,
         meta(&[("ref", "m0")])
     );
     assert!(t.waiting_turns().is_empty());
@@ -1455,7 +1455,7 @@ fn flow_decision_failure() -> Trace {
         &system(),
     );
     assert!(
-        !t.agg.state.has_pending_worker_decision(),
+        !t.agg.view.has_pending_worker_decision(),
         "a failed decision leaves the slot"
     );
 
@@ -1479,11 +1479,7 @@ fn flow_decision_failure() -> Trace {
 fn trace_decision_retry_then_terminal_failure() {
     let t = flow_decision_failure();
     assert!(
-        t.agg
-            .state
-            .effects_of(EffectKind::Decision)
-            .next()
-            .is_none(),
+        t.agg.view.effects_of(EffectKind::Decision).next().is_none(),
         "a terminally failed decision leaves the table"
     );
     t.assert_trace(&[
@@ -1538,7 +1534,7 @@ fn trace_parallel_fan_out_holds_a_sibling_result() {
     let live = t.live_decision();
     assert!(matches!(t.live_trigger(), Trigger::ToolFinished { .. }));
     assert_eq!(
-        t.agg.state.event_meta(t.now).pending_work(&live),
+        t.agg.view.event_meta(t.now).pending_work(&live),
         1,
         "the sibling's tool.finished is queued and unrecorded"
     );
@@ -1609,7 +1605,7 @@ fn flow_fork_voids_stranded_work() -> Trace {
 fn trace_fork_voids_stranded_work() {
     let t = flow_fork_voids_stranded_work();
     assert_eq!(
-        t.agg.state.ended(EffectKind::ToolCall, "tc-1"),
+        t.agg.view.ended(EffectKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Left),
         "the stranded call is voided"
     );
@@ -1697,19 +1693,19 @@ fn trace_subagent_call() {
     let t = flow_subagent_call();
     let branch = t
         .agg
-        .state
+        .view
         .subagent("tc-1")
         .expect("the spawn is open while its branch runs")
         .session_id
         .clone();
     assert!(
         t.agg
-            .state
+            .view
             .open_run(&BranchId::from(branch.as_str()))
             .is_some(),
         "the resolved agent runs on a branch"
     );
-    assert!(t.agg.state.queued_decisions().into_iter().any(|e| matches!(
+    assert!(t.agg.view.queued_decisions().into_iter().any(|e| matches!(
         e.decision().map(|d| &d.trigger),
         Some(Trigger::SubagentFinished { ok: false, .. })
     )));
@@ -1734,7 +1730,7 @@ fn flow_message_mid_turn() -> Trace {
         &system(),
     );
     assert!(
-        !t.agg.state.has_pending_worker_decision(),
+        !t.agg.view.has_pending_worker_decision(),
         "the message waits for the running call"
     );
     t
@@ -1810,20 +1806,16 @@ fn flow_direct_commands_then_cancel() -> Trace {
 #[test]
 fn trace_direct_commands_then_cancel() {
     let mut t = flow_direct_commands_then_cancel();
-    assert!(t.agg.state.open_turn().is_none(), "the run ends");
-    assert!(t.agg.state.turn_completed("turn-1") && t.agg.state.turn_completed("turn-2"));
-    assert_eq!(t.agg.state.last_turn.as_deref(), Some("turn-2"));
+    assert!(t.agg.view.open_turn().is_none(), "the run ends");
+    assert!(t.agg.view.turn_completed("turn-1") && t.agg.view.turn_completed("turn-2"));
+    assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-2"));
     assert!(
-        t.agg
-            .state
-            .effects_of(EffectKind::Decision)
-            .next()
-            .is_none(),
+        t.agg.view.effects_of(EffectKind::Decision).next().is_none(),
         "no waiting work is left"
     );
     t.submit("and again", Some("turn-3"));
     assert_eq!(
-        t.agg.state.open_turn(),
+        t.agg.view.open_turn(),
         Some("turn-3"),
         "the session is usable"
     );

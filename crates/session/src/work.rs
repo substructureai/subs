@@ -172,7 +172,7 @@ pub enum Work {
 
 impl Session {
     pub fn summary(&self) -> Summary {
-        let state = &self.state;
+        let state = &self.view;
         let meta = state.event_meta(self.last_event_at.unwrap_or_default());
         let running = state.open_turn().is_some();
         Summary {
@@ -199,7 +199,7 @@ impl Session {
     }
 
     pub fn open_work(&self) -> Result<Vec<Work>, crate::StoreError> {
-        let state = &self.state;
+        let state = &self.view;
         let work = state
             .effects
             .iter()
@@ -251,7 +251,7 @@ impl Session {
     }
 
     fn work_for(&self, event: &SessionEvent) -> Vec<Work> {
-        let state = &self.state;
+        let state = &self.view;
         match &event.payload {
             EventPayload::LlmCallDispatched(d) => self.llm(&d.id, d.attempt).into_iter().collect(),
             EventPayload::System1CallDispatched(d) => {
@@ -307,7 +307,7 @@ impl Session {
     }
 
     fn open(&self, kind: EffectKind, id: &str, attempt: Option<u32>) -> Option<&EffectState> {
-        let effect = self.state.effect(kind, id)?;
+        let effect = self.view.effect(kind, id)?;
         let running = matches!(
             effect.tracking.status(),
             EffectStatus::Pending | EffectStatus::Running
@@ -317,7 +317,7 @@ impl Session {
     }
 
     fn llm(&self, id: &str, attempt: u32) -> Option<Work> {
-        let state = &self.state;
+        let state = &self.view;
         let effect = self.open(EffectKind::LlmCall, id, Some(attempt))?;
         let call = effect.llm()?;
         if call.handler == LlmHandler::Worker {
@@ -341,7 +341,7 @@ impl Session {
     }
 
     fn system1(&self, id: &str, attempt: u32) -> Option<Work> {
-        let state = &self.state;
+        let state = &self.view;
         let effect = self.open(EffectKind::System1Call, id, Some(attempt))?;
         let call = effect.system1()?;
         let mut request = call.request.clone();
@@ -364,7 +364,7 @@ impl Session {
     }
 
     fn tool(&self, id: &str, attempt: u32) -> Option<Work> {
-        let state = &self.state;
+        let state = &self.view;
         let effect = self.open(EffectKind::ToolCall, id, Some(attempt))?;
         let tc = effect.tool()?;
         let asked = effect.tool()?;
@@ -397,7 +397,7 @@ impl Session {
 
     /// A script runs again once every call it made has settled.
     fn script_resumed(&self, id: &str) -> Option<Work> {
-        let parent = self.state.effects_of(EffectKind::ToolCall).find(|e| {
+        let parent = self.view.effects_of(EffectKind::ToolCall).find(|e| {
             e.tool_state()
                 .is_some_and(|t| t.script_made.iter().any(|m| m.id() == id && !m.open()))
         })?;
@@ -406,7 +406,7 @@ impl Session {
 
     /// The steps of scripts an interrupt held, now that it is resumed.
     fn scripts_released(&self) -> Vec<Work> {
-        self.state
+        self.view
             .effects_of(EffectKind::ToolCall)
             .filter(|e| e.tool().and_then(|t| t.script_language()).is_some())
             .filter_map(|e| self.tool(&e.id, e.tracking.retry.attempts))
@@ -416,7 +416,7 @@ impl Session {
     /// A `run_code` call's script and the calls it made, when it is ready to
     /// run again.
     pub fn script(&self, id: &str, limits: &crate::codemode::Limits) -> Option<Script> {
-        let state = &self.state;
+        let state = &self.view;
         let effect = self.open(EffectKind::ToolCall, id, None)?;
         if effect.tool()?.script_language().is_none() || !state.script_runs(id) {
             return None;
@@ -476,10 +476,10 @@ impl Session {
     /// The bundle skills whose files a `run_code` call's script may read: each
     /// one's name, its bundle, and its name in that bundle.
     pub fn script_skills(&self, id: &str) -> Vec<(String, String, String)> {
-        let Some(effect) = self.state.effect(EffectKind::ToolCall, id) else {
+        let Some(effect) = self.view.effect(EffectKind::ToolCall, id) else {
             return Vec::new();
         };
-        let Some(config) = self.state.at(effect.asked_at.as_deref()).config() else {
+        let Some(config) = self.view.at(effect.asked_at.as_deref()).config() else {
             return Vec::new();
         };
         config
@@ -492,7 +492,7 @@ impl Session {
 
     /// Whether a `run_code` call's first step stored its skills' files.
     pub fn skill_files_stored(&self, id: &str) -> bool {
-        self.state
+        self.view
             .tool_state(id)
             .is_some_and(|t| t.script_skill_files.is_some())
     }
@@ -504,12 +504,12 @@ impl Session {
         &self,
         id: &str,
     ) -> Vec<(crate::codemode::ScriptFile, crate::blob::BlobRef)> {
-        let Some(effect) = self.state.effect(EffectKind::ToolCall, id) else {
+        let Some(effect) = self.view.effect(EffectKind::ToolCall, id) else {
             return Vec::new();
         };
         let attachments = crate::attachments::on_path(
-            &self.state.message_tree(),
-            self.state
+            &self.view.message_tree(),
+            self.view
                 .tree
                 .message_at(effect.asked_at.as_deref())
                 .as_deref(),

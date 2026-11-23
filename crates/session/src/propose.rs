@@ -10,7 +10,7 @@ use crate::protocol::{
 };
 
 pub struct Proposing<'a> {
-    pub state: At<'a, 'a>,
+    pub at: At<'a, 'a>,
     pub pending_calls: usize,
     pub scope: Option<&'a str>,
     pub detached: bool,
@@ -20,11 +20,11 @@ impl Proposing<'_> {
     /// A joined message calls the model next, so the step before it leaves
     /// the call to it.
     pub fn joining(&self) -> bool {
-        self.scope.is_none() && self.state.session().waiting_join().is_some()
+        self.scope.is_none() && self.at.session().waiting_join().is_some()
     }
 
     pub fn calling(&self) -> bool {
-        self.state
+        self.at
             .session()
             .effects_of(crate::state::EffectKind::LlmCall)
             .any(|e| e.branch.name() == self.scope && e.tracking.is_unsettled())
@@ -61,9 +61,9 @@ pub fn propose(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionR
 }
 
 fn for_room(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionResponse> {
-    let state = p.state.session();
-    let path = p.state.transcript();
-    let config = p.state.config();
+    let state = p.at.session();
+    let path = p.at.transcript();
+    let config = p.at.config();
     let config = config.as_ref();
     let summarize = || context::strategy(config, ContextStrategyKind::Summarize);
     if p.scope.is_some() {
@@ -206,15 +206,15 @@ fn stopped_for_auth(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<Deci
         }
         _ => false,
     };
-    continues.then(|| auth::prompt(p.state)).flatten()
+    continues.then(|| auth::prompt(p.at)).flatten()
 }
 
 fn derive(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionResponse> {
-    let transcript = p.state.transcript();
+    let transcript = p.at.transcript();
     let transcript = transcript.as_slice();
-    let config = p.state.config();
+    let config = p.at.config();
     let config = config.as_ref();
-    let connector_tools = p.state.connector_tools().tools;
+    let connector_tools = p.at.connector_tools().tools;
     let connector_tools = connector_tools.as_slice();
     let joining = p.joining();
     let pending_calls = p.waiting_calls();
@@ -270,7 +270,7 @@ fn derive(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionRespon
             name,
             settled_content(*ok, result, error),
             transcript,
-            p.state,
+            p.at,
             pending_calls,
         ),
         DecisionTrigger::SubagentFinished {
@@ -281,7 +281,7 @@ fn derive(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionRespon
             error,
             ..
         } if p
-            .state
+            .at
             .session()
             .tool_call(id)
             .is_some_and(|t| t.script.is_some()) =>
@@ -308,12 +308,12 @@ fn derive(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionRespon
             agent_id,
             Content::Text(subagent_text(*ok, session_id, result, error)),
             transcript,
-            p.state,
+            p.at,
             pending_calls,
         ),
         DecisionTrigger::ToolExecute {
             id, name, input, ..
-        } => match declared_tool(id, name, transcript, |id| p.state.session().tools_sent(id)) {
+        } => match declared_tool(id, name, transcript, |id| p.at.session().tools_sent(id)) {
             DeclaredTool::Undeclared => Some(tool_error(
                 id,
                 crate::prompts::errors::unknown_tool(name),
@@ -988,7 +988,7 @@ mod tests {
         super::propose(
             trigger,
             &Proposing {
-                state: state.on(&BranchId::MAIN),
+                at: state.on(&BranchId::MAIN),
                 pending_calls,
                 scope: None,
                 detached: false,

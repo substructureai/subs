@@ -388,7 +388,7 @@ impl SessionState {
 }
 
 pub struct Working {
-    state: View,
+    view: View,
     ids: Ids,
     seq: u64,
     now: DateTime<Utc>,
@@ -402,7 +402,7 @@ pub struct Working {
 impl std::ops::Deref for Working {
     type Target = View;
     fn deref(&self) -> &View {
-        &self.state
+        &self.view
     }
 }
 
@@ -410,7 +410,7 @@ impl Working {
     pub fn new(state: View, seq: u64, now: DateTime<Utc>) -> Self {
         let ids = Ids::new(&state.session_id, seq, now);
         Self {
-            state,
+            view: state,
             ids,
             seq,
             now,
@@ -434,14 +434,14 @@ impl Working {
             "a node this event writes is not stamped: {payload:?}"
         );
         self.seq += 1;
-        self.state.apply(
+        self.view.apply(
             &payload,
             &super::state::ApplyContext {
                 occurred_at: self.now,
                 sequence: self.seq,
             },
         );
-        let meta = self.state.event_meta(self.now);
+        let meta = self.view.event_meta(self.now);
         self.events.push((payload, meta));
         #[cfg(test)]
         self.check_invariants();
@@ -621,7 +621,7 @@ impl Working {
 
     #[cfg(test)]
     fn check_invariants(&self) {
-        if let Err(violation) = self.state.check_invariants() {
+        if let Err(violation) = self.view.check_invariants() {
             panic!("{violation}; events: {:?}", self.events);
         }
         for node in self.tree.unwritten() {
@@ -678,7 +678,7 @@ impl Working {
     }
 
     fn cx(&self) -> Cx<'_> {
-        Cx::new(&self.state, &self.ids).scoped(&self.scope)
+        Cx::new(&self.view, &self.ids).scoped(&self.scope)
     }
 
     fn then(&mut self, step: impl FnOnce(&Cx<'_>) -> Vec<EventPayload>) -> &mut Self {
@@ -697,7 +697,7 @@ impl Working {
     }
 
     pub fn checked(&self) -> Result<(), crate::store::StoreError> {
-        self.state.tree.poisoned().map_or(Ok(()), Err)
+        self.view.tree.poisoned().map_or(Ok(()), Err)
     }
 
     pub fn waiting_turn(&self) -> Option<&str> {
@@ -715,7 +715,7 @@ impl Working {
     pub fn finish(self) -> (View, Vec<(EventPayload, EventMeta)>) {
         #[cfg(test)]
         self.check_open_work();
-        (self.state, self.events)
+        (self.view, self.events)
     }
 
     #[cfg(test)]
@@ -798,7 +798,7 @@ impl Working {
     fn schedule(&mut self) {
         let mut swept = false;
         loop {
-            let Some(step) = schedule::plan(&self.state, self.plan_now)
+            let Some(step) = schedule::plan(&self.view, self.plan_now)
                 .into_iter()
                 .find(|step| !(swept && step.is_sweep()))
             else {
@@ -812,7 +812,7 @@ impl Working {
     fn execute(&mut self, step: ScheduleStep) {
         match step {
             ScheduleStep::RequestFetch { connection_id } => {
-                let config = self.state.retry_config();
+                let config = self.view.retry_config();
                 self.emit(EventPayload::ConnectorSyncRequested(
                     ConnectorSyncRequested {
                         node: None,
@@ -868,7 +868,7 @@ impl Working {
     }
 
     fn answer_locally(&mut self, id: &str) {
-        let Some(result) = self.state.local_connector_answer(id) else {
+        let Some(result) = self.view.local_connector_answer(id) else {
             return;
         };
         let outcome = match result.is_error {
@@ -1225,7 +1225,7 @@ impl Working {
                         );
                         continue;
                     }
-                    let config = self.state.retry_config();
+                    let config = self.view.retry_config();
                     self.emit(EventPayload::ConnectorSyncRequested(
                         ConnectorSyncRequested {
                             node: None,

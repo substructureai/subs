@@ -60,7 +60,7 @@ fn branch_call(id: &str, start: BranchStart, messages: Vec<DraftMessage>) -> Act
 
 fn reply(agg: &mut Session, id: &str, response: LlmResponse) -> Vec<EventPayload> {
     let attempt = agg
-        .state
+        .view
         .tracking(EffectKind::LlmCall, id)
         .map(|t| t.retry.attempts);
     dispatch(
@@ -194,7 +194,7 @@ fn text_of(message: &Message) -> String {
 }
 
 fn prompt_texts(agg: &Session, call: &str) -> Vec<String> {
-    agg.state
+    agg.view
         .prompt(call)
         .expect("the call builds a prompt")
         .iter()
@@ -242,23 +242,23 @@ fn turn_with_side_call(mode: BranchMode) -> Session {
 fn a_fork_reads_the_conversation_and_then_its_own_messages() {
     let agg = turn_with_side_call(BranchMode::Detached);
     let branch = agg
-        .state
+        .view
         .open_run(&BranchId::from("title"))
         .expect("the branch started");
     assert_eq!(branch.from.as_deref(), Some("u1"));
     assert_eq!(
-        agg.state.message_tree().head_id.as_deref(),
+        agg.view.message_tree().head_id.as_deref(),
         Some("u1"),
         "the head stays"
     );
     let own = agg
-        .state
+        .view
         .tree
-        .message_at(agg.state.leaf(&BranchId::from("title")))
+        .message_at(agg.view.leaf(&BranchId::from("title")))
         .expect("its message is its own node");
-    assert_eq!(agg.state.node_branch(&own).name(), Some("title"));
+    assert_eq!(agg.view.node_branch(&own).name(), Some("title"));
 
-    let call = agg.state.effect(EffectKind::LlmCall, "t1").unwrap();
+    let call = agg.view.effect(EffectKind::LlmCall, "t1").unwrap();
     assert_eq!(call.branch.name(), Some("title"));
     assert_eq!(call.asked_at.as_deref(), Some(own.as_str()));
 
@@ -287,15 +287,15 @@ fn a_detached_branch_reports_back_without_a_turn() {
         "the detached branch does not hold the turn: {events:?}"
     );
     echo(&mut agg);
-    assert!(agg.state.open_turn().is_none(), "the turn ended");
+    assert!(agg.view.open_turn().is_none(), "the turn ended");
     assert!(
-        agg.state.open_run(&BranchId::from("title")).is_some(),
+        agg.view.open_run(&BranchId::from("title")).is_some(),
         "and the branch lives on"
     );
 
     reply(&mut agg, "t1", said("Paris weather", 120));
     let (d, _) = live_decision(&agg);
-    assert_eq!(agg.state.decision_branch(&d).name(), Some("title"));
+    assert_eq!(agg.view.decision_branch(&d).name(), Some("title"));
     let proposed = proposed_for(&agg, &d);
     assert!(matches!(
         proposed.actions.as_slice(),
@@ -316,7 +316,7 @@ fn a_detached_branch_reports_back_without_a_turn() {
     );
 
     let (d, _) = live_decision(&agg);
-    assert!(agg.state.worker_decision(&d).unwrap().turn.is_none());
+    assert!(agg.view.worker_decision(&d).unwrap().turn.is_none());
     assert!(proposed_for(&agg, &d).actions.is_empty());
 }
 
@@ -330,14 +330,14 @@ fn a_blocking_branch_holds_the_turn_until_it_reports() {
         "the reply waits for the branch"
     );
     echo(&mut agg);
-    assert!(agg.state.active_turn_id().is_some());
+    assert!(agg.view.active_turn_id().is_some());
 
     reply(&mut agg, "t1", said("Paris weather", 120));
     echo(&mut agg);
     let (d, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::BranchFinished { .. }));
     assert_eq!(
-        agg.state
+        agg.view
             .worker_decision(&d)
             .unwrap()
             .turn
@@ -372,7 +372,7 @@ fn a_turn_that_ends_takes_its_blocking_branches_with_it() {
     assert_eq!(branch_closed(&events, "title"), Some(RunEnd::Voided));
     assert!(branch_finished(&events).is_none(), "nobody waits for it");
     assert_eq!(
-        agg.state.ended(EffectKind::LlmCall, "t1"),
+        agg.view.ended(EffectKind::LlmCall, "t1"),
         Some(crate::tree::Outcome::Left)
     );
 }
@@ -385,15 +385,15 @@ fn a_detached_branch_outlives_a_cancel() {
         CommandPayload::CancelSession { drop_queued: false },
         &frontend(),
     );
-    assert!(agg.state.open_turn().is_none());
-    assert!(agg.state.open_run(&BranchId::from("title")).is_some());
+    assert!(agg.view.open_turn().is_none());
+    assert!(agg.view.open_run(&BranchId::from("title")).is_some());
     assert!(agg
-        .state
+        .view
         .tracking(EffectKind::LlmCall, "t1")
         .unwrap()
         .is_unsettled());
     assert_eq!(
-        agg.state.ended(EffectKind::LlmCall, "c1"),
+        agg.view.ended(EffectKind::LlmCall, "c1"),
         Some(crate::tree::Outcome::Cancelled)
     );
 }
@@ -407,7 +407,7 @@ fn a_branch_runs_its_tools_on_itself() {
 
     reply(&mut agg, "t1", calling("lookup", "tc-b"));
     echo(&mut agg);
-    let tool = agg.state.effect(EffectKind::ToolCall, "tc-b").unwrap();
+    let tool = agg.view.effect(EffectKind::ToolCall, "tc-b").unwrap();
     assert_eq!(tool.branch.name(), Some("title"));
     while live_decision_kind(&agg).is_some_and(|t| matches!(t, Trigger::ToolExecute { .. })) {
         let (d, _) = live_decision(&agg);
@@ -415,30 +415,26 @@ fn a_branch_runs_its_tools_on_itself() {
     }
     let (d, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::ToolFinished { .. }));
-    assert_eq!(agg.state.decision_branch(&d).name(), Some("title"));
+    assert_eq!(agg.view.decision_branch(&d).name(), Some("title"));
     echo(&mut agg);
 
     let next = agg
-        .state
+        .view
         .effects_of(EffectKind::LlmCall)
         .find(|e| e.id != "c1" && e.id != "t1")
         .expect("the branch calls the model again");
     assert_eq!(next.branch.name(), Some("title"));
-    let leaf = agg
-        .state
-        .leaf(&BranchId::from("title"))
-        .unwrap()
-        .to_string();
+    let leaf = agg.view.leaf(&BranchId::from("title")).unwrap().to_string();
     assert_eq!(
         next.asked_at,
-        agg.state.tree.message_at(Some(&leaf)),
+        agg.view.tree.message_at(Some(&leaf)),
         "it reads the branch, tool result included"
     );
     assert_eq!(head_message(&agg).as_deref(), Some("c1"));
 }
 
 fn live_decision_kind(agg: &Session) -> Option<Trigger> {
-    agg.state
+    agg.view
         .effects_of(EffectKind::Decision)
         .filter(|d| d.tracking.status() == EffectStatus::Pending)
         .find_map(|e| e.decision().map(|d| d.trigger.clone()))
@@ -449,23 +445,19 @@ fn a_side_call_neither_counts_as_the_conversations_read_nor_its_turn() {
     let mut agg = turn_with_side_call(BranchMode::Detached);
     reply(&mut agg, "c1", said("Sunny.", 9_000));
     reply(&mut agg, "t1", said("Paris weather", 50));
-    let read = agg
-        .state
-        .last_read
-        .clone()
-        .expect("the conversation's read");
+    let read = agg.view.last_read.clone().expect("the conversation's read");
     assert_eq!((read.call_id.as_str(), read.tokens), ("c1", 9_000));
     assert_eq!(
-        agg.state.turn.as_ref().unwrap().calls.llm.count,
+        agg.view.turn.as_ref().unwrap().calls.llm.count,
         1,
         "the detached call is not the turn's"
     );
     assert_eq!(
-        agg.state.turn.as_ref().unwrap().cost,
+        agg.view.turn.as_ref().unwrap().cost,
         rust_decimal::Decimal::new(1, 2)
     );
     assert_eq!(
-        agg.state.cost,
+        agg.view.cost,
         rust_decimal::Decimal::new(2, 2),
         "the session pays for both"
     );
@@ -491,7 +483,7 @@ fn a_root_branch_with_no_config_sends_its_messages_as_written() {
     );
     assert_eq!(prompt_texts(&agg, "j1"), vec!["You judge.", "Is 2+2=4?"]);
     assert_eq!(
-        agg.state.on(&BranchId::from(Some("judge"))).config(),
+        agg.view.on(&BranchId::from(Some("judge"))).config(),
         None,
         "a root runs with no config"
     );
@@ -520,11 +512,11 @@ fn a_fork_reads_the_config_as_it_was_when_it_started() {
         &machine(),
     );
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).config().map(|c| c.model),
+        agg.view.on(&BranchId::MAIN).config().map(|c| c.model),
         Some("m2".to_string())
     );
     assert_eq!(
-        agg.state
+        agg.view
             .on(&BranchId::from(Some("title")))
             .config()
             .map(|c| c.model),
@@ -536,22 +528,18 @@ fn a_fork_reads_the_config_as_it_was_when_it_started() {
 #[test]
 fn the_conversation_cannot_land_on_an_open_branch() {
     let mut agg = turn_with_side_call(BranchMode::Detached);
-    let own = agg
-        .state
-        .leaf(&BranchId::from("title"))
-        .unwrap()
-        .to_string();
+    let own = agg.view.leaf(&BranchId::from("title")).unwrap().to_string();
     reply(&mut agg, "c1", said("Sunny.", 100));
     let (d, _) = live_decision(&agg);
     let landing: Vec<DraftMessage> = agg
-        .state
+        .view
         .message_tree()
         .path_to(&own)
         .into_iter()
         .map(DraftMessage::from)
         .collect();
     submit_decision(&mut agg, d, landing, vec![]);
-    assert_ne!(agg.state.leaf(&BranchId::MAIN), Some(own.as_str()));
+    assert_ne!(agg.view.leaf(&BranchId::MAIN), Some(own.as_str()));
 }
 
 #[test]
@@ -567,8 +555,8 @@ fn a_branch_with_work_out_cannot_be_promoted() {
             id: "title".to_string(),
         }],
     );
-    assert_eq!(agg.state.message_tree().head_id.as_deref(), Some("u1"));
-    assert!(agg.state.open_run(&BranchId::from("title")).is_some());
+    assert_eq!(agg.view.message_tree().head_id.as_deref(), Some("u1"));
+    assert!(agg.view.open_run(&BranchId::from("title")).is_some());
 }
 
 #[test]
@@ -577,12 +565,8 @@ fn an_open_branch_stays_loaded_when_the_conversation_moves_on() {
     reply(&mut agg, "c1", said("Sunny.", 100));
     echo(&mut agg);
     echo(&mut agg);
-    let own = agg
-        .state
-        .leaf(&BranchId::from("title"))
-        .unwrap()
-        .to_string();
-    assert!(agg.state.has_node(&own));
+    let own = agg.view.leaf(&BranchId::from("title")).unwrap().to_string();
+    assert!(agg.view.has_node(&own));
 }
 
 #[test]
@@ -626,16 +610,16 @@ fn an_explicit_call_runs_on_its_own_branch_as_written() {
         )],
     );
     let branch = agg
-        .state
+        .view
         .open_run(&BranchId::from("x1"))
         .expect("its own branch");
     assert_eq!(
         branch.from, None,
         "a system message first: nothing to share"
     );
-    assert!(agg.state.on(&BranchId::from("x1")).config().is_none());
+    assert!(agg.view.on(&BranchId::from("x1")).config().is_none());
     assert_eq!(prompt_texts(&agg, "x1"), ["my rules", "what time is it?"]);
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("u1"));
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("u1"));
 
     reply(&mut agg, "x1", calling("clock", "tc-1"));
     echo(&mut agg);
@@ -645,7 +629,7 @@ fn an_explicit_call_runs_on_its_own_branch_as_written() {
     }
     echo(&mut agg);
     let next = agg
-        .state
+        .view
         .effects_of(EffectKind::LlmCall)
         .find(|e| e.id != "x1")
         .map(|e| e.id.clone())
@@ -655,8 +639,8 @@ fn an_explicit_call_runs_on_its_own_branch_as_written() {
         ["my rules", "what time is it?", "", "result-tc-1"],
         "the worker's prompt and what followed, as written"
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some("u1"));
-    assert!(agg.state.placed().is_empty(), "no config told it anything");
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("u1"));
+    assert!(agg.view.placed().is_empty(), "no config told it anything");
 }
 
 #[test]
@@ -676,7 +660,7 @@ fn an_explicit_prompt_that_starts_with_the_conversation_forks_from_it() {
             ],
         )],
     );
-    let branch = agg.state.open_run(&BranchId::from("x1")).unwrap();
+    let branch = agg.view.open_run(&BranchId::from("x1")).unwrap();
     assert_eq!(
         branch.from.as_deref(),
         Some("u1"),
@@ -687,7 +671,7 @@ fn an_explicit_prompt_that_starts_with_the_conversation_forks_from_it() {
         ["what time is it?", "Write a title."]
     );
     let copies = agg
-        .state
+        .view
         .tree
         .unwritten()
         .filter_map(|n| n.message())
@@ -712,7 +696,7 @@ fn an_explicit_prompt_edited_on_the_way_is_copied_from_there() {
             vec![node_msg("u1", Role::User, "what time is it in Paris?")],
         )],
     );
-    let branch = agg.state.open_run(&BranchId::from("x1")).unwrap();
+    let branch = agg.view.open_run(&BranchId::from("x1")).unwrap();
     assert_eq!(branch.from, None);
     assert_eq!(prompt_texts(&agg, "x1"), ["what time is it in Paris?"]);
 }
@@ -743,17 +727,17 @@ fn the_state_holds_no_text_of_a_call_in_flight() {
         ],
     );
     for id in ["c1", "t1"] {
-        let prompt = agg.state.prompt(id).expect("in flight");
+        let prompt = agg.view.prompt(id).expect("in flight");
         assert_eq!(
             Some(crate::prompt::fingerprint(
                 &prompt,
-                &agg.state.tools_sent(id)
+                &agg.view.tools_sent(id)
             )),
             dispatched_fingerprint(&events, id),
             "{id}: the reader builds what was sent"
         );
     }
-    let state = serde_json::to_string(&agg.state).unwrap();
+    let state = serde_json::to_string(&agg.view).unwrap();
     assert!(!state.contains("Paris"), "no message text in the state");
     assert!(
         !state.contains("short title"),
@@ -808,14 +792,14 @@ fn delegated(agent: &str, branch: crate::protocol::SubagentBranch) -> (Session, 
     );
     echo(&mut agg);
     let sa = agg
-        .state
+        .view
         .subagent("tc-r")
         .expect("the call started a subagent");
     let branch = sa.session_id.clone();
     assert!(sa.on_branch.is_some(), "on a branch, not a session");
     let (d, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::BranchStarted { .. }));
-    assert_eq!(agg.state.decision_branch(&d).name(), Some(branch.as_str()));
+    assert_eq!(agg.view.decision_branch(&d).name(), Some(branch.as_str()));
     echo(&mut agg);
     (agg, branch)
 }
@@ -824,7 +808,7 @@ fn delegated(agent: &str, branch: crate::protocol::SubagentBranch) -> (Session, 
 fn a_running_subagent_past_its_deadline_ends_its_run_and_answers_once() {
     let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
     let call = branch_call_id(&agg, &branch);
-    agg.state
+    agg.view
         .state
         .effects
         .get_mut(&(EffectKind::Subagent, "tc-r".to_string()))
@@ -845,9 +829,9 @@ fn a_running_subagent_past_its_deadline_ends_its_run_and_answers_once() {
     };
     assert_eq!(finished(&failed), 1, "the deadline answers the call");
     assert_eq!(branch_closed(&failed, &branch), Some(RunEnd::Failed));
-    assert!(!agg.state.has_effect(EffectKind::LlmCall, &call));
+    assert!(!agg.view.has_effect(EffectKind::LlmCall, &call));
     assert_eq!(
-        agg.state.ended(EffectKind::Subagent, "tc-r"),
+        agg.view.ended(EffectKind::Subagent, "tc-r"),
         Some(crate::tree::Outcome::Failed)
     );
 
@@ -859,7 +843,7 @@ fn a_running_subagent_past_its_deadline_ends_its_run_and_answers_once() {
 #[test]
 fn a_running_subagent_whose_run_was_closed_still_answers_at_its_deadline() {
     let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
-    agg.state
+    agg.view
         .state
         .effects
         .get_mut(&(EffectKind::Subagent, "tc-r".to_string()))
@@ -868,7 +852,7 @@ fn a_running_subagent_whose_run_was_closed_still_answers_at_its_deadline() {
         .retry_policy
         .total_timeout_secs = Some(60);
     let closed = agg
-        .state
+        .view
         .close_branch(&branch, RunEnd::Stopped, serde_json::Value::Null, None);
     agg.commit(
         closed,
@@ -877,8 +861,8 @@ fn a_running_subagent_whose_run_was_closed_still_answers_at_its_deadline() {
             occurred_at: chrono::Utc::now(),
         },
     );
-    assert!(agg.state.open_run(&BranchId::from(&branch)).is_none());
-    assert!(agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(agg.view.open_run(&BranchId::from(&branch)).is_none());
+    assert!(agg.view.has_effect(EffectKind::Subagent, "tc-r"));
 
     let later = chrono::Utc::now() + chrono::Duration::days(30);
     let events = dispatch(&mut agg, CommandPayload::Wake { now: later }, &system());
@@ -891,15 +875,15 @@ fn a_running_subagent_whose_run_was_closed_still_answers_at_its_deadline() {
         })
         .count();
     assert_eq!(finished, 1, "got {events:?}");
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-r"));
     assert_eq!(
-        agg.state.ended(EffectKind::Subagent, "tc-r"),
+        agg.view.ended(EffectKind::Subagent, "tc-r"),
         Some(crate::tree::Outcome::Failed)
     );
 }
 
 fn branch_call_id(agg: &Session, branch: &str) -> String {
-    agg.state
+    agg.view
         .effects_of(EffectKind::LlmCall)
         .find(|e| e.branch.name() == Some(branch))
         .map(|e| e.id.clone())
@@ -909,14 +893,14 @@ fn branch_call_id(agg: &Session, branch: &str) -> String {
 #[test]
 fn a_forked_subagent_reads_the_conversation_and_answers_its_call() {
     let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
-    let b = agg.state.open_run(&BranchId::from(&branch)).unwrap();
+    let b = agg.view.open_run(&BranchId::from(&branch)).unwrap();
     assert_eq!(b.from.as_deref(), Some("c1"), "it forks at the call");
     assert_eq!(
-        agg.state
+        agg.view
             .on(&BranchId::from(&branch))
             .config()
             .map(|c| c.model),
-        agg.state.on(&BranchId::MAIN).config().map(|c| c.model),
+        agg.view.on(&BranchId::MAIN).config().map(|c| c.model),
         "it inherits the conversation's config"
     );
 
@@ -943,7 +927,7 @@ fn a_forked_subagent_reads_the_conversation_and_answers_its_call() {
         Trigger::SubagentFinished { ok: true, ref result, .. } if result.as_deref() == Some("Three causes.")
     ));
     echo(&mut agg);
-    let chat = agg.state.on(&BranchId::MAIN).transcript();
+    let chat = agg.view.on(&BranchId::MAIN).transcript();
     let answered = chat
         .iter()
         .find(|m| m.tool_call_id.as_deref() == Some("tc-r"))
@@ -954,7 +938,7 @@ fn a_forked_subagent_reads_the_conversation_and_answers_its_call() {
         "it names the branch to continue"
     );
     let again = agg
-        .state
+        .view
         .effects_of(EffectKind::LlmCall)
         .any(|e| e.branch.is_main() && e.id != "c1");
     assert!(again, "the conversation goes on with the answer");
@@ -963,14 +947,14 @@ fn a_forked_subagent_reads_the_conversation_and_answers_its_call() {
 #[test]
 fn a_root_subagent_runs_clean_as_its_own_config() {
     let (agg, branch) = delegated("poet", crate::protocol::SubagentBranch::Root);
-    let b = agg.state.open_run(&BranchId::from(&branch)).unwrap();
+    let b = agg.view.open_run(&BranchId::from(&branch)).unwrap();
     assert_eq!(b.from, None);
     let call = branch_call_id(&agg, &branch);
     assert_eq!(
         prompt_texts(&agg, &call),
         ["You write poems.", "Find the causes."]
     );
-    assert_eq!(agg.state.llm_call(&call).unwrap().spec.model, "m-poet");
+    assert_eq!(agg.view.llm_call(&call).unwrap().spec.model, "m-poet");
 }
 
 #[test]
@@ -981,10 +965,10 @@ fn a_subagent_on_a_branch_ends_with_its_turn() {
         CommandPayload::CancelSession { drop_queued: false },
         &frontend(),
     );
-    assert!(agg.state.open_run(&BranchId::from(&branch)).is_none());
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(agg.view.open_run(&BranchId::from(&branch)).is_none());
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-r"));
     assert_eq!(
-        agg.state.ended(EffectKind::Subagent, "tc-r"),
+        agg.view.ended(EffectKind::Subagent, "tc-r"),
         Some(crate::tree::Outcome::Cancelled)
     );
 }
@@ -1013,9 +997,9 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
     };
     reply(&mut agg, "c1", call);
     echo(&mut agg);
-    let branch = agg.state.spawned("tc-r").unwrap().session_id.clone();
+    let branch = agg.view.spawned("tc-r").unwrap().session_id.clone();
     assert_eq!(
-        agg.state.open_run(&BranchId::from(&branch)).unwrap().mode,
+        agg.view.open_run(&BranchId::from(&branch)).unwrap().mode,
         BranchMode::Detached
     );
 
@@ -1025,7 +1009,7 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
         };
         let on_branch = {
             let (d, _) = live_decision(&agg);
-            !agg.state.decision_branch(&d).is_main()
+            !agg.view.decision_branch(&d).is_main()
         };
         if on_branch && matches!(trigger, Trigger::BranchStarted { .. }) {
             echo(&mut agg);
@@ -1039,9 +1023,9 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
     let call = branch_call_id(&agg, &branch);
     reply(&mut agg, &call, said("Found it.", 100));
     echo(&mut agg);
-    assert!(agg.state.open_run(&BranchId::from(&branch)).is_none());
+    assert!(agg.view.open_run(&BranchId::from(&branch)).is_none());
     let notice = agg
-        .state
+        .view
         .queued_decisions()
         .into_iter()
         .find_map(|e| match &e.decision()?.trigger {
@@ -1051,9 +1035,9 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
         .expect("the result waits for the conversation's turn");
     assert!(notice.0.is_main());
     assert!(text_of(&notice.1[0].clone().recorded(String::new())).contains("Found it."));
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-r"));
     let answer = agg
-        .state
+        .view
         .answer(EffectKind::Subagent, "tc-r")
         .expect("the result answers the call");
     assert!(matches!(
@@ -1065,13 +1049,13 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
         answer.place.aside,
         "after the call settled, the result hangs aside"
     );
-    let question = agg.state.question(EffectKind::Subagent, "tc-r");
+    let question = agg.view.question(EffectKind::Subagent, "tc-r");
     assert_eq!(answer.parent(), question.as_ref().map(|q| q.id()));
 }
 
 fn pending_lanes(agg: &Session) -> Vec<BranchId> {
     let mut lanes: Vec<BranchId> = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .filter(|e| e.tracking.status() == EffectStatus::Pending)
         .map(|e| e.branch.clone())
@@ -1133,7 +1117,7 @@ fn a_branch_deciding_while_another_syncs_keeps_its_tools() {
         ..connector_config(&["sentry"])
     });
     let live = |agg: &Session, branch: &str| {
-        agg.state
+        agg.view
             .effects_of(EffectKind::Decision)
             .find(|e| {
                 e.branch.name() == Some(branch) && e.tracking.status() == EffectStatus::Pending
@@ -1150,9 +1134,7 @@ fn a_branch_deciding_while_another_syncs_keeps_its_tools() {
             path: ConnectionPath::Mcp("sentry".into()),
         }],
     );
-    assert!(agg
-        .state
-        .has_effect(EffectKind::ConnectorSync, "mcp.sentry"));
+    assert!(agg.view.has_effect(EffectKind::ConnectorSync, "mcp.sentry"));
 
     let events = submit_decision(
         &mut agg,
@@ -1198,7 +1180,7 @@ fn a_branch_lists_again_a_connection_only_its_own_config_names() {
     settle_sync(&mut agg, "sentry", &["search_issues"]);
     reply(&mut agg, "a1", said("Looking.", 10));
     let d = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .find(|e| e.branch.name() == Some("side") && e.tracking.status() == EffectStatus::Pending)
         .map(|e| e.id.clone())
@@ -1233,7 +1215,7 @@ fn branches_are_decided_one_at_a_time_unless_asked() {
 fn an_interrupt_on_one_branch_holds_only_that_branch() {
     let mut agg = two_drafts(true);
     let a = agg
-        .state
+        .view
         .effects_of(EffectKind::Decision)
         .find(|e| {
             e.branch.name() == Some("draft-a") && e.tracking.status() == EffectStatus::Pending
@@ -1241,7 +1223,7 @@ fn an_interrupt_on_one_branch_holds_only_that_branch() {
         .map(|e| e.id.clone())
         .unwrap();
     let a_view = agg
-        .state
+        .view
         .on(&BranchId::from(Some("draft-a")))
         .transcript()
         .into_iter()
@@ -1260,7 +1242,7 @@ fn an_interrupt_on_one_branch_holds_only_that_branch() {
     );
     assert_eq!(pending_lanes(&agg), vec![BranchId::from("draft-b")]);
     assert!(
-        agg.state.open_run(&BranchId::from("draft-a")).is_some(),
+        agg.view.open_run(&BranchId::from("draft-a")).is_some(),
         "held, not ended"
     );
 }
@@ -1281,14 +1263,14 @@ fn a_message_a_client_edits_in_place_starts_a_new_path() {
     let (d, _) = live_decision(&agg);
     submit_decision(&mut agg, d, messages, vec![]);
     let path: Vec<String> = agg
-        .state
+        .view
         .on(&BranchId::MAIN)
         .transcript()
         .iter()
         .map(text_of)
         .collect();
     assert_eq!(path, ["hi there"]);
-    assert_ne!(agg.state.leaf(&BranchId::MAIN), Some("u1"));
+    assert_ne!(agg.view.leaf(&BranchId::MAIN), Some("u1"));
 }
 
 #[test]
@@ -1336,7 +1318,7 @@ fn the_next_call_asks_for_the_tools_an_answered_call_asked_for() {
     );
     reply(&mut agg, "c1", calling("lookup", "tc-1"));
     assert!(
-        agg.state.llm_call("c1").is_none(),
+        agg.view.llm_call("c1").is_none(),
         "answered, it leaves the table"
     );
     echo(&mut agg);
@@ -1360,7 +1342,7 @@ fn a_call_with_messages_inside_a_branch_starts_a_child_that_reports_to_it() {
     let mut agg = turn_with_side_call(BranchMode::Detached);
     reply(&mut agg, "t1", said("Paris weather", 100));
     let (d, _) = live_decision(&agg);
-    assert_eq!(agg.state.decision_branch(&d).name(), Some("title"));
+    assert_eq!(agg.view.decision_branch(&d).name(), Some("title"));
     submit_decision(
         &mut agg,
         d,
@@ -1368,7 +1350,7 @@ fn a_call_with_messages_inside_a_branch_starts_a_child_that_reports_to_it() {
         vec![explicit("x2", vec![node_msg("", Role::User, "shorter")])],
     );
     let child = agg
-        .state
+        .view
         .open_run(&BranchId::from("x2"))
         .expect("a child branch");
     assert_eq!(child.parent.name(), Some("title"));
@@ -1376,7 +1358,7 @@ fn a_call_with_messages_inside_a_branch_starts_a_child_that_reports_to_it() {
 
     reply(&mut agg, "x2", said("Paris", 10));
     let (d, _) = live_decision(&agg);
-    assert_eq!(agg.state.decision_branch(&d).name(), Some("x2"));
+    assert_eq!(agg.view.decision_branch(&d).name(), Some("x2"));
     let events = submit_decision(&mut agg, d, vec![], vec![]);
     assert_eq!(branch_closed(&events, "x2"), Some(RunEnd::Done));
     let (_, on) = branch_finished(&events).expect("the child reports back");
@@ -1397,9 +1379,9 @@ fn a_call_with_messages_too_deep_for_a_branch_is_answered_with_an_error() {
             vec![],
             vec![explicit(&id, vec![node_msg("", Role::User, "deeper")])],
         );
-        if agg.state.open_run(&BranchId::from(&id)).is_none() {
+        if agg.view.open_run(&BranchId::from(&id)).is_none() {
             assert_eq!(
-                agg.state.branch_depth(&BranchId::from(&calling)),
+                agg.view.branch_depth(&BranchId::from(&calling)),
                 crate::command::branch::MAX_BRANCH_DEPTH
             );
             let refused = events.iter().find_map(|e| match e {
@@ -1470,7 +1452,7 @@ fn a_call_with_messages_asked_again_continues_its_branch_with_what_is_new() {
             _ => None,
         })
         .expect("the branch goes on from where it ended");
-    assert_eq!(agg.state.tree.message_at(Some(&leaf)), Some(asked));
+    assert_eq!(agg.view.tree.message_at(Some(&leaf)), Some(asked));
     let new = written(&again);
     assert_eq!(new.len(), 1, "only what is new is written");
     assert_eq!(
@@ -1496,8 +1478,8 @@ fn a_call_with_messages_neither_counts_as_the_conversations_read_nor_its_turn() 
         )],
     );
     reply(&mut agg, "sum-1", said("a summary", 9_000));
-    assert!(agg.state.last_read.is_none());
-    assert!(!agg.state.turn.as_ref().unwrap().called);
+    assert!(agg.view.last_read.is_none());
+    assert!(!agg.view.turn.as_ref().unwrap().called);
 }
 
 fn nested(levels: usize) -> (Session, String) {
@@ -1539,14 +1521,14 @@ fn spawn(agg: &mut Session, decision: String) -> Vec<EventPayload> {
 #[test]
 fn a_subagent_asked_for_on_a_calls_own_branch_counts_that_branch() {
     let (mut agg, d) = nested(4);
-    assert_eq!(agg.state.branch_depth(agg.state.decision_branch(&d)), 4);
+    assert_eq!(agg.view.branch_depth(agg.view.decision_branch(&d)), 4);
     let events = spawn(&mut agg, d);
     assert!(events
         .iter()
         .any(|e| matches!(e, EventPayload::SubagentRequested(_))));
 
     let (mut agg, d) = nested(5);
-    assert_eq!(agg.state.branch_depth(agg.state.decision_branch(&d)), 5);
+    assert_eq!(agg.view.branch_depth(agg.view.decision_branch(&d)), 5);
     let events = spawn(&mut agg, d);
     let refused = events.iter().any(|e| {
         matches!(e, EventPayload::DecisionQueued(q) if matches!(&q.trigger,
@@ -1592,8 +1574,8 @@ fn every_branch_reads_the_same_way() {
     let texts = |at: crate::state::At<'_, '_>| -> Vec<String> {
         at.transcript().iter().map(text_of).collect()
     };
-    let main = agg.state.on(&BranchId::MAIN);
-    let title = agg.state.on(&BranchId::from("title"));
+    let main = agg.view.on(&BranchId::MAIN);
+    let title = agg.view.on(&BranchId::from("title"));
     assert_eq!(texts(main), ["what is the weather in Paris?"]);
     assert_eq!(
         texts(title),
@@ -1605,12 +1587,12 @@ fn every_branch_reads_the_same_way() {
         "a branch that inherits reads its parent's config"
     );
 
-    let first = agg.state.leaf(&BranchId::MAIN).unwrap().to_string();
+    let first = agg.view.leaf(&BranchId::MAIN).unwrap().to_string();
     reply(&mut agg, "c1", said("Sunny.", 10));
     echo(&mut agg);
-    assert_ne!(agg.state.leaf(&BranchId::MAIN), Some(first.as_str()));
+    assert_ne!(agg.view.leaf(&BranchId::MAIN), Some(first.as_str()));
     assert_eq!(
-        texts(agg.state.at(Some(&first))),
+        texts(agg.view.at(Some(&first))),
         ["what is the weather in Paris?"],
         "an older leaf reads the conversation as it was"
     );
@@ -1631,9 +1613,9 @@ fn a_branch_whose_run_failed_is_promoted_from_its_stored_leaf() {
     );
     assert_eq!(branch_closed(&events, "title"), Some(RunEnd::Failed));
     let title = BranchId::from("title");
-    assert!(agg.state.open_run(&title).is_none(), "its run ended");
+    assert!(agg.view.open_run(&title).is_none(), "its run ended");
     let leaf = agg
-        .state
+        .view
         .tree
         .stored(&title)
         .and_then(|s| s.leaf)
@@ -1648,7 +1630,7 @@ fn a_branch_whose_run_failed_is_promoted_from_its_stored_leaf() {
             id: "title".to_string(),
         }],
     );
-    assert_eq!(agg.state.leaf(&BranchId::MAIN), Some(leaf.as_str()));
+    assert_eq!(agg.view.leaf(&BranchId::MAIN), Some(leaf.as_str()));
 }
 
 #[test]
@@ -1664,7 +1646,7 @@ fn a_branch_waiting_on_a_person_cannot_be_promoted() {
             error: ErrorInfo::new(ErrorCode::HandlerError, "no title"),
         }],
     );
-    agg.state.put_interrupt(crate::state::OpenInterrupt {
+    agg.view.put_interrupt(crate::state::OpenInterrupt {
         interrupt_id: "int-1".to_string(),
         origin: crate::protocol::InterruptOrigin::Machine,
         reason: "which title?".to_string(),
@@ -1717,7 +1699,7 @@ fn a_call_that_brings_its_messages_again_without_ids_writes_only_what_is_new() {
     let (d, _) = live_decision(&agg);
     submit_decision(&mut agg, d, vec![], vec![]);
     let leaf = agg
-        .state
+        .view
         .tree
         .stored(&BranchId::from("x1"))
         .and_then(|s| s.leaf);
@@ -1871,7 +1853,7 @@ fn a_branch_recognises_a_tool_result_sent_without_its_id() {
 fn a_subagent_from_root_is_run_by_its_agent_and_a_fork_by_the_caller() {
     let (agg, fork) = delegated("researcher", crate::protocol::SubagentBranch::Head);
     assert_eq!(
-        agg.state.on(&BranchId::from(&fork)).agent(),
+        agg.view.on(&BranchId::from(&fork)).agent(),
         None,
         "a fork runs as the caller, with no reset of its own"
     );
@@ -1903,12 +1885,12 @@ fn a_subagent_from_root_is_run_by_its_agent_and_a_fork_by_the_caller() {
         ),
         &system(),
     );
-    let branch = agg.state.spawned("tc-r").unwrap().session_id.clone();
+    let branch = agg.view.spawned("tc-r").unwrap().session_id.clone();
     let on = BranchId::from(&branch);
-    assert!(agg.state.open_run(&on).is_some(), "the resolved agent runs");
-    assert_eq!(agg.state.on(&on).agent().as_deref(), Some("researcher"));
+    assert!(agg.view.open_run(&on).is_some(), "the resolved agent runs");
+    assert_eq!(agg.view.on(&on).agent().as_deref(), Some("researcher"));
     assert_eq!(
-        agg.state.on(&BranchId::MAIN).agent(),
+        agg.view.on(&BranchId::MAIN).agent(),
         None,
         "main is the session's"
     );
@@ -2016,13 +1998,13 @@ fn a_branch_is_waited_on_while_it_runs_and_continued_when_it_does_not() {
     let call = branch_call_id(&agg, &branch);
     let mut events = reply(&mut agg, &call, said("Found it.", 100));
     for _ in 0..6 {
-        if agg.state.open_run(&BranchId::from(&branch)).is_none() {
+        if agg.view.open_run(&BranchId::from(&branch)).is_none() {
             break;
         }
         events.extend(echo(&mut agg));
     }
     assert!(
-        agg.state.open_run(&BranchId::from(&branch)).is_none(),
+        agg.view.open_run(&BranchId::from(&branch)).is_none(),
         "the run ends"
     );
     let answered: Vec<String> = finished_calls(&events)
@@ -2068,13 +2050,13 @@ fn a_call_waiting_on_a_detached_run_takes_its_answer_and_no_notice_is_posted() {
     };
     reply(&mut agg, "c1", call);
     echo(&mut agg);
-    let branch = agg.state.spawned("tc-r").unwrap().session_id.clone();
+    let branch = agg.view.spawned("tc-r").unwrap().session_id.clone();
     for _ in 0..8 {
         let Some(trigger) = live_decision_kind(&agg) else {
             break;
         };
         let (d, _) = live_decision(&agg);
-        let on_branch = !agg.state.decision_branch(&d).is_main();
+        let on_branch = !agg.view.decision_branch(&d).is_main();
         if on_branch && !matches!(trigger, Trigger::BranchStarted { .. }) {
             break;
         }
@@ -2086,7 +2068,7 @@ fn a_call_waiting_on_a_detached_run_takes_its_answer_and_no_notice_is_posted() {
     let call = branch_call_id(&agg, &branch);
     let mut events = reply(&mut agg, &call, said("Found it.", 100));
     for _ in 0..6 {
-        if agg.state.open_run(&BranchId::from(&branch)).is_none() {
+        if agg.view.open_run(&BranchId::from(&branch)).is_none() {
             break;
         }
         events.extend(echo(&mut agg));
@@ -2095,7 +2077,7 @@ fn a_call_waiting_on_a_detached_run_takes_its_answer_and_no_notice_is_posted() {
         .iter()
         .any(|(id, ok, why)| id == "tc-wait" && *ok && why.contains("Found it.")));
     assert!(
-        agg.state.queued_decisions().into_iter().all(|e| !matches!(
+        agg.view.queued_decisions().into_iter().all(|e| !matches!(
             e.decision().map(|d| &d.trigger),
             Some(Trigger::SubagentNotice { .. })
         )),
@@ -2112,7 +2094,7 @@ fn mixed_reply() -> LlmResponse {
 }
 
 fn main_calls(agg: &Session) -> Vec<String> {
-    agg.state
+    agg.view
         .effects_of(EffectKind::LlmCall)
         .filter(|e| e.branch.is_main())
         .map(|e| e.id.clone())
@@ -2132,7 +2114,7 @@ fn a_tool_and_a_subagent_from_one_reply_both_answer_the_next_call() {
     );
     reply(&mut agg, "c1", mixed_reply());
     echo(&mut agg);
-    let branch = agg.state.spawned("tc-r").unwrap().session_id.clone();
+    let branch = agg.view.spawned("tc-r").unwrap().session_id.clone();
 
     let (d, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::ToolExecute { ref id, .. } if id == "tc-t"));
@@ -2157,8 +2139,8 @@ fn a_tool_and_a_subagent_from_one_reply_both_answer_the_next_call() {
     let answered = |needle: &str| prompt.iter().any(|t| t.contains(needle));
     assert!(answered("result-tc-t"), "got {prompt:?}");
     assert!(answered("Three causes."), "got {prompt:?}");
-    assert!(!agg.state.has_effect(EffectKind::ToolCall, "tc-t"));
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(!agg.view.has_effect(EffectKind::ToolCall, "tc-t"));
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-r"));
 }
 
 #[test]
@@ -2202,7 +2184,7 @@ fn a_message_joining_while_a_subagent_runs_waits_for_its_answer() {
         at("Three causes.") < at("only the main cause"),
         "the answer, then the joined message: {prompt:?}"
     );
-    assert_eq!(agg.state.turn_id(), Some("turn-1"), "it joined the turn");
+    assert_eq!(agg.view.turn_id(), Some("turn-1"), "it joined the turn");
 }
 
 fn detached_call(call: &str, task: &str) -> ToolCall {
@@ -2217,7 +2199,7 @@ fn detached_call(call: &str, task: &str) -> ToolCall {
 }
 
 fn notices(agg: &Session) -> Vec<Vec<String>> {
-    agg.state
+    agg.view
         .queued_decisions()
         .into_iter()
         .filter_map(|e| match &e.decision()?.trigger {
@@ -2256,7 +2238,7 @@ fn detached_results_landing_mid_turn_share_one_notice() {
     }
     let busy = main_calls(&agg);
     assert_eq!(busy.len(), 1, "the turn goes on while both run");
-    let runs = ["tc-a", "tc-b"].map(|c| agg.state.spawned(c).unwrap().session_id.clone());
+    let runs = ["tc-a", "tc-b"].map(|c| agg.view.spawned(c).unwrap().session_id.clone());
 
     let a = branch_call_id(&agg, &runs[0]);
     reply(&mut agg, &a, said("Found a.", 100));
@@ -2280,8 +2262,8 @@ fn detached_results_landing_mid_turn_share_one_notice() {
     assert_eq!(held.len(), 1, "one notice holds while the turn runs");
     assert_eq!(held[0].len(), 2, "both results ride one wake-up");
     assert!(held[0][0].contains("Found a.") && held[0][1].contains("Found b."));
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-a"));
-    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-b"));
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-a"));
+    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-b"));
 
     reply(&mut agg, &busy[0], said("Both are running.", 100));
     while live_decision_kind(&agg).is_some() {
@@ -2303,7 +2285,7 @@ fn a_script_starts_a_subagent_and_reads_its_answer() {
     let config = AgentConfig {
         codemode: Some(crate::codemode::Language::Javascript),
         ..with_subagents(crate::protocol::SubagentBranch::Head, "researcher")
-            .state
+            .view
             .on(&BranchId::MAIN)
             .config()
             .unwrap()
@@ -2336,7 +2318,7 @@ fn a_script_starts_a_subagent_and_reads_its_answer() {
     );
     echo(&mut agg);
     assert!(script_work(&agg).is_none(), "the script waits on the run");
-    let branch = agg.state.spawned(&call).unwrap().session_id.clone();
+    let branch = agg.view.spawned(&call).unwrap().session_id.clone();
     echo(&mut agg);
 
     let asked = branch_call_id(&agg, &branch);
@@ -2356,7 +2338,7 @@ fn a_script_starts_a_subagent_and_reads_its_answer() {
         "the script is still the turn's"
     );
     assert!(
-        agg.state
+        agg.view
             .on(&BranchId::MAIN)
             .transcript()
             .iter()

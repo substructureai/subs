@@ -133,12 +133,12 @@ mod tests {
         assert!(serde_json::from_str::<ClientInputRequest>(body).is_ok());
     }
 
-    fn view_of(state: View) -> SessionView {
+    fn view_of(view: View) -> SessionView {
         SessionView {
-            status: state.projected_status(),
-            tree: state.message_tree(),
+            status: view.projected_status(),
+            tree: view.message_tree(),
             versions: Default::default(),
-            state: state.state,
+            state: view.state,
         }
     }
 
