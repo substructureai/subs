@@ -247,7 +247,11 @@ fn a_fork_reads_the_conversation_and_then_its_own_messages() {
         .expect("the branch started");
     assert_eq!(branch.from.as_deref(), Some("u1"));
     assert_eq!(
-        agg.view.message_tree().head_id.as_deref(),
+        agg.view
+            .on(&BranchId::MAIN)
+            .message_tree()
+            .head_id
+            .as_deref(),
         Some("u1"),
         "the head stays"
     );
@@ -533,6 +537,7 @@ fn the_conversation_cannot_land_on_an_open_branch() {
     let (d, _) = live_decision(&agg);
     let landing: Vec<DraftMessage> = agg
         .view
+        .on(&BranchId::MAIN)
         .message_tree()
         .path_to(&own)
         .into_iter()
@@ -555,7 +560,14 @@ fn a_branch_with_work_out_cannot_be_promoted() {
             id: "title".to_string(),
         }],
     );
-    assert_eq!(agg.view.message_tree().head_id.as_deref(), Some("u1"));
+    assert_eq!(
+        agg.view
+            .on(&BranchId::MAIN)
+            .message_tree()
+            .head_id
+            .as_deref(),
+        Some("u1")
+    );
     assert!(agg.view.open_run(&BranchId::from("title")).is_some());
 }
 
@@ -2344,5 +2356,59 @@ fn a_script_starts_a_subagent_and_reads_its_answer() {
             .iter()
             .all(|m| m.tool_call_id.as_deref() != Some(call.as_str())),
         "the model does not hear of it"
+    );
+}
+
+#[test]
+fn a_branch_reads_the_files_on_its_own_path() {
+    let mut agg = create_session_with_config(
+        "sess-b",
+        "tenant-a",
+        "user-1",
+        Some(AgentConfig {
+            attachments: Some(crate::attachments::Attachments {
+                tools: vec![crate::attachments::Tool::Read],
+                ..Default::default()
+            }),
+            ..agent_config("m1")
+        }),
+    );
+    user_turn(&mut agg, "u1", "summarise the file", "turn-1");
+    let file = crate::attachments::Attachment {
+        id: "sales.csv".to_string(),
+        mime: "text/csv".to_string(),
+        size: 42,
+        uri: "blob://tenant-a/sales".to_string(),
+    };
+    let task = DraftMessage {
+        content: Some(Content::Parts(vec![
+            crate::protocol::StoredContent::Attachment(file.clone()),
+        ])),
+        ..node_msg("", Role::User, "")
+    };
+    let (d, _) = live_decision(&agg);
+    submit_decision(
+        &mut agg,
+        d,
+        vec![node_msg("u1", Role::User, "summarise the file")],
+        vec![
+            tree_call("c1"),
+            branch_call(
+                "t1",
+                start("reader", BranchFrom::Head, BranchMode::Detached),
+                vec![task],
+            ),
+        ],
+    );
+    reply(&mut agg, "t1", calling("attachment_read", "tc-b"));
+    echo(&mut agg);
+    let call = agg
+        .view
+        .attachment_call("tc-b")
+        .expect("the engine reads this one");
+    assert_eq!(
+        call.attachments,
+        [file],
+        "the file arrived on the branch, not the conversation"
     );
 }

@@ -1017,18 +1017,6 @@ impl View {
             _ => None,
         }
     }
-
-    pub fn tool_handler_for(&self, name: &str) -> ToolHandler {
-        self.on(&BranchId::MAIN).tool_handler(name)
-    }
-
-    pub fn connector_tool_for(&self, name: &str) -> Option<ConnectorTool> {
-        self.on(&BranchId::MAIN).connector_tool(name)
-    }
-
-    pub fn retry_config(&self) -> Option<RetryConfig> {
-        self.on(&BranchId::MAIN).retry_config()
-    }
 }
 
 impl View {
@@ -1053,7 +1041,7 @@ impl View {
             tool: crate::attachments::Tool::of_name(&call.name)?,
             arguments: call.arguments.clone(),
             attachments: crate::attachments::on_path(
-                &self.message_tree(),
+                &self.at(effect.asked_at.as_deref()).message_tree(),
                 self.tree.message_at(effect.asked_at.as_deref()).as_deref(),
             ),
         })

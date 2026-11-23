@@ -685,7 +685,7 @@ impl View {
                 .find(|t| t.name == name)?
                 .output;
         }
-        let tree = self.message_tree();
+        let tree = self.at(effect.asked_at.as_deref()).message_tree();
         let path = tree.path_to(tree.head_id.as_deref()?);
         match declared_tool(tool_call_id, name, &path, |id| self.call_tools(id)) {
             DeclaredTool::Declared(tool) => tool.output,

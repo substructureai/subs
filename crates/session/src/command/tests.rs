@@ -1771,7 +1771,7 @@ fn tool_echo_frozen_before_recording_folds_at_the_write_seam() {
         })
         .collect();
     assert_eq!(new_ids, ["u2"], "only the new turn is news; got {events:?}");
-    let tree = agg.view.message_tree();
+    let tree = agg.view.on(&BranchId::MAIN).message_tree();
     let u2 = tree.nodes.iter().find(|n| n.message.id == "u2").unwrap();
     assert_eq!(
         u2.parent_id.as_deref(),
@@ -7541,12 +7541,14 @@ fn connector_tools_reach_the_model_and_route_to_the_engine() {
     let mut agg = session_with_connectors(&["sentry"], &["search_issues"]);
 
     assert_eq!(
-        agg.view.tool_handler_for("sentry__search_issues"),
+        agg.view
+            .on(&BranchId::MAIN)
+            .tool_handler("sentry__search_issues"),
         ToolHandler::Server,
         "a connector-resolved name runs on the engine"
     );
     assert_eq!(
-        agg.view.tool_handler_for("something_else"),
+        agg.view.on(&BranchId::MAIN).tool_handler("something_else"),
         ToolHandler::Worker,
         "an undeclared name still gets its contract error on the worker"
     );
@@ -8007,7 +8009,7 @@ fn a_searched_connector_offers_two_tools_however_many_it_has() {
         "the engine still holds each one; only the request leaves them out"
     );
     assert_eq!(
-        agg.view.tool_handler_for("tool_search"),
+        agg.view.on(&BranchId::MAIN).tool_handler("tool_search"),
         ToolHandler::Server,
         "both are the engine's to run"
     );
@@ -8454,12 +8456,12 @@ fn a_worker_tool_takes_a_search_name_and_the_other_half_survives() {
         "the drop is recorded, so a report can name it"
     );
     assert_eq!(
-        agg.view.tool_handler_for("tool_search"),
+        agg.view.on(&BranchId::MAIN).tool_handler("tool_search"),
         ToolHandler::Worker,
         "the worker runs its own"
     );
     assert_eq!(
-        agg.view.tool_handler_for("call_tool"),
+        agg.view.on(&BranchId::MAIN).tool_handler("call_tool"),
         ToolHandler::Server,
         "and the engine still runs the executor the worker did not replace"
     );
@@ -8902,7 +8904,9 @@ fn a_deferred_connector_tool_carries_its_output_contract() {
 fn a_deferred_tool_is_still_the_engines_to_run() {
     let agg = session_with_searched_connector("sentry", &["search_issues"]);
     assert_eq!(
-        agg.view.tool_handler_for("sentry__search_issues"),
+        agg.view
+            .on(&BranchId::MAIN)
+            .tool_handler("sentry__search_issues"),
         ToolHandler::Server
     );
     assert!(
@@ -9199,7 +9203,9 @@ fn a_declared_tool_keeps_its_name_and_its_handler_against_a_connector() {
     settle_sync(&mut agg, "sentry", &["search_issues"]);
 
     assert_eq!(
-        agg.view.tool_handler_for("sentry__search_issues"),
+        agg.view
+            .on(&BranchId::MAIN)
+            .tool_handler("sentry__search_issues"),
         ToolHandler::Worker,
         "the config claims the name, so the connector never takes it"
     );
@@ -10178,7 +10184,7 @@ fn truncating_view_moves_head_and_forks_the_regenerated_reply() {
         None,
     );
     assert_eq!(agg.view.leaf(&BranchId::MAIN), Some("a2"));
-    let tree = agg.view.message_tree();
+    let tree = agg.view.on(&BranchId::MAIN).message_tree();
     let a2 = tree.nodes.iter().find(|n| n.message.id == "a2").unwrap();
     assert_eq!(
         a2.parent_id.as_deref(),

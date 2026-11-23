@@ -812,7 +812,7 @@ impl Working {
     fn execute(&mut self, step: ScheduleStep) {
         match step {
             ScheduleStep::RequestFetch { connection_id } => {
-                let config = self.view.retry_config();
+                let config = self.view.on(&BranchId::MAIN).retry_config();
                 self.emit(EventPayload::ConnectorSyncRequested(
                     ConnectorSyncRequested {
                         node: None,
@@ -1225,7 +1225,7 @@ impl Working {
                         );
                         continue;
                     }
-                    let config = self.view.retry_config();
+                    let config = self.view.on(&BranchId::MAIN).retry_config();
                     self.emit(EventPayload::ConnectorSyncRequested(
                         ConnectorSyncRequested {
                             node: None,

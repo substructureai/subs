@@ -508,7 +508,7 @@ impl Session {
             return Vec::new();
         };
         let attachments = crate::attachments::on_path(
-            &self.view.message_tree(),
+            &self.view.at(effect.asked_at.as_deref()).message_tree(),
             self.view
                 .tree
                 .message_at(effect.asked_at.as_deref())

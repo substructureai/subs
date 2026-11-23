@@ -132,7 +132,7 @@ fn wire(t: &Trace) -> DecisionTrigger {
     crate::request::wire_trigger(
         t.live_trigger(),
         &at.transcript(),
-        &t.agg.view.message_tree(),
+        &t.agg.view.on(&BranchId::MAIN).message_tree(),
         &t.agg.view,
     )
     .expect("a readable trigger")
@@ -665,7 +665,7 @@ fn a_summary_keeps_earlier_turns_out_of_the_running_one() {
     let summary = "The earlier conversation was summarized:\n\nthey asked twice";
     assert_eq!(path(&t), [summary, "q2", "a2", "q3"]);
 
-    let tree = t.agg.view.message_tree();
+    let tree = t.agg.view.on(&BranchId::MAIN).message_tree();
     let chat = tree.path_to(tree.head_id.as_deref().unwrap());
     let running = texts(&crate::context::turn_messages(&t.agg.view, &chat));
 
@@ -690,7 +690,7 @@ fn a_turn_that_wrote_nothing_on_the_path_keeps_the_whole_history() {
         Default::default(),
     ));
 
-    let tree = t.agg.view.message_tree();
+    let tree = t.agg.view.on(&BranchId::MAIN).message_tree();
     let chat = tree.path_to(tree.head_id.as_deref().unwrap());
     let running = texts(&crate::context::turn_messages(&t.agg.view, &chat));
 

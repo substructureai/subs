@@ -378,7 +378,7 @@ impl Trace {
     }
 
     fn recorded(&self) -> Vec<DraftMessage> {
-        let tree = self.agg.view.message_tree();
+        let tree = self.agg.view.on(&BranchId::MAIN).message_tree();
         match tree.head_id.as_deref() {
             Some(head) => tree
                 .path_to(head)

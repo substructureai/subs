@@ -507,10 +507,6 @@ impl View {
             .collect()
     }
 
-    pub fn message_tree(&self) -> MessageTree {
-        self.on(&BranchId::MAIN).message_tree()
-    }
-
     pub fn on(&self, branch: &BranchId) -> At<'_, '_> {
         self.at(self.leaf(branch))
     }
@@ -988,7 +984,7 @@ mod tree_tests {
         put(&mut s, "u1", None, message("u1"));
         put(&mut s, "s1", Some("u1"), state(1));
         put(&mut s, "u2", Some("s1"), message("u2"));
-        let tree = s.message_tree();
+        let tree = s.on(&BranchId::MAIN).message_tree();
         assert_eq!(tree.head_id.as_deref(), Some("u2"));
         let parents: Vec<_> = tree.nodes.iter().map(|n| n.parent_id.clone()).collect();
         assert_eq!(parents, vec![None, Some("u1".to_string())]);

@@ -1654,7 +1654,7 @@ mod branches {
     fn an_edit_leaves_only_the_active_branch_in_memory() {
         let (store, session) = started();
 
-        let tree = session.view().message_tree();
+        let tree = session.view().on(&BranchId::MAIN).message_tree();
         assert_eq!(tree.head_id.as_deref(), Some("b1"));
         assert!(session.view().has_node("u1"));
         assert!(
@@ -1690,7 +1690,15 @@ mod branches {
         );
 
         assert!(events.iter().any(|e| matches!(e, Logged::BranchMoved(_))));
-        assert_eq!(session.view().message_tree().head_id.as_deref(), Some("a1"));
+        assert_eq!(
+            session
+                .view()
+                .on(&BranchId::MAIN)
+                .message_tree()
+                .head_id
+                .as_deref(),
+            Some("a1")
+        );
         assert!(session.view().has_node("b1"), "the edited branch is kept");
         assert_eq!(
             state_value(&session),
@@ -1698,7 +1706,12 @@ mod branches {
         );
         let reloaded = load(&store, Settings::default());
         assert_eq!(
-            reloaded.view().message_tree().head_id.as_deref(),
+            reloaded
+                .view()
+                .on(&BranchId::MAIN)
+                .message_tree()
+                .head_id
+                .as_deref(),
             Some("a1")
         );
         assert_eq!(
@@ -1755,7 +1768,15 @@ mod branches {
                 .collect();
             settled(&store, &mut session, n, path, None);
         }
-        assert!(session.view().message_tree().nodes.len() > 40);
+        assert!(
+            session
+                .view()
+                .on(&BranchId::MAIN)
+                .message_tree()
+                .nodes
+                .len()
+                > 40
+        );
 
         turn(&store, &mut session, 30);
         settled(
@@ -1769,9 +1790,25 @@ mod branches {
             Some(serde_json::json!({ "reset": true })),
         );
 
-        assert_eq!(session.view().message_tree().nodes.len(), 2);
+        assert_eq!(
+            session
+                .view()
+                .on(&BranchId::MAIN)
+                .message_tree()
+                .nodes
+                .len(),
+            2
+        );
         let reloaded = load(&store, Settings::default());
-        assert_eq!(reloaded.view().message_tree().nodes.len(), 2);
+        assert_eq!(
+            reloaded
+                .view()
+                .on(&BranchId::MAIN)
+                .message_tree()
+                .nodes
+                .len(),
+            2
+        );
         assert_eq!(state_value(&reloaded), serde_json::json!({ "reset": true }));
     }
 }

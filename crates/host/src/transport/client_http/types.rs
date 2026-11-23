@@ -136,7 +136,7 @@ mod tests {
     fn view_of(view: View) -> SessionView {
         SessionView {
             status: view.projected_status(),
-            tree: view.message_tree(),
+            tree: view.on(&BranchId::MAIN).message_tree(),
             versions: Default::default(),
             state: view.state,
         }

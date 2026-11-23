@@ -50,7 +50,9 @@ pub fn snapshot_events(
     run_id: String,
     session: Option<&View>,
 ) -> Vec<AgUiEvent> {
-    let tree = session.map(View::message_tree).unwrap_or_default();
+    let tree = session
+        .map(|s| s.on(&BranchId::MAIN).message_tree())
+        .unwrap_or_default();
     let outcome = session.and_then(|s| {
         let interrupts = open_interrupts(s);
         (!interrupts.is_empty()).then_some(RunOutcome::Interrupt { interrupts })
