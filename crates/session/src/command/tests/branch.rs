@@ -148,6 +148,16 @@ fn lower(action: DecisionAction) -> Option<Action> {
             error: ErrorInfo::handler(error),
             retryable: false,
         },
+        DecisionAction::ToolResult {
+            id: Some(id),
+            attempt,
+            result: Some(result),
+            ..
+        } => Action::ToolResult {
+            id,
+            attempt,
+            result: serde_json::from_value(result).expect("a stored result"),
+        },
         DecisionAction::Done { data } => Action::Done { data },
         DecisionAction::Fail { error } => Action::Fail { error },
         DecisionAction::SpawnSubagent {
@@ -2090,5 +2100,267 @@ fn a_call_waiting_on_a_detached_run_takes_its_answer_and_no_notice_is_posted() {
             Some(Trigger::SubagentNotice { .. })
         )),
         "the waiter took the answer, so no notice is posted"
+    );
+}
+
+fn mixed_reply() -> LlmResponse {
+    let mut response = delegating("researcher", "tc-r", "Find the causes.");
+    response
+        .tool_calls
+        .insert(0, calling("lookup", "tc-t").tool_calls.remove(0));
+    response
+}
+
+fn main_calls(agg: &Session) -> Vec<String> {
+    agg.state
+        .effects_of(EffectKind::LlmCall)
+        .filter(|e| e.branch.is_main())
+        .map(|e| e.id.clone())
+        .collect()
+}
+
+#[test]
+fn a_tool_and_a_subagent_from_one_reply_both_answer_the_next_call() {
+    let mut agg = with_subagents(crate::protocol::SubagentBranch::Head, "researcher");
+    user_turn(&mut agg, "u1", "why did the deploy fail?", "turn-1");
+    let (d, _) = live_decision(&agg);
+    submit_decision(
+        &mut agg,
+        d,
+        vec![node_msg("u1", Role::User, "why did the deploy fail?")],
+        vec![tree_call("c1")],
+    );
+    reply(&mut agg, "c1", mixed_reply());
+    echo(&mut agg);
+    let branch = agg.state.spawned("tc-r").unwrap().session_id.clone();
+
+    let (d, trigger) = live_decision(&agg);
+    assert!(matches!(trigger, Trigger::ToolExecute { ref id, .. } if id == "tc-t"));
+    submit_decision(&mut agg, d, vec![], vec![tool_result_action("tc-t")]);
+    while live_decision_kind(&agg).is_some() {
+        echo(&mut agg);
+    }
+    assert!(
+        main_calls(&agg).is_empty(),
+        "the tool is answered, but the subagent is still out"
+    );
+
+    let call = branch_call_id(&agg, &branch);
+    reply(&mut agg, &call, said("Three causes.", 100));
+    while live_decision_kind(&agg).is_some() {
+        echo(&mut agg);
+    }
+
+    let next = main_calls(&agg);
+    assert_eq!(next.len(), 1, "one call reads both answers");
+    let prompt = prompt_texts(&agg, &next[0]);
+    let answered = |needle: &str| prompt.iter().any(|t| t.contains(needle));
+    assert!(answered("result-tc-t"), "got {prompt:?}");
+    assert!(answered("Three causes."), "got {prompt:?}");
+    assert!(!agg.state.has_effect(EffectKind::ToolCall, "tc-t"));
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-r"));
+}
+
+#[test]
+fn a_message_joining_while_a_subagent_runs_waits_for_its_answer() {
+    let (mut agg, branch) = delegated("researcher", crate::protocol::SubagentBranch::Head);
+    dispatch(
+        &mut agg,
+        CommandPayload::SubmitClientPayload {
+            payload: ClientPayload::Message(ClientMessage {
+                message: node_msg("u2", Role::User, "only the main cause"),
+                stream: false,
+            }),
+            turn: TurnTarget::Open("turn-1".to_string()),
+            queue: QueueMode::Join,
+            metadata: Default::default(),
+        },
+        &frontend(),
+    );
+    assert!(
+        live_decision_kind(&agg).is_none(),
+        "the joined message waits on the subagent"
+    );
+    assert!(main_calls(&agg).is_empty());
+
+    let call = branch_call_id(&agg, &branch);
+    reply(&mut agg, &call, said("Three causes.", 100));
+    while live_decision_kind(&agg).is_some() {
+        echo(&mut agg);
+    }
+
+    let next = main_calls(&agg);
+    assert_eq!(next.len(), 1, "one call reads the answer and the message");
+    let prompt = prompt_texts(&agg, &next[0]);
+    let at = |needle: &str| {
+        prompt
+            .iter()
+            .position(|t| t.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} is not in {prompt:?}"))
+    };
+    assert!(
+        at("Three causes.") < at("only the main cause"),
+        "the answer, then the joined message: {prompt:?}"
+    );
+    assert_eq!(agg.state.turn_id(), Some("turn-1"), "it joined the turn");
+}
+
+fn detached_call(call: &str, task: &str) -> ToolCall {
+    ToolCall {
+        id: call.to_string(),
+        call_type: "function".to_string(),
+        function: ToolCallFunction {
+            name: "researcher".to_string(),
+            arguments: serde_json::json!({ "message": task, "mode": "detached" }).to_string(),
+        },
+    }
+}
+
+fn notices(agg: &Session) -> Vec<Vec<String>> {
+    agg.state
+        .queued_decisions()
+        .into_iter()
+        .filter_map(|e| match &e.decision()?.trigger {
+            Trigger::SubagentNotice { messages, .. } => Some(
+                messages
+                    .iter()
+                    .map(|m| text_of(&m.clone().recorded(String::new())))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn detached_results_landing_mid_turn_share_one_notice() {
+    let mut agg = with_subagents(crate::protocol::SubagentBranch::Head, "researcher");
+    user_turn(&mut agg, "u1", "look into both", "turn-1");
+    let (d, _) = live_decision(&agg);
+    submit_decision(
+        &mut agg,
+        d,
+        vec![node_msg("u1", Role::User, "look into both")],
+        vec![tree_call("c1")],
+    );
+    let response = LlmResponse {
+        tool_calls: vec![
+            detached_call("tc-a", "dig a"),
+            detached_call("tc-b", "dig b"),
+        ],
+        ..calling("researcher", "tc-a")
+    };
+    reply(&mut agg, "c1", response);
+    while live_decision_kind(&agg).is_some() {
+        echo(&mut agg);
+    }
+    let busy = main_calls(&agg);
+    assert_eq!(busy.len(), 1, "the turn goes on while both run");
+    let runs = ["tc-a", "tc-b"].map(|c| agg.state.spawned(c).unwrap().session_id.clone());
+
+    let a = branch_call_id(&agg, &runs[0]);
+    reply(&mut agg, &a, said("Found a.", 100));
+    echo(&mut agg);
+    assert_eq!(
+        notices(&agg).len(),
+        1,
+        "the first result waits for the turn"
+    );
+
+    let b = branch_call_id(&agg, &runs[1]);
+    reply(&mut agg, &b, said("Found b.", 100));
+    let events = echo(&mut agg);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EventPayload::DecisionDropped(_))),
+        "the second result folds into the first notice"
+    );
+    let held = notices(&agg);
+    assert_eq!(held.len(), 1, "one notice holds while the turn runs");
+    assert_eq!(held[0].len(), 2, "both results ride one wake-up");
+    assert!(held[0][0].contains("Found a.") && held[0][1].contains("Found b."));
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-a"));
+    assert!(!agg.state.has_effect(EffectKind::Subagent, "tc-b"));
+
+    reply(&mut agg, &busy[0], said("Both are running.", 100));
+    while live_decision_kind(&agg).is_some() {
+        echo(&mut agg);
+    }
+    let woke = main_calls(&agg);
+    assert_eq!(woke.len(), 1, "the notice wakes the conversation once");
+    let prompt = prompt_texts(&agg, &woke[0]);
+    let heard = |needle: &str| prompt.iter().filter(|t| t.contains(needle)).count();
+    assert_eq!(
+        (heard("Found a."), heard("Found b.")),
+        (1, 1),
+        "got {prompt:?}"
+    );
+}
+
+#[test]
+fn a_script_starts_a_subagent_and_reads_its_answer() {
+    let config = AgentConfig {
+        codemode: Some(crate::codemode::Language::Javascript),
+        ..with_subagents(crate::protocol::SubagentBranch::Head, "researcher")
+            .state
+            .on(&BranchId::MAIN)
+            .config()
+            .unwrap()
+            .clone()
+    };
+    let mut agg = create_session_with_config("sess-s", "tenant-a", "user-1", Some(config));
+    user_turn(&mut agg, "u1", "check the logs", "turn-1");
+    let (d, _) = live_decision(&agg);
+    submit_decision(
+        &mut agg,
+        d,
+        vec![node_msg("u1", Role::User, "check the logs")],
+        vec![tree_call("c1")],
+    );
+    let code = serde_json::json!({ "code": "..." }).to_string();
+    let mut run = calling(crate::protocol::RUN_CODE, "tc-1");
+    run.tool_calls[0].function.arguments = code;
+    reply(&mut agg, "c1", run);
+    echo(&mut agg);
+    assert!(script_work(&agg).is_some());
+
+    let events = step_asks(&mut agg, 0, &[("researcher", r#"{"message":"dig"}"#)]);
+    let (decision, asked) = codemode_calls(&events).expect("the step asks about its call");
+    let call = asked[0].id.clone();
+    assert!(
+        matches!(&proposed_for(&agg, &decision).actions[..],
+            [DecisionAction::SpawnSubagent { tool_call_id, agent_id, .. }]
+                if *tool_call_id == call && agent_id == "researcher"),
+        "the engine proposes the spawn"
+    );
+    echo(&mut agg);
+    assert!(script_work(&agg).is_none(), "the script waits on the run");
+    let branch = agg.state.spawned(&call).unwrap().session_id.clone();
+    echo(&mut agg);
+
+    let asked = branch_call_id(&agg, &branch);
+    assert_eq!(
+        prompt_texts(&agg, &asked).last().map(String::as_str),
+        Some("dig")
+    );
+    reply(&mut agg, &asked, said("Three causes.", 100));
+    while live_decision_kind(&agg).is_some() {
+        echo(&mut agg);
+    }
+
+    let script = script_work(&agg).expect("the script runs again");
+    assert!(script.calls[0].output.contains("Three causes."));
+    assert!(
+        main_calls(&agg).is_empty(),
+        "the script is still the turn's"
+    );
+    assert!(
+        agg.state
+            .on(&BranchId::MAIN)
+            .transcript()
+            .iter()
+            .all(|m| m.tool_call_id.as_deref() != Some(call.as_str())),
+        "the model does not hear of it"
     );
 }
