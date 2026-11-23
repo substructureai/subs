@@ -4,9 +4,7 @@ use crate::state::View;
 use chrono::{DateTime, Utc};
 
 use super::decision::Trigger;
-use super::state::{
-    EffectKind, EffectPayload, EffectTracking, QueueEntry, SessionState, SessionStatus,
-};
+use super::state::{EffectKind, EffectPayload, EffectTracking, QueueEntry, SessionState};
 use crate::connectors::ConnectionPath;
 use crate::protocol::EffectStatus;
 use crate::state::BranchId;
@@ -263,9 +261,6 @@ pub fn waiting_on(state: &View) -> HashMap<(EffectKind, String), Vec<String>> {
 }
 
 pub fn wake_at(state: &View, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    if matches!(state.status, SessionStatus::Done) {
-        return None;
-    }
     if !plan(state, now).is_empty() {
         return Some(now);
     }
@@ -302,9 +297,7 @@ mod tests {
     }
 
     fn state() -> View {
-        let mut s = View::new("sess-1".to_string());
-        s.status = SessionStatus::Idle;
-        s
+        View::new("sess-1".to_string())
     }
 
     fn tracking(status: EffectStatus) -> EffectTracking {
@@ -783,15 +776,6 @@ mod tests {
             Some(started + chrono::Duration::seconds(60)),
             "measured from the first dispatch, so retries cannot buy more time"
         );
-    }
-
-    #[test]
-    fn a_done_session_never_wakes() {
-        let mut s = state();
-        s.status = SessionStatus::Done;
-        add_llm(&mut s, "call-1", EffectStatus::Pending);
-        deadline(&mut s, EffectKind::LlmCall, "call-1", epoch());
-        assert_eq!(wake_at(&s, epoch()), None);
     }
 
     #[test]

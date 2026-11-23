@@ -73,7 +73,6 @@ pub fn session_response(session_id: String, view: &SessionView) -> ClientSession
     let session = &view.state;
     let status = match view.status {
         SessionStatus::Idle => "idle",
-        SessionStatus::Done => "done",
         SessionStatus::Interrupted { .. } => "interrupted",
     };
     let messages = view

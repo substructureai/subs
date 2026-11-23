@@ -35,7 +35,6 @@ pub enum SessionActivity {
     Running,
     Waiting,
     Failed,
-    Done,
     #[default]
     Idle,
 }
@@ -46,7 +45,6 @@ impl SessionActivity {
             _ if running => Self::Running,
             SessionStatus::Interrupted { .. } => Self::Waiting,
             _ if last_turn_failed => Self::Failed,
-            SessionStatus::Done => Self::Done,
             SessionStatus::Idle => Self::Idle,
         }
     }
@@ -56,21 +54,14 @@ impl SessionActivity {
             Self::Running => "running",
             Self::Waiting => "waiting",
             Self::Failed => "failed",
-            Self::Done => "done",
             Self::Idle => "idle",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [
-            Self::Running,
-            Self::Waiting,
-            Self::Failed,
-            Self::Done,
-            Self::Idle,
-        ]
-        .into_iter()
-        .find(|a| a.as_str() == s)
+        [Self::Running, Self::Waiting, Self::Failed, Self::Idle]
+            .into_iter()
+            .find(|a| a.as_str() == s)
     }
 }
 

@@ -53,7 +53,6 @@ pub enum SessionStatus {
         origin: InterruptOrigin,
         reason: String,
     },
-    Done,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -469,7 +468,7 @@ impl SessionState {
         SessionState {
             deliveries: BTreeMap::new(),
             session_id,
-            status: SessionStatus::Done,
+            status: SessionStatus::Idle,
             agent_id: None,
             owner: None,
             token_usage: Usage::default(),

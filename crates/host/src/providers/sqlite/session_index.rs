@@ -849,12 +849,8 @@ mod tests {
             SessionActivity::Waiting
         );
         assert_eq!(
-            SessionActivity::of(&SessionStatus::Done, false, true),
+            SessionActivity::of(&SessionStatus::Idle, false, true),
             SessionActivity::Failed
-        );
-        assert_eq!(
-            SessionActivity::of(&SessionStatus::Done, false, false),
-            SessionActivity::Done
         );
         assert_eq!(
             SessionActivity::of(&SessionStatus::Idle, false, false),
