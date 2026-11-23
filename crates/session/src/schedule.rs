@@ -4,7 +4,7 @@ use crate::state::View;
 use chrono::{DateTime, Utc};
 
 use super::decision::Trigger;
-use super::state::{EffectKind, EffectPayload, EffectTracking, QueueEntry, SessionState};
+use super::state::{EffectPayload, EffectTracking, QueueEntry, SessionState, WorkKind};
 use crate::connectors::ConnectionPath;
 use crate::protocol::EffectStatus;
 use crate::state::BranchId;
@@ -13,10 +13,10 @@ use crate::state::BranchId;
 pub enum Dep {
     ConnectorSettled { connection_id: ConnectionPath },
     DecisionSettled { decision_id: String },
-    EntryDispatched { kind: EffectKind, id: String },
+    EntryDispatched { kind: WorkKind, id: String },
     InterruptResumed { interrupt_id: String },
     TurnSettled { turn_id: String },
-    WorkSettled { kind: EffectKind, id: String },
+    WorkSettled { kind: WorkKind, id: String },
 }
 
 impl Dep {
@@ -35,11 +35,11 @@ impl Dep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleStep {
     RequestFetch { connection_id: ConnectionPath },
-    Dispatch { kind: EffectKind, id: String },
-    VoidPhantom { kind: EffectKind, id: String },
-    TimeOut { kind: EffectKind, id: String },
-    Retry { kind: EffectKind, id: String },
-    Resend { kind: EffectKind, id: String },
+    Dispatch { kind: WorkKind, id: String },
+    VoidPhantom { kind: WorkKind, id: String },
+    TimeOut { kind: WorkKind, id: String },
+    Retry { kind: WorkKind, id: String },
+    Resend { kind: WorkKind, id: String },
     RedispatchDecision { decision_id: String },
     EndQuietTurn,
 }
@@ -94,7 +94,7 @@ fn walk_order(state: &SessionState) -> Vec<&QueueEntry> {
 }
 
 fn is_resume_decision(state: &SessionState, entry: &QueueEntry) -> bool {
-    entry.kind == EffectKind::Decision
+    entry.kind == WorkKind::Decision
         && state
             .worker_decision(&entry.id)
             .is_some_and(|d| matches!(d.trigger, Trigger::InterruptResumed { .. }))
@@ -104,7 +104,7 @@ fn walk(state: &View) -> Vec<ScheduleStep> {
     let mut steps = Vec::new();
     let lanes = |e: &crate::state::EffectState| state.lane(&e.branch);
     let mut taken: std::collections::HashSet<BranchId> = state
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .filter(|e| e.tracking.status() == EffectStatus::Pending)
         .map(lanes)
         .collect();
@@ -121,7 +121,7 @@ fn walk(state: &View) -> Vec<ScheduleStep> {
             continue;
         }
         let takes_slot =
-            entry.kind == EffectKind::Decision && state.has_effect(EffectKind::Decision, &entry.id);
+            entry.kind == WorkKind::Decision && state.has_effect(WorkKind::Decision, &entry.id);
         if (takes_slot && taken.contains(&lane)) || entry_blocked(state, entry) {
             stopped.insert(lane);
             continue;
@@ -162,9 +162,9 @@ fn sweep(state: &View, now: DateTime<Utc>) -> Option<ScheduleStep> {
 
 fn first_due(
     state: &SessionState,
-    kinds: &[EffectKind],
+    kinds: &[WorkKind],
     due: impl Fn(&EffectTracking) -> bool,
-) -> Option<(EffectKind, String)> {
+) -> Option<(WorkKind, String)> {
     kinds.iter().find_map(|kind| {
         state
             .effects_of(*kind)
@@ -173,23 +173,23 @@ fn first_due(
     })
 }
 
-const SWEEP_ORDER: [EffectKind; 6] = [
-    EffectKind::LlmCall,
-    EffectKind::System1Call,
-    EffectKind::ToolCall,
-    EffectKind::ConnectorSync,
-    EffectKind::Subagent,
-    EffectKind::Decision,
+const SWEEP_ORDER: [WorkKind; 6] = [
+    WorkKind::LlmCall,
+    WorkKind::System1Call,
+    WorkKind::ToolCall,
+    WorkKind::ConnectorSync,
+    WorkKind::Subagent,
+    WorkKind::Decision,
 ];
 
-fn first_timed_out(state: &SessionState, now: DateTime<Utc>) -> Option<(EffectKind, String)> {
+fn first_timed_out(state: &SessionState, now: DateTime<Utc>) -> Option<(WorkKind, String)> {
     first_due(state, &SWEEP_ORDER, |t| {
         t.expiry().is_some_and(|d| d <= now)
     })
 }
 
-fn first_due_retry(state: &SessionState, now: DateTime<Utc>) -> Option<(EffectKind, String)> {
-    let kinds: Vec<EffectKind> = SWEEP_ORDER
+fn first_due_retry(state: &SessionState, now: DateTime<Utc>) -> Option<(WorkKind, String)> {
+    let kinds: Vec<WorkKind> = SWEEP_ORDER
         .into_iter()
         .filter(|k| k.spec().requeues_on_retry())
         .collect();
@@ -200,7 +200,7 @@ fn first_due_retry(state: &SessionState, now: DateTime<Utc>) -> Option<(EffectKi
 
 fn due_decision(state: &View, now: DateTime<Utc>) -> Option<String> {
     let mut due: Vec<QueueEntry> = state
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .filter(|e| {
             e.tracking.status() == EffectStatus::RetryScheduled
                 && e.tracking.retry.next_at.is_some_and(|at| at <= now)
@@ -208,7 +208,7 @@ fn due_decision(state: &View, now: DateTime<Utc>) -> Option<String> {
         .filter_map(|e| {
             Some(QueueEntry {
                 seq: e.decision()?.source_event_sequence,
-                kind: EffectKind::Decision,
+                kind: WorkKind::Decision,
                 id: e.id.clone(),
             })
         })
@@ -235,7 +235,7 @@ pub fn deps(state: &View, entry: &QueueEntry) -> Vec<Dep> {
     entry.kind.spec().deps(state, entry)
 }
 
-pub fn waiting_on(state: &View) -> HashMap<(EffectKind, String), Vec<String>> {
+pub fn waiting_on(state: &View) -> HashMap<(WorkKind, String), Vec<String>> {
     let mut out = HashMap::new();
     let mut head_of_line: Option<Dep> = None;
     for entry in walk_order(state) {
@@ -321,7 +321,7 @@ mod tests {
         t
     }
 
-    fn queue(s: &mut View, kind: EffectKind, id: &str) {
+    fn queue(s: &mut View, kind: WorkKind, id: &str) {
         let seq = s.schedule_queue.len() as u64 + 1;
         s.schedule_queue.push(QueueEntry {
             seq,
@@ -367,7 +367,7 @@ mod tests {
     }
 
     fn add_decision(s: &mut View, id: &str, status: EffectStatus, trigger: Trigger) {
-        let seq = s.effects_of(EffectKind::Decision).count() as u64 + 1;
+        let seq = s.effects_of(WorkKind::Decision).count() as u64 + 1;
         s.put_effect(EffectState::new(
             id,
             tracking(status),
@@ -396,7 +396,7 @@ mod tests {
         s.put_effect(EffectState::new(id, t, EffectPayload::Subagent));
     }
 
-    fn deadline(s: &mut View, kind: EffectKind, id: &str, at: DateTime<Utc>) {
+    fn deadline(s: &mut View, kind: WorkKind, id: &str, at: DateTime<Utc>) {
         s.effect_mut(kind, id).unwrap().tracking.deadline = Some(at);
     }
 
@@ -439,7 +439,7 @@ mod tests {
         s.seed_config(config);
     }
 
-    fn dispatch(kind: EffectKind, id: &str) -> ScheduleStep {
+    fn dispatch(kind: WorkKind, id: &str) -> ScheduleStep {
         ScheduleStep::Dispatch {
             kind,
             id: id.to_string(),
@@ -451,14 +451,14 @@ mod tests {
         let mut s = state();
         add_tool(&mut s, "tc-1", EffectStatus::Queued);
         add_tool(&mut s, "tc-2", EffectStatus::Queued);
-        queue(&mut s, EffectKind::ToolCall, "tc-1");
-        queue(&mut s, EffectKind::ToolCall, "tc-2");
+        queue(&mut s, WorkKind::ToolCall, "tc-1");
+        queue(&mut s, WorkKind::ToolCall, "tc-2");
 
         assert_eq!(
             plan(&s, epoch()),
             vec![
-                dispatch(EffectKind::ToolCall, "tc-1"),
-                dispatch(EffectKind::ToolCall, "tc-2"),
+                dispatch(WorkKind::ToolCall, "tc-1"),
+                dispatch(WorkKind::ToolCall, "tc-2"),
             ]
         );
     }
@@ -475,17 +475,17 @@ mod tests {
         s.seed_connection(ConnectionPath::Mcp("conn-1".into()), Default::default());
         add_llm(&mut s, "call-1", EffectStatus::Queued);
         add_tool(&mut s, "tc-1", EffectStatus::Queued);
-        queue(&mut s, EffectKind::LlmCall, "call-1");
-        queue(&mut s, EffectKind::ToolCall, "tc-1");
+        queue(&mut s, WorkKind::LlmCall, "call-1");
+        queue(&mut s, WorkKind::ToolCall, "tc-1");
 
         assert_eq!(plan(&s, epoch()), vec![], "strict head of line");
         assert_eq!(
-            waiting_on(&s)[&(EffectKind::LlmCall, "call-1".to_string())],
+            waiting_on(&s)[&(WorkKind::LlmCall, "call-1".to_string())],
             vec!["connector_sync:mcp.conn-1".to_string()],
             "the head names its own dep"
         );
         assert_eq!(
-            waiting_on(&s)[&(EffectKind::ToolCall, "tc-1".to_string())],
+            waiting_on(&s)[&(WorkKind::ToolCall, "tc-1".to_string())],
             vec!["queued_behind:llm_call:call-1".to_string()],
             "and everything behind names the head"
         );
@@ -496,7 +496,7 @@ mod tests {
         let mut s = state();
         set_config(&mut s, config_with_mcp("conn-1"));
         add_tool(&mut s, "tc-1", EffectStatus::Queued);
-        queue(&mut s, EffectKind::ToolCall, "tc-1");
+        queue(&mut s, WorkKind::ToolCall, "tc-1");
 
         assert_eq!(
             plan(&s, epoch()),
@@ -512,12 +512,12 @@ mod tests {
         let mut s = state();
         add_decision(&mut s, "d-1", EffectStatus::Queued, client_message());
         add_decision(&mut s, "d-2", EffectStatus::Queued, client_message());
-        queue(&mut s, EffectKind::Decision, "d-1");
-        queue(&mut s, EffectKind::Decision, "d-2");
+        queue(&mut s, WorkKind::Decision, "d-1");
+        queue(&mut s, WorkKind::Decision, "d-2");
 
         assert_eq!(
             plan(&s, epoch()),
-            vec![dispatch(EffectKind::Decision, "d-1")],
+            vec![dispatch(WorkKind::Decision, "d-1")],
             "the slot admits one; the second waits for it to settle"
         );
     }
@@ -557,16 +557,16 @@ mod tests {
         });
         add_decision(&mut s, "d-1", EffectStatus::Queued, client_message());
         add_tool(&mut s, "tc-1", EffectStatus::Queued);
-        queue(&mut s, EffectKind::Decision, "d-1");
-        queue(&mut s, EffectKind::ToolCall, "tc-1");
+        queue(&mut s, WorkKind::Decision, "d-1");
+        queue(&mut s, WorkKind::ToolCall, "tc-1");
 
         assert_eq!(
             plan(&s, epoch()),
-            vec![dispatch(EffectKind::ToolCall, "tc-1")],
+            vec![dispatch(WorkKind::ToolCall, "tc-1")],
             "interrupts park branches, not the session"
         );
         assert_eq!(
-            waiting_on(&s)[&(EffectKind::Decision, "d-1".to_string())],
+            waiting_on(&s)[&(WorkKind::Decision, "d-1".to_string())],
             vec!["interrupt:int-1".to_string()]
         );
     }
@@ -582,16 +582,16 @@ mod tests {
         ));
         add_decision(&mut s, "d-2", EffectStatus::Queued, deferred("turn-2"));
         add_tool(&mut s, "tc-1", EffectStatus::Queued);
-        queue(&mut s, EffectKind::Decision, "d-2");
-        queue(&mut s, EffectKind::ToolCall, "tc-1");
+        queue(&mut s, WorkKind::Decision, "d-2");
+        queue(&mut s, WorkKind::ToolCall, "tc-1");
 
         assert_eq!(
             plan(&s, epoch()),
-            vec![dispatch(EffectKind::ToolCall, "tc-1")],
+            vec![dispatch(WorkKind::ToolCall, "tc-1")],
             "the running turn's own work flows past the turn queued behind it"
         );
         assert_eq!(
-            waiting_on(&s)[&(EffectKind::Decision, "d-2".to_string())],
+            waiting_on(&s)[&(WorkKind::Decision, "d-2".to_string())],
             vec!["turn:turn-1".to_string()],
             "and the park names the turn holding the phase"
         );
@@ -600,8 +600,8 @@ mod tests {
         assert_eq!(
             plan(&s, epoch()),
             vec![
-                dispatch(EffectKind::Decision, "d-2"),
-                dispatch(EffectKind::ToolCall, "tc-1"),
+                dispatch(WorkKind::Decision, "d-2"),
+                dispatch(WorkKind::ToolCall, "tc-1"),
             ],
             "an idle phase unparks it"
         );
@@ -618,7 +618,7 @@ mod tests {
         ));
         add_decision(&mut s, "d-2", EffectStatus::Queued, deferred("turn-2"));
         let at = epoch() + chrono::Duration::seconds(5);
-        let t = &mut s.effect_mut(EffectKind::Decision, "d-2").unwrap().tracking;
+        let t = &mut s.effect_mut(WorkKind::Decision, "d-2").unwrap().tracking;
         t.retry_policy = RetryPolicy::default_for(RetryTarget::Decision);
         t.dispatch(epoch());
         t.record_error(true, epoch());
@@ -646,12 +646,12 @@ mod tests {
                 payload: serde_json::Value::Null,
             },
         );
-        queue(&mut s, EffectKind::Decision, "d-1");
-        queue(&mut s, EffectKind::Decision, "d-resume");
+        queue(&mut s, WorkKind::Decision, "d-1");
+        queue(&mut s, WorkKind::Decision, "d-resume");
 
         assert_eq!(
             plan(&s, epoch()),
-            vec![dispatch(EffectKind::Decision, "d-resume")],
+            vec![dispatch(WorkKind::Decision, "d-resume")],
             "the resume answers the interrupt the caller just resolved"
         );
     }
@@ -659,12 +659,12 @@ mod tests {
     #[test]
     fn a_queue_entry_with_no_effect_voids_so_the_walk_advances() {
         let mut s = state();
-        queue(&mut s, EffectKind::ToolCall, "gone");
+        queue(&mut s, WorkKind::ToolCall, "gone");
 
         assert_eq!(
             plan(&s, epoch()),
             vec![ScheduleStep::VoidPhantom {
-                kind: EffectKind::ToolCall,
+                kind: WorkKind::ToolCall,
                 id: "gone".to_string(),
             }]
         );
@@ -674,23 +674,22 @@ mod tests {
     fn a_sweep_is_planned_only_when_nothing_is_ready() {
         let mut s = state();
         add_tool(&mut s, "tc-1", EffectStatus::Queued);
-        queue(&mut s, EffectKind::ToolCall, "tc-1");
+        queue(&mut s, WorkKind::ToolCall, "tc-1");
         add_llm(&mut s, "call-1", EffectStatus::Pending);
-        deadline(&mut s, EffectKind::LlmCall, "call-1", epoch());
+        deadline(&mut s, WorkKind::LlmCall, "call-1", epoch());
 
         assert_eq!(
             plan(&s, epoch()),
-            vec![dispatch(EffectKind::ToolCall, "tc-1")],
+            vec![dispatch(WorkKind::ToolCall, "tc-1")],
             "ready work first"
         );
 
         s.schedule_queue.clear();
-        s.effects
-            .remove(&(EffectKind::ToolCall, "tc-1".to_string()));
+        s.effects.remove(&(WorkKind::ToolCall, "tc-1".to_string()));
         assert_eq!(
             plan(&s, epoch()),
             vec![ScheduleStep::TimeOut {
-                kind: EffectKind::LlmCall,
+                kind: WorkKind::LlmCall,
                 id: "call-1".to_string(),
             }]
         );
@@ -701,7 +700,7 @@ mod tests {
         let mut s = state();
         for id in ["call-1", "call-2"] {
             add_llm(&mut s, id, EffectStatus::Pending);
-            deadline(&mut s, EffectKind::LlmCall, id, epoch());
+            deadline(&mut s, WorkKind::LlmCall, id, epoch());
         }
         let planned = plan(&s, epoch());
         assert_eq!(planned.len(), 1, "one sweep item per plan; got {planned:?}");
@@ -712,7 +711,7 @@ mod tests {
         let mut s = state();
         let later = epoch() + chrono::Duration::seconds(30);
         add_llm(&mut s, "call-1", EffectStatus::Pending);
-        deadline(&mut s, EffectKind::LlmCall, "call-1", later);
+        deadline(&mut s, WorkKind::LlmCall, "call-1", later);
 
         assert_eq!(plan(&s, epoch()), vec![]);
         assert_eq!(wake_at(&s, epoch()), Some(later));
@@ -732,7 +731,7 @@ mod tests {
         assert_eq!(
             plan(&s, due),
             vec![ScheduleStep::TimeOut {
-                kind: EffectKind::Subagent,
+                kind: WorkKind::Subagent,
                 id: "child-1".to_string(),
             }],
             "the whole-effect bound is the only thing that recovers a dead child"
@@ -765,7 +764,7 @@ mod tests {
         add_running_subagent(&mut s, "child-1", Some(60));
         let started = epoch();
         let t = &mut s
-            .effect_mut(EffectKind::Subagent, "child-1")
+            .effect_mut(WorkKind::Subagent, "child-1")
             .unwrap()
             .tracking;
         t.requeue();
@@ -782,7 +781,7 @@ mod tests {
     fn ready_work_wakes_immediately() {
         let mut s = state();
         add_tool(&mut s, "tc-1", EffectStatus::Queued);
-        queue(&mut s, EffectKind::ToolCall, "tc-1");
+        queue(&mut s, WorkKind::ToolCall, "tc-1");
         assert_eq!(wake_at(&s, epoch()), Some(epoch()));
     }
 }

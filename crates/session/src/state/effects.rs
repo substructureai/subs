@@ -14,11 +14,11 @@ impl SessionState {
         }
     }
 
-    pub fn effect(&self, kind: EffectKind, id: &str) -> Option<&EffectState> {
+    pub fn effect(&self, kind: WorkKind, id: &str) -> Option<&EffectState> {
         self.effects.get(&(kind, id.to_string()))
     }
 
-    pub fn effect_mut(&mut self, kind: EffectKind, id: &str) -> Option<&mut EffectState> {
+    pub fn effect_mut(&mut self, kind: WorkKind, id: &str) -> Option<&mut EffectState> {
         self.effects.get_mut(&(kind, id.to_string()))
     }
 
@@ -27,28 +27,28 @@ impl SessionState {
             .insert((effect.kind(), effect.id.clone()), effect);
     }
 
-    pub fn has_effect(&self, kind: EffectKind, id: &str) -> bool {
+    pub fn has_effect(&self, kind: WorkKind, id: &str) -> bool {
         self.effects.contains_key(&(kind, id.to_string()))
     }
 
-    pub fn tracking(&self, kind: EffectKind, id: &str) -> Option<&EffectTracking> {
+    pub fn tracking(&self, kind: WorkKind, id: &str) -> Option<&EffectTracking> {
         self.effect(kind, id).map(|e| &e.tracking)
     }
 
-    pub fn effects_of(&self, kind: EffectKind) -> impl Iterator<Item = &EffectState> {
+    pub fn effects_of(&self, kind: WorkKind) -> impl Iterator<Item = &EffectState> {
         self.effects.values().filter(move |e| e.kind() == kind)
     }
 
     pub fn llm_call(&self, id: &str) -> Option<&LlmCallState> {
-        self.effect(EffectKind::LlmCall, id).and_then(|e| e.llm())
+        self.effect(WorkKind::LlmCall, id).and_then(|e| e.llm())
     }
 
     pub fn tool_call(&self, id: &str) -> Option<&ToolCallRequested> {
-        self.effect(EffectKind::ToolCall, id)?.tool()
+        self.effect(WorkKind::ToolCall, id)?.tool()
     }
 
     pub fn tool_state(&self, id: &str) -> Option<&ToolCallState> {
-        self.effect(EffectKind::ToolCall, id)
+        self.effect(WorkKind::ToolCall, id)
             .and_then(|e| e.tool_state())
     }
 
@@ -74,14 +74,14 @@ impl SessionState {
 
     /// The `run_code` call that asked for `id`, and the ask.
     pub fn script_ask(&self, id: &str) -> Option<(&str, &ScriptAsk)> {
-        self.effects_of(EffectKind::ToolCall).find_map(|e| {
+        self.effects_of(WorkKind::ToolCall).find_map(|e| {
             let ask = e.tool_state()?.script_asked.iter().find(|a| a.id == id)?;
             Some((e.id.as_str(), ask))
         })
     }
 
     pub fn subagent(&self, id: &str) -> Option<&SubagentRequested> {
-        self.effect(EffectKind::Subagent, id)
+        self.effect(WorkKind::Subagent, id)
             .and_then(|e| e.subagent())
     }
 
@@ -92,7 +92,7 @@ impl SessionState {
 
     /// Whether a listing of `path` is in flight.
     pub fn syncing(&self, path: &ConnectionPath) -> bool {
-        self.tracking(EffectKind::ConnectorSync, &path.to_string())
+        self.tracking(WorkKind::ConnectorSync, &path.to_string())
             .is_some_and(EffectTracking::is_in_flight)
     }
 
@@ -101,7 +101,7 @@ impl SessionState {
     }
 
     pub fn worker_decision(&self, id: &str) -> Option<&WorkerDecisionState> {
-        self.effect(EffectKind::Decision, id)
+        self.effect(WorkKind::Decision, id)
             .and_then(|e| e.decision())
     }
 
@@ -121,7 +121,7 @@ impl SessionState {
             .filter_map(|e| {
                 let mut wire = Effect {
                     id: e.id.clone(),
-                    kind: e.kind(),
+                    kind: e.kind().effect()?,
                     status: e.tracking.status(),
                     attempt: e.tracking.retry.attempts,
                     deadline: e.tracking.deadline,
@@ -437,15 +437,15 @@ impl EffectState {
 }
 
 impl EffectPayload {
-    pub fn kind(&self) -> EffectKind {
+    pub fn kind(&self) -> WorkKind {
         match self {
-            EffectPayload::LlmCall(_) => EffectKind::LlmCall,
-            EffectPayload::ToolCall(_) => EffectKind::ToolCall,
-            EffectPayload::Subagent => EffectKind::Subagent,
-            EffectPayload::ConnectorSync => EffectKind::ConnectorSync,
-            EffectPayload::Decision(_) => EffectKind::Decision,
-            EffectPayload::System1Call => EffectKind::System1Call,
-            EffectPayload::Interrupt => EffectKind::Interrupt,
+            EffectPayload::LlmCall(_) => WorkKind::LlmCall,
+            EffectPayload::ToolCall(_) => WorkKind::ToolCall,
+            EffectPayload::Subagent => WorkKind::Subagent,
+            EffectPayload::ConnectorSync => WorkKind::ConnectorSync,
+            EffectPayload::Decision(_) => WorkKind::Decision,
+            EffectPayload::System1Call => WorkKind::System1Call,
+            EffectPayload::Interrupt => WorkKind::Interrupt,
         }
     }
 }
@@ -453,7 +453,7 @@ impl EffectPayload {
 macro_rules! payload_views {
     ($($get:ident, $get_mut:ident => $variant:ident($ty:ty)),* $(,)?) => {
         impl EffectState {
-            pub fn kind(&self) -> EffectKind {
+            pub fn kind(&self) -> WorkKind {
                 self.payload.kind()
             }
 
@@ -662,16 +662,16 @@ pub enum Synced {
     Failed,
 }
 
-pub(crate) fn trigger_effect(trigger: &Trigger) -> Option<(EffectKind, &str)> {
+pub(crate) fn trigger_effect(trigger: &Trigger) -> Option<(WorkKind, &str)> {
     match trigger {
         Trigger::ToolFinished { id, .. }
         | Trigger::ToolExecute { id, .. }
-        | Trigger::CodemodeCalls { id, .. } => Some((EffectKind::ToolCall, id)),
-        Trigger::SubagentFinished { id, .. } => Some((EffectKind::Subagent, id)),
+        | Trigger::CodemodeCalls { id, .. } => Some((WorkKind::ToolCall, id)),
+        Trigger::SubagentFinished { id, .. } => Some((WorkKind::Subagent, id)),
         Trigger::LlmFinished { id, .. } | Trigger::LlmExecute { id, .. } => {
-            Some((EffectKind::LlmCall, id))
+            Some((WorkKind::LlmCall, id))
         }
-        Trigger::System1Finished { id, .. } => Some((EffectKind::System1Call, id)),
+        Trigger::System1Finished { id, .. } => Some((WorkKind::System1Call, id)),
         _ => None,
     }
 }
@@ -702,7 +702,7 @@ impl View {
     /// its calls is open, and no interrupt holds it.
     pub fn script_runs(&self, parent: &str) -> bool {
         let anchor = self
-            .effect(EffectKind::ToolCall, parent)
+            .effect(WorkKind::ToolCall, parent)
             .and_then(|e| e.asked_at.as_deref());
         !self.script_waits(parent) && !self.anchor_parked(anchor)
     }
@@ -716,7 +716,7 @@ mod effect_tests {
     fn effect_serializes_flat_tagged_and_round_trips() {
         let e = Effect {
             id: "call_1".to_string(),
-            kind: EffectKind::ToolCall,
+            kind: crate::protocol::EffectKind::ToolCall,
             status: EffectStatus::Pending,
             attempt: 0,
             deadline: None,

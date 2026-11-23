@@ -929,7 +929,7 @@ mod tests {
     use crate::protocol::{Issuer, Requester, RetryPolicy, SessionOwner};
     use crate::runtime::caller::Caller;
     use crate::runtime::session::command::{CommandPayload, SessionError};
-    use crate::runtime::session::state::EffectKind;
+    use crate::runtime::session::state::WorkKind;
     use crate::runtime::span::SpanContext;
 
     #[derive(Default)]
@@ -1484,7 +1484,7 @@ mod tests {
             span: SpanContext::root(),
             occurred_at: at,
             payload: EventPayload::CallVoided(crate::runtime::session::events::CallVoided {
-                kind: EffectKind::LlmCall,
+                kind: WorkKind::LlmCall,
                 id: id.into(),
                 node: None,
                 reason: Default::default(),
@@ -1506,7 +1506,7 @@ mod tests {
     }
 
     async fn ends_within(s: &Sessions, published: SessionEvent) -> bool {
-        let work = WorkId::new(EffectKind::LlmCall, "call-1", Some(0));
+        let work = WorkId::new(WorkKind::LlmCall, "call-1", Some(0));
         let publish = async {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             s.bus.publish(Arc::new(vec![published]));

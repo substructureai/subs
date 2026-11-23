@@ -7,7 +7,7 @@ use crate::protocol::{
     ContextStrategyKind, DecisionAction, DraftMessage, HeldCall, LlmRequest, Message, Role,
 };
 use crate::state::View;
-use crate::state::{BranchId, EffectKind, SessionState};
+use crate::state::{BranchId, SessionState, WorkKind};
 
 pub const RESERVE_TOKENS: u64 = 16_000;
 pub const KEEP_TOKENS: u64 = 20_000;
@@ -124,7 +124,7 @@ pub fn limit(state: &View, call: &HeldCall, now: DateTime<Utc>) -> Option<Contex
         .is_some_and(|l| l.open() || l.call.id == call.id);
     let turn = state.turn.as_ref();
     let kept = turn.is_some_and(|t| t.context_kept);
-    if passes || kept || state.tracking(EffectKind::LlmCall, &call.id).is_some() {
+    if passes || kept || state.tracking(WorkKind::LlmCall, &call.id).is_some() {
         return None;
     }
     let at = state.on(&BranchId::MAIN);
@@ -159,7 +159,7 @@ pub fn overflow(state: &View, id: &str) -> Option<ContextLimited> {
         return None;
     }
     let effect = state
-        .effect(EffectKind::LlmCall, id)
+        .effect(WorkKind::LlmCall, id)
         .filter(|e| e.branch.is_main())?;
     let call = effect.llm()?;
     let request = state.call_request(id)?;

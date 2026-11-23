@@ -1,4 +1,4 @@
-use crate::state::EffectKind;
+use crate::state::WorkKind;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -311,7 +311,7 @@ impl Session {
     fn resend(&self, store: &dyn Store) -> Result<Vec<Work>, Error> {
         let seqs: Vec<u64> = self
             .state()
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter_map(|e| e.decision()?.dispatched_seq)
             .collect();
         let rebuilt = match seqs.is_empty() {

@@ -75,8 +75,8 @@ mod tests {
     use super::{finish, AgentDirectory};
     use crate::connectors::RemoteTool;
     use crate::protocol::{
-        AgentConfig, Approve, ClientMessage, ClientPayload, Content, DraftMessage, EffectKind,
-        Issuer, LlmRequest, LlmResponse, McpServer, Requester, RetryPolicy, Role, SessionOwner,
+        AgentConfig, Approve, ClientMessage, ClientPayload, Content, DraftMessage, Issuer,
+        LlmRequest, LlmResponse, McpServer, Requester, RetryPolicy, Role, SessionOwner,
         StoredContent, StoredResult, Subject, ToolCall, ToolCallFunction,
     };
     use crate::runtime::llm::{LlmBlock, LlmBlocks};
@@ -89,6 +89,7 @@ mod tests {
     use crate::runtime::worker::directory::{AgentEntry, StaticAgentDirectory};
     use crate::runtime::worker::EmptyAgentDirectory;
     use crate::runtime::Caller;
+    use substructure_session::work::WorkKind;
 
     struct Agg {
         store: MemoryStore,
@@ -450,7 +451,7 @@ mod tests {
         dispatch(
             &mut agg,
             CommandPayload::settle(
-                EffectKind::ConnectorSync,
+                WorkKind::ConnectorSync,
                 "mcp.sentry".to_string(),
                 None,
                 Outcome::Connector {
@@ -495,7 +496,7 @@ mod tests {
         let finished = dispatch(
             &mut agg,
             CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 "call-1".to_string(),
                 Some(0),
                 Outcome::Llm(Box::new(LlmResponse {
@@ -568,7 +569,7 @@ mod tests {
         let events = dispatch(
             &mut agg,
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 "tc-1".to_string(),
                 Some(0),
                 Outcome::Tool {
@@ -627,7 +628,7 @@ mod tests {
     fn last_prompt(agg: &Agg) -> Option<Vec<crate::protocol::Message>> {
         let state = agg.session.view();
         let call = state
-            .effects_of(EffectKind::LlmCall)
+            .effects_of(WorkKind::LlmCall)
             .filter(|e| e.id != "call-1")
             .last()?;
         state.prompt(&call.id)

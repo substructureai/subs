@@ -12,13 +12,13 @@ use crate::protocol::{
 };
 use crate::schedule::Dep;
 use crate::state::View;
-use crate::state::{BranchId, EffectKind, SessionState, Turn};
+use crate::state::{BranchId, SessionState, Turn, WorkKind};
 
 pub struct TurnEndSpec;
 
 impl KindSpec for TurnEndSpec {
-    fn kind(&self) -> EffectKind {
-        EffectKind::TurnEnd
+    fn kind(&self) -> WorkKind {
+        WorkKind::TurnEnd
     }
 
     fn settle(&self, _state: &Cx<'_>, _id: &str, _outcome: Outcome) -> Vec<EventPayload> {
@@ -32,7 +32,7 @@ impl KindSpec for TurnEndSpec {
     fn park(&self, state: &View, _id: &str) -> Option<Dep> {
         let (kind, id) = state.open_work().into_iter().next()?;
         Some(match kind {
-            EffectKind::Decision => Dep::DecisionSettled {
+            WorkKind::Decision => Dep::DecisionSettled {
                 decision_id: id.to_string(),
             },
             kind => Dep::WorkSettled {
@@ -54,7 +54,7 @@ impl SessionState {
         !self.open_work().is_empty()
     }
 
-    pub fn open_work(&self) -> Vec<(EffectKind, &str)> {
+    pub fn open_work(&self) -> Vec<(WorkKind, &str)> {
         self.effects
             .values()
             .filter(|e| !self.detached(&e.branch))
@@ -62,10 +62,10 @@ impl SessionState {
                 Some(d) => d.trigger.is_turn_work(),
                 None => matches!(
                     e.kind(),
-                    EffectKind::ToolCall
-                        | EffectKind::LlmCall
-                        | EffectKind::Subagent
-                        | EffectKind::System1Call
+                    WorkKind::ToolCall
+                        | WorkKind::LlmCall
+                        | WorkKind::Subagent
+                        | WorkKind::System1Call
                 ),
             })
             .filter(|e| e.tracking.is_unsettled())
@@ -111,7 +111,7 @@ impl SessionState {
         events.extend(self.void_turn_branches());
         events.extend(self.void_effects(|_, tracking, _| tracking.is_unsettled()));
         for e in self
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter(|e| !self.detached(&e.branch))
         {
             let Some(d) = e.decision() else { continue };
@@ -160,7 +160,7 @@ impl SessionState {
                         e.decision().map(|d| &d.trigger),
                         Some(Trigger::SessionStart)
                     )
-                    && e.kind() != EffectKind::ConnectorSync
+                    && e.kind() != WorkKind::ConnectorSync
             })
     }
 
@@ -201,7 +201,7 @@ impl View {
             .filter_map(|m| m.tool_call_id.as_deref())
             .collect();
         let settled: HashMap<&str, Content> = self
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter_map(|e| e.decision().map(|d| &d.trigger))
             .chain(answering)
             .filter_map(|trigger| match trigger {
@@ -256,16 +256,16 @@ impl View {
                 turn: None,
             }));
         }
-        let voided: Vec<(EffectKind, String)> = self
+        let voided: Vec<(WorkKind, String)> = self
             .effects
             .values()
             .filter(|e| {
                 matches!(
                     e.kind(),
-                    EffectKind::ToolCall
-                        | EffectKind::Subagent
-                        | EffectKind::LlmCall
-                        | EffectKind::System1Call
+                    WorkKind::ToolCall
+                        | WorkKind::Subagent
+                        | WorkKind::LlmCall
+                        | WorkKind::System1Call
                 )
             })
             .filter(|e| e.branch.is_main())
@@ -273,20 +273,20 @@ impl View {
             .filter(|e| e.tracking.is_unsettled())
             .map(|e| (e.kind(), e.id.clone()))
             .collect();
-        let gone = |kind: EffectKind, id: &str| {
+        let gone = |kind: WorkKind, id: &str| {
             closed.contains(id) || voided.iter().any(|(k, v)| *k == kind && v == id)
         };
-        for e in self.effects_of(EffectKind::Decision) {
+        for e in self.effects_of(WorkKind::Decision) {
             let Some(d) = e.decision() else { continue };
             let about = match &d.trigger {
                 Trigger::ToolExecute { id, .. }
                 | Trigger::ToolFinished { id, .. }
-                | Trigger::CodemodeCalls { id, .. } => gone(EffectKind::ToolCall, id),
-                Trigger::SubagentFinished { id, .. } => gone(EffectKind::Subagent, id),
+                | Trigger::CodemodeCalls { id, .. } => gone(WorkKind::ToolCall, id),
+                Trigger::SubagentFinished { id, .. } => gone(WorkKind::Subagent, id),
                 Trigger::LlmExecute { id, .. } | Trigger::LlmFinished { id, .. } => {
-                    gone(EffectKind::LlmCall, id)
+                    gone(WorkKind::LlmCall, id)
                 }
-                Trigger::System1Finished { id, .. } => gone(EffectKind::System1Call, id),
+                Trigger::System1Finished { id, .. } => gone(WorkKind::System1Call, id),
                 _ => false,
             };
             if about

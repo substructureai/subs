@@ -33,7 +33,7 @@ use crate::protocol::{
 
 use rust_decimal::Decimal;
 
-pub use crate::protocol::EffectKind;
+pub use crate::work::WorkKind;
 
 use crate::protocol::{
     AgentConfig, BranchMode, BranchView, ClientContext, ContextReason, DecisionTurn, DraftMessage,
@@ -106,7 +106,7 @@ pub struct WaitingMerge<'a> {
 pub enum DecisionPark<'a> {
     Interrupt(OpenInterrupt),
     Turn(&'a str),
-    Work(EffectKind, &'a str),
+    Work(WorkKind, &'a str),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,7 +234,7 @@ impl Run {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub seq: u64,
-    pub kind: EffectKind,
+    pub kind: WorkKind,
     pub id: String,
 }
 
@@ -332,14 +332,16 @@ impl EventMeta {
             .iter()
             .filter(|e| e.branch.as_deref() == branch)
             .filter(|e| {
-                matches!(e.kind, EffectKind::ToolCall | EffectKind::Subagent)
-                    && matches!(
-                        e.status,
-                        EffectStatus::Queued
-                            | EffectStatus::Pending
-                            | EffectStatus::Running
-                            | EffectStatus::RetryScheduled
-                    )
+                matches!(
+                    e.kind,
+                    crate::protocol::EffectKind::ToolCall | crate::protocol::EffectKind::Subagent
+                ) && matches!(
+                    e.status,
+                    EffectStatus::Queued
+                        | EffectStatus::Pending
+                        | EffectStatus::Running
+                        | EffectStatus::RetryScheduled
+                )
             })
             .count();
         let unrecorded_results = self
@@ -376,12 +378,12 @@ mod branch_table {
 }
 
 mod effect_table {
-    use super::{EffectKind, EffectState};
+    use super::{EffectState, WorkKind};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
 
     pub fn serialize<S: Serializer>(
-        table: &BTreeMap<(EffectKind, String), EffectState>,
+        table: &BTreeMap<(WorkKind, String), EffectState>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         table.values().collect::<Vec<_>>().serialize(s)
@@ -389,7 +391,7 @@ mod effect_table {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
-    ) -> Result<BTreeMap<(EffectKind, String), EffectState>, D::Error> {
+    ) -> Result<BTreeMap<(WorkKind, String), EffectState>, D::Error> {
         Ok(Vec::<EffectState>::deserialize(d)?
             .into_iter()
             .map(|e| ((e.kind(), e.id.clone()), e))
@@ -435,7 +437,7 @@ pub struct SessionState {
     pub events: Option<String>,
 
     #[serde(with = "effect_table", default = "BTreeMap::new")]
-    pub effects: BTreeMap<(EffectKind, String), EffectState>,
+    pub effects: BTreeMap<(WorkKind, String), EffectState>,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(in crate::state) connections: BTreeMap<ConnectionPath, Connection>,
@@ -553,7 +555,7 @@ impl SessionState {
 
     #[cfg(any(test, feature = "testing"))]
     pub fn put_interrupt(&mut self, open: OpenInterrupt) {
-        let seq = self.effects_of(EffectKind::Interrupt).count() as u64;
+        let seq = self.effects_of(WorkKind::Interrupt).count() as u64;
         let asked = SessionInterrupted {
             interrupt_id: open.interrupt_id.clone(),
             origin: open.origin,
@@ -573,7 +575,7 @@ impl SessionState {
         let question = crate::tree::Node {
             place,
             fact: crate::tree::Fact::Ask {
-                work: EffectKind::Interrupt,
+                work: WorkKind::Interrupt,
                 call: open.interrupt_id.clone(),
                 by: Box::new(EventPayload::SessionInterrupted(asked)),
             },
@@ -596,7 +598,7 @@ impl SessionState {
     /// The open interrupts, oldest first.
     pub fn open_interrupts(&self) -> Vec<OpenInterrupt> {
         let mut open: Vec<(u64, OpenInterrupt)> = self
-            .effects_of(EffectKind::Interrupt)
+            .effects_of(WorkKind::Interrupt)
             .filter_map(|e| {
                 let i = e.interrupt_asked()?;
                 Some((
@@ -632,12 +634,12 @@ impl SessionState {
         match trigger {
             Trigger::ToolFinished { id, .. }
             | Trigger::ToolExecute { id, .. }
-            | Trigger::CodemodeCalls { id, .. } => self.effect(EffectKind::ToolCall, id),
-            Trigger::SubagentFinished { id, .. } => self.effect(EffectKind::Subagent, id),
+            | Trigger::CodemodeCalls { id, .. } => self.effect(WorkKind::ToolCall, id),
+            Trigger::SubagentFinished { id, .. } => self.effect(WorkKind::Subagent, id),
             Trigger::LlmFinished { id, .. } | Trigger::LlmExecute { id, .. } => {
-                self.effect(EffectKind::LlmCall, id)
+                self.effect(WorkKind::LlmCall, id)
             }
-            Trigger::System1Finished { id, .. } => self.effect(EffectKind::System1Call, id),
+            Trigger::System1Finished { id, .. } => self.effect(WorkKind::System1Call, id),
             _ => None,
         }
         .and_then(|e| e.asked_at.as_deref())
@@ -688,7 +690,7 @@ impl SessionState {
     }
 
     pub fn holds_message(&self, id: &str) -> bool {
-        self.effects_of(EffectKind::Decision)
+        self.effects_of(WorkKind::Decision)
             .filter(|e| e.tracking.is_unsettled())
             .filter_map(|e| match &e.decision()?.trigger {
                 Trigger::ClientMessage { messages, .. } => Some(messages),
@@ -735,7 +737,7 @@ impl SessionState {
     }
 
     fn decisions_with(&self, status: EffectStatus) -> impl Iterator<Item = &EffectState> {
-        self.effects_of(EffectKind::Decision)
+        self.effects_of(WorkKind::Decision)
             .filter(move |e| e.tracking.status == status)
     }
 
@@ -796,7 +798,7 @@ impl SessionState {
     }
 
     pub fn skill_call(&self, tool_call_id: &str) -> Option<SkillCall> {
-        let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
+        let effect = self.effect(WorkKind::ToolCall, tool_call_id)?;
         let call = effect.tool()?;
         let ConnectorTarget::Skill { plugin, .. } = call.target.as_ref()? else {
             return None;
@@ -881,7 +883,7 @@ impl View {
     }
 
     pub fn local_connector_answer(&self, tool_call_id: &str) -> Option<StoredResult> {
-        let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
+        let effect = self.effect(WorkKind::ToolCall, tool_call_id)?;
         let node = effect.asked_at.clone();
         let call = effect.tool()?;
         let target = call.target.as_ref()?;
@@ -923,7 +925,7 @@ impl View {
     pub fn check_invariants(&self) -> Result<(), String> {
         let mut lanes: BTreeMap<BranchId, usize> = BTreeMap::new();
         for e in self
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter(|e| e.tracking.status == EffectStatus::Pending)
         {
             *lanes.entry(self.lane(&e.branch)).or_default() += 1;
@@ -932,7 +934,7 @@ impl View {
             return Err(format!("decision slot violated: {lanes:?} live decisions"));
         }
         if self
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter(|e| e.tracking.status == EffectStatus::Pending)
             .filter_map(|e| e.decision())
             .any(|d| self.on(&d.branch).has_unanswered_connector())
@@ -945,13 +947,13 @@ impl View {
         let queued_statuses = self
             .effects
             .values()
-            .filter(|e| e.kind() != EffectKind::ConnectorSync)
+            .filter(|e| e.kind() != WorkKind::ConnectorSync)
             .filter(|e| e.tracking.status == EffectStatus::Queued)
             .count();
         let effect_entries = self
             .schedule_queue
             .iter()
-            .filter(|e| e.kind != EffectKind::TurnEnd)
+            .filter(|e| e.kind != WorkKind::TurnEnd)
             .count();
         if queued_statuses != effect_entries {
             return Err(format!(
@@ -961,7 +963,7 @@ impl View {
         let turn_ends = self
             .schedule_queue
             .iter()
-            .filter(|e| e.kind == EffectKind::TurnEnd)
+            .filter(|e| e.kind == WorkKind::TurnEnd)
             .count();
         if turn_ends > usize::from(self.ending().is_some()) {
             return Err("a TurnEnd entry exists without a finalizing turn".to_string());
@@ -1042,7 +1044,7 @@ impl View {
     }
 
     pub fn attachment_call(&self, tool_call_id: &str) -> Option<crate::attachments::tools::Call> {
-        let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
+        let effect = self.effect(WorkKind::ToolCall, tool_call_id)?;
         let call = effect.tool()?;
         if call.target.as_ref()? != &ConnectorTarget::Attachment {
             return None;
@@ -1059,7 +1061,7 @@ impl View {
 
     pub fn event_meta(&self, now: DateTime<Utc>) -> EventMeta {
         let mut decisions: Vec<MetaDecision> = self
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter(|e| {
                 matches!(
                     e.tracking.status(),

@@ -30,14 +30,14 @@ impl View {
 
     /// Whether a tool or subagent call has gone out: it is live, or answered.
     pub fn dispatched(&self, id: &str) -> bool {
-        let sent = |kind: EffectKind| kind == EffectKind::ToolCall || kind == EffectKind::Subagent;
+        let sent = |kind: WorkKind| kind == WorkKind::ToolCall || kind == WorkKind::Subagent;
         self.state
             .effects
-            .contains_key(&(EffectKind::ToolCall, id.to_string()))
+            .contains_key(&(WorkKind::ToolCall, id.to_string()))
             || self
                 .state
                 .effects
-                .contains_key(&(EffectKind::Subagent, id.to_string()))
+                .contains_key(&(WorkKind::Subagent, id.to_string()))
             || self
                 .tree
                 .answers(id)
@@ -46,7 +46,7 @@ impl View {
     }
 
     /// The newest answer to `call` as `kind`, from the log.
-    pub fn answer(&self, kind: EffectKind, call: &str) -> Option<crate::tree::NodeRef> {
+    pub fn answer(&self, kind: WorkKind, call: &str) -> Option<crate::tree::NodeRef> {
         self.tree
             .answers(call)
             .into_iter()
@@ -56,7 +56,7 @@ impl View {
 
     /// The question `call` was asked as `kind`: its live asking's, or the one
     /// above its newest answer once it has left the table.
-    pub fn question(&self, kind: EffectKind, call: &str) -> Option<crate::tree::NodeRef> {
+    pub fn question(&self, kind: WorkKind, call: &str) -> Option<crate::tree::NodeRef> {
         if let Some(live) = self.state.effect(kind, call) {
             return live.question.clone();
         }
@@ -71,12 +71,12 @@ impl View {
     /// pending for anyone else.
     pub fn settled_late(
         &self,
-        kind: EffectKind,
+        kind: WorkKind,
         id: &str,
         caller: &crate::Caller,
     ) -> Result<(), crate::command::SessionError> {
         match kind {
-            EffectKind::ToolCall => {
+            WorkKind::ToolCall => {
                 let asked = self.question(kind, id);
                 if let Some(crate::events::EventPayload::ToolCallRequested(tc)) =
                     asked.as_ref().and_then(|n| n.fact.by())
@@ -84,12 +84,12 @@ impl View {
                     self.check_tool_call_caller(tc, caller)?;
                 }
             }
-            EffectKind::LlmCall => {
+            WorkKind::LlmCall => {
                 if let crate::Caller::Operator { .. } | crate::Caller::Frontend { .. } = caller {
                     return Err(crate::command::SessionError::EffectWrongHandler);
                 }
             }
-            EffectKind::Interrupt | EffectKind::Decision => {
+            WorkKind::Interrupt | WorkKind::Decision => {
                 return kind.spec().authorize(self, id, caller);
             }
             _ => kind.spec().authorize(self, id, caller)?,
@@ -102,7 +102,7 @@ impl View {
 
     /// What a tool call's newest answer said, and whether it was an error.
     pub fn tool_result(&self, id: &str) -> Option<(String, bool)> {
-        super::effects::tool_result(self.answer(EffectKind::ToolCall, id)?.fact.by()?)
+        super::effects::tool_result(self.answer(WorkKind::ToolCall, id)?.fact.by()?)
     }
 
     /// What spawned subagent `call`: its live request, or the question it
@@ -111,14 +111,14 @@ impl View {
         if let Some(live) = self.state.subagent(call) {
             return Some(live.clone());
         }
-        match self.question(EffectKind::Subagent, call)?.fact.by()? {
+        match self.question(WorkKind::Subagent, call)?.fact.by()? {
             EventPayload::SubagentRequested(p) => Some(p.clone()),
             _ => None,
         }
     }
 
     /// How `call` last ended as `kind`, once it has left the table.
-    pub fn ended(&self, kind: EffectKind, call: &str) -> Option<crate::tree::Outcome> {
+    pub fn ended(&self, kind: WorkKind, call: &str) -> Option<crate::tree::Outcome> {
         self.answer(kind, call)?.fact.outcome()
     }
 
@@ -140,9 +140,9 @@ impl View {
     /// after a question closes that question, on this path or another, and
     /// a call asked again is owed once, at its newest question.
     pub fn open(&self, branch: &BranchId) -> Vec<Asked> {
-        let mut answered: HashMap<(EffectKind, String), usize> = HashMap::new();
+        let mut answered: HashMap<(WorkKind, String), usize> = HashMap::new();
         let mut open = Vec::new();
-        let mut seen: HashSet<(EffectKind, String)> = HashSet::new();
+        let mut seen: HashSet<(WorkKind, String)> = HashSet::new();
         for node in self.tree.up(self.pointer(branch).as_deref()) {
             if let Some((work, call)) = node.fact.answer() {
                 *answered.entry((work, call.to_string())).or_default() += 1;
@@ -180,7 +180,7 @@ impl View {
 /// A question in the tree that nothing has answered.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Asked {
-    pub work: EffectKind,
+    pub work: WorkKind,
     pub call: String,
     pub question: String,
 }

@@ -21,10 +21,10 @@ use queue::Queue;
 use retry::{DefaultWorkerRetryResolver, WorkerRetryResolver};
 use script::{spawn_script_executor, ScriptTask};
 use session::command::{CommandPayload, Outcome, SessionError, SettleError, TurnTarget};
-use session::decision::{EffectResultPayload, WorkKind};
+use session::decision::{EffectResultPayload, ResultKind};
 use session::index::{SessionFilter, SessionIndexStore, SessionPage, SessionTotals};
 use session::read::SessionReader;
-use session::state::EffectKind;
+use session::state::WorkKind;
 use session::subscriptions::SessionSubscriptionSpec;
 use session::{execute, ExecuteError, ExecuteInput, Session, SessionEvent};
 use span::SpanContext;
@@ -211,7 +211,7 @@ pub enum EffectSettlement {
 
 pub struct SettleEffectInput {
     pub session_id: String,
-    pub kind: WorkKind,
+    pub kind: ResultKind,
     pub id: String,
 
     pub attempt: Option<u32>,
@@ -624,7 +624,7 @@ impl Runtime {
         let turn_id = self.active_turn_id(&caller, &session_id).await?;
         self.settle_effect(SettleEffectInput {
             session_id: session_id.clone(),
-            kind: WorkKind::ToolCall,
+            kind: ResultKind::ToolCall,
             id,
             attempt,
             settlement,
@@ -833,8 +833,8 @@ impl Runtime {
             .into(),
         };
         let kind = match input.kind {
-            WorkKind::ToolCall => EffectKind::ToolCall,
-            WorkKind::LlmCall => EffectKind::LlmCall,
+            ResultKind::ToolCall => WorkKind::ToolCall,
+            ResultKind::LlmCall => WorkKind::LlmCall,
         };
         let command = CommandPayload::settle(kind, input.id, input.attempt, outcome);
 
@@ -925,7 +925,7 @@ impl Runtime {
                 session_id: input.session_id.clone(),
                 caller: input.caller,
                 command: CommandPayload::settle(
-                    EffectKind::Decision,
+                    WorkKind::Decision,
                     input.decision_id,
                     input.attempt,
                     SettleError::new(input.error, input.retryable),

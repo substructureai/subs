@@ -7,14 +7,14 @@ use crate::protocol::EffectStatus;
 use crate::protocol::QueueMode;
 use crate::schedule::Dep;
 use crate::state::View;
-use crate::state::{DecisionPark, EffectKind, QueueEntry, SessionState};
+use crate::state::{DecisionPark, QueueEntry, SessionState, WorkKind};
 use crate::Caller;
 
 pub struct DecisionSpec;
 
 impl KindSpec for DecisionSpec {
-    fn kind(&self) -> EffectKind {
-        EffectKind::Decision
+    fn kind(&self) -> WorkKind {
+        WorkKind::Decision
     }
 
     fn authorize(
@@ -33,7 +33,7 @@ impl KindSpec for DecisionSpec {
         _attempt: Option<u32>,
         _caller: &Caller,
     ) -> Result<Settle, SessionError> {
-        Ok(resolve_pending(state.tracking(EffectKind::Decision, id)))
+        Ok(resolve_pending(state.tracking(WorkKind::Decision, id)))
     }
 
     fn settle(&self, state: &Cx<'_>, id: &str, outcome: Outcome) -> Vec<EventPayload> {
@@ -104,7 +104,7 @@ impl KindSpec for DecisionSpec {
             DecisionPark::Turn(turn_id) => Dep::TurnSettled {
                 turn_id: turn_id.to_string(),
             },
-            DecisionPark::Work(EffectKind::Decision, id) => Dep::DecisionSettled {
+            DecisionPark::Work(WorkKind::Decision, id) => Dep::DecisionSettled {
                 decision_id: id.to_string(),
             },
             DecisionPark::Work(kind, id) => Dep::WorkSettled {
@@ -117,7 +117,7 @@ impl KindSpec for DecisionSpec {
     fn deps(&self, state: &View, entry: &QueueEntry) -> Vec<Dep> {
         let lane = state.lane(state.decision_branch(&entry.id));
         let mut deps: Vec<Dep> = state
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter(|e| {
                 let Some(wd) = e.decision() else { return false };
                 (e.tracking.status() == EffectStatus::Pending && state.lane(&wd.branch) == lane)

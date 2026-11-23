@@ -2822,7 +2822,7 @@
       "type": "object"
     },
     "EffectKind": {
-      "description": "What kind of work an effect is. One enum for the wire and for scheduling. A\ndecision and a turn's end queue beside the calls and are swept the same way,\nso they are kinds too. Neither appears on an [`Effect`].",
+      "description": "What kind of work an open effect is.",
       "oneOf": [
         {
           "enum": [
@@ -2835,16 +2835,6 @@
         {
           "const": "connector_sync",
           "description": "Fetching one connection's tool list. Its `id` is the connection id.",
-          "type": "string"
-        },
-        {
-          "const": "decision",
-          "description": "A worker decision.",
-          "type": "string"
-        },
-        {
-          "const": "turn_end",
-          "description": "The turn's completion, which waits for the `turn.finished` decision to\nsettle. Carries the turn id. Never swept, because it has no deadline.",
           "type": "string"
         },
         {

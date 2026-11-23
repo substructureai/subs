@@ -5,7 +5,7 @@ use crate::connectors::registry::ConnectionPath;
 use crate::connectors::Requester;
 use crate::protocol::RetryPolicy;
 use crate::runtime::executor::{Bound, BoundedTask};
-use crate::runtime::session::state::EffectKind;
+use crate::runtime::session::state::WorkKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "task", rename_all = "snake_case")]
@@ -44,7 +44,7 @@ impl BoundedTask for ConnectorTask {
             } => (
                 tenant_id,
                 session_id,
-                EffectKind::ConnectorSync,
+                WorkKind::ConnectorSync,
                 connection_id.to_string(),
                 attempt,
                 retry,
@@ -59,7 +59,7 @@ impl BoundedTask for ConnectorTask {
             } => (
                 tenant_id,
                 session_id,
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 tool_call_id.clone(),
                 attempt,
                 retry,

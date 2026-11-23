@@ -7,13 +7,13 @@ use crate::protocol::{AgentConfig, RetryPolicy};
 use crate::retry::RetryTarget;
 use crate::schedule::Dep;
 use crate::state::View;
-use crate::state::{At, BranchId, EffectKind, SessionState};
+use crate::state::{At, BranchId, SessionState, WorkKind};
 
 pub struct ConnectorSpec;
 
 impl KindSpec for ConnectorSpec {
-    fn kind(&self) -> EffectKind {
-        EffectKind::ConnectorSync
+    fn kind(&self) -> WorkKind {
+        WorkKind::ConnectorSync
     }
 
     fn settle(&self, state: &Cx<'_>, id: &str, outcome: Outcome) -> Vec<EventPayload> {
@@ -46,7 +46,7 @@ impl KindSpec for ConnectorSpec {
 
     fn errored(&self, state: &SessionState, id: &str, e: &SettleError) -> Option<EventPayload> {
         let path = ConnectionPath::parse(id)?;
-        if let Some(t) = state.tracking(EffectKind::ConnectorSync, id) {
+        if let Some(t) = state.tracking(WorkKind::ConnectorSync, id) {
             report_failure(
                 id,
                 &e.error.message,
@@ -69,7 +69,7 @@ impl KindSpec for ConnectorSpec {
     }
 
     fn dispatch(&self, _state: &Cx<'_>, id: &str) -> Vec<EventPayload> {
-        void_events(EffectKind::ConnectorSync, id.to_string())
+        void_events(WorkKind::ConnectorSync, id.to_string())
     }
 
     fn resend(&self, state: &Cx<'_>, id: &str) -> Vec<EventPayload> {
@@ -79,7 +79,7 @@ impl KindSpec for ConnectorSpec {
     fn retry(&self, state: &SessionState, id: &str) -> Vec<EventPayload> {
         let (Some(path), Some(t)) = (
             ConnectionPath::parse(id),
-            state.tracking(EffectKind::ConnectorSync, id),
+            state.tracking(WorkKind::ConnectorSync, id),
         ) else {
             return Vec::new();
         };

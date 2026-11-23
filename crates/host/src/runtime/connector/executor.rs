@@ -14,7 +14,7 @@ use crate::runtime::inbox::Inbox;
 use crate::runtime::queue::{Queue, CONNECTOR};
 use crate::runtime::session::command::{CommandPayload, Outcome, SettleError};
 use crate::runtime::session::engine_tools;
-use crate::runtime::session::state::EffectKind;
+use crate::runtime::session::state::WorkKind;
 use crate::runtime::span::SpanContext;
 use substructure_session::Session;
 
@@ -61,7 +61,7 @@ async fn handle_task(
             };
             let command = match listed {
                 Ok(offer) => CommandPayload::settle(
-                    EffectKind::ConnectorSync,
+                    WorkKind::ConnectorSync,
                     connection_id.to_string(),
                     Some(attempt),
                     Outcome::Connector {
@@ -72,7 +72,7 @@ async fn handle_task(
                     },
                 ),
                 Err(err) => CommandPayload::settle(
-                    EffectKind::ConnectorSync,
+                    WorkKind::ConnectorSync,
                     connection_id.to_string(),
                     Some(attempt),
                     SettleError::new(
@@ -218,7 +218,7 @@ pub fn settle_call(
         .auth(err.auth)
         .into(),
     };
-    CommandPayload::settle(EffectKind::ToolCall, tool_call_id, Some(attempt), outcome)
+    CommandPayload::settle(WorkKind::ToolCall, tool_call_id, Some(attempt), outcome)
 }
 
 async fn submit(
@@ -255,7 +255,7 @@ mod tests {
         let cmd = settle_call("tc-1".into(), 0, Ok(outcome("no such issue", None, true)));
         match cmd {
             CommandPayload::SettleEffect {
-                kind: EffectKind::ToolCall,
+                kind: WorkKind::ToolCall,
                 outcome: Outcome::Error(e),
                 ..
             } => {
@@ -275,7 +275,7 @@ mod tests {
         );
         match cmd {
             CommandPayload::SettleEffect {
-                kind: EffectKind::ToolCall,
+                kind: WorkKind::ToolCall,
                 outcome: Outcome::Error(e),
                 attempt,
                 ..
@@ -297,7 +297,7 @@ mod tests {
         );
         match cmd {
             CommandPayload::SettleEffect {
-                kind: EffectKind::ToolCall,
+                kind: WorkKind::ToolCall,
                 outcome: Outcome::Tool { result, .. },
                 ..
             } => {
@@ -316,7 +316,7 @@ mod tests {
         let cmd = settle_call("tc-1".into(), 0, Ok(outcome("Issue 7", None, false)));
         match cmd {
             CommandPayload::SettleEffect {
-                kind: EffectKind::ToolCall,
+                kind: WorkKind::ToolCall,
                 outcome: Outcome::Tool { result, .. },
                 ..
             } => assert_eq!(result.rendered(), "Issue 7"),

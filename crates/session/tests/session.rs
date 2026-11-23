@@ -6,14 +6,15 @@ use substructure_session::command::{CommandPayload, SessionError, SettleError};
 use substructure_session::decision::Action;
 use substructure_session::events::EventPayload as Logged;
 use substructure_session::protocol::{
-    AgentConfig, ClientMessage, ClientPayload, Content, DraftMessage, EffectKind, ErrorInfo,
-    Issuer, QueueMode, Requester, RetryPolicy, Role, SessionOwner, Subject,
+    AgentConfig, ClientMessage, ClientPayload, Content, DraftMessage, ErrorInfo, Issuer, QueueMode,
+    Requester, RetryPolicy, Role, SessionOwner, Subject,
 };
 use substructure_session::protocol::{
     ClientAction, ClientAppend, ClientMessages, DecisionTrigger, Message, WorkerState,
 };
 use substructure_session::request::WorkerDecisionRequest;
 use substructure_session::state::BranchId;
+use substructure_session::work::WorkKind;
 use substructure_session::{
     settle, Command, MemoryStore, Session, Settings, Store, StoreError, Work,
 };
@@ -71,7 +72,7 @@ fn a_command_is_written_and_its_work_follows_from_the_events() {
     assert_eq!(store.read(0).unwrap().version, 1);
     assert!(matches!(
         session.work(&written.events).as_slice(),
-        [Work::AskWorker { work, .. }] if work.kind == EffectKind::Decision
+        [Work::AskWorker { work, .. }] if work.kind == WorkKind::Decision
     ));
 }
 
@@ -339,7 +340,7 @@ fn open_work_is_what_a_restart_sends_again() {
 
     assert!(matches!(
         load(&store, Settings::default()).open_work().unwrap().as_slice(),
-        [Work::AskWorker { work, .. }] if work.kind == EffectKind::Decision
+        [Work::AskWorker { work, .. }] if work.kind == WorkKind::Decision
     ));
 }
 

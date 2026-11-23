@@ -10,7 +10,7 @@ use crate::runtime::executor::{settled, spawn_bounded_executors, ExecutorPool};
 use crate::runtime::inbox::Inbox;
 use crate::runtime::queue::{Queue, LLM};
 use crate::runtime::session::command::{CommandPayload, Outcome, SettleError};
-use crate::runtime::session::state::EffectKind;
+use crate::runtime::session::state::WorkKind;
 use crate::runtime::span::SpanContext;
 
 use super::{CallContext, LlmResolver, LlmTask, TokenDeltaTransport};
@@ -82,14 +82,14 @@ async fn handle_task(
                 Err(err) => SettleError::new(err.error, err.retryable).into(),
             };
             CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 task.call_id.clone(),
                 Some(task.attempt),
                 outcome,
             )
         }
         Err(err) => CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             task.call_id.clone(),
             Some(task.attempt),
             SettleError::new(ErrorInfo::new(ErrorCode::ProviderError, err), false),

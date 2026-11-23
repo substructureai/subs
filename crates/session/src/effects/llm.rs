@@ -9,14 +9,14 @@ use crate::protocol::{
 };
 use crate::schedule::Dep;
 use crate::state::View;
-use crate::state::{BranchId, EffectKind, QueueEntry, SessionState};
+use crate::state::{BranchId, QueueEntry, SessionState, WorkKind};
 use crate::Caller;
 
 pub struct LlmSpec;
 
 impl KindSpec for LlmSpec {
-    fn kind(&self) -> EffectKind {
-        EffectKind::LlmCall
+    fn kind(&self) -> WorkKind {
+        WorkKind::LlmCall
     }
 
     fn authorize(
@@ -77,11 +77,11 @@ impl KindSpec for LlmSpec {
     }
 
     fn dispatch(&self, state: &Cx<'_>, id: &str) -> Vec<EventPayload> {
-        let Some(effect) = state.effect(EffectKind::LlmCall, id) else {
-            return void_events(EffectKind::LlmCall, id.to_string());
+        let Some(effect) = state.effect(WorkKind::LlmCall, id) else {
+            return void_events(WorkKind::LlmCall, id.to_string());
         };
         let Some(call) = effect.llm() else {
-            return void_events(EffectKind::LlmCall, id.to_string());
+            return void_events(WorkKind::LlmCall, id.to_string());
         };
         let mut events = Vec::new();
         let (prompt, tools) = match effect.question_id() {
@@ -126,7 +126,7 @@ impl KindSpec for LlmSpec {
     }
 
     fn execute_trigger(&self, state: &SessionState, id: &str) -> Option<Trigger> {
-        let effect = state.effect(EffectKind::LlmCall, id)?;
+        let effect = state.effect(WorkKind::LlmCall, id)?;
         let call = effect.llm().filter(|c| c.handler == LlmHandler::Worker)?;
         Some(Trigger::LlmExecute {
             id: id.to_string(),
@@ -139,7 +139,7 @@ impl KindSpec for LlmSpec {
     }
 
     fn deps(&self, state: &View, entry: &QueueEntry) -> Vec<Dep> {
-        let effect = state.effect(EffectKind::LlmCall, &entry.id);
+        let effect = state.effect(WorkKind::LlmCall, &entry.id);
         if let Some(branch) = effect.map(|e| &e.branch).filter(|b| !b.is_main()) {
             return super::connector::owed(state.on(branch));
         }
@@ -150,7 +150,7 @@ impl KindSpec for LlmSpec {
     }
 
     fn retry(&self, state: &SessionState, id: &str) -> Vec<EventPayload> {
-        let Some(effect) = state.effect(EffectKind::LlmCall, id) else {
+        let Some(effect) = state.effect(WorkKind::LlmCall, id) else {
             return Vec::new();
         };
         let (t, Some(call)) = (&effect.tracking, effect.llm()) else {
@@ -174,7 +174,7 @@ impl KindSpec for LlmSpec {
 
 fn attempt(state: &SessionState, id: &str) -> u32 {
     state
-        .tracking(EffectKind::LlmCall, id)
+        .tracking(WorkKind::LlmCall, id)
         .map(|t| t.retry.attempts)
         .unwrap_or_default()
 }
@@ -218,7 +218,7 @@ pub fn request(
     SessionState::ensure_internal(caller)?;
     let issue = matches!(
         state
-            .tracking(EffectKind::LlmCall, &call_id)
+            .tracking(WorkKind::LlmCall, &call_id)
             .map(|t| t.status()),
         None | Some(EffectStatus::Failed) | Some(EffectStatus::RetryScheduled)
     );

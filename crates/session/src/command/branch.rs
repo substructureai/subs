@@ -7,7 +7,7 @@ use crate::events::*;
 use crate::ids::Ids;
 use crate::protocol::{BranchMode, DraftMessage, EffectStatus, ErrorCode, ErrorInfo, NewMessage};
 use crate::state::View;
-use crate::state::{BranchId, EffectKind, SessionState};
+use crate::state::{BranchId, SessionState, WorkKind};
 use crate::Caller;
 
 pub const MAX_BRANCH_DEPTH: usize = 5;
@@ -55,7 +55,7 @@ impl SessionState {
             closing.contains(&e.branch) && effects::stops(e.kind(), &e.tracking)
         });
         events.extend(
-            self.effects_of(EffectKind::Decision)
+            self.effects_of(WorkKind::Decision)
                 .filter(|e| closing.contains(&e.branch))
                 .filter(|e| {
                     matches!(
@@ -307,7 +307,7 @@ impl Working {
         call: &str,
         resolved: Option<Box<crate::protocol::AgentConfig>>,
     ) {
-        let Some(effect) = self.effect(EffectKind::Subagent, call) else {
+        let Some(effect) = self.effect(WorkKind::Subagent, call) else {
             return;
         };
         let Some(sa) = effect.subagent() else {
@@ -323,7 +323,7 @@ impl Working {
             sa.mode,
         );
         let (parent, anchor) = (effect.branch.clone(), effect.asked_at.clone());
-        let started = EffectKind::Subagent.spec();
+        let started = WorkKind::Subagent.spec();
         self.then(|s| started.settle(s, call, effects::Outcome::SubagentStarted));
         let turn_id = match mode {
             BranchMode::Blocking if !self.detached(&parent) => {
@@ -549,7 +549,7 @@ impl View {
         };
         let parent = branch.parent.clone();
         let waiters: Vec<String> = self
-            .effects_of(EffectKind::Subagent)
+            .effects_of(WorkKind::Subagent)
             .filter(|e| e.tracking.is_unsettled())
             .filter(|e| {
                 e.subagent()
@@ -560,7 +560,7 @@ impl View {
         if let Some(call) = branch.subagent.clone() {
             let mut events = self.close_branch(id, reason, data.clone(), error.clone());
             let waited = self
-                .effect(EffectKind::Subagent, &call)
+                .effect(WorkKind::Subagent, &call)
                 .is_some_and(|e| e.tracking.is_unsettled());
             let detached = self
                 .spawned(&call)
@@ -607,7 +607,7 @@ impl View {
             e.branch == key
                 && match e.decision() {
                     Some(_) => e.tracking.is_unsettled(),
-                    None => e.kind() != EffectKind::ConnectorSync && e.tracking.is_unsettled(),
+                    None => e.kind() != WorkKind::ConnectorSync && e.tracking.is_unsettled(),
                 }
         });
         let waits = self.held_by_branches(&key) > 0

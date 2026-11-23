@@ -19,13 +19,13 @@ use crate::system1::{transcript_state, System1Request};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct WorkId {
-    pub kind: EffectKind,
+    pub kind: WorkKind,
     pub id: String,
     pub attempt: Option<u32>,
 }
 
 impl WorkId {
-    pub fn new(kind: EffectKind, id: impl Into<String>, attempt: Option<u32>) -> Self {
+    pub fn new(kind: WorkKind, id: impl Into<String>, attempt: Option<u32>) -> Self {
         Self {
             kind,
             id: id.into(),
@@ -206,29 +206,29 @@ impl Session {
             .filter_map(|((kind, id), effect)| {
                 let attempt = effect.tracking.retry.attempts;
                 match kind {
-                    EffectKind::LlmCall => self.llm(id, attempt),
-                    EffectKind::System1Call => self.system1(id, attempt),
-                    EffectKind::ToolCall => self.tool(id, attempt),
-                    EffectKind::Subagent if effect.tracking.status() == EffectStatus::Pending => {
+                    WorkKind::LlmCall => self.llm(id, attempt),
+                    WorkKind::System1Call => self.system1(id, attempt),
+                    WorkKind::ToolCall => self.tool(id, attempt),
+                    WorkKind::Subagent if effect.tracking.status() == EffectStatus::Pending => {
                         self.subagent(id)
                     }
-                    EffectKind::Decision => {
+                    WorkKind::Decision => {
                         let seq = self
-                            .open(EffectKind::Decision, id, None)?
+                            .open(WorkKind::Decision, id, None)?
                             .decision()?
                             .built_at();
                         let (request, prompt) = self.resumed_request(id, seq)?;
                         Some(Work::AskWorker {
-                            work: WorkId::new(EffectKind::Decision, id.clone(), Some(attempt)),
+                            work: WorkId::new(WorkKind::Decision, id.clone(), Some(attempt)),
                             request: Box::new(request),
                             prompt: prompt.map(Box::new),
                             seq,
                         })
                     }
-                    EffectKind::ConnectorSync => {
-                        self.open(EffectKind::ConnectorSync, id, Some(attempt))?;
+                    WorkKind::ConnectorSync => {
+                        self.open(WorkKind::ConnectorSync, id, Some(attempt))?;
                         Some(Work::ListTools {
-                            work: WorkId::new(EffectKind::ConnectorSync, id.clone(), Some(attempt)),
+                            work: WorkId::new(WorkKind::ConnectorSync, id.clone(), Some(attempt)),
                             path: ConnectionPath::parse(id)?,
                             requester: Requester::of_owner(state.owner.as_ref()),
                             retry: effect.tracking.retry_policy.clone(),
@@ -265,13 +265,13 @@ impl Session {
             EventPayload::InterruptResumed(_) => self.scripts_released(),
             EventPayload::ConnectorSyncRequested(req) => self
                 .open(
-                    EffectKind::ConnectorSync,
+                    WorkKind::ConnectorSync,
                     &req.path.to_string(),
                     Some(req.attempt),
                 )
                 .map(|_| Work::ListTools {
                     work: WorkId::new(
-                        EffectKind::ConnectorSync,
+                        WorkKind::ConnectorSync,
                         req.path.to_string(),
                         Some(req.attempt),
                     ),
@@ -282,7 +282,7 @@ impl Session {
                 .into_iter()
                 .collect(),
             EventPayload::DecisionDispatched(d) => self
-                .open(EffectKind::Decision, &d.id, None)
+                .open(WorkKind::Decision, &d.id, None)
                 .and_then(|effect| {
                     let attempt = effect.tracking.retry.attempts;
                     let request =
@@ -290,7 +290,7 @@ impl Session {
                     Some((attempt, request))
                 })
                 .map(|(attempt, (request, prompt))| Work::AskWorker {
-                    work: WorkId::new(EffectKind::Decision, d.id.clone(), Some(attempt)),
+                    work: WorkId::new(WorkKind::Decision, d.id.clone(), Some(attempt)),
                     request: Box::new(request),
                     prompt: prompt.map(Box::new),
                     seq: event.seq,
@@ -306,7 +306,7 @@ impl Session {
         self.open(work.kind, &work.id, work.attempt).is_some()
     }
 
-    fn open(&self, kind: EffectKind, id: &str, attempt: Option<u32>) -> Option<&EffectState> {
+    fn open(&self, kind: WorkKind, id: &str, attempt: Option<u32>) -> Option<&EffectState> {
         let effect = self.view.effect(kind, id)?;
         let running = matches!(
             effect.tracking.status(),
@@ -318,13 +318,13 @@ impl Session {
 
     fn llm(&self, id: &str, attempt: u32) -> Option<Work> {
         let state = &self.view;
-        let effect = self.open(EffectKind::LlmCall, id, Some(attempt))?;
+        let effect = self.open(WorkKind::LlmCall, id, Some(attempt))?;
         let call = effect.llm()?;
         if call.handler == LlmHandler::Worker {
             return None;
         }
         Some(Work::CallLlm {
-            work: WorkId::new(EffectKind::LlmCall, id, Some(attempt)),
+            work: WorkId::new(WorkKind::LlmCall, id, Some(attempt)),
             call: Box::new(LlmCall {
                 call_id: id.to_string(),
                 attempt,
@@ -342,7 +342,7 @@ impl Session {
 
     fn system1(&self, id: &str, attempt: u32) -> Option<Work> {
         let state = &self.view;
-        let effect = self.open(EffectKind::System1Call, id, Some(attempt))?;
+        let effect = self.open(WorkKind::System1Call, id, Some(attempt))?;
         let call = effect.system1()?;
         let mut request = call.request.clone();
         if request.state.is_none() {
@@ -350,7 +350,7 @@ impl Session {
             request.state = Some(transcript_state(&transcript));
         }
         Some(Work::CallSystem1 {
-            work: WorkId::new(EffectKind::System1Call, id, Some(attempt)),
+            work: WorkId::new(WorkKind::System1Call, id, Some(attempt)),
             call: Box::new(System1Call {
                 call_id: id.to_string(),
                 attempt,
@@ -365,7 +365,7 @@ impl Session {
 
     fn tool(&self, id: &str, attempt: u32) -> Option<Work> {
         let state = &self.view;
-        let effect = self.open(EffectKind::ToolCall, id, Some(attempt))?;
+        let effect = self.open(WorkKind::ToolCall, id, Some(attempt))?;
         let tc = effect.tool()?;
         let asked = effect.tool()?;
         if tc.handler != ToolHandler::Server {
@@ -385,7 +385,7 @@ impl Session {
             _ => ToolTarget::Local,
         };
         Some(Work::CallTool {
-            work: WorkId::new(EffectKind::ToolCall, id, Some(attempt)),
+            work: WorkId::new(WorkKind::ToolCall, id, Some(attempt)),
             call: ToolCall {
                 tool_call_id: id.to_string(),
                 attempt,
@@ -397,7 +397,7 @@ impl Session {
 
     /// A script runs again once every call it made has settled.
     fn script_resumed(&self, id: &str) -> Option<Work> {
-        let parent = self.view.effects_of(EffectKind::ToolCall).find(|e| {
+        let parent = self.view.effects_of(WorkKind::ToolCall).find(|e| {
             e.tool_state()
                 .is_some_and(|t| t.script_made.iter().any(|m| m.id() == id && !m.open()))
         })?;
@@ -407,7 +407,7 @@ impl Session {
     /// The steps of scripts an interrupt held, now that it is resumed.
     fn scripts_released(&self) -> Vec<Work> {
         self.view
-            .effects_of(EffectKind::ToolCall)
+            .effects_of(WorkKind::ToolCall)
             .filter(|e| e.tool().and_then(|t| t.script_language()).is_some())
             .filter_map(|e| self.tool(&e.id, e.tracking.retry.attempts))
             .collect()
@@ -417,7 +417,7 @@ impl Session {
     /// run again.
     pub fn script(&self, id: &str, limits: &crate::codemode::Limits) -> Option<Script> {
         let state = &self.view;
-        let effect = self.open(EffectKind::ToolCall, id, None)?;
+        let effect = self.open(WorkKind::ToolCall, id, None)?;
         if effect.tool()?.script_language().is_none() || !state.script_runs(id) {
             return None;
         }
@@ -476,7 +476,7 @@ impl Session {
     /// The bundle skills whose files a `run_code` call's script may read: each
     /// one's name, its bundle, and its name in that bundle.
     pub fn script_skills(&self, id: &str) -> Vec<(String, String, String)> {
-        let Some(effect) = self.view.effect(EffectKind::ToolCall, id) else {
+        let Some(effect) = self.view.effect(WorkKind::ToolCall, id) else {
             return Vec::new();
         };
         let Some(config) = self.view.at(effect.asked_at.as_deref()).config() else {
@@ -504,7 +504,7 @@ impl Session {
         &self,
         id: &str,
     ) -> Vec<(crate::codemode::ScriptFile, crate::blob::BlobRef)> {
-        let Some(effect) = self.view.effect(EffectKind::ToolCall, id) else {
+        let Some(effect) = self.view.effect(WorkKind::ToolCall, id) else {
             return Vec::new();
         };
         let attachments = crate::attachments::on_path(
@@ -535,16 +535,12 @@ impl Session {
     }
 
     fn subagent(&self, id: &str) -> Option<Work> {
-        let effect = self.open(EffectKind::Subagent, id, None)?;
+        let effect = self.open(WorkKind::Subagent, id, None)?;
         let sa = effect
             .subagent()
             .filter(|sa| sa.on_branch.as_ref().is_some_and(|on| on.resolves()))?;
         Some(Work::StartSubagent {
-            work: WorkId::new(
-                EffectKind::Subagent,
-                id,
-                Some(effect.tracking.retry.attempts),
-            ),
+            work: WorkId::new(WorkKind::Subagent, id, Some(effect.tracking.retry.attempts)),
             subagent: Box::new(Subagent {
                 agent_id: sa.agent_id.clone(),
                 retry: effect.tracking.retry_policy.clone(),
@@ -559,4 +555,54 @@ pub fn settle(work: &WorkId, tenant_id: &str, outcome: Outcome) -> Command {
         tenant_id,
         CommandPayload::settle(work.kind, work.id.clone(), work.attempt, outcome),
     )
+}
+
+/// What kind of work the engine tracks: every [`EffectKind`], plus a decision
+/// and a turn's end, which queue beside the calls and are swept the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkKind {
+    ToolCall,
+    Subagent,
+    LlmCall,
+    /// Fetching one connection's tool list. Its `id` is the connection id.
+    ConnectorSync,
+    /// A worker decision.
+    Decision,
+    /// The turn's completion, which waits for the `turn.finished` decision to
+    /// settle. Carries the turn id. Never swept, because it has no deadline.
+    TurnEnd,
+    /// A call to a `[system1.*]` block.
+    System1Call,
+    /// A question to a person. Open until it is resumed; its `id` is the
+    /// interrupt id.
+    Interrupt,
+}
+
+impl WorkKind {
+    /// The kind as an open effect shows it, for work that is one.
+    pub fn effect(self) -> Option<EffectKind> {
+        Some(match self {
+            WorkKind::ToolCall => EffectKind::ToolCall,
+            WorkKind::Subagent => EffectKind::Subagent,
+            WorkKind::LlmCall => EffectKind::LlmCall,
+            WorkKind::ConnectorSync => EffectKind::ConnectorSync,
+            WorkKind::System1Call => EffectKind::System1Call,
+            WorkKind::Interrupt => EffectKind::Interrupt,
+            WorkKind::Decision | WorkKind::TurnEnd => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkKind::ToolCall => "tool_call",
+            WorkKind::Subagent => "subagent",
+            WorkKind::LlmCall => "llm_call",
+            WorkKind::ConnectorSync => "connector_sync",
+            WorkKind::Decision => "decision",
+            WorkKind::TurnEnd => "turn_end",
+            WorkKind::System1Call => "system1_call",
+            WorkKind::Interrupt => "interrupt",
+        }
+    }
 }

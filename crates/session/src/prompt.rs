@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use crate::prompt_context;
-use crate::protocol::{ConnectorTool, DraftMessage, EffectKind, LlmRequest, LlmTool, Message};
+use crate::protocol::{ConnectorTool, DraftMessage, LlmRequest, LlmTool, Message};
 use crate::state::View;
 use crate::state::{At, SessionState};
+use crate::work::WorkKind;
 
 /// A model call as its context node records it.
 #[derive(Debug, Clone)]
@@ -175,12 +176,12 @@ pub fn fingerprint(prompt: &[Message], tools: &Option<Vec<crate::protocol::LlmTo
 
 impl View {
     pub fn prompt(&self, id: &str) -> Option<Vec<Message>> {
-        let node = match self.effect(EffectKind::LlmCall, id) {
+        let node = match self.effect(WorkKind::LlmCall, id) {
             Some(effect) => effect
                 .question_id()
                 .or(effect.asked_at.as_deref())
                 .map(str::to_string),
-            None => match self.question(EffectKind::LlmCall, id) {
+            None => match self.question(WorkKind::LlmCall, id) {
                 Some(asked) => Some(asked.id().to_string()),
                 None => Some(self.at(Some(id)).context(id)?.id().to_string()),
             },
@@ -192,12 +193,12 @@ impl View {
 impl View {
     /// The tools a call was sent, or asked for before it was dispatched.
     pub fn call_tools(&self, id: &str) -> Option<Vec<LlmTool>> {
-        match self.effect(EffectKind::LlmCall, id) {
+        match self.effect(WorkKind::LlmCall, id) {
             Some(effect) => match effect.question_id() {
                 Some(node) => self.tree.tools(node),
                 None => effect.llm()?.spec.tools.clone(),
             },
-            None => match self.question(EffectKind::LlmCall, id) {
+            None => match self.question(WorkKind::LlmCall, id) {
                 Some(asked) => self.tree.tools(asked.id()),
                 None => self.at(Some(id)).call(id)?.tools,
             },

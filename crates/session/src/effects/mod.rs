@@ -2,7 +2,7 @@ use super::command::SessionError;
 use super::decision::Trigger;
 use super::events::{CallVoided, DecisionQueued, EventPayload};
 use super::schedule::Dep;
-use super::state::{EffectKind, EffectPayload, EffectTracking, QueueEntry, SessionState};
+use super::state::{EffectPayload, EffectTracking, QueueEntry, SessionState, WorkKind};
 use crate::connectors::{AuthNeed, RemoteTool};
 use crate::cx::Cx;
 use crate::ids::Ids;
@@ -89,7 +89,7 @@ impl From<SettleError> for Outcome {
 pub use crate::prompts::errors::{DEADLINE, DEADLINE_QUEUED as QUEUED, DEADLINE_RUN as RUN};
 
 pub trait KindSpec: Sync {
-    fn kind(&self) -> EffectKind;
+    fn kind(&self) -> WorkKind;
 
     fn authorize(
         &self,
@@ -162,17 +162,17 @@ pub trait KindSpec: Sync {
     }
 }
 
-impl EffectKind {
+impl WorkKind {
     pub fn spec(self) -> &'static dyn KindSpec {
         match self {
-            EffectKind::LlmCall => &llm::LlmSpec,
-            EffectKind::ToolCall => &tool::ToolSpec,
-            EffectKind::Subagent => &subagent::SubagentSpec,
-            EffectKind::ConnectorSync => &connector::ConnectorSpec,
-            EffectKind::Decision => &decision::DecisionSpec,
-            EffectKind::TurnEnd => &turn_end::TurnEndSpec,
-            EffectKind::System1Call => &system1::System1Spec,
-            EffectKind::Interrupt => &interrupt::InterruptSpec,
+            WorkKind::LlmCall => &llm::LlmSpec,
+            WorkKind::ToolCall => &tool::ToolSpec,
+            WorkKind::Subagent => &subagent::SubagentSpec,
+            WorkKind::ConnectorSync => &connector::ConnectorSpec,
+            WorkKind::Decision => &decision::DecisionSpec,
+            WorkKind::TurnEnd => &turn_end::TurnEndSpec,
+            WorkKind::System1Call => &system1::System1Spec,
+            WorkKind::Interrupt => &interrupt::InterruptSpec,
         }
     }
 }
@@ -203,7 +203,7 @@ pub(super) fn fail(
     events
 }
 
-pub(super) fn mismatched(kind: EffectKind, outcome: &Outcome) -> Vec<EventPayload> {
+pub(super) fn mismatched(kind: WorkKind, outcome: &Outcome) -> Vec<EventPayload> {
     tracing::error!(?kind, ?outcome, "an effect cannot settle with this outcome");
     #[cfg(test)]
     panic!("{kind:?} cannot settle with {outcome:?}");
@@ -224,12 +224,12 @@ pub fn decision_queued_on(ids: &Ids, trigger: Trigger, branch: Option<String>) -
     })
 }
 
-pub fn stops(kind: EffectKind, tracking: &EffectTracking) -> bool {
-    kind != EffectKind::Interrupt && tracking.is_open()
+pub fn stops(kind: WorkKind, tracking: &EffectTracking) -> bool {
+    kind != WorkKind::Interrupt && tracking.is_open()
         || (tracking.status() == EffectStatus::Running && kind.spec().voids_when_running())
 }
 
-pub(super) fn void_events(kind: EffectKind, id: String) -> Vec<EventPayload> {
+pub(super) fn void_events(kind: WorkKind, id: String) -> Vec<EventPayload> {
     vec![EventPayload::CallVoided(CallVoided {
         kind,
         id,

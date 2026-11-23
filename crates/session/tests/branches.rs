@@ -7,11 +7,12 @@ use substructure_session::decision::{LlmHandler, Trigger};
 use substructure_session::effects::Outcome;
 use substructure_session::events::EventPayload;
 use substructure_session::protocol::{
-    AgentConfig, BranchMode, ClientMessage, ClientPayload, Content, DraftMessage, EffectKind,
-    EffectStatus, Issuer, LlmRequest, LlmResponse, QueueMode, Requester, RetryPolicy, Role,
-    SessionOwner, Subject,
+    AgentConfig, BranchMode, ClientMessage, ClientPayload, Content, DraftMessage, EffectStatus,
+    Issuer, LlmRequest, LlmResponse, QueueMode, Requester, RetryPolicy, Role, SessionOwner,
+    Subject,
 };
 use substructure_session::state::BranchId;
+use substructure_session::work::WorkKind;
 use substructure_session::{Command, MemoryStore, Session, Settings};
 
 const TENANT: &str = "tenant-a";
@@ -120,7 +121,7 @@ impl Run {
     fn live(&self) -> String {
         self.session
             .view()
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .find(|e| e.tracking.status() == EffectStatus::Pending)
             .map(|e| e.id.clone())
             .expect("a live decision")
@@ -153,7 +154,7 @@ impl Run {
 
     fn reply(&mut self, id: &str, content: &str) -> Vec<EventPayload> {
         self.send(CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             id,
             Some(0),
             Outcome::Llm(Box::new(said(content))),
@@ -331,7 +332,7 @@ fn a_subagent_on_a_branch_goes_on_from_the_log_where_it_left_off() {
 
     let asked = calling("tc-r", serde_json::json!({ "message": "dig" }));
     run.send(CommandPayload::settle(
-        EffectKind::LlmCall,
+        WorkKind::LlmCall,
         "c1",
         Some(0),
         Outcome::Llm(Box::new(asked.clone())),
@@ -379,7 +380,7 @@ fn a_subagent_on_a_branch_goes_on_from_the_log_where_it_left_off() {
         serde_json::json!({ "message": "And the fix?", "session": branch }),
     );
     run.send(CommandPayload::settle(
-        EffectKind::LlmCall,
+        WorkKind::LlmCall,
         "c2",
         Some(0),
         Outcome::Llm(Box::new(again.clone())),

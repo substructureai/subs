@@ -145,7 +145,7 @@ fn create_session_with_config(
 fn drain_session_start(agg: &mut Session) {
     let start = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .find(|d| {
             d.decision()
                 .is_some_and(|d| matches!(d.trigger, Trigger::SessionStart))
@@ -185,7 +185,7 @@ fn frontend_can_complete_own_client_handled_tool_call() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -213,7 +213,7 @@ fn frontend_can_complete_own_client_handled_tool_call() {
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
     assert_eq!(
-        agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
     assert_eq!(
@@ -248,7 +248,7 @@ fn frontend_with_mismatched_user_id_is_denied() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 "tc-1".to_string(),
                 Some(0),
                 Outcome::Tool {
@@ -290,7 +290,7 @@ fn frontend_cannot_complete_worker_handled_tool_call() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 "tc-1".to_string(),
                 Some(0),
                 Outcome::Tool {
@@ -352,7 +352,7 @@ fn settle_with_output_contract(result: &str) -> (Session, Vec<EventPayload>) {
     let finished = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-1".to_string(),
             Some(0),
             Outcome::Llm(Box::new(LlmResponse {
@@ -402,7 +402,7 @@ fn settle_with_output_contract(result: &str) -> (Session, Vec<EventPayload>) {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -480,7 +480,7 @@ fn request_tool_call_with_client_handler_does_not_queue_worker_decision() {
 
     let tc = agg
         .view
-        .effect(EffectKind::ToolCall, "tc-1")
+        .effect(WorkKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tracking.status(), EffectStatus::Pending);
     assert_eq!(tc.tool().unwrap().handler, ToolHandler::Client);
@@ -519,7 +519,7 @@ fn request_tool_call_with_worker_handler_emits_decision_to_execute() {
 
     let tc = agg
         .view
-        .effect(EffectKind::ToolCall, "tc-1")
+        .effect(WorkKind::ToolCall, "tc-1")
         .expect("tool call present");
     assert_eq!(tc.tool().unwrap().handler, ToolHandler::Worker);
 }
@@ -567,7 +567,7 @@ fn machine_completes_worker_handled_tool_call_after_worker_releases_decision() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -591,7 +591,7 @@ fn machine_completes_worker_handled_tool_call_after_worker_releases_decision() {
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
     assert_eq!(
-        agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -615,7 +615,7 @@ fn machine_completes_worker_handled_tool_call_before_worker_releases_decision() 
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -641,7 +641,7 @@ fn machine_completes_worker_handled_tool_call_before_worker_releases_decision() 
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
     assert_eq!(
-        agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -670,7 +670,7 @@ fn complete_tool_call_with_wrong_attempt_fails() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 "tc-1".to_string(),
                 Some(7),
                 Outcome::Tool {
@@ -942,7 +942,7 @@ fn complete_unknown_tool_call_fails() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 "tc-unknown".to_string(),
                 Some(0),
                 Outcome::Tool {
@@ -1032,7 +1032,7 @@ fn cancelling_ends_the_run_and_keeps_the_session() {
         Some(crate::protocol::ErrorCode::Cancelled)
     );
     assert!(
-        agg.view.effects_of(EffectKind::Decision).next().is_none(),
+        agg.view.effects_of(WorkKind::Decision).next().is_none(),
         "the waiting turn is dropped"
     );
 
@@ -1183,7 +1183,7 @@ fn request_llm_call_emits_requested() {
     );
     let call = agg
         .view
-        .effect(EffectKind::LlmCall, "llm-1")
+        .effect(WorkKind::LlmCall, "llm-1")
         .expect("llm call present");
     assert_eq!(call.tracking.status(), EffectStatus::Pending);
 }
@@ -1471,7 +1471,7 @@ fn submit_messages_single_answer_takes_the_fast_path() {
     );
 
     assert_eq!(
-        agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
     assert_eq!(
@@ -1494,7 +1494,7 @@ fn submit_messages_settles_client_tools_across_submissions() {
     );
     assert_eq!(
         agg.view
-            .effect(EffectKind::ToolCall, "b")
+            .effect(WorkKind::ToolCall, "b")
             .unwrap()
             .tracking
             .status(),
@@ -1585,7 +1585,7 @@ fn submit_messages_with_tool_results_and_a_user_message_settles_and_delivers_onc
     );
 
     assert_eq!(
-        agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
     assert_eq!(
@@ -1611,7 +1611,7 @@ fn an_open_interrupt_is_work_that_is_not_a_call() {
         .any(|e| matches!(e, EventPayload::SessionInterrupted(_))));
     let effect = agg
         .view
-        .effect(EffectKind::Interrupt, "int-1")
+        .effect(WorkKind::Interrupt, "int-1")
         .expect("the interrupt is work");
     assert!(effect.tracking.is_unsettled());
     assert!(
@@ -1623,7 +1623,7 @@ fn an_open_interrupt_is_work_that_is_not_a_call() {
             .event_meta(Utc::now())
             .calls
             .iter()
-            .all(|c| c.kind != EffectKind::Interrupt),
+            .all(|c| c.kind != crate::protocol::EffectKind::Interrupt),
         "and it is not one of the calls"
     );
     let mut s = agg.view.clone();
@@ -1838,7 +1838,7 @@ fn scrambled_answer_takes_the_bedrock_path() {
         "a scrambled view delivers as a transcript; got {events:?}"
     );
     assert_eq!(
-        agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -2100,7 +2100,7 @@ fn complete_llm_call_emits_completed() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "llm-1".to_string(),
             Some(0),
             Outcome::Llm(Box::new(LlmResponse {
@@ -2139,7 +2139,7 @@ fn complete_llm_call_emits_completed() {
         "completion fires an llm.finished trigger; got {events:?}"
     );
     assert_eq!(
-        agg.view.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(WorkKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -2256,7 +2256,7 @@ fn fail_llm_call_emits_errored() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "llm-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("provider down".to_string()), false),
@@ -2278,7 +2278,7 @@ fn fail_llm_call_emits_errored() {
         "expected [LlmCallErrored, DecisionDispatched]; got {events:?}"
     );
     assert_eq!(
-        agg.view.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(WorkKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Failed)
     );
 }
@@ -2320,7 +2320,7 @@ fn a_retried_call_sends_what_it_sent_before() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "llm-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("provider hiccup".to_string()), true),
@@ -2332,7 +2332,7 @@ fn a_retried_call_sends_what_it_sent_before() {
     let events = dispatch(&mut agg, CommandPayload::Wake { now: later }, &system());
     assert_eq!(
         agg.view
-            .tracking(EffectKind::LlmCall, "llm-1")
+            .tracking(WorkKind::LlmCall, "llm-1")
             .map(|t| t.retry.attempts),
         Some(1)
     );
@@ -2384,7 +2384,7 @@ fn a_call_the_worker_asks_again_reads_its_branch_anew() {
         dispatch(
             &mut agg,
             CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 "llm-1".to_string(),
                 Some(0),
                 SettleError::new(ErrorInfo::internal("refused".to_string()), retryable),
@@ -2447,7 +2447,7 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "llm-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("provider hiccup".to_string()), true),
@@ -2462,7 +2462,7 @@ fn a_retry_sends_the_tools_it_sent_though_they_would_now_differ() {
         defer: false,
     };
     agg.view
-        .effect_mut(EffectKind::LlmCall, "llm-1")
+        .effect_mut(WorkKind::LlmCall, "llm-1")
         .and_then(|e| e.llm_mut())
         .expect("held for its retry")
         .spec
@@ -2616,7 +2616,7 @@ fn worker_handled_llm_call_emits_request_trigger() {
     );
     let call = agg
         .view
-        .effect(EffectKind::LlmCall, "llm-1")
+        .effect(WorkKind::LlmCall, "llm-1")
         .expect("llm call present");
     assert_eq!(call.llm().unwrap().handler, LlmHandler::Worker);
     assert_eq!(call.tracking.status(), EffectStatus::Pending);
@@ -2654,7 +2654,7 @@ fn server_handled_llm_call_does_not_emit_request_trigger() {
     );
     let call = agg
         .view
-        .effect(EffectKind::LlmCall, "llm-1")
+        .effect(WorkKind::LlmCall, "llm-1")
         .expect("llm call present");
     assert_eq!(call.llm().unwrap().handler, LlmHandler::Server);
 }
@@ -2730,7 +2730,7 @@ fn return_llm_result_completes_worker_handled_call() {
         "completion fires an llm.finished trigger; got {events:?}"
     );
     assert_eq!(
-        agg.view.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(WorkKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -2778,7 +2778,7 @@ fn fail_tool_call_emits_errored() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("boom".to_string()), false),
@@ -2812,7 +2812,7 @@ fn fail_tool_call_emits_errored() {
         "expected an errored tool.finished for tc-1; got {trigger:?}"
     );
     assert_eq!(
-        agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Failed)
     );
     assert!(agg.view.tool_result("tc-1").unwrap().1);
@@ -2850,7 +2850,7 @@ fn request_subagent_emits_requested() {
     );
     let sa = agg
         .view
-        .effect(EffectKind::Subagent, "call-sa")
+        .effect(WorkKind::Subagent, "call-sa")
         .expect("subagent recorded");
     assert_eq!(sa.tracking.status(), EffectStatus::Pending);
 }
@@ -2869,7 +2869,7 @@ fn start_subagent_emits_started() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "call-sa".to_string(),
             None,
             Outcome::SubagentStarted,
@@ -2899,7 +2899,7 @@ fn fail_subagent_emits_errored() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "call-sa".to_string(),
             None,
             SettleError::new(ErrorInfo::internal("child crashed".to_string()), false),
@@ -2921,13 +2921,13 @@ fn fail_subagent_emits_errored() {
         "expected [SubagentErrored, DecisionDispatched]; got {events:?}"
     );
     assert_eq!(fired_tool_result(&events), vec!["call-sa".to_string()]);
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "call-sa"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "call-sa"));
     assert_eq!(
-        agg.view.ended(EffectKind::Subagent, "call-sa"),
+        agg.view.ended(WorkKind::Subagent, "call-sa"),
         Some(crate::tree::Outcome::Failed)
     );
     assert!(matches!(
-        agg.view.answer(EffectKind::Subagent, "call-sa").unwrap().fact.by(),
+        agg.view.answer(WorkKind::Subagent, "call-sa").unwrap().fact.by(),
         Some(EventPayload::SubagentErrored(p)) if p.error.message == "child crashed"
     ));
 }
@@ -2979,7 +2979,7 @@ fn a_spawn_past_the_depth_limit_settles_as_a_tool_error() {
         other => panic!("expected a failed subagent.finished; got {other:?}"),
     }
     assert!(
-        agg.view.effect(EffectKind::Subagent, "call-sa").is_none(),
+        agg.view.effect(WorkKind::Subagent, "call-sa").is_none(),
         "no subagent effect, so no child starts"
     );
 }
@@ -2991,7 +2991,7 @@ fn cancelling_voids_a_running_subagent() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "call-sa".to_string(),
             None,
             Outcome::SubagentStarted,
@@ -3000,7 +3000,7 @@ fn cancelling_voids_a_running_subagent() {
     );
     assert_eq!(
         agg.view
-            .effect(EffectKind::Subagent, "call-sa")
+            .effect(WorkKind::Subagent, "call-sa")
             .expect("subagent present")
             .tracking
             .status(),
@@ -3015,7 +3015,7 @@ fn cancelling_voids_a_running_subagent() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            EventPayload::CallVoided(v) if v.kind == EffectKind::Subagent && v.id == "call-sa"
+            EventPayload::CallVoided(v) if v.kind == WorkKind::Subagent && v.id == "call-sa"
         )),
         "the void cancels the child session; got {events:?}"
     );
@@ -3046,7 +3046,7 @@ fn running_subagent_mid_turn() -> (Session, String) {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "call-sa".to_string(),
             None,
             Outcome::SubagentStarted,
@@ -3060,7 +3060,7 @@ fn voids_call_sa(events: &[EventPayload]) -> bool {
     events.iter().any(|e| {
         matches!(
             e,
-            EventPayload::CallVoided(v) if v.kind == EffectKind::Subagent && v.id == "call-sa"
+            EventPayload::CallVoided(v) if v.kind == WorkKind::Subagent && v.id == "call-sa"
         )
     })
 }
@@ -3146,7 +3146,7 @@ fn a_detached_spawn_answers_at_start_and_frees_the_turn() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "call-d".to_string(),
             None,
             Outcome::SubagentStarted,
@@ -3167,11 +3167,11 @@ fn a_detached_spawn_answers_at_start_and_frees_the_turn() {
         other => panic!("expected the started acknowledgement; got {other:?}"),
     }
     assert!(
-        !agg.view.has_effect(EffectKind::Subagent, "call-d"),
+        !agg.view.has_effect(WorkKind::Subagent, "call-d"),
         "a settled call holds nothing open"
     );
     assert_eq!(
-        agg.view.ended(EffectKind::Subagent, "call-d"),
+        agg.view.ended(WorkKind::Subagent, "call-d"),
         Some(crate::tree::Outcome::Acknowledged)
     );
 }
@@ -3183,19 +3183,19 @@ fn a_spawn_requested_again_with_an_answered_id_does_nothing() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "call-d".to_string(),
             None,
             Outcome::SubagentStarted,
         ),
         &system(),
     );
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "call-d"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "call-d"));
 
     let events = dispatch(&mut agg, spawn_detached("call-d"), &system());
 
     assert!(events.is_empty(), "got {events:?}");
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "call-d"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "call-d"));
 }
 
 #[test]
@@ -3357,7 +3357,7 @@ fn complete_tool(agg: &mut Session, id: &str, result: &str) -> Vec<EventPayload>
     dispatch(
         agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             id.to_string(),
             Some(0),
             Outcome::Tool {
@@ -3581,13 +3581,13 @@ fn tool_and_subagent_from_one_turn_dispatch_concurrently() {
 
     assert_eq!(
         agg.view
-            .tracking(EffectKind::ToolCall, "t1")
+            .tracking(WorkKind::ToolCall, "t1")
             .map(|t| t.status()),
         Some(EffectStatus::Pending)
     );
     assert_eq!(
         agg.view
-            .tracking(EffectKind::Subagent, "s1")
+            .tracking(WorkKind::Subagent, "s1")
             .map(|s| s.status()),
         Some(EffectStatus::Pending)
     );
@@ -3820,7 +3820,7 @@ fn resuming_an_answered_interrupt_again_is_a_no_op_for_its_owner_only() {
         &owner,
     );
     dispatch(&mut agg, resume(), &owner);
-    assert!(agg.view.effect(EffectKind::Interrupt, "int-1").is_none());
+    assert!(agg.view.effect(WorkKind::Interrupt, "int-1").is_none());
 
     let again = agg
         .try_handle(resume(), &owner)
@@ -4464,7 +4464,7 @@ fn a_failed_action_decision_does_not_end_the_running_turn() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             action_decision,
             None,
             SettleError::new(ErrorInfo::internal("no proposal"), false),
@@ -4539,7 +4539,7 @@ fn cancel_voids_pending_effects() {
         events.iter().any(|e| matches!(
             e,
             EventPayload::CallVoided(v)
-                if v.kind == EffectKind::Subagent && v.id == "call-1"
+                if v.kind == WorkKind::Subagent && v.id == "call-1"
         )),
         "the subagent void names the child session for the cascade; got {events:?}"
     );
@@ -4593,7 +4593,7 @@ fn interrupt_voids_llm_calls_but_spares_tools() {
     assert_eq!(voided_ids(&events), vec!["llm-1"], "got {events:?}");
     assert_eq!(
         agg.view
-            .effect(EffectKind::ToolCall, "tc-1")
+            .effect(WorkKind::ToolCall, "tc-1")
             .unwrap()
             .tracking
             .status(),
@@ -4635,7 +4635,7 @@ fn interrupt_action_voids_llm_calls_requested_in_the_same_submit() {
     );
     assert_eq!(voided_ids(&events), vec!["llm-1"], "got {events:?}");
     assert!(
-        agg.view.effect(EffectKind::LlmCall, "llm-1").is_none(),
+        agg.view.effect(WorkKind::LlmCall, "llm-1").is_none(),
         "a call voided before it was asked leaves the table"
     );
 }
@@ -4795,7 +4795,7 @@ fn tool_result_during_interrupt_queues_until_resume() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -5002,7 +5002,7 @@ fn fail_worker_decision_emits_errored() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             decision_id.clone(),
             None,
             SettleError::new(ErrorInfo::internal("worker offline".to_string()), false),
@@ -5031,7 +5031,7 @@ fn fail_worker_decision_emits_errored() {
         "the turn carries the failure; got {completed:?}"
     );
     assert!(
-        !agg.view.has_effect(EffectKind::Decision, &decision_id),
+        !agg.view.has_effect(WorkKind::Decision, &decision_id),
         "a settled decision leaves the map"
     );
 }
@@ -5048,7 +5048,7 @@ fn machine_caller_from_wrong_tenant_is_denied() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 "tc-1".to_string(),
                 Some(0),
                 Outcome::Tool {
@@ -5303,7 +5303,7 @@ fn parallel_tool_results_record_in_completion_order() {
         dispatch(
             agg,
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 id.to_string(),
                 Some(0),
                 Outcome::Tool {
@@ -5391,7 +5391,7 @@ fn complete_tool_call_fires_tool_result_without_appending() {
     assert_eq!(fired_tool_result(&events), vec!["tc-1".to_string()]);
 
     assert_eq!(
-        agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Done)
     );
     assert_eq!(
@@ -5452,14 +5452,14 @@ fn delivered_transcript(agg: &Session) -> Vec<DraftMessage> {
 
 fn pending_worker_decisions(agg: &Session) -> usize {
     agg.view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .filter(|d| d.tracking.status() == EffectStatus::Pending)
         .count()
 }
 
 fn live_decision(agg: &Session) -> (String, Trigger) {
     agg.view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .filter(|d| d.tracking.status() == EffectStatus::Pending)
         .min_by_key(|d| d.decision().map(|d| d.source_event_sequence))
         .and_then(|e| Some((e.id.clone(), e.decision()?.trigger.clone())))
@@ -5483,7 +5483,7 @@ fn drive_worker(agg: &mut Session, bases: &mut HashMap<String, Vec<DraftMessage>
     for _ in 0..128 {
         let mut live: Vec<(String, Trigger)> = agg
             .view
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter(|d| d.tracking.status() == EffectStatus::Pending)
             .filter_map(|e| Some((e.id.clone(), e.decision()?.trigger.clone())))
             .collect();
@@ -5669,7 +5669,7 @@ fn an_in_flight_async_sibling_keeps_a_fast_tool_from_prompting() {
     assert!(matches!(trigger, Trigger::ToolFinished { .. }));
     assert_eq!(
         agg.view
-            .effect(EffectKind::ToolCall, "tc-async")
+            .effect(WorkKind::ToolCall, "tc-async")
             .unwrap()
             .tracking
             .status(),
@@ -5729,7 +5729,7 @@ fn complete_llm(agg: &mut Session, id: &str, attempt: u32, caller: &Caller) -> V
     dispatch(
         agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             id.to_string(),
             Some(attempt),
             Outcome::Llm(Box::new(llm_response("ok"))),
@@ -5832,10 +5832,10 @@ fn two_server_llm_calls_in_one_decision_both_issue() {
         vec!["llm-1".to_string(), "llm-2".to_string()],
         "both calls issue — the single-pending gate is gone; got {events:?}"
     );
-    assert_eq!(agg.view.effects_of(EffectKind::LlmCall).count(), 2);
+    assert_eq!(agg.view.effects_of(WorkKind::LlmCall).count(), 2);
     assert!(agg
         .view
-        .effects_of(EffectKind::LlmCall)
+        .effects_of(WorkKind::LlmCall)
         .all(|c| c.tracking.status() == EffectStatus::Pending));
     assert_eq!(agg.view.effects().len(), 2, "both in flight");
 }
@@ -5905,8 +5905,8 @@ fn llm_and_tool_with_the_same_id_coexist() {
     let mut agg = create_session("sess-1", "tenant-a", "user-1");
     request_client_tool(&mut agg, "shared");
     request_llm(&mut agg, "shared", LlmHandler::Server);
-    assert!(agg.view.has_effect(EffectKind::ToolCall, "shared"));
-    assert!(agg.view.has_effect(EffectKind::LlmCall, "shared"));
+    assert!(agg.view.has_effect(WorkKind::ToolCall, "shared"));
+    assert!(agg.view.has_effect(WorkKind::LlmCall, "shared"));
     assert_eq!(
         agg.view.effects().len(),
         2,
@@ -5928,7 +5928,7 @@ fn reissue_llm_after_interrupt_with_the_same_id() {
         &system(),
     );
     assert_eq!(
-        agg.view.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(WorkKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Left),
         "interrupt voids the pending call"
     );
@@ -5949,7 +5949,7 @@ fn reissue_llm_after_interrupt_with_the_same_id() {
     );
     assert_eq!(
         agg.view
-            .effect(EffectKind::LlmCall, "llm-1")
+            .effect(WorkKind::LlmCall, "llm-1")
             .unwrap()
             .tracking
             .status(),
@@ -5967,7 +5967,7 @@ fn machine_settles_worker_handled_llm_call() {
         .any(|e| matches!(e, EventPayload::LlmCallCompleted(_))));
     assert!(settled_llm_ids(&events).contains(&"llm-1".to_string()));
     assert_eq!(
-        agg.view.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(WorkKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Done)
     );
 }
@@ -5979,7 +5979,7 @@ fn machine_fails_worker_handled_llm_call() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "llm-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("boom".to_string()), false),
@@ -6002,7 +6002,7 @@ fn machine_cannot_settle_engine_handled_llm_call() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 "llm-1".to_string(),
                 Some(0),
                 Outcome::Llm(Box::new(llm_response("hi"))),
@@ -6023,7 +6023,7 @@ fn machine_wrong_attempt_on_worker_llm_is_mismatch() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 "llm-1".to_string(),
                 Some(7),
                 Outcome::Llm(Box::new(llm_response("hi"))),
@@ -6043,7 +6043,7 @@ fn machine_settle_of_unknown_llm_is_not_found() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 "nope".to_string(),
                 Some(0),
                 Outcome::Llm(Box::new(llm_response("hi"))),
@@ -6253,7 +6253,7 @@ fn a_submit_during_an_active_turn_is_refused() {
     assert_eq!(agg.view.open_turn(), Some("t1"), "t1 keeps the session");
     assert_eq!(
         agg.view
-            .tracking(EffectKind::LlmCall, "call-1")
+            .tracking(WorkKind::LlmCall, "call-1")
             .map(|t| t.status()),
         Some(EffectStatus::Pending),
         "and its work is untouched"
@@ -6528,7 +6528,7 @@ fn turn_finished_terminal_failure_completes_as_failed_run() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             tf.clone(),
             None,
             SettleError::new(ErrorInfo::internal("worker crashed".to_string()), false),
@@ -6550,7 +6550,7 @@ fn turn_finished_terminal_failure_completes_as_failed_run() {
         Some("worker crashed")
     );
     assert!(has_session_done(&events));
-    assert!(!agg.view.has_effect(EffectKind::Decision, &tf));
+    assert!(!agg.view.has_effect(WorkKind::Decision, &tf));
     assert!(agg.view.last_turn.is_some());
     assert!(agg.view.ending().is_none(), "finalizing cleared");
 }
@@ -6571,7 +6571,7 @@ fn turn_finished_retryable_failure_does_not_complete() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             tf.clone(),
             None,
             SettleError::new(ErrorInfo::internal("transient".to_string()), true),
@@ -6591,7 +6591,7 @@ fn turn_finished_retryable_failure_does_not_complete() {
     );
     assert_eq!(
         agg.view
-            .tracking(EffectKind::Decision, &tf)
+            .tracking(WorkKind::Decision, &tf)
             .map(|t| t.status()),
         Some(EffectStatus::RetryScheduled),
         "the finalizer is rescheduled for redelivery"
@@ -6929,7 +6929,7 @@ fn settle_sync_at(agg: &mut Session, written: &str, tools: &[&str]) -> Vec<Event
     dispatch(
         agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             written.to_string(),
             None,
             Outcome::Connector {
@@ -6961,7 +6961,7 @@ fn declaring_a_connector_fetches_it_and_parks_the_turn() {
         Some(connector_config(&["sentry"])),
     );
     assert!(
-        agg.view.has_effect(EffectKind::ConnectorSync, "mcp.sentry"),
+        agg.view.has_effect(WorkKind::ConnectorSync, "mcp.sentry"),
         "the config write fetches the connection it names"
     );
 
@@ -7001,7 +7001,7 @@ fn a_finished_sync_leaves_the_work_and_its_tools_are_still_offered() {
     let mut agg = session_with_connectors(&["sentry"], &["search_issues"]);
     assert!(
         agg.view
-            .tracking(EffectKind::ConnectorSync, "mcp.sentry")
+            .tracking(WorkKind::ConnectorSync, "mcp.sentry")
             .is_none(),
         "the sync is done work"
     );
@@ -7024,7 +7024,7 @@ fn syncing_a_connection_again_revives_its_settled_failure() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.sentry".to_string(),
             None,
             SettleError::new(ErrorInfo::internal("401".to_string()), false)
@@ -7034,7 +7034,7 @@ fn syncing_a_connection_again_revives_its_settled_failure() {
     );
     assert!(
         agg.view
-            .tracking(EffectKind::ConnectorSync, "mcp.sentry")
+            .tracking(WorkKind::ConnectorSync, "mcp.sentry")
             .is_none(),
         "a sync that failed for good leaves the work"
     );
@@ -7064,7 +7064,7 @@ fn syncing_a_connection_again_revives_its_settled_failure() {
     assert_eq!(sync_requests(&events), ["sentry"]);
     let tracking = agg
         .view
-        .tracking(EffectKind::ConnectorSync, "mcp.sentry")
+        .tracking(WorkKind::ConnectorSync, "mcp.sentry")
         .expect("fresh work");
     assert_eq!(tracking.status(), EffectStatus::Pending);
     assert_eq!(
@@ -7104,7 +7104,7 @@ fn syncing_a_connection_again_clears_an_auth_failure_a_call_found() {
     let failed = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             None,
             SettleError::new(ErrorInfo::internal("401".to_string()), false)
@@ -7208,7 +7208,7 @@ fn syncing_a_connection_the_config_does_not_name_is_refused() {
     );
 
     assert!(sync_requests(&events).is_empty(), "got {events:?}");
-    assert!(!agg.view.has_effect(EffectKind::ConnectorSync, "mcp.linear"));
+    assert!(!agg.view.has_effect(WorkKind::ConnectorSync, "mcp.linear"));
 }
 
 #[test]
@@ -7241,7 +7241,7 @@ fn a_call_refused_for_its_credential_marks_the_connection_not_just_the_call() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             None,
             SettleError::new(
@@ -7285,7 +7285,7 @@ fn a_plain_call_failure_leaves_the_connection_authorized() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             None,
             SettleError::new(ErrorInfo::internal("no such issue".to_string()), false).auth(None),
@@ -7451,7 +7451,7 @@ fn a_terminally_failed_fetch_releases_the_turn_rather_than_parking_it() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.sentry".to_string(),
             None,
             SettleError::new(ErrorInfo::internal("connection refused".to_string()), false)
@@ -7489,7 +7489,7 @@ fn a_retryable_failure_keeps_parking_until_it_is_exhausted() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.sentry".to_string(),
             None,
             SettleError::new(ErrorInfo::internal("503".to_string()), true).auth(None),
@@ -7517,7 +7517,7 @@ fn a_hung_fetch_times_out_rather_than_parking_the_session_forever() {
     );
     let deadline = agg
         .view
-        .tracking(EffectKind::ConnectorSync, "mcp.sentry")
+        .tracking(WorkKind::ConnectorSync, "mcp.sentry")
         .and_then(|t| t.deadline)
         .expect("a fetch is bounded");
     let events = agg
@@ -7665,7 +7665,7 @@ fn held(agg: &Session) -> Vec<String> {
 }
 
 fn asked_tool(state: &crate::state::View, id: &str) -> Option<ToolCallRequested> {
-    match state.question(EffectKind::ToolCall, id)?.fact.by()? {
+    match state.question(WorkKind::ToolCall, id)?.fact.by()? {
         EventPayload::ToolCallRequested(p) => Some(p.clone()),
         _ => None,
     }
@@ -7673,7 +7673,7 @@ fn asked_tool(state: &crate::state::View, id: &str) -> Option<ToolCallRequested>
 
 fn engine_answer(state: &crate::state::View, id: &str) -> Option<crate::protocol::StoredResult> {
     state.local_connector_answer(id).or_else(|| {
-        match state.answer(EffectKind::ToolCall, id)?.fact.by()? {
+        match state.answer(WorkKind::ToolCall, id)?.fact.by()? {
             EventPayload::ToolCallCompleted(c) => Some(c.result.clone()),
             EventPayload::ToolCallErrored(e) => Some(crate::protocol::StoredResult::error(
                 e.error.message.clone(),
@@ -8240,7 +8240,7 @@ fn a_subagent_and_an_unprefixed_connector_tool_both_lose_a_shared_name() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.sentry".to_string(),
             None,
             Outcome::Connector {
@@ -8567,7 +8567,7 @@ fn searching_sentry() -> Session {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.sentry".to_string(),
             None,
             Outcome::Connector {
@@ -8871,7 +8871,7 @@ fn a_deferred_connector_tool_carries_its_output_contract() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.sentry".to_string(),
             None,
             Outcome::Connector {
@@ -8935,14 +8935,14 @@ fn a_call_beside_a_new_connector_waits_for_the_fetch_and_gets_its_tools() {
     );
     assert_eq!(
         agg.view
-            .effect(EffectKind::LlmCall, "call-1")
+            .effect(WorkKind::LlmCall, "call-1")
             .unwrap()
             .tracking
             .status(),
         EffectStatus::Queued
     );
     assert_eq!(
-        super::schedule::waiting_on(&agg.view)[&(EffectKind::LlmCall, "call-1".to_string())],
+        super::schedule::waiting_on(&agg.view)[&(WorkKind::LlmCall, "call-1".to_string())],
         vec!["connector_sync:mcp.sentry".to_string()]
     );
 
@@ -8985,7 +8985,7 @@ fn a_dead_connection_dispatches_the_call_without_its_tools() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.sentry".to_string(),
             None,
             SettleError::new(ErrorInfo::internal("unreachable".to_string()), false).auth(None),
@@ -9031,7 +9031,7 @@ fn strict_order_holds_work_behind_a_gated_call() {
         "the tool call waits behind the gated llm call; got {events:?}"
     );
     assert_eq!(
-        super::schedule::waiting_on(&agg.view)[&(EffectKind::ToolCall, "tc-1".to_string())],
+        super::schedule::waiting_on(&agg.view)[&(WorkKind::ToolCall, "tc-1".to_string())],
         vec!["queued_behind:llm_call:call-1".to_string()]
     );
 
@@ -9071,7 +9071,7 @@ fn a_call_held_behind_a_sync_reads_what_landed_on_its_branch_meanwhile() {
     );
     let asked = |call: &str| {
         agg.view
-            .effect(EffectKind::LlmCall, call)
+            .effect(WorkKind::LlmCall, call)
             .and_then(|e| e.asked_at.clone())
     };
     assert_eq!(
@@ -9083,7 +9083,7 @@ fn a_call_held_behind_a_sync_reads_what_landed_on_its_branch_meanwhile() {
     let node = |call: &str| {
         let id = agg
             .view
-            .effect(EffectKind::LlmCall, call)
+            .effect(WorkKind::LlmCall, call)
             .and_then(|e| e.question_id().map(str::to_string))
             .expect("dispatched");
         agg.view.tree.get(&id).expect("the node")
@@ -9531,7 +9531,7 @@ fn session_start_config_is_visible_to_a_queued_client_decision() {
 
     let start = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .find(|d| {
             d.decision()
                 .is_some_and(|d| matches!(d.trigger, Trigger::SessionStart))
@@ -9612,7 +9612,7 @@ fn client_message_parks_while_session_start_retry_is_scheduled() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             start.clone(),
             None,
             SettleError::new(ErrorInfo::internal("transient".to_string()), true),
@@ -9621,7 +9621,7 @@ fn client_message_parks_while_session_start_retry_is_scheduled() {
     );
     assert_eq!(
         agg.view
-            .tracking(EffectKind::Decision, &start)
+            .tracking(WorkKind::Decision, &start)
             .map(|t| t.status()),
         Some(EffectStatus::RetryScheduled),
         "session.start is rescheduled, not settled"
@@ -9751,7 +9751,7 @@ fn terminal_session_start_failure_restarts_on_the_next_message() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             start,
             None,
             SettleError::new(ErrorInfo::internal("worker crashed".to_string()), false),
@@ -10128,7 +10128,7 @@ fn effect_anchor_is_the_merged_head() {
     );
     assert_eq!(
         agg.view
-            .effect(EffectKind::ToolCall, "t1")
+            .effect(WorkKind::ToolCall, "t1")
             .unwrap()
             .asked_at
             .as_deref(),
@@ -10279,7 +10279,7 @@ fn settle_without_attempt_settles_the_current_attempt() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             None,
             Outcome::Tool {
@@ -10299,7 +10299,7 @@ fn settle_without_attempt_settles_the_current_attempt() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 "tc-2".to_string(),
                 Some(7),
                 Outcome::Tool {
@@ -10332,7 +10332,7 @@ fn a_call_answered_before_its_result_lands_is_not_run_again() {
     agg.view
         .state
         .effects
-        .remove(&(EffectKind::ToolCall, "tc-1".to_string()));
+        .remove(&(WorkKind::ToolCall, "tc-1".to_string()));
     let events = dispatch(
         &mut agg,
         CommandPayload::RequestToolCall {
@@ -10392,7 +10392,7 @@ fn a_voided_call_left_behind_is_answered_beside_its_question() {
     request_client_tool(&mut agg, "tc-1");
     let question = agg
         .view
-        .effect(EffectKind::ToolCall, "tc-1")
+        .effect(WorkKind::ToolCall, "tc-1")
         .and_then(|e| e.question_id().map(str::to_string))
         .expect("the call is asked in the tree");
 
@@ -10430,7 +10430,7 @@ fn fork_voids_a_pending_tool_call() {
         events.iter().any(|e| matches!(
             e,
             EventPayload::CallVoided(v)
-                if v.kind == EffectKind::ToolCall && v.id == "tc-1"
+                if v.kind == WorkKind::ToolCall && v.id == "tc-1"
         )),
         "the fork voids the stranded call; got {events:?}"
     );
@@ -10438,7 +10438,7 @@ fn fork_voids_a_pending_tool_call() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 "tc-1".to_string(),
                 Some(0),
                 Outcome::Tool {
@@ -10514,7 +10514,7 @@ fn fork_voids_a_retrying_effect() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("flake".to_string()), true),
@@ -10547,7 +10547,7 @@ fn promoting_submit_drops_a_queued_settle_for_the_branch_it_forked_away() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -10600,7 +10600,7 @@ fn fork_voids_a_pending_llm_call() {
         events.iter().any(|e| matches!(
             e,
             EventPayload::CallVoided(v)
-                if v.kind == EffectKind::LlmCall && v.id == "llm-1"
+                if v.kind == WorkKind::LlmCall && v.id == "llm-1"
         )),
         "the fork voids the in-flight call; got {events:?}"
     );
@@ -10735,7 +10735,7 @@ fn submit_settling_a_call_its_own_interrupt_voided_swallows_it() {
         "the settle dies with the voided call; got {events:?}"
     );
     assert_eq!(
-        agg.view.ended(EffectKind::LlmCall, "llm-1"),
+        agg.view.ended(WorkKind::LlmCall, "llm-1"),
         Some(crate::tree::Outcome::Left),
     );
 }
@@ -10831,7 +10831,7 @@ fn fork_drops_a_retrying_settle_decision() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -10845,7 +10845,7 @@ fn fork_drops_a_retrying_settle_decision() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             settle_id.clone(),
             None,
             SettleError::new(ErrorInfo::internal("worker crashed".to_string()), true),
@@ -11200,7 +11200,7 @@ fn a_closed_branch_reads_its_own_leaf_until_nothing_names_it() {
     agg.commit(
         vec![
             EventPayload::CallVoided(CallVoided {
-                kind: EffectKind::LlmCall,
+                kind: WorkKind::LlmCall,
                 id: "c-b".to_string(),
                 node: None,
                 reason: Default::default(),
@@ -11481,7 +11481,7 @@ fn escape_decision_retry_fires_while_the_head_is_parked() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             escape.clone(),
             None,
             SettleError::new(ErrorInfo::internal("worker flaked".to_string()), true),
@@ -11600,7 +11600,7 @@ fn session_mid_turn() -> Session {
 fn decide(agg: &mut Session, actions: Vec<Action>) -> Vec<EventPayload> {
     let id = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .find(|d| d.tracking.status() == EffectStatus::Pending)
         .map(|d| d.id.clone())
         .expect("a live decision");
@@ -11751,7 +11751,7 @@ fn a_queued_submit_defers_while_the_turn_before_it_finalizes() {
     let queued = decision_with(&events, |t| t.deferred_turn_id() == Some("turn-2"))
         .expect("the message queues as a decision holding turn-2");
     assert_eq!(
-        super::schedule::waiting_on(&agg.view)[&(EffectKind::Decision, queued)],
+        super::schedule::waiting_on(&agg.view)[&(WorkKind::Decision, queued)],
         vec!["turn:turn-1".to_string()],
         "and it waits on the turn, which is still turn-1's"
     );
@@ -11876,7 +11876,7 @@ fn a_failed_turn_does_not_un_ask_the_turn_queued_behind_it() {
     submit_queued(&mut agg, "and another thing", "turn-2").expect("queued submit");
     let live = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .find(|d| d.tracking.status() == EffectStatus::Pending)
         .map(|d| d.id.clone())
         .expect("turn-1's decision is live");
@@ -11884,7 +11884,7 @@ fn a_failed_turn_does_not_un_ask_the_turn_queued_behind_it() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             live,
             None,
             SettleError::new(ErrorInfo::internal("worker crashed".to_string()), false),
@@ -11965,7 +11965,7 @@ fn an_interrupt_holds_a_queued_turn_until_the_one_before_it_finishes() {
         .map(|e| e.id.clone())
         .expect("turn-2's decision is still queued");
     assert_eq!(
-        super::schedule::waiting_on(&agg.view)[&(EffectKind::Decision, queued)],
+        super::schedule::waiting_on(&agg.view)[&(WorkKind::Decision, queued)],
         vec!["interrupt:int-1".to_string()],
         "the branch is what holds it now, not the turn"
     );
@@ -11984,7 +11984,7 @@ fn an_interrupt_holds_a_queued_turn_until_the_one_before_it_finishes() {
     );
     let live = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .find(|d| d.tracking.status() == EffectStatus::Pending)
         .and_then(|d| d.decision())
         .map(|d| d.trigger.clone())
@@ -12140,7 +12140,7 @@ fn a_plugins_server_re_fetches_when_a_person_authorizes_it() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             path.to_string(),
             None,
             SettleError::new(ErrorInfo::internal("401".to_string()), false)
@@ -12168,7 +12168,7 @@ fn a_plugins_server_re_fetches_when_a_person_authorizes_it() {
 
     assert_eq!(
         agg.view
-            .tracking(EffectKind::ConnectorSync, &path.to_string())
+            .tracking(WorkKind::ConnectorSync, &path.to_string())
             .map(|t| t.status()),
         Some(EffectStatus::Pending),
         "a plugin's server is one the agent reaches, so `connector.sync` must take it"
@@ -12189,7 +12189,7 @@ fn a_declared_plugin_offers_the_skill_tool_and_fetches_its_servers() {
     );
     assert!(
         agg.view
-            .has_effect(EffectKind::ConnectorSync, "plugin.pdf.mcp.renderer"),
+            .has_effect(WorkKind::ConnectorSync, "plugin.pdf.mcp.renderer"),
         "naming a plugin is what turns it on"
     );
     settle_sync_at(&mut agg, "plugin.pdf.mcp.renderer", &["fill_form"]);
@@ -12338,7 +12338,7 @@ fn a_worker_adding_a_plugin_mid_session_wakes_its_servers() {
         create_session_with_config("sess-1", "tenant-a", "user-1", Some(agent_config("m1")));
     assert!(!agg
         .view
-        .has_effect(EffectKind::ConnectorSync, "plugin.pdf.mcp.renderer"));
+        .has_effect(WorkKind::ConnectorSync, "plugin.pdf.mcp.renderer"));
 
     let d = open_decision(&mut agg, "hi");
     let events = dispatch(
@@ -12468,7 +12468,7 @@ fn a_subagent_retry_is_a_new_attempt_and_a_stale_answer_is_ignored() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "call-sa".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("child store down"), true),
@@ -12487,7 +12487,7 @@ fn a_subagent_retry_is_a_new_attempt_and_a_stale_answer_is_ignored() {
     let stale = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::Subagent,
+                WorkKind::Subagent,
                 "call-sa".to_string(),
                 Some(0),
                 Outcome::SubagentStarted,
@@ -12533,7 +12533,7 @@ fn system1_finished(events: &[EventPayload]) -> Option<&Trigger> {
 fn decide_recording(agg: &mut Session, actions: Vec<Action>) -> Vec<EventPayload> {
     let id = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .find(|d| d.tracking.status() == EffectStatus::Pending)
         .map(|d| d.id.clone())
         .expect("a live decision");
@@ -12586,7 +12586,7 @@ fn a_system1_call_reads_the_conversation_and_answers_in_a_decision() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::System1Call,
+            WorkKind::System1Call,
             "s1-1",
             Some(0),
             Outcome::System1(Box::new(response)),
@@ -12621,7 +12621,7 @@ fn a_failed_system1_call_answers_not_ok() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::System1Call,
+            WorkKind::System1Call,
             "s1-1",
             Some(0),
             Outcome::from(SettleError::new(
@@ -12668,7 +12668,7 @@ fn an_open_system1_call_holds_the_turn_until_done_voids_it() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "llm-1",
             Some(0),
             Outcome::Llm(Box::new(LlmResponse {
@@ -12695,7 +12695,7 @@ fn an_open_system1_call_holds_the_turn_until_done_voids_it() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            EventPayload::CallVoided(v) if v.kind == EffectKind::System1Call && v.id == "s1-1"
+            EventPayload::CallVoided(v) if v.kind == WorkKind::System1Call && v.id == "s1-1"
         )),
         "got {events:?}"
     );
@@ -12713,7 +12713,7 @@ fn cancelling_voids_an_open_system1_call() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            EventPayload::CallVoided(v) if v.kind == EffectKind::System1Call
+            EventPayload::CallVoided(v) if v.kind == WorkKind::System1Call
         )),
         "got {events:?}"
     );
@@ -12726,7 +12726,7 @@ fn only_the_engine_settles_a_system1_call() {
     let err = agg
         .try_handle(
             CommandPayload::settle(
-                EffectKind::System1Call,
+                WorkKind::System1Call,
                 "s1-1",
                 Some(0),
                 Outcome::from(SettleError::new(
@@ -12861,7 +12861,7 @@ fn finish_llm(agg: &mut Session, call_id: &str) {
     dispatch(
         agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             call_id.to_string(),
             Some(0),
             Outcome::Llm(Box::new(LlmResponse {
@@ -12889,7 +12889,7 @@ fn load_worker_skill(agg: &mut Session, id: &str, named: &str) {
     dispatch(
         agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             id.to_string(),
             Some(0),
             Outcome::Tool {
@@ -13088,7 +13088,7 @@ fn a_skill_loaded_through_call_tool_unlocks_its_tools() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -13155,7 +13155,7 @@ fn step_asks(agg: &mut Session, known: u32, calls: &[(&str, &str)]) -> Vec<Event
     dispatch(
         agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1",
             Some(0),
             Outcome::Script {
@@ -13186,7 +13186,7 @@ fn settle_tool(agg: &mut Session, id: &str, result: &str) -> Vec<EventPayload> {
     dispatch(
         agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             id,
             Some(0),
             Outcome::Tool {
@@ -13542,7 +13542,7 @@ fn run_code_outlives_a_long_interrupt() {
     resume(&mut agg, "int-1");
     assert_ne!(
         agg.view
-            .effect(EffectKind::ToolCall, "tc-1")
+            .effect(WorkKind::ToolCall, "tc-1")
             .map(|e| e.tracking.status()),
         Some(EffectStatus::Failed)
     );
@@ -13729,7 +13729,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     let first = agg.view.call_tools("call-1");
     let first_node = agg
         .view
-        .effect(EffectKind::LlmCall, "call-1")
+        .effect(WorkKind::LlmCall, "call-1")
         .and_then(|e| e.question_id().map(str::to_string))
         .expect("placed");
     let asked = call.spec.tools.clone();
@@ -13763,7 +13763,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     );
     assert!(
         agg.view
-            .effect(EffectKind::LlmCall, "call-2")
+            .effect(WorkKind::LlmCall, "call-2")
             .is_some_and(|e| e.question.is_some()),
         "the next call dispatches"
     );
@@ -13775,7 +13775,7 @@ fn code_mode_sends_the_same_tools_on_every_call() {
     );
     let second_node = agg
         .view
-        .effect(EffectKind::LlmCall, "call-2")
+        .effect(WorkKind::LlmCall, "call-2")
         .and_then(|e| e.question_id().map(str::to_string))
         .and_then(|id| agg.view.tree.get(&id))
         .expect("placed");
@@ -13839,7 +13839,7 @@ fn code_mode_lists_each_skill_with_its_tools_once_in_the_conversation() {
     dispatched_tools(&mut agg, "call-2");
     assert!(
         agg.view
-            .effect(EffectKind::LlmCall, "call-2")
+            .effect(WorkKind::LlmCall, "call-2")
             .is_some_and(|e| e.question.is_some()),
         "the next call dispatches"
     );
@@ -13880,7 +13880,7 @@ fn a_script_keeps_the_skill_files_of_its_first_step() {
     };
     let step = |known: u32, name: &str| {
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1",
             Some(0),
             Outcome::Script {
@@ -14055,7 +14055,7 @@ fn a_script_calls_a_client_tool_and_waits_for_the_client() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             call,
             None,
             Outcome::Tool {
@@ -14088,7 +14088,7 @@ fn ending_run_code_voids_the_calls_its_script_left_open() {
     let events = dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1",
             Some(0),
             SettleError::new(
@@ -14108,7 +14108,7 @@ fn ending_run_code_voids_the_calls_its_script_left_open() {
 #[test]
 fn a_script_step_has_no_natural_command_id() {
     let step = CommandPayload::settle(
-        EffectKind::ToolCall,
+        WorkKind::ToolCall,
         "tc-1",
         Some(0),
         Outcome::Script {

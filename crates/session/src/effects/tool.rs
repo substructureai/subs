@@ -13,20 +13,20 @@ use crate::protocol::{
 use crate::protocol::{RetryOverride, RetryPolicy};
 use crate::schedule::Dep;
 use crate::state::View;
-use crate::state::{inner_arguments, At, BranchId, CallTarget, EffectKind, SessionState};
+use crate::state::{inner_arguments, At, BranchId, CallTarget, SessionState, WorkKind};
 use crate::tool_contract::{classify_arguments, declared_tool, output_violation, DeclaredTool};
 use crate::Caller;
 
 pub struct ToolSpec;
 
 impl KindSpec for ToolSpec {
-    fn kind(&self) -> EffectKind {
-        EffectKind::ToolCall
+    fn kind(&self) -> WorkKind {
+        WorkKind::ToolCall
     }
 
     /// An interrupt holds the calls a script makes, as it holds decisions.
     fn park(&self, state: &View, id: &str) -> Option<Dep> {
-        let effect = state.effect(EffectKind::ToolCall, id)?;
+        let effect = state.effect(WorkKind::ToolCall, id)?;
         effect.tool()?.script.as_ref()?;
         let interrupt = state.anchor_interrupt(effect.asked_at.as_deref())?;
         Some(Dep::InterruptResumed {
@@ -118,8 +118,8 @@ impl KindSpec for ToolSpec {
     }
 
     fn dispatch(&self, state: &Cx<'_>, id: &str) -> Vec<EventPayload> {
-        let Some(effect) = state.effect(EffectKind::ToolCall, id) else {
-            return void_events(EffectKind::ToolCall, id.to_string());
+        let Some(effect) = state.effect(WorkKind::ToolCall, id) else {
+            return void_events(WorkKind::ToolCall, id.to_string());
         };
         vec![EventPayload::ToolCallDispatched(ToolCallDispatched {
             id: id.to_string(),
@@ -128,7 +128,7 @@ impl KindSpec for ToolSpec {
     }
 
     fn execute_trigger(&self, state: &SessionState, id: &str) -> Option<Trigger> {
-        let effect = state.effect(EffectKind::ToolCall, id)?;
+        let effect = state.effect(WorkKind::ToolCall, id)?;
         effect.tool().filter(|t| t.handler == ToolHandler::Worker)?;
         let asked = effect.tool()?;
         Some(Trigger::ToolExecute {
@@ -141,7 +141,7 @@ impl KindSpec for ToolSpec {
     }
 
     fn retry(&self, state: &SessionState, id: &str) -> Vec<EventPayload> {
-        let Some(effect) = state.effect(EffectKind::ToolCall, id) else {
+        let Some(effect) = state.effect(WorkKind::ToolCall, id) else {
             return Vec::new();
         };
         let (t, Some(tc), Some(asked)) = (&effect.tracking, effect.tool(), effect.tool()) else {
@@ -192,7 +192,7 @@ fn with_skill_tools(state: &View, id: &str, mut result: StoredResult) -> StoredR
         return result;
     };
     let anchor = state
-        .effect(EffectKind::ToolCall, id)
+        .effect(WorkKind::ToolCall, id)
         .and_then(|e| e.asked_at.clone());
     let Some(asked) = state.tool_call(id) else {
         return result;
@@ -220,7 +220,7 @@ fn void_script(state: &SessionState, parent: &str) -> Vec<EventPayload> {
         .script_calls(parent)
         .iter()
         .filter(|m| m.open())
-        .flat_map(|m| void_events(EffectKind::ToolCall, m.id().to_string()))
+        .flat_map(|m| void_events(WorkKind::ToolCall, m.id().to_string()))
         .collect()
 }
 
@@ -304,7 +304,7 @@ pub fn answer_ask(state: &View, id: &str, answer: AskAnswer) -> Vec<EventPayload
 /// any more: no decision about it waits, and no interrupt holds it.
 pub fn unanswered(state: &View) -> Vec<EventPayload> {
     let triggers: Vec<&Trigger> = state
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .filter_map(|e| Some(&e.decision()?.trigger))
         .collect();
     if triggers
@@ -321,7 +321,7 @@ pub fn unanswered(state: &View) -> Vec<EventPayload> {
         })
         .collect();
     state
-        .effects_of(EffectKind::ToolCall)
+        .effects_of(WorkKind::ToolCall)
         .filter(|e| !deciding.contains(&e.id.as_str()))
         .filter(|e| !state.anchor_parked(e.asked_at.as_deref()))
         .flat_map(|e| {
@@ -349,7 +349,7 @@ fn scripted(
     (name, arguments): (String, String),
     target: Option<ConnectorTarget>,
 ) -> EventPayload {
-    let parent = state.effect(EffectKind::ToolCall, &script.parent);
+    let parent = state.effect(WorkKind::ToolCall, &script.parent);
     let anchor = parent.and_then(|e| e.asked_at.clone());
     let branch = parent.map(|e| e.branch.clone()).unwrap_or_default();
     let here = match parent.map(|e| &e.branch).filter(|b| !b.is_main()) {
@@ -464,7 +464,7 @@ pub fn request(
             AskAnswer::Run(Some((name, arguments))),
         ));
     }
-    if state.has_effect(EffectKind::ToolCall, &tool_call_id)
+    if state.has_effect(WorkKind::ToolCall, &tool_call_id)
         || answered_unrecorded(state, &tool_call_id, branch)
     {
         return Ok(Vec::new());
@@ -486,7 +486,7 @@ fn answered_unrecorded(state: &View, id: &str, branch: &BranchId) -> bool {
     let answers = state.tree.answers(id);
     if !answers
         .iter()
-        .any(|n| n.fact.answer() == Some((EffectKind::ToolCall, id)))
+        .any(|n| n.fact.answer() == Some((WorkKind::ToolCall, id)))
     {
         return false;
     }
@@ -676,7 +676,7 @@ impl View {
     /// made against the tool as code mode declares it, the model's against
     /// the tools its call sent.
     fn declared_output_schema(&self, tool_call_id: &str, name: &str) -> Option<serde_json::Value> {
-        let effect = self.effect(EffectKind::ToolCall, tool_call_id)?;
+        let effect = self.effect(WorkKind::ToolCall, tool_call_id)?;
         if effect.tool()?.script.is_some() {
             return self
                 .at(effect.asked_at.as_deref())

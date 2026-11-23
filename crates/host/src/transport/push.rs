@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 use crate::protocol::{DecisionResponse, ErrorCode};
 use crate::runtime::queue::{self, holding, Received};
 use crate::runtime::secret::{get_or_mint, SecretPath, SecretStore};
-use crate::runtime::session::state::EffectKind;
+use crate::runtime::session::state::WorkKind;
 use crate::session::wire::resolve_response;
 use crate::transport::http_push::HttpDecider;
 use crate::worker::push::{Decider, PushError};
@@ -92,7 +92,7 @@ impl PushAdapter {
                     let mut decision = envelope.task;
                     decision.span = envelope.span;
                     let work = WorkId::new(
-                        EffectKind::Decision,
+                        WorkKind::Decision,
                         decision.decision_id.clone(),
                         Some(decision.attempts),
                     );

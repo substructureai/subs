@@ -42,7 +42,7 @@ impl Trace {
     fn joins(&self) -> Vec<Vec<String>> {
         self.agg
             .view
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter_map(|e| match &e.decision()?.trigger {
                 Trigger::ClientMessage {
                     messages,
@@ -109,7 +109,7 @@ impl Trace {
     fn answer(&mut self, call: &str, tool_calls: Vec<ToolCall>) {
         self.run(
             CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 call.to_string(),
                 Some(0),
                 Outcome::Llm(Box::new(llm_response(tool_calls))),
@@ -407,7 +407,7 @@ fn a_joined_message_waits_for_the_whole_script() {
 
     t.run(
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Script {
@@ -446,7 +446,7 @@ fn a_joined_message_waits_for_the_whole_script() {
 
     t.run(
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -478,7 +478,7 @@ fn a_joined_message_that_fails_fails_the_turn() {
     let joined = t.live_decision();
     t.run(
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             joined,
             None,
             SettleError::new(ErrorInfo::internal("worker down".to_string()), false),
@@ -595,7 +595,7 @@ fn a_joined_message_waits_out_an_interrupt_raised_after_it() {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {

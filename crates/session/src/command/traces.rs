@@ -49,19 +49,19 @@ fn arm(cmd: &CommandPayload) -> &'static str {
         CommandPayload::SendMessage { .. } => "SendMessage",
         CommandPayload::RequestLlmCall { .. } => "RequestLlmCall",
         CommandPayload::SettleEffect { kind, outcome, .. } => match (kind, outcome) {
-            (EffectKind::LlmCall, Outcome::Error(_)) => "FailLlmCall",
-            (EffectKind::LlmCall, _) => "CompleteLlmCall",
-            (EffectKind::ToolCall, Outcome::Error(_)) => "FailToolCall",
-            (EffectKind::ToolCall, _) => "CompleteToolCall",
-            (EffectKind::ConnectorSync, Outcome::Error(_)) => "FailConnectorSync",
-            (EffectKind::ConnectorSync, _) => "CompleteConnectorSync",
-            (EffectKind::Subagent, Outcome::Error(_)) => "FailSubagent",
-            (EffectKind::Subagent, _) => "StartSubagent",
-            (EffectKind::Decision, _) => "FailWorkerDecision",
-            (EffectKind::TurnEnd, _) => "SettleTurnEnd",
-            (EffectKind::System1Call, Outcome::Error(_)) => "FailSystem1Call",
-            (EffectKind::System1Call, _) => "CompleteSystem1Call",
-            (EffectKind::Interrupt, _) => "SettleInterrupt",
+            (WorkKind::LlmCall, Outcome::Error(_)) => "FailLlmCall",
+            (WorkKind::LlmCall, _) => "CompleteLlmCall",
+            (WorkKind::ToolCall, Outcome::Error(_)) => "FailToolCall",
+            (WorkKind::ToolCall, _) => "CompleteToolCall",
+            (WorkKind::ConnectorSync, Outcome::Error(_)) => "FailConnectorSync",
+            (WorkKind::ConnectorSync, _) => "CompleteConnectorSync",
+            (WorkKind::Subagent, Outcome::Error(_)) => "FailSubagent",
+            (WorkKind::Subagent, _) => "StartSubagent",
+            (WorkKind::Decision, _) => "FailWorkerDecision",
+            (WorkKind::TurnEnd, _) => "SettleTurnEnd",
+            (WorkKind::System1Call, Outcome::Error(_)) => "FailSystem1Call",
+            (WorkKind::System1Call, _) => "CompleteSystem1Call",
+            (WorkKind::Interrupt, _) => "SettleInterrupt",
         },
         CommandPayload::RequestSystem1Call { .. } => "RequestSystem1Call",
         CommandPayload::RequestToolCall { .. } => "RequestToolCall",
@@ -364,7 +364,7 @@ impl Trace {
         let mut live = self
             .agg
             .view
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter(|d| d.tracking.status() == EffectStatus::Pending);
         let id = live.next().map(|d| d.id.clone()).expect("a live decision");
         assert!(live.next().is_none(), "more than one live decision");
@@ -475,7 +475,7 @@ fn flow_full_loop() -> Trace {
 
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-1".to_string(),
             Some(0),
             Outcome::Llm(Box::new(llm_response(vec![tool_call(
@@ -547,7 +547,7 @@ fn done_closes_the_calls_still_open() {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-1".to_string(),
             Some(0),
             Outcome::Llm(Box::new(llm_response(vec![tool_call("tc-1", "render")]))),
@@ -575,14 +575,14 @@ fn done_closes_the_calls_still_open() {
         Some(crate::effects::turn_end::CANCELLED_AT_TURN_END)
     );
     assert_eq!(
-        t.agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        t.agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Left),
         "the call is voided"
     );
     assert!(matches!(t.live_trigger(), Trigger::TurnFinished { .. }));
     let late = t.reject(
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             None,
             Outcome::Tool {
@@ -623,7 +623,7 @@ fn at_tool_execute() -> Trace {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-1".to_string(),
             Some(0),
             Outcome::Llm(Box::new(llm_response(vec![tool_call("tc-1", "render")]))),
@@ -739,7 +739,7 @@ fn a_retried_click_opens_its_own_turn_after_the_joined_turn_ends() {
     assert_eq!(t.live_turn().as_deref(), Some("turn-1"), "the click joins");
     t.run(
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             click.clone(),
             None,
             SettleError::new(ErrorInfo::internal("worker down".to_string()), true),
@@ -748,7 +748,7 @@ fn a_retried_click_opens_its_own_turn_after_the_joined_turn_ends() {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-1".to_string(),
             Some(0),
             Outcome::Llm(Box::new(llm_response(vec![]))),
@@ -823,7 +823,7 @@ fn a_click_turn_does_not_wait_for_a_connector_sync() {
 
     t.run(
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.conn-1".to_string(),
             Some(0),
             Outcome::Connector {
@@ -855,7 +855,7 @@ fn an_ending_turn_waits_for_the_work_its_last_step_starts() {
 
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-9".to_string(),
             Some(0),
             Outcome::Llm(Box::new(llm_response(vec![]))),
@@ -946,7 +946,7 @@ fn flow_connector_gating() -> Trace {
     assert!(
         t.agg
             .view
-            .tracking(EffectKind::ConnectorSync, "mcp.conn-1")
+            .tracking(WorkKind::ConnectorSync, "mcp.conn-1")
             .unwrap()
             .is_in_flight(),
         "the fetch is in flight"
@@ -966,7 +966,7 @@ fn flow_connector_gating() -> Trace {
 
     t.run(
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.conn-1".to_string(),
             Some(0),
             Outcome::Connector {
@@ -1027,7 +1027,7 @@ fn flow_connector_failure_releases_the_gate() -> Trace {
     t.submit("hi", Some("turn-1"));
     t.run(
         CommandPayload::settle(
-            EffectKind::ConnectorSync,
+            WorkKind::ConnectorSync,
             "mcp.conn-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("unreachable"), false)
@@ -1097,7 +1097,7 @@ fn flow_interrupt_and_resume() -> Trace {
 
     t.run(
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             Outcome::Tool {
@@ -1447,7 +1447,7 @@ fn flow_decision_failure() -> Trace {
     let decision_id = t.live_decision();
     t.run(
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             decision_id.clone(),
             None,
             SettleError::new(ErrorInfo::internal("worker down".to_string()), true),
@@ -1465,7 +1465,7 @@ fn flow_decision_failure() -> Trace {
 
     t.run(
         CommandPayload::settle(
-            EffectKind::Decision,
+            WorkKind::Decision,
             decision_id,
             None,
             SettleError::new(ErrorInfo::internal("worker down".to_string()), true),
@@ -1479,7 +1479,7 @@ fn flow_decision_failure() -> Trace {
 fn trace_decision_retry_then_terminal_failure() {
     let t = flow_decision_failure();
     assert!(
-        t.agg.view.effects_of(EffectKind::Decision).next().is_none(),
+        t.agg.view.effects_of(WorkKind::Decision).next().is_none(),
         "a terminally failed decision leaves the table"
     );
     t.assert_trace(&[
@@ -1577,7 +1577,7 @@ fn flow_fork_voids_stranded_work() -> Trace {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-1".to_string(),
             Some(0),
             Outcome::Llm(Box::new(llm_response(vec![tool_call("tc-1", "a")]))),
@@ -1605,7 +1605,7 @@ fn flow_fork_voids_stranded_work() -> Trace {
 fn trace_fork_voids_stranded_work() {
     let t = flow_fork_voids_stranded_work();
     assert_eq!(
-        t.agg.view.ended(EffectKind::ToolCall, "tc-1"),
+        t.agg.view.ended(WorkKind::ToolCall, "tc-1"),
         Some(crate::tree::Outcome::Left),
         "the stranded call is voided"
     );
@@ -1656,7 +1656,7 @@ fn flow_subagent_call() -> Trace {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "tc-1".to_string(),
             None,
             Outcome::Agent { config: None },
@@ -1678,7 +1678,7 @@ fn flow_subagent_call() -> Trace {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "tc-2".to_string(),
             None,
             SettleError::new(ErrorInfo::internal("no such agent".to_string()), false),
@@ -1756,7 +1756,7 @@ fn flow_direct_commands_then_cancel() -> Trace {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-1".to_string(),
             Some(0),
             SettleError::new(
@@ -1779,7 +1779,7 @@ fn flow_direct_commands_then_cancel() -> Trace {
     );
     t.run(
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("tool down".to_string()), false),
@@ -1810,7 +1810,7 @@ fn trace_direct_commands_then_cancel() {
     assert!(t.agg.view.turn_completed("turn-1") && t.agg.view.turn_completed("turn-2"));
     assert_eq!(t.agg.view.last_turn.as_deref(), Some("turn-2"));
     assert!(
-        t.agg.view.effects_of(EffectKind::Decision).next().is_none(),
+        t.agg.view.effects_of(WorkKind::Decision).next().is_none(),
         "no waiting work is left"
     );
     t.submit("and again", Some("turn-3"));

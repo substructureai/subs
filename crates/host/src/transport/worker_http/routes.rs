@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::protocol::{Issuer, Requester, SessionOwner, Subject};
 use crate::session::command::SessionError;
-use crate::session::decision::{EffectResultPayload, WorkKind};
+use crate::session::decision::{EffectResultPayload, ResultKind};
 use crate::session::subscriptions::{SessionSubscriptionSpec, SubscriptionScope};
 use crate::session::wire::resolve_response;
 use crate::span::SpanContext;
@@ -170,7 +170,7 @@ pub async fn settle_effect(
             attempt,
             result,
         } => (
-            WorkKind::ToolCall,
+            ResultKind::ToolCall,
             id,
             attempt,
             EffectSettlement::Result(EffectResultPayload::ToolCall { result }),
@@ -180,7 +180,7 @@ pub async fn settle_effect(
             attempt,
             response,
         } => (
-            WorkKind::LlmCall,
+            ResultKind::LlmCall,
             id,
             attempt,
             EffectSettlement::Result(EffectResultPayload::LlmCall {
@@ -195,7 +195,7 @@ pub async fn settle_effect(
             code,
             detail,
         } => (
-            WorkKind::ToolCall,
+            ResultKind::ToolCall,
             id,
             attempt,
             EffectSettlement::Error {
@@ -213,7 +213,7 @@ pub async fn settle_effect(
             code,
             detail,
         } => (
-            WorkKind::LlmCall,
+            ResultKind::LlmCall,
             id,
             attempt,
             EffectSettlement::Error {

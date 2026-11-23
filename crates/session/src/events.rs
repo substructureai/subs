@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use super::decision::{BranchConfig, LlmHandler, ToolHandler, Trigger};
 use crate::connectors::ConnectionPath;
 use crate::connectors::{AuthNeed, RemoteTool};
-pub use crate::protocol::EffectKind;
 use crate::protocol::{
     AgentConfig, BranchMode, ConnectorToolKind, ContextReason, ContextStrategyKind,
     DeferToolsStrategy, DraftMessage, ErrorInfo, HeldCall, InterruptOrigin, LlmFormat, LlmResponse,
@@ -15,6 +14,7 @@ use crate::protocol::{
     WorkerState,
 };
 use crate::system1::{System1Request, System1Response};
+pub use crate::work::WorkKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -196,7 +196,7 @@ pub struct ContextSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkUnsent {
-    pub kind: EffectKind,
+    pub kind: WorkKind,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<u32>,
@@ -804,7 +804,7 @@ pub struct DecisionDropped {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallVoided {
-    pub kind: EffectKind,
+    pub kind: WorkKind,
     pub id: String,
     #[serde(default, skip_serializing_if = "Withdrawn::is_left")]
     pub reason: Withdrawn,

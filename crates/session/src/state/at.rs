@@ -299,7 +299,7 @@ impl<'a, 'n> At<'a, 'n> {
         let mut done = std::collections::HashSet::new();
         let mut loaded = std::collections::HashSet::new();
         for node in self.up() {
-            if let (Some((EffectKind::ToolCall, call)), Some(crate::tree::Outcome::Done)) =
+            if let (Some((WorkKind::ToolCall, call)), Some(crate::tree::Outcome::Done)) =
                 (node.fact.answer(), node.fact.outcome())
             {
                 done.insert(call.to_string());

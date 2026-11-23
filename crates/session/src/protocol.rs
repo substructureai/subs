@@ -2242,12 +2242,8 @@ pub enum EffectStatus {
     Queued,
 }
 
-/// What kind of work an effect is. One enum for the wire and for scheduling. A
-/// decision and a turn's end queue beside the calls and are swept the same way,
-/// so they are kinds too. Neither appears on an [`Effect`].
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
+/// What kind of work an open effect is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(title = "EffectKind")]
 pub enum EffectKind {
@@ -2256,31 +2252,11 @@ pub enum EffectKind {
     LlmCall,
     /// Fetching one connection's tool list. Its `id` is the connection id.
     ConnectorSync,
-    /// A worker decision.
-    Decision,
-    /// The turn's completion, which waits for the `turn.finished` decision to
-    /// settle. Carries the turn id. Never swept, because it has no deadline.
-    TurnEnd,
     /// A call to a `[system1.*]` block.
     System1Call,
     /// A question to a person. Open until it is resumed; its `id` is the
     /// interrupt id.
     Interrupt,
-}
-
-impl EffectKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            EffectKind::ToolCall => "tool_call",
-            EffectKind::Subagent => "subagent",
-            EffectKind::LlmCall => "llm_call",
-            EffectKind::ConnectorSync => "connector_sync",
-            EffectKind::Decision => "decision",
-            EffectKind::TurnEnd => "turn_end",
-            EffectKind::System1Call => "system1_call",
-            EffectKind::Interrupt => "interrupt",
-        }
-    }
 }
 
 /// An effect still running, shown on each worker decision. A flat envelope

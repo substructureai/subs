@@ -72,11 +72,11 @@ fn reading(id: &str) -> Action {
 fn answered(t: &mut Trace, id: &str, text: &str, read: u64) {
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             id.to_string(),
             t.agg
                 .view
-                .tracking(EffectKind::LlmCall, id)
+                .tracking(WorkKind::LlmCall, id)
                 .map(|t| t.retry.attempts),
             Outcome::Llm(Box::new(LlmResponse {
                 content: Some(text.to_string()),
@@ -315,7 +315,7 @@ fn a_full_session_is_summarized_and_keeps_its_recent_messages() {
     assert!(!asked.contains("q3"), "the kept message is not summarized");
 
     plan(&mut t, "sum-1");
-    let branch = t.agg.view.effect(EffectKind::LlmCall, "sum-1").unwrap();
+    let branch = t.agg.view.effect(WorkKind::LlmCall, "sum-1").unwrap();
     assert_eq!(branch.branch.name(), Some("call-3.summary"));
     answered(&mut t, "sum-1", "they asked twice", 50);
     assert_eq!(path(&t).len(), 5, "the summary is not an answer");
@@ -356,7 +356,7 @@ fn a_summary_too_long_for_the_model_is_asked_again_shorter() {
         let branch = t
             .agg
             .view
-            .effect(EffectKind::LlmCall, call)
+            .effect(WorkKind::LlmCall, call)
             .and_then(|e| e.branch.name().map(str::to_string))
             .expect("on a branch");
         let chars = t
@@ -373,7 +373,7 @@ fn a_summary_too_long_for_the_model_is_asked_again_shorter() {
     assert_eq!(named, "call-4.summary");
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "sum-1".to_string(),
             Some(0),
             Outcome::Error(SettleError::new(
@@ -422,10 +422,10 @@ fn a_call_the_provider_finds_too_long_is_summarized_then_tried_once_more() {
         let attempt = t
             .agg
             .view
-            .tracking(EffectKind::LlmCall, "call-2")
+            .tracking(WorkKind::LlmCall, "call-2")
             .map(|t| t.retry.attempts);
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "call-2".to_string(),
             attempt,
             Outcome::Error(SettleError::new(
@@ -449,7 +449,7 @@ fn a_call_the_provider_finds_too_long_is_summarized_then_tried_once_more() {
     assert_eq!(
         t.agg
             .view
-            .tracking(EffectKind::LlmCall, "call-2")
+            .tracking(WorkKind::LlmCall, "call-2")
             .map(|e| e.status()),
         Some(EffectStatus::Pending),
         "tried once more"
@@ -519,7 +519,7 @@ fn a_held_tree_call_runs_on_the_new_branch_and_is_told_its_context_once() {
 
     ask(&mut t, 3);
     plan(&mut t, "sum-1");
-    let summary = t.agg.view.effect(EffectKind::LlmCall, "sum-1").unwrap();
+    let summary = t.agg.view.effect(WorkKind::LlmCall, "sum-1").unwrap();
     assert!(
         !summary.branch.is_main(),
         "a summary is written on its own branch"
@@ -564,7 +564,7 @@ fn a_held_tree_call_runs_on_the_new_branch_and_is_told_its_context_once() {
     assert_eq!(
         t.agg
             .view
-            .effect(EffectKind::LlmCall, "call-3")
+            .effect(WorkKind::LlmCall, "call-3")
             .unwrap()
             .asked_at,
         read_at
@@ -582,11 +582,11 @@ fn refused_as_too_long(t: &mut Trace, id: &str) {
     let attempt = t
         .agg
         .view
-        .tracking(EffectKind::LlmCall, id)
+        .tracking(WorkKind::LlmCall, id)
         .map(|t| t.retry.attempts);
     t.run(
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             id.to_string(),
             attempt,
             Outcome::Error(SettleError::new(

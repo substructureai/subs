@@ -14,7 +14,7 @@ use crate::protocol::{
     SessionOwner, StoredResult, Subject,
 };
 use crate::span::SpanContext;
-use crate::state::{ApplyContext, BranchId, EffectKind};
+use crate::state::{ApplyContext, BranchId, WorkKind};
 use crate::{Caller, CommitContext, Session};
 
 pub const TENANT: &str = "tenant-a";
@@ -345,7 +345,7 @@ impl World {
                 if let Some(prompt) = state.prompt(&d.id) {
                     let prompt = bare(&prompt);
                     let node = state
-                        .effect(EffectKind::LlmCall, &d.id)
+                        .effect(WorkKind::LlmCall, &d.id)
                         .and_then(|e| e.question_id().map(str::to_string));
                     for node in state.tree.up(node.as_deref()) {
                         match &node.fact {
@@ -401,7 +401,7 @@ impl World {
         self.pending(
             self.agg
                 .view
-                .effects_of(EffectKind::LlmCall)
+                .effects_of(WorkKind::LlmCall)
                 .filter(|c| c.tracking.status() == EffectStatus::Pending)
                 .map(|c| c.id.as_str()),
         )
@@ -411,7 +411,7 @@ impl World {
         self.pending(
             self.agg
                 .view
-                .effects_of(EffectKind::ToolCall)
+                .effects_of(WorkKind::ToolCall)
                 .filter(|c| c.tracking.status() == EffectStatus::Pending)
                 .map(|c| c.id.as_str()),
         )
@@ -421,7 +421,7 @@ impl World {
         self.pending(
             self.agg
                 .view
-                .effects_of(EffectKind::Subagent)
+                .effects_of(WorkKind::Subagent)
                 .filter(|c| c.tracking.status() == EffectStatus::Pending)
                 .map(|c| c.id.as_str()),
         )
@@ -431,7 +431,7 @@ impl World {
         self.pending(
             self.agg
                 .view
-                .effects_of(EffectKind::ConnectorSync)
+                .effects_of(WorkKind::ConnectorSync)
                 .filter(|c| c.tracking.status() == EffectStatus::Pending)
                 .map(|c| c.id.as_str()),
         )
@@ -441,7 +441,7 @@ impl World {
         let mut ids = self.pending(
             self.agg
                 .view
-                .effects_of(EffectKind::Decision)
+                .effects_of(WorkKind::Decision)
                 .filter(|d| d.tracking.status() == EffectStatus::Pending)
                 .map(|d| d.id.as_str()),
         );
@@ -726,7 +726,7 @@ impl World {
                 };
                 self.run(
                     CommandPayload::settle(
-                        EffectKind::Decision,
+                        WorkKind::Decision,
                         decision_id,
                         None,
                         SettleError::new(ErrorInfo::internal("boom"), retryable),
@@ -745,7 +745,7 @@ impl World {
                 };
                 let cmd = if ok {
                     CommandPayload::settle(
-                        EffectKind::LlmCall,
+                        WorkKind::LlmCall,
                         call_id,
                         None,
                         Outcome::Llm(Box::new(LlmResponse {
@@ -761,7 +761,7 @@ impl World {
                     )
                 } else {
                     CommandPayload::settle(
-                        EffectKind::LlmCall,
+                        WorkKind::LlmCall,
                         call_id,
                         None,
                         SettleError::new(ErrorInfo::internal("boom"), retryable),
@@ -780,7 +780,7 @@ impl World {
                 };
                 let cmd = if ok {
                     CommandPayload::settle(
-                        EffectKind::ToolCall,
+                        WorkKind::ToolCall,
                         tool_call_id,
                         None,
                         Outcome::Tool {
@@ -789,7 +789,7 @@ impl World {
                     )
                 } else {
                     CommandPayload::settle(
-                        EffectKind::ToolCall,
+                        WorkKind::ToolCall,
                         tool_call_id,
                         None,
                         SettleError::new(ErrorInfo::internal("boom"), retryable),
@@ -808,14 +808,14 @@ impl World {
                 };
                 let cmd = if ok {
                     CommandPayload::settle(
-                        EffectKind::Subagent,
+                        WorkKind::Subagent,
                         session_id,
                         None,
                         crate::effects::Outcome::Agent { config: None },
                     )
                 } else {
                     CommandPayload::settle(
-                        EffectKind::Subagent,
+                        WorkKind::Subagent,
                         session_id,
                         None,
                         SettleError::new(ErrorInfo::internal("boom"), retryable),
@@ -834,7 +834,7 @@ impl World {
                 };
                 let cmd = if ok {
                     CommandPayload::settle(
-                        EffectKind::ConnectorSync,
+                        WorkKind::ConnectorSync,
                         connection_id,
                         None,
                         Outcome::Connector {
@@ -846,7 +846,7 @@ impl World {
                     )
                 } else {
                     CommandPayload::settle(
-                        EffectKind::ConnectorSync,
+                        WorkKind::ConnectorSync,
                         connection_id,
                         None,
                         SettleError::new(ErrorInfo::internal("boom"), retryable),
@@ -940,7 +940,7 @@ impl World {
                 let ids = self.pending(
                     self.agg
                         .view
-                        .effects_of(EffectKind::System1Call)
+                        .effects_of(WorkKind::System1Call)
                         .filter(|c| c.tracking.status() == EffectStatus::Pending)
                         .map(|c| c.id.as_str()),
                 );
@@ -949,7 +949,7 @@ impl World {
                 };
                 let cmd = match ok {
                     true => CommandPayload::settle(
-                        EffectKind::System1Call,
+                        WorkKind::System1Call,
                         call_id,
                         None,
                         Outcome::System1(Box::new(crate::system1::System1Response {
@@ -960,7 +960,7 @@ impl World {
                         })),
                     ),
                     false => CommandPayload::settle(
-                        EffectKind::System1Call,
+                        WorkKind::System1Call,
                         call_id,
                         None,
                         SettleError::new(ErrorInfo::internal("boom"), false),

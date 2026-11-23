@@ -4,15 +4,15 @@ use crate::cx::Cx;
 use crate::decision::Trigger;
 use crate::events::*;
 use crate::protocol::{EffectStatus, RetryPolicy};
-use crate::state::{EffectKind, SessionState};
+use crate::state::{SessionState, WorkKind};
 use crate::system1::{System1Request, System1Response};
 use crate::Caller;
 
 pub struct System1Spec;
 
 impl KindSpec for System1Spec {
-    fn kind(&self) -> EffectKind {
-        EffectKind::System1Call
+    fn kind(&self) -> WorkKind {
+        WorkKind::System1Call
     }
 
     fn settle(&self, state: &Cx<'_>, id: &str, outcome: Outcome) -> Vec<EventPayload> {
@@ -41,8 +41,8 @@ impl KindSpec for System1Spec {
     }
 
     fn dispatch(&self, state: &Cx<'_>, id: &str) -> Vec<EventPayload> {
-        let Some(effect) = state.effect(EffectKind::System1Call, id) else {
-            return void_events(EffectKind::System1Call, id.to_string());
+        let Some(effect) = state.effect(WorkKind::System1Call, id) else {
+            return void_events(WorkKind::System1Call, id.to_string());
         };
         vec![EventPayload::System1CallDispatched(System1CallDispatched {
             id: id.to_string(),
@@ -51,7 +51,7 @@ impl KindSpec for System1Spec {
     }
 
     fn retry(&self, state: &SessionState, id: &str) -> Vec<EventPayload> {
-        let Some(effect) = state.effect(EffectKind::System1Call, id) else {
+        let Some(effect) = state.effect(WorkKind::System1Call, id) else {
             return Vec::new();
         };
         let Some(call) = effect.system1() else {
@@ -73,7 +73,7 @@ impl KindSpec for System1Spec {
 
 fn attempt(state: &SessionState, id: &str) -> u32 {
     state
-        .tracking(EffectKind::System1Call, id)
+        .tracking(WorkKind::System1Call, id)
         .map(|t| t.retry.attempts)
         .unwrap_or_default()
 }
@@ -101,7 +101,7 @@ pub fn request(
     SessionState::ensure_internal(caller)?;
     let issue = matches!(
         state
-            .tracking(EffectKind::System1Call, &call_id)
+            .tracking(WorkKind::System1Call, &call_id)
             .map(|t| t.status()),
         None | Some(EffectStatus::Failed) | Some(EffectStatus::RetryScheduled)
     );

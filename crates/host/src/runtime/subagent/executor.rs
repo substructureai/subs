@@ -7,7 +7,7 @@ use crate::runtime::executor::{settled, spawn_bounded_executors, ExecutorPool};
 use crate::runtime::inbox::Inbox;
 use crate::runtime::queue::{Queue, SUBAGENT};
 use crate::runtime::session::command::{CommandPayload, Outcome};
-use crate::runtime::session::state::EffectKind;
+use crate::runtime::session::state::WorkKind;
 use crate::runtime::span::SpanContext;
 use crate::runtime::worker::AgentDirectory;
 
@@ -42,7 +42,7 @@ async fn handle_task(
         .agent(&task.agent_id)
         .and_then(|entry| entry.config.clone());
     let command = CommandPayload::settle(
-        EffectKind::Subagent,
+        WorkKind::Subagent,
         task.tool_call_id.clone(),
         Some(task.attempt),
         Outcome::Agent {

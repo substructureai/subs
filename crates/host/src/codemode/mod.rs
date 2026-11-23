@@ -24,7 +24,7 @@ use substructure_session::blob::BlobRef;
 use substructure_session::codemode::StoredFile;
 use substructure_session::prompts::codemode as prompts;
 use substructure_session::protocol::{ErrorCode, ErrorInfo, StoredContent, StoredResult};
-use substructure_session::state::EffectKind;
+use substructure_session::state::WorkKind;
 
 /// The command that records a step. A script that returned answers with its
 /// text, then each file it showed, found in `files` by id. A step that made
@@ -69,7 +69,7 @@ pub fn settle(
             SettleError::new(ErrorInfo::new(ErrorCode::HandlerError, message), false).into()
         }
     };
-    CommandPayload::settle(EffectKind::ToolCall, tool_call_id, Some(attempt), outcome)
+    CommandPayload::settle(WorkKind::ToolCall, tool_call_id, Some(attempt), outcome)
 }
 
 #[cfg(test)]

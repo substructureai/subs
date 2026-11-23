@@ -935,12 +935,12 @@ mod cold {
     use chrono::Utc;
     use substructure_session::command::{CommandPayload, TurnTarget};
     use substructure_session::decision::{Action, BranchConfig, BranchFrom, BranchStart};
-    use substructure_session::protocol::EffectKind;
     use substructure_session::protocol::{
         AgentConfig, BranchMode, ClientMessages, ClientPayload, Content, DraftMessage, Issuer,
         LlmRequest, QueueMode, Requester, RetryPolicy, Role, SessionOwner, Subject, WorkerState,
     };
     use substructure_session::request::WorkerDecisionRequest;
+    use substructure_session::work::WorkKind;
     use substructure_session::{Command, Settings, Work};
 
     use super::*;
@@ -1216,7 +1216,7 @@ mod cold {
 
     fn fail(c: &mut Cold, id: &str, attempt: u32, retryable: bool) {
         c.send(CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             id,
             Some(attempt),
             substructure_session::effects::Outcome::Error(
@@ -1299,7 +1299,7 @@ mod cold {
             }],
         );
         c.send(CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             "c1",
             Some(0),
             substructure_session::effects::Outcome::Llm(Box::new(

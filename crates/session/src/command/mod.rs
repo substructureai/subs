@@ -7,7 +7,7 @@ use super::decision::{Action, LlmHandler, Trigger};
 use super::effects::{self, decision_queued, void_events, Settle};
 use super::events::*;
 use super::schedule::{self, ScheduleStep};
-use super::state::{EffectKind, EffectTracking, EventMeta, SessionState};
+use super::state::{EffectTracking, EventMeta, SessionState, WorkKind};
 use crate::cx::Cx;
 use crate::ids::Ids;
 use crate::protocol::{
@@ -62,7 +62,7 @@ pub enum CommandPayload {
         format: Option<LlmFormat>,
     },
     SettleEffect {
-        kind: EffectKind,
+        kind: WorkKind,
         id: String,
         attempt: Option<u32>,
         outcome: Outcome,
@@ -153,7 +153,7 @@ impl CommandPayload {
     }
 
     pub fn settle(
-        kind: EffectKind,
+        kind: WorkKind,
         id: impl Into<String>,
         attempt: Option<u32>,
         outcome: impl Into<Outcome>,
@@ -272,7 +272,7 @@ impl Action {
                 attempt,
                 result,
             } => Some(CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 id,
                 attempt,
                 Outcome::Tool { result },
@@ -282,7 +282,7 @@ impl Action {
                 attempt,
                 response,
             } => Some(CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 id,
                 attempt,
                 Outcome::Llm(Box::new(response)),
@@ -294,7 +294,7 @@ impl Action {
                 retryable,
                 ..
             } => Some(CommandPayload::settle(
-                EffectKind::ToolCall,
+                WorkKind::ToolCall,
                 id,
                 attempt,
                 Outcome::from(SettleError::new(error, retryable)),
@@ -305,7 +305,7 @@ impl Action {
                 error,
                 retryable,
             } => Some(CommandPayload::settle(
-                EffectKind::LlmCall,
+                WorkKind::LlmCall,
                 id,
                 attempt,
                 Outcome::from(SettleError::new(error, retryable)),
@@ -332,7 +332,7 @@ struct Completion {
 impl SessionState {
     pub fn void_effects(
         &self,
-        stranded: impl Fn(EffectKind, &EffectTracking, Option<&str>) -> bool,
+        stranded: impl Fn(WorkKind, &EffectTracking, Option<&str>) -> bool,
     ) -> Vec<EventPayload> {
         self.void_effects_where(|e| {
             e.branch.is_main() && stranded(e.kind(), &e.tracking, e.asked_at.as_deref())
@@ -348,10 +348,10 @@ impl SessionState {
             .filter(|e| {
                 matches!(
                     e.kind(),
-                    EffectKind::ToolCall
-                        | EffectKind::LlmCall
-                        | EffectKind::Subagent
-                        | EffectKind::System1Call
+                    WorkKind::ToolCall
+                        | WorkKind::LlmCall
+                        | WorkKind::Subagent
+                        | WorkKind::System1Call
                 )
             })
             .filter(|e| stranded(e))
@@ -474,7 +474,7 @@ impl Working {
     /// pointer unless its live work is already asked on that path, an answer
     /// there while its question is on that path and aside below it when not.
     fn place(&self, payload: &mut EventPayload) {
-        use EffectKind as K;
+        use WorkKind as K;
         match payload {
             EventPayload::ToolCallRequested(p) => {
                 p.node = self.ask_place(K::ToolCall, &p.id, &p.branch.clone().into(), false)
@@ -552,7 +552,7 @@ impl Working {
 
     fn ask_place(
         &self,
-        kind: EffectKind,
+        kind: WorkKind,
         id: &str,
         branch: &BranchId,
         aside: bool,
@@ -576,12 +576,12 @@ impl Working {
         })
     }
 
-    fn terminal(&self, kind: EffectKind, id: &str, retryable: bool) -> bool {
+    fn terminal(&self, kind: WorkKind, id: &str, retryable: bool) -> bool {
         self.effect(kind, id)
             .is_some_and(|e| e.tracking.is_terminal_failure(retryable))
     }
 
-    fn answer_place(&self, kind: EffectKind, id: &str) -> Option<crate::tree::Place> {
+    fn answer_place(&self, kind: WorkKind, id: &str) -> Option<crate::tree::Place> {
         let effect = self
             .effect(kind, id)
             .filter(|e| e.tracking.is_unsettled())?;
@@ -603,7 +603,7 @@ impl Working {
     /// A detached run's result, after its call settled: aside below the
     /// question.
     fn result_place(&self, id: &str) -> Option<crate::tree::Place> {
-        let question = self.question(EffectKind::Subagent, id)?;
+        let question = self.question(WorkKind::Subagent, id)?;
         let Some(EventPayload::SubagentRequested(asked)) = question.fact.by() else {
             return None;
         };
@@ -722,7 +722,7 @@ impl Working {
     fn check_open_work(&self) {
         for ((work, call), e) in &self.state.effects {
             assert!(
-                *work == EffectKind::Decision || e.tracking.is_unsettled(),
+                *work == WorkKind::Decision || e.tracking.is_unsettled(),
                 "{work:?} {call} is settled but still in the table"
             );
         }
@@ -747,13 +747,13 @@ impl Working {
                     continue;
                 }
                 if !path.contains(&question) {
-                    let waiting = *work == EffectKind::Decision
+                    let waiting = *work == WorkKind::Decision
                         && matches!(
                             e.tracking.status(),
                             EffectStatus::Queued | EffectStatus::RetryScheduled
                         );
                     assert!(
-                        waiting || *work == EffectKind::Interrupt,
+                        waiting || *work == WorkKind::Interrupt,
                         "{work:?} {call} ({:?}) was left behind by {branch:?} but not voided; events: {:?}",
                         e.tracking.status(),
                         self.events.iter().map(|(e, _)| format!("{e:?}").chars().take(200).collect::<String>()).collect::<Vec<_>>()
@@ -841,16 +841,16 @@ impl Working {
                 self.then(|s| s.turn_finished_events(s.ids(), serde_json::Value::Null));
             }
             ScheduleStep::RedispatchDecision { decision_id } => {
-                self.then(|s| EffectKind::Decision.spec().resend(s, &decision_id));
+                self.then(|s| WorkKind::Decision.spec().resend(s, &decision_id));
             }
         }
     }
 
-    fn dispatch(&mut self, kind: EffectKind, id: String) {
+    fn dispatch(&mut self, kind: WorkKind, id: String) {
         let spec = kind.spec();
         let on_branch = self
             .subagent(&id)
-            .filter(|_| kind == EffectKind::Subagent)
+            .filter(|_| kind == WorkKind::Subagent)
             .and_then(|sa| sa.on_branch.as_ref())
             .is_some_and(|on| !on.resolves());
         self.then(|s| spec.dispatch(s, &id));
@@ -862,7 +862,7 @@ impl Working {
             let queued = decision_queued(&self.ids, trigger);
             self.emit(queued);
         }
-        if kind == EffectKind::ToolCall {
+        if kind == WorkKind::ToolCall {
             self.answer_locally(&id);
         }
     }
@@ -878,11 +878,11 @@ impl Working {
             )),
             false => Outcome::Tool { result },
         };
-        let spec = EffectKind::ToolCall.spec();
+        let spec = WorkKind::ToolCall.spec();
         self.then(|s| spec.settle(s, id, outcome));
     }
 
-    fn time_out(&mut self, kind: EffectKind, id: String) {
+    fn time_out(&mut self, kind: WorkKind, id: String) {
         let spec = kind.spec();
         let now = self.plan_now;
         self.then(|s| {
@@ -893,7 +893,7 @@ impl Working {
 
     fn settle_effect(
         &mut self,
-        kind: EffectKind,
+        kind: WorkKind,
         id: String,
         attempt: Option<u32>,
         outcome: Outcome,
@@ -942,7 +942,7 @@ impl Working {
         let anchor = self.leaf(&scope).map(str::to_string);
         let lane = self.lane(&scope);
         let held: Vec<EventPayload> = self
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .filter(|e| e.tracking.status() == EffectStatus::Pending)
             .filter(|e| self.lane(&e.branch) == lane)
             .map(|e| self.decision_dropped(&e.id))
@@ -1049,7 +1049,7 @@ impl Working {
         let at = self.at(node.as_deref());
         let scope = self.scope.clone();
         let ids: Vec<String> = self
-            .effects_of(EffectKind::LlmCall)
+            .effects_of(WorkKind::LlmCall)
             .filter(|e| {
                 matches!(
                     e.tracking.status(),
@@ -1062,7 +1062,7 @@ impl Working {
             .collect();
         for id in ids {
             self.emit(EventPayload::CallVoided(CallVoided {
-                kind: EffectKind::LlmCall,
+                kind: WorkKind::LlmCall,
                 id,
                 node: None,
                 reason: Default::default(),
@@ -1214,7 +1214,7 @@ impl Working {
                         .is_some_and(|c| self.state.servers_for(&c).iter().any(|m| m.path == id));
                     let settled = self.connection(&id).is_some()
                         && self
-                            .tracking(EffectKind::ConnectorSync, &id.to_string())
+                            .tracking(WorkKind::ConnectorSync, &id.to_string())
                             .is_none_or(|t| !t.is_in_flight());
                     if !named || !settled {
                         tracing::warn!(
@@ -1470,14 +1470,14 @@ impl Working {
                 outcome,
             } => {
                 let resolved = match (kind, &outcome) {
-                    (EffectKind::Subagent, effects::Outcome::Agent { config }) => {
+                    (WorkKind::Subagent, effects::Outcome::Agent { config }) => {
                         Some(config.clone())
                     }
                     _ => None,
                 };
                 self.settle_effect(kind, id.clone(), attempt, outcome, caller)?;
                 let waits = self
-                    .effect(EffectKind::Subagent, &id)
+                    .effect(WorkKind::Subagent, &id)
                     .is_some_and(|e| e.tracking.is_unsettled())
                     && self
                         .subagent(&id)
@@ -1562,7 +1562,7 @@ impl Working {
                 interrupt_id,
                 payload,
             } => self.settle_effect(
-                EffectKind::Interrupt,
+                WorkKind::Interrupt,
                 interrupt_id,
                 None,
                 Outcome::Resumed { payload },
@@ -1578,7 +1578,7 @@ impl Working {
             } => {
                 SessionState::ensure_worker_or_system(caller)?;
                 match self
-                    .tracking(EffectKind::Decision, &decision_id)
+                    .tracking(WorkKind::Decision, &decision_id)
                     .map(|t| t.status())
                 {
                     Some(EffectStatus::Pending) => {}
@@ -1688,7 +1688,7 @@ impl View {
                 && crate::effects::stops(e.kind(), &e.tracking)
                 && !on_path(e.question_id().or(e.asked_at.as_deref()))
         });
-        for e in self.effects_of(EffectKind::Decision) {
+        for e in self.effects_of(WorkKind::Decision) {
             let Some(wd) = e.decision() else { continue };
             if wd.branch == *scope
                 && matches!(

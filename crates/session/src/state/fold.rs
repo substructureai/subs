@@ -3,7 +3,7 @@ use super::*;
 impl SessionState {
     fn script_made(&mut self, parent: &str, call: &str, node: &crate::tree::NodeRef) {
         let Some(state) = self
-            .effect_mut(EffectKind::ToolCall, parent)
+            .effect_mut(WorkKind::ToolCall, parent)
             .and_then(|e| e.tool_state_mut())
         else {
             return;
@@ -72,11 +72,11 @@ impl SessionState {
         );
     }
 
-    pub(super) fn remove_effect(&mut self, kind: EffectKind, id: &str) -> Option<EffectState> {
+    pub(super) fn remove_effect(&mut self, kind: WorkKind, id: &str) -> Option<EffectState> {
         self.effects.remove(&(kind, id.to_string()))
     }
 
-    fn enqueue(&mut self, seq: u64, kind: EffectKind, id: &str) {
+    fn enqueue(&mut self, seq: u64, kind: WorkKind, id: &str) {
         if !self
             .schedule_queue
             .iter()
@@ -90,14 +90,14 @@ impl SessionState {
         }
     }
 
-    pub(super) fn dequeue(&mut self, kind: EffectKind, id: &str) {
+    pub(super) fn dequeue(&mut self, kind: WorkKind, id: &str) {
         self.schedule_queue
             .retain(|e| !(e.kind == kind && e.id == id));
     }
 
     fn apply_llm_requested(&mut self, payload: &LlmCallRequested, ctx: &ApplyContext) {
         let spec = payload.spec.clone();
-        if let Some(existing) = self.effect_mut(EffectKind::LlmCall, &payload.id) {
+        if let Some(existing) = self.effect_mut(WorkKind::LlmCall, &payload.id) {
             existing.tracking.requeue();
             existing.asked_at = payload.at.clone();
             if payload.attempt == 0 {
@@ -130,28 +130,28 @@ impl SessionState {
                 }),
                 &BranchId::from(payload.branch.clone()),
             );
-            if let Some(e) = self.effect_mut(EffectKind::LlmCall, &payload.id) {
+            if let Some(e) = self.effect_mut(WorkKind::LlmCall, &payload.id) {
                 e.asked_at = payload.at.clone();
             }
         }
         if payload.branch.is_none() {
             self.on_turn(|t| t.called = true);
         }
-        self.enqueue(ctx.sequence, EffectKind::LlmCall, &payload.id);
+        self.enqueue(ctx.sequence, WorkKind::LlmCall, &payload.id);
     }
 
     fn apply_llm_dispatched(&mut self, payload: &LlmCallDispatched, ctx: &ApplyContext) {
-        if let Some(effect) = self.effect_mut(EffectKind::LlmCall, &payload.id) {
+        if let Some(effect) = self.effect_mut(WorkKind::LlmCall, &payload.id) {
             effect.tracking.dispatch(ctx.occurred_at);
             if let Some(call) = effect.llm_mut() {
                 call.dispatched_seq = Some(ctx.sequence);
             }
         }
-        self.dequeue(EffectKind::LlmCall, &payload.id);
+        self.dequeue(WorkKind::LlmCall, &payload.id);
     }
 
     fn apply_tool_requested(&mut self, payload: &ToolCallRequested, ctx: &ApplyContext) {
-        if let Some(existing) = self.effect_mut(EffectKind::ToolCall, &payload.id) {
+        if let Some(existing) = self.effect_mut(WorkKind::ToolCall, &payload.id) {
             existing.tracking.requeue();
         } else {
             if !self.detached(&BranchId::from(payload.branch.clone())) {
@@ -171,24 +171,24 @@ impl SessionState {
             );
             if let Some(script) = &payload.script {
                 if let Some(parent) = self
-                    .effect_mut(EffectKind::ToolCall, &script.parent)
+                    .effect_mut(WorkKind::ToolCall, &script.parent)
                     .and_then(|e| e.tool_state_mut())
                 {
                     parent.script_asked.retain(|a| a.id != payload.id);
                 }
                 let anchor = self
-                    .effect(EffectKind::ToolCall, &script.parent)
+                    .effect(WorkKind::ToolCall, &script.parent)
                     .and_then(|e| e.asked_at.clone());
-                if let Some(e) = self.effect_mut(EffectKind::ToolCall, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::ToolCall, &payload.id) {
                     e.asked_at = anchor;
                 }
             }
         }
-        self.enqueue(ctx.sequence, EffectKind::ToolCall, &payload.id);
+        self.enqueue(ctx.sequence, WorkKind::ToolCall, &payload.id);
     }
 
     fn apply_system1_requested(&mut self, p: &System1CallRequested, ctx: &ApplyContext) {
-        match self.effect_mut(EffectKind::System1Call, &p.id) {
+        match self.effect_mut(WorkKind::System1Call, &p.id) {
             Some(existing) => existing.tracking.requeue(),
             None => {
                 if !self.detached(&BranchId::from(p.branch.clone())) {
@@ -202,11 +202,11 @@ impl SessionState {
                 )
             }
         }
-        self.enqueue(ctx.sequence, EffectKind::System1Call, &p.id);
+        self.enqueue(ctx.sequence, WorkKind::System1Call, &p.id);
     }
 
     fn apply_subagent_requested(&mut self, payload: &SubagentRequested, ctx: &ApplyContext) {
-        if let Some(existing) = self.effect_mut(EffectKind::Subagent, &payload.id) {
+        if let Some(existing) = self.effect_mut(WorkKind::Subagent, &payload.id) {
             existing.tracking.requeue();
         } else {
             if !self.detached(&BranchId::from(payload.branch.clone())) {
@@ -219,11 +219,11 @@ impl SessionState {
                 &BranchId::from(payload.branch.clone()),
             );
         }
-        self.enqueue(ctx.sequence, EffectKind::Subagent, &payload.id);
+        self.enqueue(ctx.sequence, WorkKind::Subagent, &payload.id);
     }
 
     fn apply_interrupted(&mut self, payload: &SessionInterrupted, ctx: &ApplyContext) {
-        if self.has_effect(EffectKind::Interrupt, &payload.interrupt_id) {
+        if self.has_effect(WorkKind::Interrupt, &payload.interrupt_id) {
             return;
         }
         self.insert_effect(
@@ -232,14 +232,14 @@ impl SessionState {
             EffectPayload::Interrupt,
             &BranchId::from(payload.branch.clone()),
         );
-        if let Some(e) = self.effect_mut(EffectKind::Interrupt, &payload.interrupt_id) {
+        if let Some(e) = self.effect_mut(WorkKind::Interrupt, &payload.interrupt_id) {
             e.asked_at = payload.anchor.clone();
         }
     }
 
     fn apply_decision_errored(&mut self, p: &DecisionErrored, now: DateTime<Utc>) {
         let failed = self
-            .effect_mut(EffectKind::Decision, &p.id)
+            .effect_mut(WorkKind::Decision, &p.id)
             .map(|e| {
                 e.tracking.record_error(p.retryable, now);
                 e.tracking.status == EffectStatus::Failed
@@ -247,18 +247,18 @@ impl SessionState {
             .unwrap_or(false);
         if failed {
             let started = self
-                .remove_effect(EffectKind::Decision, &p.id)
+                .remove_effect(WorkKind::Decision, &p.id)
                 .and_then(|e| e.decision().map(|d| d.trigger.clone()))
                 .is_some_and(|t| matches!(t, Trigger::SessionStart));
             self.session_start_failed |= started;
-            self.dequeue(EffectKind::Decision, &p.id);
+            self.dequeue(WorkKind::Decision, &p.id);
         }
     }
 
     fn apply_decision_queued(&mut self, p: &DecisionQueued, ctx: &ApplyContext) {
         let anchor = p.anchor.clone();
         if let Some(queued) = self
-            .effect_mut(EffectKind::Decision, &p.id)
+            .effect_mut(WorkKind::Decision, &p.id)
             .and_then(|e| e.decision_mut())
         {
             queued.trigger = p.trigger.clone();
@@ -288,7 +288,7 @@ impl SessionState {
             })),
             &branch,
         );
-        self.enqueue(ctx.sequence, EffectKind::Decision, &p.id);
+        self.enqueue(ctx.sequence, WorkKind::Decision, &p.id);
         if let Trigger::TurnFinished {
             turn_id,
             data,
@@ -305,20 +305,17 @@ impl SessionState {
                 })
             });
             let turn_id = turn_id.clone();
-            self.enqueue(ctx.sequence, EffectKind::TurnEnd, &turn_id);
+            self.enqueue(ctx.sequence, WorkKind::TurnEnd, &turn_id);
         }
     }
 
     fn apply_call_voided(&mut self, p: &CallVoided) {
         match p.kind {
-            EffectKind::LlmCall
-            | EffectKind::ToolCall
-            | EffectKind::System1Call
-            | EffectKind::Subagent => {
+            WorkKind::LlmCall | WorkKind::ToolCall | WorkKind::System1Call | WorkKind::Subagent => {
                 self.remove_effect(p.kind, &p.id);
             }
-            EffectKind::ConnectorSync => {}
-            EffectKind::Decision | EffectKind::Interrupt | EffectKind::TurnEnd => {
+            WorkKind::ConnectorSync => {}
+            WorkKind::Decision | WorkKind::Interrupt | WorkKind::TurnEnd => {
                 if let Some(effect) = self.effect_mut(p.kind, &p.id) {
                     effect.tracking.void();
                 }
@@ -380,7 +377,7 @@ impl SessionState {
             | EventPayload::ContextPlaced(_) => {}
             EventPayload::LlmCallCompleted(payload) => {
                 let branch = self
-                    .effect(EffectKind::LlmCall, &payload.id)
+                    .effect(WorkKind::LlmCall, &payload.id)
                     .map(|e| e.branch.clone())
                     .unwrap_or_default();
                 match &payload.response.usage {
@@ -404,27 +401,27 @@ impl SessionState {
                         self.on_turn(|t| t.calls.llm.cost += c);
                     }
                 }
-                if let Some(e) = self.effect_mut(EffectKind::LlmCall, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::LlmCall, &payload.id) {
                     e.tracking.complete();
                 }
             }
             EventPayload::LlmCallErrored(payload) => {
                 self.on_turn(|t| t.calls.llm.errors += 1);
-                if let Some(e) = self.effect_mut(EffectKind::LlmCall, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::LlmCall, &payload.id) {
                     e.tracking.record_error(payload.retryable, now);
                 }
             }
             EventPayload::System1CallRequested(p) => self.apply_system1_requested(p, ctx),
             EventPayload::System1CallDispatched(p) => {
-                if let Some(e) = self.effect_mut(EffectKind::System1Call, &p.id) {
+                if let Some(e) = self.effect_mut(WorkKind::System1Call, &p.id) {
                     e.tracking.dispatch(now);
                 }
-                self.dequeue(EffectKind::System1Call, &p.id);
+                self.dequeue(WorkKind::System1Call, &p.id);
             }
             EventPayload::System1CallCompleted(p) => {
                 let usage = &p.response.usage;
                 let in_turn = !self
-                    .effect(EffectKind::System1Call, &p.id)
+                    .effect(WorkKind::System1Call, &p.id)
                     .is_some_and(|e| self.detached(&e.branch));
                 self.token_usage.add(usage);
                 if in_turn {
@@ -438,31 +435,31 @@ impl SessionState {
                         self.on_turn(|t| t.calls.system1.cost += c);
                     }
                 }
-                if let Some(e) = self.effect_mut(EffectKind::System1Call, &p.id) {
+                if let Some(e) = self.effect_mut(WorkKind::System1Call, &p.id) {
                     e.tracking.complete();
                 }
             }
             EventPayload::System1CallErrored(p) => {
                 self.on_turn(|t| t.calls.system1.errors += 1);
-                if let Some(e) = self.effect_mut(EffectKind::System1Call, &p.id) {
+                if let Some(e) = self.effect_mut(WorkKind::System1Call, &p.id) {
                     e.tracking.record_error(p.retryable, now);
                 }
             }
             EventPayload::ToolCallRequested(payload) => self.apply_tool_requested(payload, ctx),
             EventPayload::ToolCallDispatched(payload) => {
-                if let Some(e) = self.effect_mut(EffectKind::ToolCall, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::ToolCall, &payload.id) {
                     e.tracking.dispatch(now);
                 }
-                self.dequeue(EffectKind::ToolCall, &payload.id);
+                self.dequeue(WorkKind::ToolCall, &payload.id);
             }
             EventPayload::ToolCallCompleted(payload) => {
-                if let Some(e) = self.effect_mut(EffectKind::ToolCall, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::ToolCall, &payload.id) {
                     e.tracking.complete();
                 }
             }
             EventPayload::ToolCallStepped(payload) => {
                 if let Some(tc) = self
-                    .effect_mut(EffectKind::ToolCall, &payload.id)
+                    .effect_mut(WorkKind::ToolCall, &payload.id)
                     .and_then(|e| e.tool_state_mut())
                 {
                     tc.script_cpu_ms += payload.cpu_ms;
@@ -475,31 +472,31 @@ impl SessionState {
             }
             EventPayload::ToolCallErrored(payload) => {
                 self.on_turn(|t| t.calls.tool.errors += 1);
-                if let Some(e) = self.effect_mut(EffectKind::ToolCall, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::ToolCall, &payload.id) {
                     e.tracking.record_error(payload.retryable, now);
                 }
             }
             EventPayload::SubagentRequested(payload) => self.apply_subagent_requested(payload, ctx),
             EventPayload::SubagentDispatched(payload) => {
-                if let Some(e) = self.effect_mut(EffectKind::Subagent, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::Subagent, &payload.id) {
                     e.tracking.dispatch(now);
                 }
-                self.dequeue(EffectKind::Subagent, &payload.id);
+                self.dequeue(WorkKind::Subagent, &payload.id);
             }
             EventPayload::SubagentStarted(payload) => {
-                if let Some(e) = self.effect_mut(EffectKind::Subagent, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::Subagent, &payload.id) {
                     e.tracking.run();
                 }
             }
             EventPayload::SubagentErrored(payload) => {
                 self.on_turn(|t| t.calls.subagent.errors += 1);
-                if let Some(e) = self.effect_mut(EffectKind::Subagent, &payload.id) {
+                if let Some(e) = self.effect_mut(WorkKind::Subagent, &payload.id) {
                     e.tracking.record_error(payload.retryable, now);
                 }
             }
             EventPayload::SessionInterrupted(payload) => self.apply_interrupted(payload, ctx),
             EventPayload::InterruptResumed(p) => {
-                self.remove_effect(EffectKind::Interrupt, &p.interrupt_id);
+                self.remove_effect(WorkKind::Interrupt, &p.interrupt_id);
                 self.drop_ended_branches();
             }
             EventPayload::DecisionDispatched(p) => {
@@ -517,7 +514,7 @@ impl SessionState {
                         metadata: t.metadata.clone(),
                     })
                 });
-                if let Some(e) = self.effect_mut(EffectKind::Decision, &p.id) {
+                if let Some(e) = self.effect_mut(WorkKind::Decision, &p.id) {
                     e.tracking.dispatch(now);
                     if let Some(d) = e.decision_mut() {
                         d.dispatched_seq = Some(ctx.sequence);
@@ -526,7 +523,7 @@ impl SessionState {
                         }
                     }
                 }
-                self.dequeue(EffectKind::Decision, &p.id);
+                self.dequeue(WorkKind::Decision, &p.id);
                 self.status = SessionStatus::Idle;
             }
             EventPayload::DecisionCompleted(p) => {
@@ -539,21 +536,21 @@ impl SessionState {
                 if owned.is_some() && owned.as_deref() == self.active_turn_id() {
                     self.on_turn(|t| t.quiet_end = true);
                 }
-                self.remove_effect(EffectKind::Decision, &p.id);
-                self.dequeue(EffectKind::Decision, &p.id);
+                self.remove_effect(WorkKind::Decision, &p.id);
+                self.dequeue(WorkKind::Decision, &p.id);
                 self.drop_ended_branches();
             }
             EventPayload::DecisionErrored(p) => self.apply_decision_errored(p, now),
             EventPayload::DecisionQueued(p) => self.apply_decision_queued(p, ctx),
             EventPayload::DecisionDropped(p) => {
-                self.remove_effect(EffectKind::Decision, &p.id);
-                self.dequeue(EffectKind::Decision, &p.id);
+                self.remove_effect(WorkKind::Decision, &p.id);
+                self.dequeue(WorkKind::Decision, &p.id);
                 self.drop_ended_branches();
             }
             EventPayload::CallVoided(p) => self.apply_call_voided(p),
             EventPayload::ConnectorSyncRequested(p) => {
                 self.connections.entry(p.path.clone()).or_default();
-                if !self.has_effect(EffectKind::ConnectorSync, &p.path.to_string()) {
+                if !self.has_effect(WorkKind::ConnectorSync, &p.path.to_string()) {
                     self.insert_effect(
                         &p.path.to_string(),
                         EffectTracking::new(p.retry.clone(), now),
@@ -561,7 +558,7 @@ impl SessionState {
                         &BranchId::MAIN,
                     );
                 }
-                if let Some(e) = self.effect_mut(EffectKind::ConnectorSync, &p.path.to_string()) {
+                if let Some(e) = self.effect_mut(WorkKind::ConnectorSync, &p.path.to_string()) {
                     e.tracking.dispatch(now);
                 }
             }
@@ -572,14 +569,14 @@ impl SessionState {
                 connection.prefix = p.prefix.clone();
                 connection.instructions = p.instructions.clone();
                 connection.auth = None;
-                if let Some(e) = self.effect_mut(EffectKind::ConnectorSync, &p.path.to_string()) {
+                if let Some(e) = self.effect_mut(WorkKind::ConnectorSync, &p.path.to_string()) {
                     e.tracking.complete();
                 }
                 self.drop_ended_branches();
             }
             EventPayload::ConnectorSyncErrored(p) => {
                 let failed = self
-                    .effect_mut(EffectKind::ConnectorSync, &p.path.to_string())
+                    .effect_mut(WorkKind::ConnectorSync, &p.path.to_string())
                     .map(|e| {
                         e.tracking.record_error(p.retryable, now);
                         e.tracking.status() == EffectStatus::Failed
@@ -602,8 +599,7 @@ impl SessionState {
             }
             EventPayload::SessionDone(_) => {
                 self.status = SessionStatus::Idle;
-                self.schedule_queue
-                    .retain(|e| e.kind != EffectKind::TurnEnd);
+                self.schedule_queue.retain(|e| e.kind != WorkKind::TurnEnd);
             }
             EventPayload::SubagentTurnCompleted(payload) => {
                 self.on_turn(|t| t.cost += payload.cost);
@@ -611,7 +607,7 @@ impl SessionState {
                 self.on_turn(|t| t.calls.subagent.cost += payload.cost);
                 self.on_turn(|t| t.calls.subagent.tokens.add(&payload.token_usage));
                 self.on_turn(|t| t.calls.subagent.errors += u32::from(payload.error.is_some()));
-                self.dequeue(EffectKind::Subagent, &payload.id);
+                self.dequeue(WorkKind::Subagent, &payload.id);
             }
             EventPayload::TurnJoined(p) => self.on_turn(|t| t.metadata.extend(p.metadata.clone())),
             EventPayload::TurnStarted(p) => {
@@ -632,7 +628,7 @@ impl SessionState {
                 self.data = payload.data.clone();
                 self.turn = None;
                 self.limited = None;
-                self.dequeue(EffectKind::TurnEnd, &payload.turn_id);
+                self.dequeue(WorkKind::TurnEnd, &payload.turn_id);
             }
             EventPayload::WorkUnsent(p) => {
                 if let Some(e) = self.effect_mut(p.kind, &p.id) {
@@ -702,7 +698,7 @@ impl SessionState {
         if let Some(node) = &indexed.node {
             match &node.fact {
                 crate::tree::Fact::Context { call, .. } => {
-                    if let Some(effect) = self.effect_mut(EffectKind::LlmCall, call) {
+                    if let Some(effect) = self.effect_mut(WorkKind::LlmCall, call) {
                         effect.question = Some(node.clone());
                         effect.answer = None;
                     }
@@ -719,7 +715,7 @@ impl SessionState {
                     }
                 }
                 crate::tree::Fact::Answer { work, call, .. } => {
-                    if *work == EffectKind::ToolCall {
+                    if *work == WorkKind::ToolCall {
                         self.script_answered(call, node);
                     }
                     self.remove_effect(*work, call);

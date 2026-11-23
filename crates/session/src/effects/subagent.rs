@@ -12,7 +12,7 @@ use crate::protocol::{
     BranchMode, Content, DraftMessage, EffectStatus, ErrorCode, ErrorInfo, RetryPolicy, Role,
     SubagentBranch, Usage,
 };
-use crate::state::{json_to_string, BranchId, EffectKind, SessionState};
+use crate::state::{json_to_string, BranchId, SessionState, WorkKind};
 use crate::Caller;
 
 pub use crate::prompts::answers::DETACHED_STARTED;
@@ -20,8 +20,8 @@ pub use crate::prompts::answers::DETACHED_STARTED;
 pub struct SubagentSpec;
 
 impl KindSpec for SubagentSpec {
-    fn kind(&self) -> EffectKind {
-        EffectKind::Subagent
+    fn kind(&self) -> WorkKind {
+        WorkKind::Subagent
     }
 
     fn voids_when_running(&self) -> bool {
@@ -55,7 +55,7 @@ impl KindSpec for SubagentSpec {
             }
             Outcome::Error(e) => {
                 let running = state
-                    .tracking(EffectKind::Subagent, id)
+                    .tracking(WorkKind::Subagent, id)
                     .is_some_and(|t| t.status() == EffectStatus::Running);
                 let Some(sa) = state.subagent(id).filter(|_| running) else {
                     return fail(self, state, id, &e);
@@ -110,17 +110,17 @@ impl KindSpec for SubagentSpec {
     }
 
     fn dispatch(&self, state: &Cx<'_>, id: &str) -> Vec<EventPayload> {
-        if state.has_effect(EffectKind::Subagent, id) {
+        if state.has_effect(WorkKind::Subagent, id) {
             vec![EventPayload::SubagentDispatched(SubagentDispatched {
                 id: id.to_string(),
             })]
         } else {
-            void_events(EffectKind::Subagent, id.to_string())
+            void_events(WorkKind::Subagent, id.to_string())
         }
     }
 
     fn retry(&self, state: &SessionState, id: &str) -> Vec<EventPayload> {
-        let Some(effect) = state.effect(EffectKind::Subagent, id) else {
+        let Some(effect) = state.effect(WorkKind::Subagent, id) else {
             return Vec::new();
         };
         let (t, Some(sa)) = (&effect.tracking, effect.subagent()) else {
@@ -167,9 +167,9 @@ pub fn request(
     caller: &Caller,
 ) -> Result<Vec<EventPayload>, SessionError> {
     SessionState::ensure_internal(caller)?;
-    if state.has_effect(EffectKind::Subagent, &spawn.tool_call_id)
+    if state.has_effect(WorkKind::Subagent, &spawn.tool_call_id)
         || state
-            .answer(EffectKind::Subagent, &spawn.tool_call_id)
+            .answer(WorkKind::Subagent, &spawn.tool_call_id)
             .is_some()
     {
         return Ok(Vec::new());

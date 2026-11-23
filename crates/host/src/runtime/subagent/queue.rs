@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::protocol::RetryPolicy;
 use crate::runtime::executor::{Bound, BoundedTask};
-use crate::runtime::session::state::EffectKind;
+use crate::runtime::session::state::WorkKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentTask {
@@ -19,7 +19,7 @@ impl BoundedTask for SubagentTask {
         Some(Bound {
             tenant_id: self.tenant_id.clone(),
             session_id: self.parent_session_id.clone(),
-            kind: EffectKind::Subagent,
+            kind: WorkKind::Subagent,
             id: self.tool_call_id.clone(),
             attempt: Some(self.attempt),
             queue_timeout: self.retry.queue_timeout(),

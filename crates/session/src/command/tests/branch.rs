@@ -61,12 +61,12 @@ fn branch_call(id: &str, start: BranchStart, messages: Vec<DraftMessage>) -> Act
 fn reply(agg: &mut Session, id: &str, response: LlmResponse) -> Vec<EventPayload> {
     let attempt = agg
         .view
-        .tracking(EffectKind::LlmCall, id)
+        .tracking(WorkKind::LlmCall, id)
         .map(|t| t.retry.attempts);
     dispatch(
         agg,
         CommandPayload::settle(
-            EffectKind::LlmCall,
+            WorkKind::LlmCall,
             id.to_string(),
             attempt,
             Outcome::Llm(Box::new(response)),
@@ -258,7 +258,7 @@ fn a_fork_reads_the_conversation_and_then_its_own_messages() {
         .expect("its message is its own node");
     assert_eq!(agg.view.node_branch(&own).name(), Some("title"));
 
-    let call = agg.view.effect(EffectKind::LlmCall, "t1").unwrap();
+    let call = agg.view.effect(WorkKind::LlmCall, "t1").unwrap();
     assert_eq!(call.branch.name(), Some("title"));
     assert_eq!(call.asked_at.as_deref(), Some(own.as_str()));
 
@@ -372,7 +372,7 @@ fn a_turn_that_ends_takes_its_blocking_branches_with_it() {
     assert_eq!(branch_closed(&events, "title"), Some(RunEnd::Voided));
     assert!(branch_finished(&events).is_none(), "nobody waits for it");
     assert_eq!(
-        agg.view.ended(EffectKind::LlmCall, "t1"),
+        agg.view.ended(WorkKind::LlmCall, "t1"),
         Some(crate::tree::Outcome::Left)
     );
 }
@@ -389,11 +389,11 @@ fn a_detached_branch_outlives_a_cancel() {
     assert!(agg.view.open_run(&BranchId::from("title")).is_some());
     assert!(agg
         .view
-        .tracking(EffectKind::LlmCall, "t1")
+        .tracking(WorkKind::LlmCall, "t1")
         .unwrap()
         .is_unsettled());
     assert_eq!(
-        agg.view.ended(EffectKind::LlmCall, "c1"),
+        agg.view.ended(WorkKind::LlmCall, "c1"),
         Some(crate::tree::Outcome::Cancelled)
     );
 }
@@ -407,7 +407,7 @@ fn a_branch_runs_its_tools_on_itself() {
 
     reply(&mut agg, "t1", calling("lookup", "tc-b"));
     echo(&mut agg);
-    let tool = agg.view.effect(EffectKind::ToolCall, "tc-b").unwrap();
+    let tool = agg.view.effect(WorkKind::ToolCall, "tc-b").unwrap();
     assert_eq!(tool.branch.name(), Some("title"));
     while live_decision_kind(&agg).is_some_and(|t| matches!(t, Trigger::ToolExecute { .. })) {
         let (d, _) = live_decision(&agg);
@@ -420,7 +420,7 @@ fn a_branch_runs_its_tools_on_itself() {
 
     let next = agg
         .view
-        .effects_of(EffectKind::LlmCall)
+        .effects_of(WorkKind::LlmCall)
         .find(|e| e.id != "c1" && e.id != "t1")
         .expect("the branch calls the model again");
     assert_eq!(next.branch.name(), Some("title"));
@@ -435,7 +435,7 @@ fn a_branch_runs_its_tools_on_itself() {
 
 fn live_decision_kind(agg: &Session) -> Option<Trigger> {
     agg.view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .filter(|d| d.tracking.status() == EffectStatus::Pending)
         .find_map(|e| e.decision().map(|d| d.trigger.clone()))
 }
@@ -630,7 +630,7 @@ fn an_explicit_call_runs_on_its_own_branch_as_written() {
     echo(&mut agg);
     let next = agg
         .view
-        .effects_of(EffectKind::LlmCall)
+        .effects_of(WorkKind::LlmCall)
         .find(|e| e.id != "x1")
         .map(|e| e.id.clone())
         .expect("the branch goes on");
@@ -811,7 +811,7 @@ fn a_running_subagent_past_its_deadline_ends_its_run_and_answers_once() {
     agg.view
         .state
         .effects
-        .get_mut(&(EffectKind::Subagent, "tc-r".to_string()))
+        .get_mut(&(WorkKind::Subagent, "tc-r".to_string()))
         .unwrap()
         .tracking
         .retry_policy
@@ -829,9 +829,9 @@ fn a_running_subagent_past_its_deadline_ends_its_run_and_answers_once() {
     };
     assert_eq!(finished(&failed), 1, "the deadline answers the call");
     assert_eq!(branch_closed(&failed, &branch), Some(RunEnd::Failed));
-    assert!(!agg.view.has_effect(EffectKind::LlmCall, &call));
+    assert!(!agg.view.has_effect(WorkKind::LlmCall, &call));
     assert_eq!(
-        agg.view.ended(EffectKind::Subagent, "tc-r"),
+        agg.view.ended(WorkKind::Subagent, "tc-r"),
         Some(crate::tree::Outcome::Failed)
     );
 
@@ -846,7 +846,7 @@ fn a_running_subagent_whose_run_was_closed_still_answers_at_its_deadline() {
     agg.view
         .state
         .effects
-        .get_mut(&(EffectKind::Subagent, "tc-r".to_string()))
+        .get_mut(&(WorkKind::Subagent, "tc-r".to_string()))
         .unwrap()
         .tracking
         .retry_policy
@@ -862,7 +862,7 @@ fn a_running_subagent_whose_run_was_closed_still_answers_at_its_deadline() {
         },
     );
     assert!(agg.view.open_run(&BranchId::from(&branch)).is_none());
-    assert!(agg.view.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(agg.view.has_effect(WorkKind::Subagent, "tc-r"));
 
     let later = chrono::Utc::now() + chrono::Duration::days(30);
     let events = dispatch(&mut agg, CommandPayload::Wake { now: later }, &system());
@@ -875,16 +875,16 @@ fn a_running_subagent_whose_run_was_closed_still_answers_at_its_deadline() {
         })
         .count();
     assert_eq!(finished, 1, "got {events:?}");
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "tc-r"));
     assert_eq!(
-        agg.view.ended(EffectKind::Subagent, "tc-r"),
+        agg.view.ended(WorkKind::Subagent, "tc-r"),
         Some(crate::tree::Outcome::Failed)
     );
 }
 
 fn branch_call_id(agg: &Session, branch: &str) -> String {
     agg.view
-        .effects_of(EffectKind::LlmCall)
+        .effects_of(WorkKind::LlmCall)
         .find(|e| e.branch.name() == Some(branch))
         .map(|e| e.id.clone())
         .expect("the branch calls the model")
@@ -939,7 +939,7 @@ fn a_forked_subagent_reads_the_conversation_and_answers_its_call() {
     );
     let again = agg
         .view
-        .effects_of(EffectKind::LlmCall)
+        .effects_of(WorkKind::LlmCall)
         .any(|e| e.branch.is_main() && e.id != "c1");
     assert!(again, "the conversation goes on with the answer");
 }
@@ -966,9 +966,9 @@ fn a_subagent_on_a_branch_ends_with_its_turn() {
         &frontend(),
     );
     assert!(agg.view.open_run(&BranchId::from(&branch)).is_none());
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "tc-r"));
     assert_eq!(
-        agg.view.ended(EffectKind::Subagent, "tc-r"),
+        agg.view.ended(WorkKind::Subagent, "tc-r"),
         Some(crate::tree::Outcome::Cancelled)
     );
 }
@@ -1035,10 +1035,10 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
         .expect("the result waits for the conversation's turn");
     assert!(notice.0.is_main());
     assert!(text_of(&notice.1[0].clone().recorded(String::new())).contains("Found it."));
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "tc-r"));
     let answer = agg
         .view
-        .answer(EffectKind::Subagent, "tc-r")
+        .answer(WorkKind::Subagent, "tc-r")
         .expect("the result answers the call");
     assert!(matches!(
         answer.fact.by(),
@@ -1049,14 +1049,14 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
         answer.place.aside,
         "after the call settled, the result hangs aside"
     );
-    let question = agg.view.question(EffectKind::Subagent, "tc-r");
+    let question = agg.view.question(WorkKind::Subagent, "tc-r");
     assert_eq!(answer.parent(), question.as_ref().map(|q| q.id()));
 }
 
 fn pending_lanes(agg: &Session) -> Vec<BranchId> {
     let mut lanes: Vec<BranchId> = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .filter(|e| e.tracking.status() == EffectStatus::Pending)
         .map(|e| e.branch.clone())
         .collect();
@@ -1118,7 +1118,7 @@ fn a_branch_deciding_while_another_syncs_keeps_its_tools() {
     });
     let live = |agg: &Session, branch: &str| {
         agg.view
-            .effects_of(EffectKind::Decision)
+            .effects_of(WorkKind::Decision)
             .find(|e| {
                 e.branch.name() == Some(branch) && e.tracking.status() == EffectStatus::Pending
             })
@@ -1134,7 +1134,7 @@ fn a_branch_deciding_while_another_syncs_keeps_its_tools() {
             path: ConnectionPath::Mcp("sentry".into()),
         }],
     );
-    assert!(agg.view.has_effect(EffectKind::ConnectorSync, "mcp.sentry"));
+    assert!(agg.view.has_effect(WorkKind::ConnectorSync, "mcp.sentry"));
 
     let events = submit_decision(
         &mut agg,
@@ -1181,7 +1181,7 @@ fn a_branch_lists_again_a_connection_only_its_own_config_names() {
     reply(&mut agg, "a1", said("Looking.", 10));
     let d = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .find(|e| e.branch.name() == Some("side") && e.tracking.status() == EffectStatus::Pending)
         .map(|e| e.id.clone())
         .expect("the branch decides");
@@ -1216,7 +1216,7 @@ fn an_interrupt_on_one_branch_holds_only_that_branch() {
     let mut agg = two_drafts(true);
     let a = agg
         .view
-        .effects_of(EffectKind::Decision)
+        .effects_of(WorkKind::Decision)
         .find(|e| {
             e.branch.name() == Some("draft-a") && e.tracking.status() == EffectStatus::Pending
         })
@@ -1876,7 +1876,7 @@ fn a_subagent_from_root_is_run_by_its_agent_and_a_fork_by_the_caller() {
     dispatch(
         &mut agg,
         CommandPayload::settle(
-            EffectKind::Subagent,
+            WorkKind::Subagent,
             "tc-r".to_string(),
             None,
             crate::effects::Outcome::Agent {
@@ -2095,7 +2095,7 @@ fn mixed_reply() -> LlmResponse {
 
 fn main_calls(agg: &Session) -> Vec<String> {
     agg.view
-        .effects_of(EffectKind::LlmCall)
+        .effects_of(WorkKind::LlmCall)
         .filter(|e| e.branch.is_main())
         .map(|e| e.id.clone())
         .collect()
@@ -2139,8 +2139,8 @@ fn a_tool_and_a_subagent_from_one_reply_both_answer_the_next_call() {
     let answered = |needle: &str| prompt.iter().any(|t| t.contains(needle));
     assert!(answered("result-tc-t"), "got {prompt:?}");
     assert!(answered("Three causes."), "got {prompt:?}");
-    assert!(!agg.view.has_effect(EffectKind::ToolCall, "tc-t"));
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-r"));
+    assert!(!agg.view.has_effect(WorkKind::ToolCall, "tc-t"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "tc-r"));
 }
 
 #[test]
@@ -2262,8 +2262,8 @@ fn detached_results_landing_mid_turn_share_one_notice() {
     assert_eq!(held.len(), 1, "one notice holds while the turn runs");
     assert_eq!(held[0].len(), 2, "both results ride one wake-up");
     assert!(held[0][0].contains("Found a.") && held[0][1].contains("Found b."));
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-a"));
-    assert!(!agg.view.has_effect(EffectKind::Subagent, "tc-b"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "tc-a"));
+    assert!(!agg.view.has_effect(WorkKind::Subagent, "tc-b"));
 
     reply(&mut agg, &busy[0], said("Both are running.", 100));
     while live_decision_kind(&agg).is_some() {

@@ -14,7 +14,7 @@ use crate::runtime::inbox::{execute, ExecuteInput, Inbox};
 use crate::runtime::queue::{holding, Queue, Received};
 use crate::runtime::session::command::{CommandPayload, SettleError};
 use crate::runtime::session::effects::{QUEUED, RUN};
-use crate::runtime::session::state::EffectKind;
+use crate::runtime::session::state::WorkKind;
 use crate::runtime::span::SpanContext;
 use crate::runtime::Caller;
 
@@ -24,7 +24,7 @@ pub(crate) const RESULT_NOT_SAVED: Duration = Duration::from_secs(5);
 pub struct TaskBound {
     pub tenant_id: String,
     pub session_id: String,
-    pub kind: EffectKind,
+    pub kind: WorkKind,
     pub id: String,
     pub attempt: Option<u32>,
     pub enqueued_at: DateTime<Utc>,
@@ -46,7 +46,7 @@ impl TaskBound {
 pub struct Bound {
     pub tenant_id: String,
     pub session_id: String,
-    pub kind: EffectKind,
+    pub kind: WorkKind,
     pub id: String,
     pub attempt: Option<u32>,
     pub queue_timeout: Option<Duration>,
@@ -326,7 +326,7 @@ mod tests {
         Some(TaskBound {
             tenant_id: "t".into(),
             session_id: "s".into(),
-            kind: EffectKind::ToolCall,
+            kind: WorkKind::ToolCall,
             id: "tc-1".into(),
             attempt: Some(0),
             enqueued_at: Utc::now() - chrono::Duration::milliseconds(waited_ms),
@@ -499,7 +499,7 @@ mod tests {
 
     fn settle() -> CommandPayload {
         CommandPayload::settle(
-            EffectKind::ToolCall,
+            WorkKind::ToolCall,
             "tc-1".to_string(),
             Some(0),
             SettleError::new(ErrorInfo::internal("x"), false),

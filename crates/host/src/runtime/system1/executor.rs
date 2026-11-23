@@ -15,7 +15,7 @@ use crate::runtime::executor::{
 use crate::runtime::inbox::Inbox;
 use crate::runtime::queue::{Queue, SYSTEM1};
 use crate::runtime::session::command::{CommandPayload, Outcome, SettleError};
-use crate::runtime::session::state::EffectKind;
+use crate::runtime::session::state::WorkKind;
 use crate::runtime::span::SpanContext;
 use substructure_session::blob::{BlobError, BlobRef, BLOB_SCHEME};
 use substructure_session::system1::System1Request;
@@ -38,7 +38,7 @@ impl BoundedTask for System1Task {
         Some(Bound {
             tenant_id: self.tenant_id.clone(),
             session_id: self.session_id.clone(),
-            kind: EffectKind::System1Call,
+            kind: WorkKind::System1Call,
             id: self.call_id.clone(),
             attempt: Some(self.attempt),
             queue_timeout: self.retry.queue_timeout(),
@@ -76,7 +76,7 @@ async fn handle_task(
         Err(err) => SettleError::new(err.error, err.retryable).into(),
     };
     let command = CommandPayload::settle(
-        EffectKind::System1Call,
+        WorkKind::System1Call,
         task.call_id.clone(),
         Some(task.attempt),
         outcome,

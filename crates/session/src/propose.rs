@@ -26,7 +26,7 @@ impl Proposing<'_> {
     pub fn calling(&self) -> bool {
         self.at
             .session()
-            .effects_of(crate::state::EffectKind::LlmCall)
+            .effects_of(crate::state::WorkKind::LlmCall)
             .any(|e| e.branch.name() == self.scope && e.tracking.is_unsettled())
     }
 
@@ -145,7 +145,7 @@ fn for_room(trigger: &DecisionTrigger, p: &Proposing<'_>) -> Option<DecisionResp
                     .tree
                     .answers(id)
                     .iter()
-                    .filter(|n| n.fact.answer() == Some((crate::protocol::EffectKind::LlmCall, id)))
+                    .filter(|n| n.fact.answer() == Some((crate::work::WorkKind::LlmCall, id)))
                     .find_map(|n| n.branch().map(str::to_string))
                     .is_some_and(|b| is_summary_branch(&h.id, &b))
         }) =>

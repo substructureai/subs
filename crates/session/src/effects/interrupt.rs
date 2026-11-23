@@ -4,14 +4,14 @@ use crate::command::SessionError;
 use crate::cx::Cx;
 use crate::decision::Trigger;
 use crate::events::{DecisionQueued, EventPayload, InterruptResumed};
-use crate::state::{BranchId, EffectKind, SessionState};
+use crate::state::{BranchId, SessionState, WorkKind};
 
 /// A question to a person. A resume settles it.
 pub struct InterruptSpec;
 
 impl KindSpec for InterruptSpec {
-    fn kind(&self) -> EffectKind {
-        EffectKind::Interrupt
+    fn kind(&self) -> WorkKind {
+        WorkKind::Interrupt
     }
 
     fn authorize(
@@ -39,7 +39,7 @@ impl KindSpec for InterruptSpec {
         _attempt: Option<u32>,
         _caller: &Caller,
     ) -> Result<Settle, SessionError> {
-        Ok(match state.tracking(EffectKind::Interrupt, id) {
+        Ok(match state.tracking(WorkKind::Interrupt, id) {
             Some(t) if t.is_unsettled() => Settle::Live,
             _ => Settle::Drop,
         })

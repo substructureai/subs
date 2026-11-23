@@ -34,6 +34,7 @@ Clients sit beside the stack: they read main's events, are told on main when the
 Rules:
 - A layer reads only the layer below it. Nothing reads session-wide state on the side.
 - Snapshots and indexes are shortcuts for rebuilding from the log, never a second source.
+- A summary stored beside an event is a cache: replay must reproduce it, and the engine never reads it back.
 - Changes go in at the bottom. A decision becomes events; the tree grows from them.
 - Delivery is in the log like everything else, but it never changes what a point knows or what the model sees, and nothing that decides or displays reads it.
 

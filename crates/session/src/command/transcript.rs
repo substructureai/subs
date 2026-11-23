@@ -11,7 +11,7 @@ use crate::protocol::{
     DraftMessage, EffectStatus, NewMessage, QueueMode, Role,
 };
 use crate::state::View;
-use crate::state::{BranchId, EffectKind, SessionState};
+use crate::state::{BranchId, SessionState, WorkKind};
 use crate::tree::Landing;
 use crate::Caller;
 
@@ -21,7 +21,7 @@ impl SessionState {
             return None;
         }
         let id = m.tool_call_id.as_deref()?;
-        let effect = self.effect(EffectKind::ToolCall, id)?;
+        let effect = self.effect(WorkKind::ToolCall, id)?;
         let tc = effect.tool()?;
         if tc.handler != ToolHandler::Client || effect.tracking.status() != EffectStatus::Pending {
             return None;
