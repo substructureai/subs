@@ -1,7 +1,6 @@
 use crate::cx::Cx;
 use crate::ids::Ids;
 use crate::prompts::errors;
-use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::{decision_queued, fail, mismatched, void_events, KindSpec, Outcome, SettleError};
@@ -10,7 +9,7 @@ use crate::decision::{BranchConfig, Trigger};
 use crate::events::*;
 use crate::protocol::{
     BranchMode, Content, DraftMessage, EffectStatus, ErrorCode, ErrorInfo, RetryPolicy, Role,
-    SubagentBranch, Usage,
+    SubagentBranch,
 };
 use crate::state::{json_to_string, BranchId, SessionState, WorkKind};
 use crate::Caller;
@@ -340,10 +339,7 @@ impl crate::state::View {
         let completed = SubagentTurnCompleted {
             node: None,
             id: call.to_string(),
-            cost: Decimal::ZERO,
-            token_usage: Usage::default(),
             data,
-            turn_id: None,
             error,
         };
         if sa.mode == BranchMode::Detached {

@@ -593,10 +593,6 @@ impl SessionState {
                 self.schedule_queue.retain(|e| e.kind != WorkKind::TurnEnd);
             }
             EventPayload::SubagentTurnCompleted(payload) => {
-                self.on_turn(|t| t.cost += payload.cost);
-                self.on_turn(|t| t.usage.add(&payload.token_usage));
-                self.on_turn(|t| t.calls.subagent.cost += payload.cost);
-                self.on_turn(|t| t.calls.subagent.tokens.add(&payload.token_usage));
                 self.on_turn(|t| t.calls.subagent.errors += u32::from(payload.error.is_some()));
                 self.dequeue(WorkKind::Subagent, &payload.id);
             }

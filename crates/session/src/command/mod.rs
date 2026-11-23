@@ -525,9 +525,7 @@ impl Working {
                 }
             }
             EventPayload::SubagentTurnCompleted(p) => {
-                p.node = self
-                    .answer_place(K::Subagent, &p.id)
-                    .or_else(|| self.result_place(&p.id))
+                p.node = self.answer_place(K::Subagent, &p.id)
             }
             EventPayload::ToolCallErrored(p) if self.terminal(K::ToolCall, &p.id, p.retryable) => {
                 p.node = self.answer_place(K::ToolCall, &p.id)
@@ -608,25 +606,6 @@ impl Working {
             },
             branch: effect.branch.clone().into(),
             aside: !on_path,
-            turn: None,
-        })
-    }
-
-    /// A detached run's result, after its call settled: aside below the
-    /// question.
-    fn result_place(&self, id: &str) -> Option<crate::tree::Place> {
-        let question = self.question(WorkKind::Subagent, id)?;
-        let Some(EventPayload::SubagentRequested(asked)) = question.fact.by() else {
-            return None;
-        };
-        if asked.mode != BranchMode::Detached {
-            return None;
-        }
-        Some(crate::tree::Place {
-            id: self.ids.next(),
-            parent_id: Some(question.id().to_string()),
-            branch: question.place.branch.clone(),
-            aside: true,
             turn: None,
         })
     }

@@ -49,7 +49,7 @@ type Event = {
 
 `seq` orders the log. It starts at 1 and never repeats.
 
-An event that asks a question or answers one carries `node: { id, parent_id?, branch?, turn? }`, its place in the conversation's tree. `turn` is the turn it was written in. Asking: `llm.call.requested`, `tool.call.requested`, `subagent.requested`, `session.interrupted`, `connector.sync.requested`, `system1.call.requested` and `decision.dispatched`. Answering: their `*.completed`, `subagent.started` for a detached call, `session.interrupt_resumed`, an `*.errored` that ends its work, `call.voided` and `decision.dropped`, whose `reason` is `cancelled` when the session was cancelled and absent when the work was left behind by a move or a closed branch. A question is placed once, when first asked. An answer sits at its branch's leaf while its question is on that path; otherwise it hangs directly below the question with `aside: true` and moves no leaf. A `decision.queued` whose trigger names a call carries that call's `branch` and, as `anchor`, the node it was asked at, so the decision does not depend on the call still being open.
+An event that asks a question or answers one carries `node: { id, parent_id?, branch?, turn? }`, its place in the conversation's tree. `turn` is the turn it was written in. Asking: `llm.call.requested`, `tool.call.requested`, `subagent.requested`, `session.interrupted`, `connector.sync.requested`, `system1.call.requested` and `decision.dispatched`. Answering: their `*.completed` (`subagent.turn_completed` for a blocking call), `subagent.started` for a detached call, `session.interrupt_resumed`, an `*.errored` that ends its work, `call.voided` and `decision.dropped`, whose `reason` is `cancelled` when the session was cancelled and absent when the work was left behind by a move or a closed branch. A question is placed once, when first asked. An answer sits at its branch's leaf while its question is on that path; otherwise it hangs directly below the question with `aside: true` and moves no leaf. A `decision.queued` whose trigger names a call carries that call's `branch` and, as `anchor`, the node it was asked at, so the decision does not depend on the call still being open.
 
 ## Conversation
 
@@ -127,7 +127,7 @@ record them in the log.
 | `subagent.requested` | The model called a child agent. |
 | `subagent.dispatched` | The spawn went out. |
 | `subagent.started` | The child session exists. |
-| `subagent.turn_completed` | The child's turn ended. |
+| `subagent.turn_completed` | `{ id, data?, error? }`. The subagent's run on its branch ended. A blocking call is answered by it; a detached call was answered by `subagent.started`, and its result reaches the conversation as a notice. |
 | `subagent.errored` | The child failed. |
 
 The `id` on each of these is the model tool call the child answers.

@@ -26,7 +26,7 @@ Each layer is a way of reading the one below it. Only the bottom one is ever wri
 4. **Path.** Walk up from a node to the root. What you pass is everything that point knows: messages, config, state, tools, connections. Nothing off the path counts.
 5. **Prompt.** The path turned into the bytes sent to the model. The same path always gives the same bytes, so the cache keeps hitting.
 6. **Work.** A request on a branch with no result under it yet: waiting on the model, a tool, a person, a subagent or a connection. The engine runs it. If the branch moves off it, it is cancelled.
-7. **Decisions.** A worker gets a path and its open work and says what happens next. Without a worker, the engine decides the same way. A queued trigger is itself a request, and the decision is its result.
+7. **Decisions.** A worker gets a path and its open work and says what happens next. Without a worker, the engine decides the same way. A trigger waits in delivery until its branch is free; the decision is asked when it is sent, at the branch's pointer then, and the worker's reply is its result.
 8. **Delivery.** How each piece of work is going: attempts, deadlines, retries, wake times and read cursors. Read from the delivery events in the log. Nothing that decides or displays reads it; an executor only hands back the attempt number it was given.
 
 Clients sit beside the stack: they read main's events, are told on main when the run waits on them, and send commands.

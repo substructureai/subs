@@ -1055,21 +1055,29 @@ fn a_detached_subagent_on_a_branch_reports_back_as_a_message() {
     assert!(notice.0.is_main());
     assert!(text_of(&notice.1[0].clone().recorded(String::new())).contains("Found it."));
     assert!(!agg.view.has_effect(WorkKind::Subagent, "tc-r"));
-    let answer = agg
+    let answers: Vec<_> = agg
         .view
-        .answer(WorkKind::Subagent, "tc-r")
-        .expect("the result answers the call");
-    assert!(matches!(
-        answer.fact.by(),
-        Some(EventPayload::SubagentTurnCompleted(p))
-            if p.error.is_none() && p.data.to_string().contains("Found it.")
-    ));
+        .tree
+        .answers("tc-r")
+        .into_iter()
+        .filter(|n| n.fact.answer() == Some((WorkKind::Subagent, "tc-r")))
+        .collect();
+    assert_eq!(answers.len(), 1, "the call is answered once");
     assert!(
-        answer.place.aside,
-        "after the call settled, the result hangs aside"
+        matches!(answers[0].fact.by(), Some(EventPayload::SubagentStarted(_))),
+        "by the run starting"
     );
-    let question = agg.view.question(WorkKind::Subagent, "tc-r");
-    assert_eq!(answer.parent(), question.as_ref().map(|q| q.id()));
+    let leaf = agg.view.pointer(&BranchId::from(&branch));
+    let reply = agg
+        .view
+        .tree
+        .message_at(leaf.as_deref())
+        .and_then(|id| agg.view.tree.get(&id))
+        .expect("the run's last reply");
+    assert!(
+        text_of(reply.message().unwrap()).contains("Found it."),
+        "and the result is the run's last reply, on its branch"
+    );
 }
 
 fn pending_lanes(agg: &Session) -> Vec<BranchId> {

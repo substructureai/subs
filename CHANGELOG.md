@@ -19,6 +19,7 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - A session's `status` is no longer `done`, and its `activity` is no longer `done`. Only a subagent's session ended there, and a subagent is now a branch.
 - A subagent entry's `mode` is now `modes`, and the agent section's `subagent_mode` is now `subagent_modes`: a list of `blocking` and `detached`. Unset allows both; one mode pins every call to it. `any` is gone. The `SubagentMode` and `SpawnMode` schema types are now `BranchMode`, which a subagent call and its branch share.
 - The `EffectKind` schema type no longer has `decision` or `turn_end`. An effect is never either.
+- `subagent.turn_completed` no longer has `cost`, `token_usage` or `turn_id`. A subagent's model calls are its session's own.
 
 ### Added
 

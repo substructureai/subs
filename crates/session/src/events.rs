@@ -742,8 +742,8 @@ pub struct TurnCompleted {
     pub error: Option<ErrorInfo>,
 }
 
-/// The calls a turn made, by kind. A subagent call costs what its child spent
-/// answering it.
+/// The calls a turn made, by kind. A subagent's model calls count as the
+/// turn's own.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TurnCalls {
     pub llm: CallTotals,
@@ -816,12 +816,8 @@ pub struct CallVoided {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentTurnCompleted {
     pub id: String,
-    pub cost: Decimal,
-    pub token_usage: Usage,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub data: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
