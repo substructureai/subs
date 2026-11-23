@@ -3073,7 +3073,6 @@ mod tests {
         };
         let meta = crate::session::state::EventMeta {
             status,
-            wake_at: None,
             owner: Some(SessionOwner {
                 tenant_id: "t".into(),
                 requester: Requester::machine(),
@@ -3086,9 +3085,7 @@ mod tests {
             }),
             agent_id: Some("a".into()),
             turn_id: turn_id.map(str::to_string),
-            cost: Default::default(),
-            calls: Vec::new(),
-            decisions: Vec::new(),
+            waiting_on_client: false,
         };
         SessionEvent {
             id: uuid::Uuid::nil(),
@@ -3132,7 +3129,6 @@ mod tests {
     fn delivery_is_gated_on_the_owners_address_not_the_id() {
         let meta = |metadata: &[(&str, &str)]| crate::session::state::EventMeta {
             status: crate::session::state::SessionStatus::Idle,
-            wake_at: None,
             owner: Some(SessionOwner {
                 tenant_id: "t".into(),
                 requester: Requester::machine(),
@@ -3143,9 +3139,7 @@ mod tests {
             }),
             agent_id: None,
             turn_id: None,
-            cost: Default::default(),
-            calls: Vec::new(),
-            decisions: Vec::new(),
+            waiting_on_client: false,
         };
         let addressed = meta(&[("slack_channel", "C1"), ("slack_thread_ts", "1.0")]);
         let thread = owner_thread(&addressed).expect("addressed at a thread");

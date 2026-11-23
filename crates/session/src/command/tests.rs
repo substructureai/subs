@@ -1620,8 +1620,7 @@ fn an_open_interrupt_is_work_that_is_not_a_call() {
     );
     assert!(
         agg.view
-            .event_meta(Utc::now())
-            .calls
+            .effects()
             .iter()
             .all(|c| c.kind != crate::protocol::EffectKind::Interrupt),
         "and it is not one of the calls"
@@ -5616,7 +5615,7 @@ fn only_the_last_parallel_tool_finish_reports_no_pending_work() {
     let (finish_first, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::ToolFinished { .. }));
     assert_eq!(
-        agg.view.event_meta(Utc::now()).pending_work(&finish_first),
+        agg.view.pending_work(&finish_first),
         1,
         "the first finish must wait: a sibling result is still unrecorded"
     );
@@ -5628,7 +5627,7 @@ fn only_the_last_parallel_tool_finish_reports_no_pending_work() {
     let (finish_last, trigger) = live_decision(&agg);
     assert!(matches!(trigger, Trigger::ToolFinished { .. }));
     assert_eq!(
-        agg.view.event_meta(Utc::now()).pending_work(&finish_last),
+        agg.view.pending_work(&finish_last),
         0,
         "the last finish prompts: every result is recorded"
     );
@@ -5677,7 +5676,7 @@ fn an_in_flight_async_sibling_keeps_a_fast_tool_from_prompting() {
         "the async call stays in flight after its execute"
     );
     assert_eq!(
-        agg.view.event_meta(Utc::now()).pending_work(&finish_fast),
+        agg.view.pending_work(&finish_fast),
         1,
         "the fast tool must wait: an async sibling is still in flight"
     );
@@ -13446,7 +13445,7 @@ fn work_from(agg: &Session, events: Vec<EventPayload>) -> Vec<crate::Work> {
             span: SpanContext::root(),
             occurred_at: at,
             payload,
-            meta: agg.view.event_meta(at),
+            meta: agg.view.event_meta(),
             start_time: at,
             end_time: at,
             command_id: None,

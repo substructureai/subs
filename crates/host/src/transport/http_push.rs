@@ -444,8 +444,7 @@ mod tests {
             joining: false,
             transcript: vec![],
             span: SpanContext::root(),
-            attempts: 0,
-            deadline: None,
+            attempt: 0,
             turn: None,
             branch: None,
         }

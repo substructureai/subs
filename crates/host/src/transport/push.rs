@@ -94,7 +94,7 @@ impl PushAdapter {
                     let work = WorkId::new(
                         WorkKind::Decision,
                         decision.decision_id.clone(),
-                        Some(decision.attempts),
+                        Some(decision.attempt),
                     );
                     let open = runtime
                         .is_open(decision.tenant_id(), &decision.session_id, &work)
@@ -251,7 +251,7 @@ async fn record_failure(
                 tenant_id: tenant_id.to_string(),
             },
             decision_id: decision.decision_id.clone(),
-            attempt: Some(decision.attempts),
+            attempt: Some(decision.attempt),
             error: error.error,
             retryable: error.retryable,
             span: decision.span.child("push_fail_decision"),

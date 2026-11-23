@@ -1217,6 +1217,23 @@ pub fn check(
             "the work built from a reload differs\ncommands:\n{}",
             commands
         );
+        let mut replay = View::new(SESSION.to_string());
+        for event in crate::Store::read(&counted, 0).unwrap().events {
+            replay.apply(
+                &event.payload,
+                &crate::state::ApplyContext {
+                    occurred_at: event.occurred_at,
+                    sequence: event.seq,
+                },
+            );
+            prop_assert_eq!(
+                serde_json::to_value(replay.event_meta()).unwrap(),
+                serde_json::to_value(&event.meta).unwrap(),
+                "event {}'s summary is not what replay gives\ncommands:\n{}",
+                event.seq,
+                commands
+            );
+        }
     }
     Ok(())
 }

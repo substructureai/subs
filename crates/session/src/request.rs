@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::attachments;
@@ -13,7 +12,6 @@ use crate::protocol::{
 };
 use crate::session::Session;
 use crate::span::SpanContext;
-use crate::state::EventMeta;
 use crate::tool_contract::{classify_arguments, declared_tool, DeclaredTool};
 
 /// The model calls a decision's trigger reads: what each was sent.
@@ -68,8 +66,9 @@ pub struct WorkerDecisionRequest {
 
     #[serde(skip_serializing, default = "SpanContext::root")]
     pub span: SpanContext,
-    pub attempts: u32,
-    pub deadline: Option<DateTime<Utc>>,
+    /// The attempt the dispatcher is delivering. The worker is not sent it.
+    #[serde(default)]
+    pub attempt: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<DecisionTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,8 +100,6 @@ impl<'a> From<&'a WorkerDecisionRequest> for DecisionRequest<'a> {
             pending_calls: r.pending_calls,
             joining: r.joining,
             messages: &r.transcript,
-            attempts: r.attempts,
-            deadline: &r.deadline,
             turn: &r.turn,
             branch: &r.branch,
         }
@@ -113,16 +110,13 @@ impl Session {
     pub fn decision_request(
         &self,
         decision_id: &str,
-        seq: u64,
-        meta: &EventMeta,
         span: &SpanContext,
     ) -> Option<(WorkerDecisionRequest, Option<PendingPrompt>)> {
-        let agent_id = meta.agent_id.as_ref()?;
-        let owner = meta.owner.as_ref()?;
-        let decision = meta
-            .decisions
-            .iter()
-            .find(|d| d.decision_id == decision_id)?;
+        let agent_id = self.view.agent_id.as_ref()?;
+        let owner = self.view.owner.as_ref()?;
+        let tracking = self
+            .view
+            .tracking(crate::work::WorkKind::Decision, decision_id)?;
         let worker_decision = self.view.worker_decision(decision_id)?;
         let mut trigger = worker_decision.trigger.clone();
         if let Trigger::ClientMessage { queue, .. } = &mut trigger {
@@ -147,10 +141,10 @@ impl Session {
         });
         let read = self.view.read_point(&trigger, branch_id);
         let at = self.view.at(read.at.as_deref());
-        let _ = seq;
         let message_tree = at.message_tree();
         let transcript = at.transcript();
-        let pending_calls = meta.pending_work(decision_id) + self.view.held_by_branches(branch_id);
+        let pending_calls =
+            self.view.pending_work(decision_id) + self.view.held_by_branches(branch_id);
         let worker_state = at.worker_state();
         let agent_config = at.config();
         if let (
@@ -195,18 +189,17 @@ impl Session {
             state: worker_state,
             agent: agent_config,
             worker,
-            calls: meta
-                .calls
-                .iter()
+            calls: self
+                .view
+                .effects()
+                .into_iter()
                 .filter(|c| c.branch.as_deref() == branch_id.name())
-                .cloned()
                 .collect(),
             pending_calls,
             joining: branch_id.is_main() && self.view.waiting_join().is_some(),
             transcript,
             span: span.clone(),
-            attempts: decision.attempts,
-            deadline: decision.deadline,
+            attempt: tracking.retry.attempts,
             turn: worker_decision.turn.as_deref().cloned(),
             branch,
         };
@@ -219,9 +212,8 @@ impl Session {
         seq: u64,
     ) -> Option<(WorkerDecisionRequest, Option<PendingPrompt>)> {
         let at = self.last_event_at.unwrap_or_default();
-        let meta = self.view.event_meta(at);
         let span = Ids::new(&format!("{}/resume", self.id), seq, at).span("resume");
-        self.decision_request(decision_id, seq, &meta, &span)
+        self.decision_request(decision_id, &span)
     }
 }
 

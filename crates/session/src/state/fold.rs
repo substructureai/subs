@@ -67,6 +67,7 @@ impl SessionState {
                 turn,
                 question: None,
                 answer: None,
+                context: None,
                 payload,
             },
         );
@@ -103,6 +104,7 @@ impl SessionState {
             if payload.attempt == 0 {
                 existing.question = None;
                 existing.answer = None;
+                existing.context = None;
             }
             if let Some(call) = existing.llm_mut() {
                 call.llm = payload.llm.clone();
@@ -683,6 +685,11 @@ impl SessionState {
         let indexed = crate::tree::index(ctx.sequence, event);
         if let Some(node) = &indexed.node {
             match &node.fact {
+                crate::tree::Fact::Context { call, .. } => {
+                    if let Some(effect) = self.effect_mut(WorkKind::LlmCall, call) {
+                        effect.context = Some(node.clone());
+                    }
+                }
                 crate::tree::Fact::Ask { work, call, by } => {
                     if let Some(effect) = self.effect_mut(*work, call) {
                         effect.question = Some(node.clone());

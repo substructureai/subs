@@ -20,6 +20,8 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - A subagent entry's `mode` is now `modes`, and the agent section's `subagent_mode` is now `subagent_modes`: a list of `blocking` and `detached`. Unset allows both; one mode pins every call to it. `any` is gone. The `SubagentMode` and `SpawnMode` schema types are now `BranchMode`, which a subagent call and its branch share.
 - The `EffectKind` schema type no longer has `decision` or `turn_end`. An effect is never either.
 - `subagent.turn_completed` no longer has `cost`, `token_usage` or `turn_id`. A subagent's model calls are its session's own.
+- A decision request no longer has `attempts` or `deadline`, and a call in `calls` no longer has `status`, `attempt` or `deadline`. Use `decision_id` as the idempotency key.
+- An event's `meta` now has only `status`, `owner`, `agent_id`, `turn_id` and `waiting_on_client`.
 
 ### Added
 

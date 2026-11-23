@@ -1500,11 +1500,6 @@
           "agent_id": {
             "type": "string"
           },
-          "attempts": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
           "branch": {
             "anyOf": [
               {
@@ -1521,13 +1516,6 @@
               "$ref": "#/components/schemas/Effect"
             },
             "type": "array"
-          },
-          "deadline": {
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "decision_id": {
             "type": "string"
@@ -1597,8 +1585,7 @@
           "state",
           "calls",
           "pending_calls",
-          "messages",
-          "attempts"
+          "messages"
         ],
         "title": "DecisionRequest",
         "type": "object"
@@ -2422,20 +2409,8 @@
               "null"
             ]
           },
-          "attempt": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
           "branch": {
             "description": "The branch the effect runs on. Absent on the conversation.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "deadline": {
-            "format": "date-time",
             "type": [
               "string",
               "null"
@@ -2470,9 +2445,6 @@
               "null"
             ]
           },
-          "status": {
-            "$ref": "#/components/schemas/EffectStatus"
-          },
           "stream": {
             "type": [
               "boolean",
@@ -2482,9 +2454,7 @@
         },
         "required": [
           "id",
-          "kind",
-          "status",
-          "attempt"
+          "kind"
         ],
         "title": "Effect",
         "type": "object"
@@ -2517,26 +2487,6 @@
           }
         ],
         "title": "EffectKind"
-      },
-      "EffectStatus": {
-        "oneOf": [
-          {
-            "enum": [
-              "pending",
-              "completed",
-              "failed",
-              "retry_scheduled",
-              "queued"
-            ],
-            "type": "string"
-          },
-          {
-            "const": "running",
-            "description": "Running, waiting for its result. Off the deadline clock. A subagent\nstays here for as long as its child turn takes.",
-            "type": "string"
-          }
-        ],
-        "title": "EffectStatus"
       },
       "ErrorCode": {
         "description": "What kind of failure, so a consumer can branch on it instead of reading the\nsentence. A closed set, required on every [`ErrorInfo`].\n\n`provider_error`, `rate_limited`, `refused`, `budget_exceeded`, and\n`deadline_exceeded` mean a call ran and went wrong.\n`invalid_response` means a document did not parse, or parsed into something\nunusable. `handler_error` means the worker or client reported its own\nfailure. `worker_unreachable` means it was never reached. `unroutable`\nmeans nothing could decide. `internal` means the engine's own fault.\n`context_overflow` means the request was longer than the model can read.",

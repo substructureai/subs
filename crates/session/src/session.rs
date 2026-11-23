@@ -8,7 +8,7 @@ use crate::entry::{Accepted, Command, CommandId, CommandResult, Entry, Handled, 
 use crate::events::EventPayload;
 use crate::ids::Ids;
 use crate::span::SpanContext;
-use crate::state::{waiting_on_client, ApplyContext, EventMeta, SessionState, View};
+use crate::state::{ApplyContext, EventMeta, SessionState, View};
 use crate::store::{Store, StoreError};
 
 pub struct CommitContext {
@@ -46,7 +46,7 @@ impl SessionEvent {
             | EventPayload::SessionInterrupted(_)
             | EventPayload::SessionCancelled => true,
             EventPayload::LlmCallErrored(e) => !e.retryable,
-            _ => waiting_on_client(&self.meta.calls),
+            _ => self.meta.waiting_on_client,
         }
     }
 }
@@ -96,7 +96,6 @@ pub struct Session {
     pub(crate) seq: u64,
     pub(crate) first_event_at: Option<DateTime<Utc>>,
     pub(crate) last_event_at: Option<DateTime<Utc>>,
-    pub(crate) wake_at: Option<DateTime<Utc>>,
     pub(crate) version: u64,
     #[serde(skip)]
     settings: Settings,
@@ -112,7 +111,6 @@ impl Session {
             seq: 0,
             first_event_at: None,
             last_event_at: None,
-            wake_at: None,
             version: 0,
             settings,
         }
@@ -253,8 +251,9 @@ impl Session {
         Ok(store.events(after_seq, limit)?)
     }
 
+    /// When the dispatcher next has work here, as of the last event.
     pub fn wake_at(&self) -> Option<DateTime<Utc>> {
-        self.wake_at
+        self.view.wake_at(self.last_event_at.unwrap_or_default())
     }
 
     fn write(
@@ -280,7 +279,7 @@ impl Session {
                 }
                 Err(error) => return Err(error.into()),
             }
-            let before = self.wake_at;
+            let before = self.wake_at();
             match view {
                 Some(view) => {
                     self.view = view;
@@ -300,7 +299,7 @@ impl Session {
             return Ok(Ran {
                 result,
                 written: Some(entry),
-                wake_moved: self.wake_at != before,
+                wake_moved: self.wake_at() != before,
             });
         }
         Err(Error::Busy(self.settings.attempts))
@@ -420,7 +419,6 @@ impl Session {
         self.seq = event.seq;
         self.first_event_at.get_or_insert(event.occurred_at);
         self.last_event_at = Some(event.occurred_at);
-        self.wake_at = event.meta.wake_at;
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -464,7 +462,7 @@ impl Session {
                     sequence: seq,
                 },
             );
-            emitted.push((payload, self.view.event_meta(context.occurred_at)));
+            emitted.push((payload, self.view.event_meta()));
         }
         let events = self.stamp(emitted, &context.span, context.occurred_at, None);
         self.record(&Entry {
@@ -481,16 +479,13 @@ impl Session {
 mod ends_run_tests {
     use super::*;
     use crate::events::DecisionQueued;
-    use crate::protocol::{Effect, EffectKind, EffectStatus, Handler};
+    use crate::protocol::{Effect, EffectKind, Handler};
     use crate::state::{EventMeta, SessionStatus};
 
     fn call(id: &str, handler: Handler) -> Effect {
         Effect {
             id: id.into(),
             kind: EffectKind::ToolCall,
-            status: EffectStatus::Pending,
-            attempt: 0,
-            deadline: None,
             asked_at: None,
             name: None,
             arguments: None,
@@ -514,13 +509,10 @@ mod ends_run_tests {
             payload,
             meta: EventMeta {
                 status: SessionStatus::Idle,
-                wake_at: None,
                 owner: None,
                 agent_id: None,
                 turn_id: None,
-                cost: Default::default(),
-                calls,
-                decisions: Vec::new(),
+                waiting_on_client: crate::state::waiting_on_client(&calls),
             },
             start_time: at,
             end_time: at,

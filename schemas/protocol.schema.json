@@ -1832,11 +1832,6 @@
         "agent_id": {
           "type": "string"
         },
-        "attempts": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "branch": {
           "anyOf": [
             {
@@ -1853,13 +1848,6 @@
             "$ref": "#/$defs/Effect"
           },
           "type": "array"
-        },
-        "deadline": {
-          "format": "date-time",
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "decision_id": {
           "type": "string"
@@ -1929,8 +1917,7 @@
         "state",
         "calls",
         "pending_calls",
-        "messages",
-        "attempts"
+        "messages"
       ],
       "title": "DecisionRequest",
       "type": "object"
@@ -2754,20 +2741,8 @@
             "null"
           ]
         },
-        "attempt": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "branch": {
           "description": "The branch the effect runs on. Absent on the conversation.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "deadline": {
-          "format": "date-time",
           "type": [
             "string",
             "null"
@@ -2802,9 +2777,6 @@
             "null"
           ]
         },
-        "status": {
-          "$ref": "#/$defs/EffectStatus"
-        },
         "stream": {
           "type": [
             "boolean",
@@ -2814,9 +2786,7 @@
       },
       "required": [
         "id",
-        "kind",
-        "status",
-        "attempt"
+        "kind"
       ],
       "title": "Effect",
       "type": "object"

@@ -441,7 +441,7 @@ impl Working {
                 sequence: self.seq,
             },
         );
-        let meta = self.view.event_meta(self.now);
+        let meta = self.view.event_meta();
         self.events.push((payload, meta));
         #[cfg(test)]
         self.check_invariants();

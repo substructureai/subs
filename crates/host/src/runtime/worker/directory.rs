@@ -309,9 +309,8 @@ mod tests {
             pending_calls: 0,
             joining: false,
             transcript: Vec::new(),
+            attempt: 0,
             span: SpanContext::root(),
-            attempts: 0,
-            deadline: None,
             turn: None,
             branch: None,
         }

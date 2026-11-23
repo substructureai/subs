@@ -112,10 +112,9 @@ impl Worker {
                 async move {
                     let step = {
                         let mut script = shared.lock().unwrap();
-                        script.seen.push((
-                            req["decision_id"].as_str().unwrap_or_default().to_string(),
-                            req["attempts"].as_u64().unwrap_or_default(),
-                        ));
+                        let id = req["decision_id"].as_str().unwrap_or_default().to_string();
+                        let delivery = script.seen.iter().filter(|(seen, _)| *seen == id).count();
+                        script.seen.push((id, delivery as u64));
                         script
                             .steps
                             .pop_front()
@@ -523,7 +522,7 @@ async fn a_decision_taken_by_a_crashed_engine_is_pushed_once_after_its_lease() {
     .unwrap();
     let (decision, attempts) = (
         taken.envelope.task.decision_id.clone(),
-        u64::from(taken.envelope.task.attempts),
+        u64::from(taken.envelope.task.attempt),
     );
     drop(taken);
 

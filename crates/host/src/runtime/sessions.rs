@@ -270,6 +270,7 @@ pub struct Sessions {
     settings: Settings,
     send_timeout: std::time::Duration,
     bus: BroadcastBus,
+    alarm_moved: Arc<tokio::sync::Notify>,
     me: Weak<Sessions>,
     dispatch: Arc<dyn Dispatch>,
 }
@@ -318,6 +319,7 @@ impl Sessions {
             settings: config.session,
             send_timeout: config.send_timeout,
             bus: BroadcastBus::default(),
+            alarm_moved: Arc::default(),
             me: me.clone(),
             dispatch,
         })
@@ -534,6 +536,12 @@ impl Sessions {
         self.bus.subscribe()
     }
 
+    /// Notified each time an alarm is set, so the wake loop reads the next
+    /// one again.
+    pub fn alarm_moved(&self) -> Arc<tokio::sync::Notify> {
+        self.alarm_moved.clone()
+    }
+
     pub fn listeners(&self) -> usize {
         self.bus.listeners()
     }
@@ -602,6 +610,7 @@ impl Sessions {
         if let Err(error) = self.alarms.set(tenant_id, session_id, version, at).await {
             tracing::warn!(%tenant_id, %session_id, %error, "setting the alarm failed");
         }
+        self.alarm_moved.notify_one();
     }
 
     async fn deliver_all(
@@ -1491,13 +1500,10 @@ mod tests {
             }),
             meta: crate::runtime::session::state::EventMeta {
                 status: crate::runtime::session::state::SessionStatus::Idle,
-                wake_at: None,
                 owner: None,
                 agent_id: None,
                 turn_id: None,
-                cost: Default::default(),
-                calls: Vec::new(),
-                decisions: Vec::new(),
+                waiting_on_client: false,
             },
             start_time: at,
             end_time: at,

@@ -122,9 +122,6 @@ impl SessionState {
                 let mut wire = Effect {
                     id: e.id.clone(),
                     kind: e.kind().effect()?,
-                    status: e.tracking.status(),
-                    attempt: e.tracking.retry.attempts,
-                    deadline: e.tracking.deadline,
                     asked_at: e.asked_at.clone(),
                     name: None,
                     arguments: None,
@@ -375,6 +372,9 @@ pub struct EffectState {
     /// The node that answered it, once answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<crate::tree::NodeRef>,
+    /// For a model call, the context node it was sent with, once sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<crate::tree::NodeRef>,
     pub payload: EffectPayload,
 }
 
@@ -491,6 +491,7 @@ impl EffectState {
             turn: None,
             question: None,
             answer: None,
+            context: None,
             payload,
         }
     }
@@ -717,9 +718,6 @@ mod effect_tests {
         let e = Effect {
             id: "call_1".to_string(),
             kind: crate::protocol::EffectKind::ToolCall,
-            status: EffectStatus::Pending,
-            attempt: 0,
-            deadline: None,
             asked_at: Some("n1".to_string()),
             name: Some("get_weather".to_string()),
             arguments: Some("{}".to_string()),
@@ -731,7 +729,7 @@ mod effect_tests {
         };
         let json = serde_json::to_value(&e).unwrap();
         assert_eq!(json["id"], "call_1");
-        assert_eq!(json["status"], "pending");
+        assert!(json.get("status").is_none(), "delivery is not on the wire");
         assert_eq!(json["kind"], "tool_call");
         assert_eq!(json["name"], "get_weather");
         assert_eq!(json["handler"], "worker");

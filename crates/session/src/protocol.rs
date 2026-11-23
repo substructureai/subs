@@ -2267,10 +2267,6 @@ pub enum EffectKind {
 pub struct Effect {
     pub id: String,
     pub kind: EffectKind,
-    pub status: EffectStatus,
-    pub attempt: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadline: Option<DateTime<Utc>>,
     /// The tree node the effect was requested at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_at: Option<String>,
@@ -3113,8 +3109,6 @@ pub struct DecisionRequest<'a> {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joining: bool,
     pub messages: &'a [Message],
-    pub attempts: u32,
-    pub deadline: &'a Option<DateTime<Utc>>,
     /// The turn this decision belongs to. `null` outside a turn.
     pub turn: &'a Option<DecisionTurn>,
     /// The branch this decision is about. `messages`, `state`, `agent` and

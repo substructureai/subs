@@ -182,11 +182,11 @@ pub fn fingerprint(prompt: &[Message], tools: &Option<Vec<crate::protocol::LlmTo
 }
 
 impl View {
-    /// `id`'s context node: on its branch while it is open, else above its
-    /// answer or its reply.
+    /// `id`'s context node: the one it was sent with while it is open, else
+    /// the one above its answer or its reply.
     pub fn context_of(&self, id: &str) -> Option<crate::tree::NodeRef> {
         match self.effect(WorkKind::LlmCall, id) {
-            Some(effect) => self.on(&effect.branch).context(id),
+            Some(effect) => effect.context.clone(),
             None => {
                 let from = self
                     .answer(WorkKind::LlmCall, id)

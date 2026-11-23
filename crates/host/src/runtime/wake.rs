@@ -5,7 +5,6 @@ use chrono::{DateTime, Utc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::runtime::session::SessionEvent;
 use crate::runtime::sessions::{SessionKey, Sessions};
 
 #[derive(Debug, Clone)]
@@ -56,7 +55,7 @@ pub fn spawn_wake_dispatcher(
     poll_interval: Duration,
     cancel: CancellationToken,
 ) -> JoinHandle<()> {
-    let mut rx = store.subscribe();
+    let moved = store.alarm_moved();
     tokio::spawn(async move {
         loop {
             if cancel.is_cancelled() {
@@ -68,28 +67,15 @@ pub fn spawn_wake_dispatcher(
                 .ok()
                 .and_then(|d| now.checked_add_signed(d))
                 .unwrap_or(DateTime::<Utc>::MAX_UTC);
-            let mut deadline = match alarms.next().await.unwrap_or(None) {
+            let deadline = match alarms.next().await.unwrap_or(None) {
                 Some(at) if at <= now => continue,
                 Some(at) => at.min(poll),
                 None => poll,
             };
-
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep(chrono_to_std(deadline - Utc::now())) => break,
-                    batch = rx.recv() => {
-                        if let Some(events) = batch {
-                            let earliest = events
-                                .iter()
-                                .filter_map(extract_wake_at)
-                                .min();
-                            if let Some(at) = earliest {
-                                deadline = deadline.min(at);
-                            }
-                        }
-                    }
-                    _ = cancel.cancelled() => return,
-                }
+            tokio::select! {
+                _ = tokio::time::sleep(chrono_to_std(deadline - Utc::now())) => {}
+                _ = moved.notified() => {}
+                _ = cancel.cancelled() => return,
             }
         }
     })
@@ -103,10 +89,6 @@ async fn fire_due(store: &Arc<Sessions>, alarms: &Arc<dyn Alarms>, now: DateTime
     for item in due {
         store.wake(&item.tenant_id, &item.session_id, now).await;
     }
-}
-
-fn extract_wake_at(event: &SessionEvent) -> Option<DateTime<Utc>> {
-    event.meta.wake_at
 }
 
 fn chrono_to_std(d: chrono::Duration) -> Duration {

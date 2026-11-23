@@ -1534,7 +1534,7 @@ fn trace_parallel_fan_out_holds_a_sibling_result() {
     let live = t.live_decision();
     assert!(matches!(t.live_trigger(), Trigger::ToolFinished { .. }));
     assert_eq!(
-        t.agg.view.event_meta(t.now).pending_work(&live),
+        t.agg.view.pending_work(&live),
         1,
         "the sibling's tool.finished is queued and unrecorded"
     );

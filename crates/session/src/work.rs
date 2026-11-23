@@ -173,7 +173,6 @@ pub enum Work {
 impl Session {
     pub fn summary(&self) -> Summary {
         let state = &self.view;
-        let meta = state.event_meta(self.last_event_at.unwrap_or_default());
         let running = state.open_turn().is_some();
         Summary {
             session_id: self.id.clone(),
@@ -182,10 +181,10 @@ impl Session {
             status: state.status.clone(),
             agent_id: state.agent_id.clone(),
             turn_id: state.turn_id().map(str::to_string),
-            cost: meta.cost,
+            cost: state.cost,
             first_event_at: self.first_event_at,
             last_event_at: self.last_event_at,
-            wake_at: self.wake_at,
+            wake_at: self.wake_at(),
             user_id: state
                 .owner
                 .as_ref()
@@ -285,8 +284,7 @@ impl Session {
                 .open(WorkKind::Decision, &d.id, None)
                 .and_then(|effect| {
                     let attempt = effect.tracking.retry.attempts;
-                    let request =
-                        self.decision_request(&d.id, event.seq, &event.meta, &event.span)?;
+                    let request = self.decision_request(&d.id, &event.span)?;
                     Some((attempt, request))
                 })
                 .map(|(attempt, (request, prompt))| Work::AskWorker {

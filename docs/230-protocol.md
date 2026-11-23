@@ -122,8 +122,6 @@ type BranchView = {
 | `pending_calls` | How many tool and subagent calls are in flight. |
 | `joining` | `true` when a message waits to join the turn. Its `client.messages` decision calls the model next. Do not call the model or end the turn. |
 | `messages` | The active conversation, root to head. This is what the model sees. |
-| `attempts` | How many times the engine has delivered this decision. |
-| `deadline` | When this attempt expires. |
 | `turn` | The turn this decision belongs to. `null` for `session.start` and the work it starts, and for a detached branch. `metadata` is what the submit of the turn set. It is empty when the submit set none. |
 | `branch` | The branch this decision is about. `messages`, `state`, `agent` and `calls` are read on it, and the response applies to it. Absent on the conversation. See [Branches](./125-branches.md). |
 
@@ -141,10 +139,7 @@ type WorkerIdentity = {
 
 type Call = {
     id: string                  // subagents: the call this child answers. connectors: the connection
-    kind: "tool_call" | "llm_call" | "subagent" | "connector_sync"
-    status: "pending" | "completed" | "failed" | "retry_scheduled" | "queued"
-    attempt: number
-    deadline?: string
+    kind: "tool_call" | "llm_call" | "subagent" | "connector_sync" | "system1_call" | "interrupt"
     asked_at?: string           // the tree node where the call was requested
     name?: string
     arguments?: string
@@ -156,7 +151,7 @@ type Call = {
 }
 ```
 
-A `queued` call has not started yet. Every wait has a deadline.
+A call's attempts and deadlines are the engine's. A decision is not sent them.
 
 ## Response fields
 
@@ -895,9 +890,9 @@ Answer with `application/json` holding a `DecisionResponse`. To stream, answer
 with `text/event-stream`.
 
 The engine can send the same request more than once, for example after a crash
-before it saved your answer. A repeat has the same `decision_id` and
-`attempts`. Use the pair as an idempotency key: answer a repeat the same way,
-and do not run its side effects twice. The engine keeps the first answer for a
+before it saved your answer. A repeat has the same `decision_id`. Use it as an
+idempotency key: answer a repeat the same way, and do not run its side effects
+twice. The engine keeps the first answer for a
 decision and ignores the rest.
 
 ## Streaming

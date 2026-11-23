@@ -289,71 +289,20 @@ pub struct TurnEnd {
     pub usage: Usage,
 }
 
+/// What a reader of one event needs of the session as it stood then: a cache
+/// replay reproduces, which the engine never reads back.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventMeta {
     pub status: SessionStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wake_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SessionOwner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
-    pub cost: Decimal,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub calls: Vec<Effect>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub decisions: Vec<MetaDecision>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MetaDecision {
-    pub decision_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    pub status: EffectStatus,
-    pub finished: bool,
-    pub attempts: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadline: Option<DateTime<Utc>>,
-    pub source_event_sequence: u64,
-}
-
-impl EventMeta {
-    pub fn pending_work(&self, decision_id: &str) -> usize {
-        let branch = self
-            .decisions
-            .iter()
-            .find(|d| d.decision_id == decision_id)
-            .and_then(|d| d.branch.as_deref());
-        let in_flight_calls = self
-            .calls
-            .iter()
-            .filter(|e| e.branch.as_deref() == branch)
-            .filter(|e| {
-                matches!(
-                    e.kind,
-                    crate::protocol::EffectKind::ToolCall | crate::protocol::EffectKind::Subagent
-                ) && matches!(
-                    e.status,
-                    EffectStatus::Queued
-                        | EffectStatus::Pending
-                        | EffectStatus::Running
-                        | EffectStatus::RetryScheduled
-                )
-            })
-            .count();
-        let unrecorded_results = self
-            .decisions
-            .iter()
-            .filter(|d| d.decision_id != decision_id && d.branch.as_deref() == branch)
-            .filter(|d| {
-                matches!(d.status, EffectStatus::Pending | EffectStatus::Queued) && d.finished
-            })
-            .count();
-        in_flight_calls + unrecorded_results
-    }
+    /// The only calls open wait on the client.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_on_client: bool,
 }
 
 mod branch_table {
@@ -587,6 +536,7 @@ impl SessionState {
                 entry: question,
             })),
             answer: None,
+            context: None,
             payload: EffectPayload::Interrupt,
         });
     }
@@ -1043,51 +993,70 @@ impl View {
         })
     }
 
-    pub fn event_meta(&self, now: DateTime<Utc>) -> EventMeta {
-        let mut decisions: Vec<MetaDecision> = self
+    pub fn event_meta(&self) -> EventMeta {
+        EventMeta {
+            status: self.projected_status(),
+            owner: self.owner.clone(),
+            agent_id: self.agent_id.clone(),
+            turn_id: self.turn_id().map(str::to_string),
+            waiting_on_client: self.waiting_on_client(),
+        }
+    }
+
+    /// When the dispatcher next has work here: now while a step is due, else
+    /// the earliest deadline, retry or delivery.
+    pub fn wake_at(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        super::schedule::wake_at(self, now)
+            .into_iter()
+            .chain(self.deliveries.values().filter_map(|d| d.retry_at))
+            .min()
+    }
+
+    /// The calls and unrecorded results on `decision_id`'s branch that the
+    /// worker's answer still waits on.
+    pub fn pending_work(&self, decision_id: &str) -> usize {
+        let branch = self
+            .worker_decision(decision_id)
+            .map(|d| d.branch.clone())
+            .unwrap_or_default();
+        let in_flight_calls = self
+            .effects
+            .values()
+            .filter(|e| e.branch == branch)
+            .filter(|e| matches!(e.kind(), WorkKind::ToolCall | WorkKind::Subagent))
+            .filter(|e| {
+                matches!(
+                    e.tracking.status(),
+                    EffectStatus::Queued
+                        | EffectStatus::Pending
+                        | EffectStatus::Running
+                        | EffectStatus::RetryScheduled
+                )
+            })
+            .count();
+        let unrecorded_results = self
             .effects_of(WorkKind::Decision)
+            .filter(|e| e.id != decision_id)
             .filter(|e| {
                 matches!(
                     e.tracking.status(),
                     EffectStatus::Pending | EffectStatus::Queued
                 )
             })
-            .filter_map(|e| {
-                let d = e.decision()?;
-                Some(MetaDecision {
-                    decision_id: e.id.clone(),
-                    branch: d.branch.clone().into(),
-                    status: e.tracking.status(),
-                    finished: matches!(
-                        d.trigger,
-                        Trigger::ToolFinished { .. }
-                            | Trigger::SubagentFinished { .. }
-                            | Trigger::BranchFinished {
-                                mode: BranchMode::Blocking,
-                                ..
-                            }
-                    ),
-                    attempts: e.tracking.retry.attempts,
-                    deadline: e.tracking.deadline,
-                    source_event_sequence: d.source_event_sequence,
-                })
+            .filter_map(|e| e.decision())
+            .filter(|d| d.branch == branch)
+            .filter(|d| {
+                matches!(
+                    d.trigger,
+                    Trigger::ToolFinished { .. }
+                        | Trigger::SubagentFinished { .. }
+                        | Trigger::BranchFinished {
+                            mode: BranchMode::Blocking,
+                            ..
+                        }
+                )
             })
-            .collect();
-
-        decisions.sort_by_key(|d| d.source_event_sequence);
-
-        EventMeta {
-            status: self.projected_status(),
-            wake_at: super::schedule::wake_at(self, now)
-                .into_iter()
-                .chain(self.deliveries.values().filter_map(|d| d.retry_at))
-                .min(),
-            owner: self.owner.clone(),
-            agent_id: self.agent_id.clone(),
-            turn_id: self.turn_id().map(str::to_string),
-            cost: self.cost,
-            calls: self.effects(),
-            decisions,
-        }
+            .count();
+        in_flight_calls + unrecorded_results
     }
 }
