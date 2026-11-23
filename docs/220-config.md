@@ -167,8 +167,9 @@ tool = { max_attempts = 3 }
 | `mcp_announce` | `auto`, `never` | `auto` | Whether the engine tells the model that a connection is available. See [Tell the model a connection exists](./40-connectors.md#tell-the-model-a-connection-exists). |
 | `mcp_auth_failure` | `interrupt`, `degrade` | `interrupt` | The default for every connection this agent reaches, including each plugin's. A connection overrides it with its own `auth_failure`. |
 | `mcp_tool_sync_failure` | `warn`, `silent` | `warn` | The default for every connection this agent reaches, including each plugin's. A connection overrides it with its own `tool_sync_failure`. |
-| `subagents` | list | none | Agents this one can call. Each entry is an `agent.<id>` path, or a table with `id`, `defer`, `prefix`, `mode`, and `branch`. See [Subagents](./80-subagents.md#how-the-tool-is-offered). |
+| `subagents` | list | none | Agents this one can call. Each entry is an `agent.<id>` path, or a table with `id`, `defer`, `prefix`, `modes`, and `branch`. See [Subagents](./80-subagents.md#how-the-tool-is-offered). |
 | `subagent_tools` | table | `{ strategy = "per_agent" }` | What shape the subagents take as tools. `per_agent` offers one tool per agent; `single` offers one `subagent` tool for all of them. See [Subagents](./80-subagents.md#one-tool-for-every-subagent). |
+| `subagent_modes` | list | both | The modes the model may call this agent's subagents in: `blocking`, `detached`, or both. One mode pins every call to it. An entry's own `modes` wins. See [Subagents](./80-subagents.md#how-the-tool-is-offered). |
 | `max_subagent_depth` | integer | `5` | How deep this agent's subagents may nest. A session that deep may not delegate; `0` never delegates. See [Subagents](./80-subagents.md#how-deep-subagents-nest). |
 | `tools` | list | none | Tools the worker or the browser runs: `name`, `description`, `input`, `output`, `handler` and `defer`. Leave out `handler` for the worker, or set `handler = "client"`. `input` and `output` are a JSON Schema, or the path of a file that holds one. |
 | `attachments` | table | none | How files reach the model. See [`[agent.<id>.attachments]`](#agentidattachments). |

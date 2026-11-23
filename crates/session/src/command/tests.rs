@@ -3123,7 +3123,7 @@ fn spawn_detached(call: &str) -> CommandPayload {
         message,
         retry,
         decision_id,
-        mode: Some(SpawnMode::Detached),
+        mode: Some(BranchMode::Detached),
         config: None,
     }
 }
@@ -3210,7 +3210,7 @@ fn a_configured_mode_overrides_the_requested_one() {
                 description: "Does the work.".to_string(),
                 defer: None,
                 prefix: None,
-                mode: Some(crate::protocol::SubagentMode::Detached),
+                modes: Some(vec![crate::protocol::BranchMode::Detached]),
                 branch: None,
             }],
             ..agent_config("m1")
@@ -3221,7 +3221,7 @@ fn a_configured_mode_overrides_the_requested_one() {
 
     assert!(
         events.iter().any(
-            |e| matches!(e, EventPayload::SubagentRequested(r) if r.mode == SpawnMode::Detached)
+            |e| matches!(e, EventPayload::SubagentRequested(r) if r.mode == BranchMode::Detached)
         ),
         "the pin decides, not the call; got {events:?}"
     );
@@ -8130,7 +8130,7 @@ fn subagent_cfg(defer: Option<bool>, prefix: Option<bool>) -> AgentConfig {
             description: "Does the work.".to_string(),
             defer,
             prefix,
-            mode: None,
+            modes: None,
             branch: None,
         }],
         ..agent_config("m1")

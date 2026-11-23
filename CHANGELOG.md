@@ -17,6 +17,7 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 - `GET /api/admin/sessions` no longer takes `top_level`, and its items no longer have `top_level` or `subagent_cost`. An event's `meta` no longer has `subagent_cost`. A subagent's cost is its session's cost.
 - A decision request, an events-URL POST and `session.created` no longer have `ancestry`, and a token delta no longer has `root_session_id`. A subagent runs on a branch of its caller's session, so a delta's `session_id` is the session that streams it.
 - A session's `status` is no longer `done`, and its `activity` is no longer `done`. Only a subagent's session ended there, and a subagent is now a branch.
+- A subagent entry's `mode` is now `modes`, and the agent section's `subagent_mode` is now `subagent_modes`: a list of `blocking` and `detached`. Unset allows both; one mode pins every call to it. `any` is gone. The `SubagentMode` and `SpawnMode` schema types are now `BranchMode`, which a subagent call and its branch share.
 
 ### Added
 

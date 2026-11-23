@@ -3,9 +3,9 @@ use std::num::NonZeroUsize;
 use crate::agent_config::NamedSkill;
 use crate::connectors::RemoteTool;
 use crate::protocol::{
-    Approve, BoundServer, ConnectionPath, ConnectorProtocol, ConnectorTool, ConnectorToolKind,
-    DeferToolsStrategy, LlmTool, McpTools, SpawnMode, Subagent, SubagentMode,
-    SubagentToolsStrategy, SUBAGENT_WAIT,
+    Approve, BoundServer, BranchMode, ConnectionPath, ConnectorProtocol, ConnectorTool,
+    ConnectorToolKind, DeferToolsStrategy, LlmTool, McpTools, Subagent, SubagentToolsStrategy,
+    SUBAGENT_WAIT,
 };
 
 const SEPARATOR: &str = "__";
@@ -119,7 +119,7 @@ pub fn subagent_input() -> serde_json::Value {
     })
 }
 
-fn subagent_input_with_modes(modes: &[SpawnMode]) -> serde_json::Value {
+fn subagent_input_with_modes(modes: &[BranchMode]) -> serde_json::Value {
     let mut input = subagent_input();
     if modes.len() > 1 {
         input["properties"]["mode"] = serde_json::json!({
@@ -139,7 +139,7 @@ pub fn subagent_tools(
 ) -> Resolution {
     let can_detach = subagents
         .iter()
-        .any(|s| s.resolved_mode().offered().contains(&SpawnMode::Detached));
+        .any(|s| s.modes().contains(&BranchMode::Detached));
     let wait = wait && can_detach;
     let mut r = match strategy {
         SubagentToolsStrategy::PerAgent => per_agent_subagent_tools(subagents, default_defer),
@@ -177,24 +177,21 @@ fn subagent_switch(subagents: &[Subagent], defer: bool) -> ConnectorTool {
     let listed = subagents
         .iter()
         .map(|s| {
-            let mode = match s.resolved_mode() {
-                SubagentMode::Any => "",
-                SubagentMode::Blocking => prompts::ALWAYS_BLOCKING,
-                SubagentMode::Detached => prompts::ALWAYS_DETACHED,
+            let mode = match s.modes().as_slice() {
+                [BranchMode::Blocking] => prompts::ALWAYS_BLOCKING,
+                [BranchMode::Detached] => prompts::ALWAYS_DETACHED,
+                _ => "",
             };
             prompts::subagent_listed(&s.id, &s.description, mode)
         })
         .collect::<Vec<_>>()
         .join("\n");
     let ids: Vec<&str> = subagents.iter().map(|s| s.id.as_str()).collect();
-    let modes: Vec<SpawnMode> = [SpawnMode::Blocking, SpawnMode::Detached]
-        .into_iter()
-        .filter(|m| {
-            subagents
-                .iter()
-                .any(|s| s.resolved_mode().offered().contains(m))
-        })
-        .collect();
+    let modes = subagents
+        .iter()
+        .map(Subagent::modes)
+        .find(|modes| modes.len() > 1)
+        .unwrap_or_default();
     let mut input = subagent_input_with_modes(&modes);
     input["properties"]["agent"] = serde_json::json!({
         "type": "string",
@@ -228,14 +225,14 @@ fn per_agent_subagent_tools(subagents: &[Subagent], default_defer: bool) -> Reso
             true => prompts::delegate_to(&sub.id),
             false => sub.description.clone(),
         };
-        let modes = sub.resolved_mode().offered();
-        if modes == [SpawnMode::Detached] {
+        let modes = sub.modes();
+        if modes == [BranchMode::Detached] {
             description.push_str(prompts::DETACHED_ONLY);
         }
         tools.push(ConnectorTool {
             name,
             description,
-            input: Some(subagent_input_with_modes(modes)),
+            input: Some(subagent_input_with_modes(&modes)),
             output: None,
             connector: Some(ConnectionPath::Agent(sub.id.clone())),
             via: ConnectorProtocol::Agent,
@@ -1392,7 +1389,7 @@ mod tests {
             description: String::new(),
             defer,
             prefix,
-            mode: None,
+            modes: None,
             branch: None,
         }
     }
@@ -1534,12 +1531,12 @@ mod tests {
 
     #[test]
     fn a_pin_narrows_the_modes_a_tool_offers() {
-        use crate::protocol::SubagentMode;
+        use crate::protocol::BranchMode;
         let plain = subagent("plain", None, None);
         let mut detached = subagent("detached", None, None);
-        detached.mode = Some(SubagentMode::Detached);
+        detached.modes = Some(vec![BranchMode::Detached]);
         let mut blocking = subagent("blocking", None, None);
-        blocking.mode = Some(SubagentMode::Blocking);
+        blocking.modes = Some(vec![BranchMode::Blocking]);
 
         let r = subagent_tools(
             &[plain, detached, blocking],
@@ -1567,11 +1564,11 @@ mod tests {
 
     #[test]
     fn the_single_tool_offers_the_union_of_its_agents_modes() {
-        use crate::protocol::SubagentMode;
+        use crate::protocol::BranchMode;
         let mut detached = subagent("detached", None, None);
-        detached.mode = Some(SubagentMode::Detached);
+        detached.modes = Some(vec![BranchMode::Detached]);
         let mut blocking = subagent("blocking", None, None);
-        blocking.mode = Some(SubagentMode::Blocking);
+        blocking.modes = Some(vec![BranchMode::Blocking]);
 
         let r = subagent_tools(
             &[detached, blocking.clone()],
@@ -1622,7 +1619,7 @@ mod tests {
 
     #[test]
     fn the_wait_tool_rides_along_and_claims_the_wait_mode() {
-        use crate::protocol::SubagentMode;
+        use crate::protocol::BranchMode;
         let r = subagent_tools(
             &[subagent("plain", None, None)],
             false,
@@ -1644,7 +1641,7 @@ mod tests {
         );
 
         let mut pinned = subagent("pinned", None, None);
-        pinned.mode = Some(SubagentMode::Detached);
+        pinned.modes = Some(vec![BranchMode::Detached]);
         let r = subagent_tools(&[pinned], false, SubagentToolsStrategy::PerAgent, true);
         assert!(
             r.tools[0].input.as_ref().unwrap()["properties"]["mode"].is_null(),
@@ -1657,7 +1654,7 @@ mod tests {
         );
 
         let mut blocking = subagent("blocking", None, None);
-        blocking.mode = Some(SubagentMode::Blocking);
+        blocking.modes = Some(vec![BranchMode::Blocking]);
         let none = subagent_tools(&[blocking], false, SubagentToolsStrategy::PerAgent, true);
         assert_eq!(
             names(&none),

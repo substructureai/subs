@@ -753,7 +753,7 @@ fn with_subagents(branch: crate::protocol::SubagentBranch, id: &str) -> Session 
             description: "Looks into things.".to_string(),
             defer: None,
             prefix: None,
-            mode: None,
+            modes: None,
             branch: Some(branch),
         }],
         ..agent_config("m1")
@@ -1919,7 +1919,7 @@ fn ask_branch(
     call: &str,
     branch: &str,
     message: Option<&str>,
-    mode: Option<crate::protocol::SpawnMode>,
+    mode: Option<crate::protocol::BranchMode>,
 ) -> Vec<EventPayload> {
     dispatch(
         agg,
@@ -1985,7 +1985,7 @@ fn a_branch_is_waited_on_while_it_runs_and_continued_when_it_does_not() {
         "tc-detached",
         &branch,
         None,
-        Some(crate::protocol::SpawnMode::Detached),
+        Some(crate::protocol::BranchMode::Detached),
     );
     assert!(finished_calls(&detached)
         .iter()

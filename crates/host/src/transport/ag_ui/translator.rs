@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::events::{AgUiEvent, AgUiInterrupt, AgUiUsage, RunOutcome};
 use crate::connectors::filter::qualified_name;
-use crate::protocol::{SpawnMode, TokenDelta, Usage};
+use crate::protocol::{BranchMode, TokenDelta, Usage};
 use crate::session::events::{ConnectorSyncCompleted, EventPayload};
 use crate::session::SessionEvent;
 
@@ -281,7 +281,7 @@ impl AgUiTranslator {
             }
             EventPayload::SubagentRequested(s) => {
                 self.subagent_calls.insert(s.id.clone());
-                if s.mode == SpawnMode::Detached {
+                if s.mode == BranchMode::Detached {
                     self.detached_calls.insert(s.id.clone(), s.session_id);
                 }
                 let out = if self.streamed_tool_calls.remove(&s.id) {

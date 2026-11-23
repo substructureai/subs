@@ -10,10 +10,10 @@ use crate::connectors::registry::{
 use crate::plugins::{BundleServer, PluginBundle, SKILLS_BUNDLE};
 use crate::prompts::declared;
 use crate::protocol::{
-    AgentConfig, AgentPlugin, AgentSkill, AgentTool, Approve, ConnectorProtocol, ContextConfig,
-    DeferTools, Handler, LlmFormat, McpAnnounce, McpAuthFailure, McpServer, McpToolSyncFailure,
-    McpTools, RetryConfig, SkillMeta, SkillSource, SpawnMode, Subagent, SubagentMode,
-    SubagentTools, SubagentToolsStrategy, CALL_TOOL, SKILL, SUBAGENT, SUBAGENT_WAIT, TOOL_SEARCH,
+    AgentConfig, AgentPlugin, AgentSkill, AgentTool, Approve, BranchMode, ConnectorProtocol,
+    ContextConfig, DeferTools, Handler, LlmFormat, McpAnnounce, McpAuthFailure, McpServer,
+    McpToolSyncFailure, McpTools, RetryConfig, SkillMeta, SkillSource, Subagent, SubagentTools,
+    SubagentToolsStrategy, CALL_TOOL, SKILL, SUBAGENT, SUBAGENT_WAIT, TOOL_SEARCH,
 };
 use crate::runtime::events_url::EventsBlock;
 use crate::runtime::llm::{LlmBlock, LlmBlocks};
@@ -529,7 +529,7 @@ pub struct AgentSection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent_tools: Option<SubagentTools>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub subagent_mode: Option<SubagentMode>,
+    pub subagent_modes: Option<Vec<BranchMode>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_subagent_depth: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -672,7 +672,7 @@ impl AgentSection {
                 id: sub.id().to_string(),
                 defer: sub.defer(),
                 prefix: sub.prefix(),
-                mode: sub.mode().or(self.subagent_mode),
+                modes: sub.modes().or_else(|| self.subagent_modes.clone()),
                 branch: sub.branch(),
             })
             .collect()
@@ -965,7 +965,7 @@ pub struct SubagentEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<SubagentMode>,
+    pub modes: Option<Vec<BranchMode>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<crate::protocol::SubagentBranch>,
 }
@@ -983,8 +983,8 @@ impl Ref<SubagentEntry> {
         self.entry().and_then(|e| e.prefix)
     }
 
-    fn mode(&self) -> Option<SubagentMode> {
-        self.entry().and_then(|e| e.mode)
+    fn modes(&self) -> Option<Vec<BranchMode>> {
+        self.entry().and_then(|e| e.modes.clone())
     }
 }
 
@@ -1338,6 +1338,9 @@ pub fn check_agent(id: &str, section: &AgentSection, manifest: &Manifest) -> Res
         }
     }
 
+    if section.subagent_modes.as_ref().is_some_and(Vec::is_empty) {
+        bail!("`subagent_modes` allows no mode. Name `blocking`, `detached`, or both.");
+    }
     for sub in &section.subagents {
         check_subagent(sub, section, manifest).map_err(|e| anyhow::anyhow!("`subagents`: {e}"))?;
     }
@@ -1382,16 +1385,16 @@ pub fn check_agent(id: &str, section: &AgentSection, manifest: &Manifest) -> Res
 fn offers_wait_tool(section: &AgentSection) -> bool {
     SubagentTools::wait_of(section.subagent_tools)
         && section.subagents.iter().any(|sub| {
-            sub.mode()
-                .or(section.subagent_mode)
-                .unwrap_or_default()
-                .offered()
-                .contains(&SpawnMode::Detached)
+            let modes = sub.modes().or_else(|| section.subagent_modes.clone());
+            BranchMode::allowed(modes.as_deref()).contains(&BranchMode::Detached)
         })
 }
 
 fn check_subagent(sub: &SubagentRef, section: &AgentSection, manifest: &Manifest) -> Result<()> {
     let id = sub.id();
+    if sub.modes().is_some_and(|m| m.is_empty()) {
+        bail!("`{id}` allows no mode. Name `blocking`, `detached`, or both.");
+    }
     if let Some(bare) = id.strip_prefix("agent.") {
         bail!("`{id}` names an agent by path. A reference is the bare id: write `\"{bare}\"`.");
     }
@@ -1419,7 +1422,7 @@ fn check_subagent(sub: &SubagentRef, section: &AgentSection, manifest: &Manifest
         description: String::new(),
         defer: sub.defer(),
         prefix: sub.prefix(),
-        mode: None,
+        modes: None,
         branch: None,
     };
     let offered = wire.offered_name();
@@ -1798,7 +1801,7 @@ mod tests {
             &[Subagent {
                 defer: None,
                 prefix: None,
-                mode: None,
+                modes: None,
                 id: "poet".to_string(),
                 description: "Writes a haiku.".to_string(),
                 branch: None
@@ -1811,8 +1814,8 @@ mod tests {
     fn a_subagent_mode_comes_from_the_entry_or_the_agent_default() {
         let m = team(
             r#"
-            subagent_mode = "detached"
-            subagents = ["poet", { id = "poet2", mode = "any" }]
+            subagent_modes = ["detached"]
+            subagents = ["poet", { id = "poet2", modes = ["blocking", "detached"] }]
             "#
             .trim(),
             r#"description = "Writes a haiku.""#,
@@ -1831,8 +1834,8 @@ mod tests {
             .expect("seeded")
             .subagents;
         assert_eq!(
-            subs.iter().map(|s| s.mode).collect::<Vec<_>>(),
-            vec![Some(SubagentMode::Detached), Some(SubagentMode::Any)],
+            subs.iter().map(|s| s.modes()).collect::<Vec<_>>(),
+            vec![vec![BranchMode::Detached], BranchMode::ALL.to_vec()],
             "the entry's own mode wins over the agent's default"
         );
     }
@@ -1850,10 +1853,29 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_that_allows_no_mode_is_refused() {
+        for (section, named) in [
+            (r#"subagents = [{ id = "poet", modes = [] }]"#, "`poet`"),
+            (
+                r#"subagent_modes = []
+            subagents = ["poet"]"#,
+                "`subagent_modes`",
+            ),
+        ] {
+            let m = team(section, r#"description = "Writes a haiku.""#);
+            let err = m.validate().unwrap_err().to_string();
+            assert!(
+                err.contains(named) && err.contains("allows no mode"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
     fn a_wait_mode_does_not_parse_as_configuration() {
         for section in [
-            r#"subagents = [{ id = "poet", mode = "wait" }]"#,
-            r#"subagent_mode = "wait""#,
+            r#"subagents = [{ id = "poet", modes = ["wait"] }]"#,
+            r#"subagent_modes = ["wait"]"#,
         ] {
             let err = toml::from_str::<Manifest>(&format!(
                 r#"
@@ -1966,7 +1988,7 @@ mod tests {
                 description: "Writes a haiku.".to_string(),
                 defer: Some(true),
                 prefix: Some(true),
-                mode: None,
+                modes: None,
                 branch: None
             }]
         );

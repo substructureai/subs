@@ -11,8 +11,8 @@ use super::state::{EffectKind, EffectTracking, EventMeta, SessionState};
 use crate::cx::Cx;
 use crate::ids::Ids;
 use crate::protocol::{
-    AgentConfig, ClientMessage, ClientPayload, DraftMessage, EffectStatus, InterruptOrigin,
-    LlmFormat, LlmRequest, QueueMode, RetryOverride, RetryPolicy, SessionOwner, SpawnMode,
+    AgentConfig, BranchMode, ClientMessage, ClientPayload, DraftMessage, EffectStatus,
+    InterruptOrigin, LlmFormat, LlmRequest, QueueMode, RetryOverride, RetryPolicy, SessionOwner,
     WorkerRef, WorkerState,
 };
 use crate::protocol::{ErrorInfo, HeldCall};
@@ -86,7 +86,7 @@ pub enum CommandPayload {
         message: Option<DraftMessage>,
         retry: RetryPolicy,
         decision_id: String,
-        mode: Option<SpawnMode>,
+        mode: Option<BranchMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config: Option<Box<AgentConfig>>,
     },
@@ -512,7 +512,7 @@ impl Working {
             EventPayload::SubagentStarted(p) => {
                 let detached = self
                     .subagent(&p.id)
-                    .is_some_and(|sa| sa.mode == crate::protocol::SpawnMode::Detached);
+                    .is_some_and(|sa| sa.mode == BranchMode::Detached);
                 if detached {
                     p.node = self.answer_place(K::Subagent, &p.id);
                 }
@@ -607,7 +607,7 @@ impl Working {
         let Some(EventPayload::SubagentRequested(asked)) = question.fact.by() else {
             return None;
         };
-        if asked.mode != crate::protocol::SpawnMode::Detached {
+        if asked.mode != BranchMode::Detached {
             return None;
         }
         Some(crate::tree::Place {

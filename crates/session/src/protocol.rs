@@ -732,14 +732,33 @@ pub enum BranchAgent {
 }
 
 /// A blocking branch is part of the turn that started it, and ends with it.
-/// A detached branch outlives the turn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// A detached branch outlives the turn. A subagent call's mode is its
+/// branch's.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[schemars(title = "BranchMode")]
 pub enum BranchMode {
     #[default]
     Blocking,
     Detached,
+}
+
+impl BranchMode {
+    pub const ALL: [BranchMode; 2] = [BranchMode::Blocking, BranchMode::Detached];
+
+    /// The modes `allowed` permits, in order: every mode when it names none.
+    /// The first is the mode of a call that names none.
+    pub fn allowed(allowed: Option<&[BranchMode]>) -> Vec<BranchMode> {
+        let mut modes = match allowed {
+            Some(modes) if !modes.is_empty() => modes.to_vec(),
+            _ => Self::ALL.to_vec(),
+        };
+        modes.sort();
+        modes.dedup();
+        modes
+    }
 }
 
 /// The branch a decision is about.
@@ -1348,8 +1367,10 @@ impl AgentConfig {
         SubagentTools::strategy_of(self.subagent_tools)
     }
 
-    pub fn subagent_mode(&self, agent_id: &str) -> Option<SubagentMode> {
-        self.subagents.iter().find(|s| s.id == agent_id)?.mode
+    /// The modes a call to `agent_id` may run in; the first is its default.
+    pub fn subagent_modes(&self, agent_id: &str) -> Vec<BranchMode> {
+        let subagent = self.subagents.iter().find(|s| s.id == agent_id);
+        BranchMode::allowed(subagent.and_then(|s| s.modes.as_deref()))
     }
 
     pub fn subagent_branch(&self, agent_id: &str) -> Option<SubagentBranch> {
@@ -1394,38 +1415,6 @@ impl SubagentToolsStrategy {
     pub fn is_default(&self) -> bool {
         matches!(self, Self::PerAgent)
     }
-}
-
-/// How calls to a subagent return. Configuration; each call carries a
-/// [`SpawnMode`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(title = "SubagentMode")]
-pub enum SubagentMode {
-    Blocking,
-    Detached,
-    #[default]
-    Any,
-}
-
-impl SubagentMode {
-    pub fn offered(self) -> &'static [SpawnMode] {
-        match self {
-            Self::Blocking => &[],
-            Self::Detached => &[SpawnMode::Detached],
-            Self::Any => &[SpawnMode::Blocking, SpawnMode::Detached],
-        }
-    }
-}
-
-/// How one subagent call returns.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(title = "SpawnMode")]
-pub enum SpawnMode {
-    #[default]
-    Blocking,
-    Detached,
 }
 
 pub const DEFAULT_MAX_SUBAGENT_DEPTH: u32 = 5;
@@ -1834,8 +1823,9 @@ pub struct Subagent {
     /// Offer the tool as `agent__<id>` instead of `<id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<bool>,
+    /// The modes the model may call it in. Absent ⇒ both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<SubagentMode>,
+    pub modes: Option<Vec<BranchMode>>,
     /// Run it on a branch of this session instead of a session of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<SubagentBranch>,
@@ -1865,8 +1855,9 @@ impl Subagent {
         self.defer.unwrap_or(default)
     }
 
-    pub fn resolved_mode(&self) -> SubagentMode {
-        self.mode.unwrap_or_default()
+    /// The modes the model may call it in; the first is a call's default.
+    pub fn modes(&self) -> Vec<BranchMode> {
+        BranchMode::allowed(self.modes.as_deref())
     }
 }
 
@@ -3025,7 +3016,7 @@ pub enum DecisionAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry: Option<RetryOverride>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        mode: Option<SpawnMode>,
+        mode: Option<BranchMode>,
     },
     /// Ask a `[system1.*]` block typed questions about `state`. The answers
     /// come back as `system1.finished`.

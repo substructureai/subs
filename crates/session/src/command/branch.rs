@@ -316,15 +316,12 @@ impl Working {
         let Some(on) = sa.on_branch.clone() else {
             return;
         };
-        let (branch, agent_id, message) = (
+        let (branch, agent_id, message, mode) = (
             sa.session_id.clone(),
             sa.agent_id.clone(),
             sa.message.clone(),
+            sa.mode,
         );
-        let mode = match sa.mode {
-            crate::protocol::SpawnMode::Detached => BranchMode::Detached,
-            _ => BranchMode::Blocking,
-        };
         let (parent, anchor) = (effect.branch.clone(), effect.asked_at.clone());
         let started = EffectKind::Subagent.spec();
         self.then(|s| started.settle(s, call, effects::Outcome::SubagentStarted));
@@ -567,7 +564,7 @@ impl View {
                 .is_some_and(|e| e.tracking.is_unsettled());
             let detached = self
                 .spawned(&call)
-                .is_some_and(|sa| sa.mode == crate::protocol::SpawnMode::Detached);
+                .is_some_and(|sa| sa.mode == BranchMode::Detached);
             if waited || (detached && waiters.is_empty()) {
                 events.extend(self.subagent_branch_answer(ids, &call, data.clone(), error.clone()));
             }

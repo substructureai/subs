@@ -11,8 +11,8 @@ pub use crate::protocol::EffectKind;
 use crate::protocol::{
     AgentConfig, BranchMode, ConnectorToolKind, ContextReason, ContextStrategyKind,
     DeferToolsStrategy, DraftMessage, ErrorInfo, HeldCall, InterruptOrigin, LlmFormat, LlmResponse,
-    Message, MessageTree, NewMessage, RetryPolicy, SessionOwner, SpawnMode, StoredResult, Usage,
-    WorkerRef, WorkerState,
+    Message, MessageTree, NewMessage, RetryPolicy, SessionOwner, StoredResult, Usage, WorkerRef,
+    WorkerState,
 };
 use crate::system1::{System1Request, System1Response};
 
@@ -445,7 +445,7 @@ pub struct SubagentRequested {
     pub message: Option<DraftMessage>,
     pub retry: RetryPolicy,
     #[serde(default, skip_serializing_if = "is_blocking")]
-    pub mode: SpawnMode,
+    pub mode: BranchMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,8 +469,8 @@ impl SubagentOnBranch {
     }
 }
 
-fn is_blocking(mode: &SpawnMode) -> bool {
-    *mode == SpawnMode::Blocking
+fn is_blocking(mode: &BranchMode) -> bool {
+    *mode == BranchMode::Blocking
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

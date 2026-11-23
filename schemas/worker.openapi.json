@@ -525,7 +525,7 @@
         "title": "BranchAgent"
       },
       "BranchMode": {
-        "description": "A blocking branch is part of the turn that started it, and ends with it.\nA detached branch outlives the turn.",
+        "description": "A blocking branch is part of the turn that started it, and ends with it.\nA detached branch outlives the turn. A subagent call's mode is its\nbranch's.",
         "enum": [
           "blocking",
           "detached"
@@ -1263,7 +1263,7 @@
               "mode": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/SpawnMode"
+                    "$ref": "#/components/schemas/BranchMode"
                   },
                   {
                     "type": "null"
@@ -3328,15 +3328,6 @@
         "title": "SkillSource",
         "type": "string"
       },
-      "SpawnMode": {
-        "description": "How one subagent call returns.",
-        "enum": [
-          "blocking",
-          "detached"
-        ],
-        "title": "SpawnMode",
-        "type": "string"
-      },
       "StoredContent": {
         "oneOf": [
           {
@@ -3464,14 +3455,14 @@
           "id": {
             "type": "string"
           },
-          "mode": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SubagentMode"
-              },
-              {
-                "type": "null"
-              }
+          "modes": {
+            "description": "The modes the model may call it in. Absent ⇒ both.",
+            "items": {
+              "$ref": "#/components/schemas/BranchMode"
+            },
+            "type": [
+              "array",
+              "null"
             ]
           },
           "prefix": {
@@ -3503,16 +3494,6 @@
           }
         ],
         "title": "SubagentBranch"
-      },
-      "SubagentMode": {
-        "description": "How calls to a subagent return. Configuration; each call carries a\n[`SpawnMode`].",
-        "enum": [
-          "blocking",
-          "detached",
-          "any"
-        ],
-        "title": "SubagentMode",
-        "type": "string"
       },
       "SubagentTools": {
         "additionalProperties": {

@@ -9,8 +9,8 @@ use crate::command::SessionError;
 use crate::decision::{BranchConfig, Trigger};
 use crate::events::*;
 use crate::protocol::{
-    Content, DraftMessage, EffectStatus, ErrorCode, ErrorInfo, RetryPolicy, Role, SpawnMode,
-    SubagentBranch, SubagentMode, Usage,
+    BranchMode, Content, DraftMessage, EffectStatus, ErrorCode, ErrorInfo, RetryPolicy, Role,
+    SubagentBranch, Usage,
 };
 use crate::state::{json_to_string, BranchId, EffectKind, SessionState};
 use crate::Caller;
@@ -37,7 +37,7 @@ impl KindSpec for SubagentSpec {
                 })];
                 if let Some(sa) = state
                     .subagent(id)
-                    .filter(|sa| sa.mode == SpawnMode::Detached)
+                    .filter(|sa| sa.mode == BranchMode::Detached)
                 {
                     events.push(decision_queued(
                         state.ids(),
@@ -157,7 +157,7 @@ pub struct Spawn {
     pub message: Option<DraftMessage>,
     pub retry: RetryPolicy,
     pub decision_id: String,
-    pub mode: Option<SpawnMode>,
+    pub mode: Option<BranchMode>,
     pub config: Option<Box<crate::protocol::AgentConfig>>,
 }
 
@@ -200,13 +200,9 @@ pub fn request(
             errors::subagent_depth(limit),
         ));
     }
-    let requested = spawn.mode.unwrap_or_default();
-    let mode = match config.subagent_mode(&spawn.agent_id) {
-        None | Some(SubagentMode::Any) => requested,
-        Some(SubagentMode::Blocking) => SpawnMode::Blocking,
-        Some(SubagentMode::Detached) => SpawnMode::Detached,
-    };
-    if mode == SpawnMode::Detached && !state.scope().is_main() {
+    let modes = config.subagent_modes(&spawn.agent_id);
+    let mode = spawn.mode.filter(|m| modes.contains(m)).unwrap_or(modes[0]);
+    if mode == BranchMode::Detached && !state.scope().is_main() {
         return answer(ErrorInfo::new(
             ErrorCode::Unroutable,
             errors::DETACHED_ON_BRANCH.to_string(),
@@ -240,13 +236,13 @@ pub fn request(
                     errors::nothing_running(named),
                 ))
             }
-            (false, true) if mode == SpawnMode::Detached => {
+            (false, true) if mode == BranchMode::Detached => {
                 return answer(ErrorInfo::new(
                     ErrorCode::Unroutable,
                     errors::DETACHED_WAIT.to_string(),
                 ))
             }
-            (false, true) => (SpawnMode::Blocking, None),
+            (false, true) => (BranchMode::Blocking, None),
             (true, false) => (
                 mode,
                 Some(SubagentOnBranch {
@@ -350,7 +346,7 @@ impl crate::state::View {
             turn_id: None,
             error,
         };
-        if sa.mode == SpawnMode::Detached {
+        if sa.mode == BranchMode::Detached {
             return self.detached_answer(ids, &sa.session_id, &sa.agent_id, completed);
         }
         let finished = Trigger::SubagentFinished {

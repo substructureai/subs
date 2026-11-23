@@ -228,31 +228,31 @@ turn to end and then opens a turn of its own. Results that land while one is
 still waiting join it: one turn delivers them all. A failed child turn arrives
 the same way, with `error="true"` and the error text as the body.
 
-Set `mode` on a `subagents` entry, or `subagent_mode` on the agent section, to
-control who decides. The entry's own value wins.
+Set `modes` on a `subagents` entry, or `subagent_modes` on the agent section,
+to the modes the model may pick. The entry's own value wins.
 
 ```toml title="subs.toml"
 [agent.assistant]
 llm = "claude"
 model = "claude-sonnet-4-5"
 subagents = [
-    "agent.poet",                                   # the model picks per call
-    { id = "agent.researcher", mode = "detached" }, # always detached
-    { id = "agent.critic", mode = "blocking" },     # always blocking
+    "agent.poet",                                       # the model picks per call
+    { id = "agent.researcher", modes = ["detached"] }, # always detached
+    { id = "agent.critic", modes = ["blocking"] },     # always blocking
 ]
 ```
 
-- Unset means `any`: the tool offers `mode` with `blocking` and `detached`,
-  and the model picks per call. A call that names no `mode` blocks.
-- `detached` pins the mode. The tool loses `mode` and says in its description
-  that it runs detached.
-- `blocking` pins the old behavior: the tool keeps the schema it always had.
+- Unset means both: the tool offers `mode` with `blocking` and `detached`, and
+  the model picks per call. A call that names no `mode` blocks.
+- One mode pins it. The tool loses `mode`, and every call runs in that mode.
+  A tool pinned to `detached` says so in its description.
+- An empty list is refused.
 
-Under `single`, one tool serves every agent, so the offered `mode` values are
-the union across them and each pin is named in the agent list.
+Under `single`, one tool serves every agent. It offers `mode` when any agent
+lets the model pick, and the agent list names each pin.
 
-A worker that authors its own `subagent.spawn` passes `mode` on the action; an
-entry's pinned mode still wins.
+A worker that authors its own `subagent.spawn` passes `mode` on the action. A
+mode the entry does not allow runs as the entry's first.
 
 To collect a detached result instead of waiting for the message, the model
 calls `subagent_wait` with the child's `session`. If the result is already in,
@@ -280,20 +280,19 @@ usable.
 ## Reference
 
 ```typescript
-type SubagentMode = "blocking" | "detached" | "any"  // configuration
-type SpawnMode = "blocking" | "detached" | "wait"    // one call
-type Subagent = { id: string; description?: string; defer?: boolean; prefix?: boolean; mode?: SubagentMode }
+type BranchMode = "blocking" | "detached"
+type Subagent = { id: string; description?: string; defer?: boolean; prefix?: boolean; modes?: BranchMode[] }
 type SubagentTools = { strategy?: "per_agent" | "single"; wait?: boolean }
 
 // what the model passes a per-agent tool, and what `subagent` takes
-{ message: string, session?: string, mode?: SpawnMode }
-{ agent: string, message: string, session?: string, mode?: SpawnMode }
+{ message: string, session?: string, mode?: BranchMode }
+{ agent: string, message: string, session?: string, mode?: BranchMode }
 
 // what `subagent_wait` takes
 { session: string }
 
 // the actions that start a child. the engine proposes them for you
-{ type: "subagent.spawn", session_id?: string, agent_id: string, tool_call_id: string, mode?: SpawnMode }
+{ type: "subagent.spawn", session_id?: string, agent_id: string, tool_call_id: string, mode?: BranchMode }
 { type: "message.send", session_id: string, message: DraftMessage }
 
 // the trigger

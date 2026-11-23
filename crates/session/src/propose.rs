@@ -6,7 +6,7 @@ use crate::protocol::StoredContent;
 use crate::protocol::{
     AgentConfig, BranchMode, ClientContext, ConnectorTool, ConnectorToolKind, Content,
     ContextStrategyKind, DecisionAction, DecisionResponse, DecisionTrigger, DraftMessage,
-    ErrorCode, ErrorInfo, HeldCall, Message, Role, SpawnMode, StoredResult, ToolCall,
+    ErrorCode, ErrorInfo, HeldCall, Message, Role, StoredResult, ToolCall,
 };
 
 pub struct Proposing<'a> {
@@ -574,7 +574,7 @@ struct Delegation {
     agent_id: String,
     message: Option<DraftMessage>,
     session: Option<String>,
-    mode: Option<SpawnMode>,
+    mode: Option<BranchMode>,
 }
 
 fn subagent_call(call: &ToolCall, connector_tools: &[ConnectorTool]) -> Option<Delegation> {
@@ -621,7 +621,7 @@ fn delegation(tool: &ConnectorTool, arguments: &str, strict: bool) -> Option<Del
         return Some(Delegation {
             agent_id: String::new(),
             session: text("session").filter(|v| !v.is_empty()),
-            mode: Some(SpawnMode::Blocking),
+            mode: Some(BranchMode::Blocking),
             message: None,
         });
     }
@@ -1663,7 +1663,7 @@ mod tests {
                 description: String::new(),
                 defer: None,
                 prefix: None,
-                mode: None,
+                modes: None,
                 branch: None,
             }],
             ..Default::default()
@@ -1913,7 +1913,7 @@ mod tests {
         .expect("proposes");
         match &p.actions[..] {
             [DecisionAction::SpawnSubagent { mode, .. }] => {
-                assert_eq!(*mode, Some(SpawnMode::Detached));
+                assert_eq!(*mode, Some(BranchMode::Detached));
             }
             other => panic!("expected one spawn carrying the mode; got {other:?}"),
         }
@@ -1944,7 +1944,7 @@ mod tests {
                     "the session names the agent, not the call"
                 );
                 assert_eq!(session_id.as_deref(), Some("child-9"));
-                assert_eq!(*mode, Some(SpawnMode::Blocking));
+                assert_eq!(*mode, Some(BranchMode::Blocking));
             }
             other => panic!("expected a wait spawn; got {other:?}"),
         }

@@ -7,7 +7,7 @@ use crate::connectors::ConnectionPath;
 use crate::protocol::{
     AgentConfig, BranchMode, ClientContext, ContextReason, ContextStrategyKind, DeferToolsStrategy,
     DraftMessage, ErrorInfo, Handler, HeldCall, LlmFormat, LlmRequest, LlmResponse, QueueMode,
-    RetryOverride, RetryPolicy, Role, SpawnMode, StoredResult, ToolResult, Usage,
+    RetryOverride, RetryPolicy, Role, StoredResult, ToolResult, Usage,
 };
 use crate::retry::RetryTarget;
 use crate::system1::{System1Request, System1Response};
@@ -545,7 +545,7 @@ pub enum Action {
         #[serde(default = "RetryPolicy::no_retry")]
         retry: RetryPolicy,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        mode: Option<SpawnMode>,
+        mode: Option<BranchMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config: Option<Box<AgentConfig>>,
     },

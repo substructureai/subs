@@ -218,7 +218,7 @@ fn helper(defer: Option<bool>) -> Subagent {
         description: "Does the work.".to_string(),
         defer,
         prefix: None,
-        mode: None,
+        modes: None,
         branch: None,
     }
 }
@@ -1404,7 +1404,7 @@ async fn a_session_of_another_agent_is_a_tool_error() {
         description: "Does other work.".to_string(),
         defer: None,
         prefix: None,
-        mode: None,
+        modes: None,
         branch: None,
     });
     let mut agents = team(boss);
