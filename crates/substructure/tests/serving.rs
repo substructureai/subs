@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::{from_value, json};
-use substructure::{Action, CallId, Command, DECIDE, Decision, Outcome, Refused};
+use substructure::{Action, CallId, Command, DECIDE, Decision, Outcome, Refused, Reply};
 use support::*;
 
 #[test]
@@ -71,6 +71,28 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
     assert_eq!(second.parent, Some(CallId::from("turn")));
     assert_eq!((decision.since, decision.until), (2, 6));
     assert_eq!(outcome(&actor, "turn"), None);
+}
+
+#[test]
+fn a_failed_decision_fails_the_call_it_serves() {
+    let mut actor = actor();
+    send(&mut actor, "turn", "main").unwrap();
+    send(&mut actor, "next", "main").unwrap();
+    let decision = deciding(&actor, "main");
+
+    let timed_out = Reply {
+        call: decision,
+        outcome: Outcome::TimedOut,
+        body: None,
+        usage: None,
+    };
+    apply(&mut actor, Command::Reply(timed_out)).unwrap();
+
+    assert_eq!(outcome(&actor, "turn"), Some(Outcome::TimedOut));
+    assert_eq!(
+        actor.branch(&name("main")).unwrap().serving,
+        Some("next".into())
+    );
 }
 
 #[test]

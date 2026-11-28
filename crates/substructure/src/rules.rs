@@ -139,6 +139,13 @@ impl Actor {
             let node = NodeId(id.0.clone());
             self.append(branch, node, body, Some(id.clone()), id.clone());
         }
+        let call = self.calls.get(id).expect("closed calls were opened");
+        if call.kind == DECIDE
+            && outcome != Outcome::Ok
+            && let Some(served) = call.parent.clone()
+        {
+            self.close(&served, outcome, None, None);
+        }
     }
 
     pub(crate) fn append(
