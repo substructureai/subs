@@ -9,7 +9,7 @@ use crate::{
 };
 
 impl Actor {
-    pub(crate) fn open(
+    pub(crate) fn open_call(
         &mut self,
         new: NewCall,
         parent: Option<&CallId>,

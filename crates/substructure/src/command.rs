@@ -105,7 +105,7 @@ pub enum Refused {
 impl Actor {
     pub(crate) fn run(&mut self, command: Command) -> Result<(), Refused> {
         match command {
-            Command::Send(call) => self.open(call, None, None),
+            Command::Send(call) => self.open_call(call, None, None),
             Command::Move(to) => self.move_branch(to, None),
             Command::Reply(reply) => self.reply(reply),
             Command::Cancel { call } => self.cancel(call),
@@ -163,8 +163,8 @@ impl Actor {
                 Ok(())
             }
             Action::Move(to) => self.move_branch(to, Some(by.clone())),
-            Action::Call(call) => self.open(call, Some(serving), None),
-            Action::Send(call) => self.open(call, None, Some(serving)),
+            Action::Call(call) => self.open_call(call, Some(serving), None),
+            Action::Send(call) => self.open_call(call, None, Some(serving)),
             Action::Reply(reply) => self.reply(reply),
             Action::Cancel { call } => self.cancel(call),
         }

@@ -6,10 +6,14 @@ use substructure::{
     Reply, Time,
 };
 
-pub fn actor() -> Actor {
-    let mut actor = Actor::new(Config {
+pub fn config() -> Config {
+    Config {
         guarded: ["model".into()].into(),
-    });
+    }
+}
+
+pub fn actor() -> Actor {
+    let mut actor = Actor::new(config());
     apply(&mut actor, Command::Move(create("main", None))).unwrap();
     actor
 }
