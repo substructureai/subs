@@ -224,3 +224,48 @@ fn a_refused_decision_applies_none_of_its_actions() {
         Err(Refused::OpensDecision)
     );
 }
+
+#[test]
+fn a_branch_cannot_wait_on_itself_but_can_send_to_itself() {
+    let mut actor = actor();
+    send_turn(&mut actor, "turn", "main").unwrap();
+
+    let waits_on_itself = decide(
+        &mut actor,
+        "main",
+        vec![Action::Call(call("self", "branch", "main"))],
+    );
+    decide(
+        &mut actor,
+        "main",
+        vec![Action::Send(call("later", "branch", "main"))],
+    )
+    .unwrap();
+
+    assert_eq!(waits_on_itself, Err(Refused::Cycle("self".into())));
+    assert_eq!(
+        actor.branch(&name("main")).unwrap().mailbox,
+        vec![CallId::from("later")]
+    );
+}
+
+#[test]
+fn a_branch_cannot_call_back_a_branch_that_waits_on_it() {
+    let mut actor = actor();
+    send_turn(&mut actor, "turn", "main").unwrap();
+    let subagent = Action::Call(call("subagent", "branch", "helper"));
+    decide(
+        &mut actor,
+        "main",
+        vec![Action::Move(create("helper", None)), subagent],
+    )
+    .unwrap();
+
+    let calls_back = decide(
+        &mut actor,
+        "helper",
+        vec![Action::Call(call("back", "branch", "main"))],
+    );
+
+    assert_eq!(calls_back, Err(Refused::Cycle("back".into())));
+}

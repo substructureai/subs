@@ -106,6 +106,13 @@ impl Calls {
         under
     }
 
+    /// `id` and the calls it nests under, innermost first.
+    pub fn lineage(&self, id: &CallId) -> impl Iterator<Item = &Call> {
+        std::iter::successors(self.get(id), |call| {
+            call.parent.as_ref().and_then(|parent| self.get(parent))
+        })
+    }
+
     pub fn is_quiet(&self, id: &CallId) -> bool {
         self.open_children(id).next().is_none()
     }

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::call::DECIDE;
+use crate::call::{BRANCH, DECIDE};
 use crate::{
     Actor, Branch, BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome,
     Refused, Reply, Time,
@@ -67,6 +67,15 @@ impl Actor {
         let Some(branch) = self.branches.get(&new.branch) else {
             return Err(Refused::UnknownBranch(new.branch.clone()));
         };
+        if new.kind == BRANCH
+            && let (Some(served), Some(parent)) = (&branch.serving, parent)
+            && self
+                .calls
+                .lineage(&parent.id)
+                .any(|call| &call.id == served)
+        {
+            return Err(Refused::Cycle(new.id.clone()));
+        }
         if let Some(from) = &new.from {
             let Some(maker) = parent.map(|parent| &parent.branch) else {
                 return Err(Refused::SentFromNode(new.id.clone()));

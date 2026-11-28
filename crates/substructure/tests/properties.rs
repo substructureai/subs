@@ -407,4 +407,18 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn no_waiting_branch_call_targets_a_branch_serving_its_ancestor(steps in steps()) {
+        for actor in run(steps) {
+            for call in actor.open_calls().filter(|call| call.kind == "branch") {
+                let served = actor.branch(&call.branch).unwrap().serving.as_ref();
+                let mut ancestor = call.parent.as_ref();
+                while let Some(id) = ancestor {
+                    prop_assert_ne!(Some(id), served, "{} waits on {}", call.id, call.branch);
+                    ancestor = actor.call(id).unwrap().parent.as_ref();
+                }
+            }
+        }
+    }
 }

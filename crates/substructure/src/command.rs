@@ -108,6 +108,8 @@ pub enum Refused {
     OpensDecision,
     #[error("{0} has closed")]
     Closed(CallId),
+    #[error("{0} would wait on a branch serving a call it nests under")]
+    Cycle(CallId),
     #[error("{0} is sent, so nothing answers it on a path")]
     SentFromNode(CallId),
     #[error("{node} is not on the path of {branch}")]
