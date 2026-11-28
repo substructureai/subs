@@ -116,16 +116,37 @@ impl Actor {
         {
             return Err(Refused::UnknownNode(tip.clone()));
         }
-        if to.worker.is_none() && !self.branches.contains_key(&to.branch) {
-            return Err(Refused::NoWorker(to.branch));
-        }
+        let served = match self.branches.get(&to.branch) {
+            Some(branch) => branch.serving.clone(),
+            None if to.worker.is_some() => None,
+            None => return Err(Refused::NoWorker(to.branch)),
+        };
+        let tip = to.tip.clone();
         self.emit(Event::BranchMoved {
             branch: to.branch,
             tip: to.tip,
             worker: to.worker,
             by,
         });
+        if let Some(served) = served {
+            self.cancel_off_path(&served, tip.as_ref());
+        }
         Ok(())
+    }
+
+    fn cancel_off_path(&mut self, served: &CallId, tip: Option<&NodeId>) {
+        let left: Vec<CallId> = self
+            .calls
+            .open_children(served)
+            .filter(|call| {
+                let from = call.from.as_ref();
+                from.is_some_and(|from| !self.history.on_path(from, tip))
+            })
+            .map(|call| call.id.clone())
+            .collect();
+        for call in left {
+            self.close(&call, Outcome::Cancelled, None, None);
+        }
     }
 
     pub(crate) fn settle(&mut self) {
