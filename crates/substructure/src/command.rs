@@ -82,6 +82,10 @@ pub struct Decision {
 
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum Refused {
+    #[error("{0} contains /, which only derived ids use")]
+    Reserved(String),
+    #[error("{0} names a call or a node already")]
+    Taken(String),
     #[error("no call {0}")]
     UnknownCall(CallId),
     #[error("no branch {0}")]
@@ -151,7 +155,10 @@ impl Actor {
                 if !self.branches.contains_key(&branch) {
                     return Err(Refused::UnknownBranch(branch));
                 }
-                self.append(branch, node, body, answers, by.clone());
+                if self.history.get(&node).is_none() {
+                    self.claim(&node.0)?;
+                    self.append(branch, node, body, answers, by.clone());
+                }
                 Ok(())
             }
             Action::Move(to) => self.move_branch(to, Some(by.clone())),

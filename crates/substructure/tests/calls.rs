@@ -58,6 +58,39 @@ fn a_repeated_id_does_nothing() {
 }
 
 #[test]
+fn calls_and_nodes_share_one_id_space_and_slash_is_reserved() {
+    let mut actor = actor();
+    send(&mut actor, "turn", "main").unwrap();
+    decide(
+        &mut actor,
+        "main",
+        vec![
+            append("main", "question"),
+            Action::Call(call("keep", "tool", "main")),
+        ],
+    )
+    .unwrap();
+    send(&mut actor, "next", "main").unwrap();
+
+    let node_named_like_a_call = decide(&mut actor, "main", vec![append("main", "keep")]);
+    let call_named_like_a_node = apply(&mut actor, Command::Send(call("question", "tool", "main")));
+    let derived_looking = apply(
+        &mut actor,
+        Command::Send(call("turn/decide@3", "tool", "main")),
+    );
+
+    assert_eq!(node_named_like_a_call, Err(Refused::Taken("keep".into())));
+    assert_eq!(
+        call_named_like_a_node,
+        Err(Refused::Taken("question".into()))
+    );
+    assert_eq!(
+        derived_looking,
+        Err(Refused::Reserved("turn/decide@3".into()))
+    );
+}
+
+#[test]
 fn a_refused_command_writes_nothing() {
     let mut actor = actor();
     let before = actor.clone();

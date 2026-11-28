@@ -18,6 +18,7 @@ impl Actor {
         if self.calls.get(&new.id).is_some() {
             return Ok(());
         }
+        self.claim(&new.id.0)?;
         let parent = match parent {
             Some(id) if self.calls.is_open(id) => self.calls.get(id),
             Some(id) => return Err(Refused::Closed(id.clone())),
@@ -69,6 +70,19 @@ impl Actor {
             && let Some(call) = self.unanswered(new.from.as_ref().or(branch.tip.as_ref()))
         {
             return Err(Refused::Unanswered(call.clone()));
+        }
+        Ok(())
+    }
+
+    /// Calls and nodes share one id space, and `/` is left to derived ids.
+    pub(crate) fn claim(&self, id: &str) -> Result<(), Refused> {
+        if id.contains('/') {
+            return Err(Refused::Reserved(id.into()));
+        }
+        let taken = self.calls.get(&CallId(id.into())).is_some()
+            || self.history.get(&NodeId(id.into())).is_some();
+        if taken {
+            return Err(Refused::Taken(id.into()));
         }
         Ok(())
     }
@@ -135,9 +149,6 @@ impl Actor {
         answers: Option<CallId>,
         by: CallId,
     ) {
-        if self.history.get(&id).is_some() {
-            return;
-        }
         let parent = self.branches[&branch].tip.clone();
         let node = Node {
             id,

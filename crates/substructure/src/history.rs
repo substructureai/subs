@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::{CallId, NodeId};
 
+/// A reply to a call made from a node becomes a node with the call's id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
