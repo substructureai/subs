@@ -199,6 +199,6 @@ fn a_refused_decision_applies_none_of_its_actions() {
             "main",
             vec![Action::Call(call("d", DECIDE, "main"))]
         ),
-        Err(Refused::Decision)
+        Err(Refused::OpensDecision)
     );
 }

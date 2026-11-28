@@ -92,8 +92,8 @@ pub enum Refused {
     NoWorker(BranchName),
     #[error("{0} is not a decision")]
     NotADecision(CallId),
-    #[error("only the actor opens decisions")]
-    Decision,
+    #[error("only the actor opens decide calls")]
+    OpensDecision,
     #[error("{0} has closed")]
     Closed(CallId),
     #[error("{node} is not on the path of {branch}")]
@@ -114,17 +114,7 @@ impl Actor {
                 call,
                 attempt,
                 executor,
-            } => {
-                self.known(&call)?;
-                if self.calls.is_open(&call) {
-                    self.emit(Event::CallDispatched {
-                        call,
-                        attempt,
-                        executor,
-                    });
-                }
-                Ok(())
-            }
+            } => self.dispatched(call, attempt, executor),
         }
     }
 
@@ -168,6 +158,18 @@ impl Actor {
             Action::Reply(reply) => self.reply(reply),
             Action::Cancel { call } => self.cancel(call),
         }
+    }
+
+    fn dispatched(&mut self, call: CallId, attempt: u32, executor: String) -> Result<(), Refused> {
+        self.known(&call)?;
+        if self.calls.is_open(&call) {
+            self.emit(Event::CallDispatched {
+                call,
+                attempt,
+                executor,
+            });
+        }
+        Ok(())
     }
 
     fn reply(&mut self, reply: Reply) -> Result<(), Refused> {

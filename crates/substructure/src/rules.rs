@@ -18,37 +18,12 @@ impl Actor {
         if self.calls.get(&new.id).is_some() {
             return Ok(());
         }
-        if new.kind == DECIDE {
-            return Err(Refused::Decision);
-        }
-        let Some(branch) = self.branches.get(&new.branch) else {
-            return Err(Refused::UnknownBranch(new.branch));
-        };
-        if self.config.guarded.contains(&new.kind)
-            && let Some(call) = self.unanswered(new.from.as_ref().or(branch.tip.as_ref()))
-        {
-            return Err(Refused::Unanswered(call.clone()));
-        }
-        if let Some(from) = &new.from
-            && self.history.get(from).is_none()
-        {
-            return Err(Refused::UnknownNode(from.clone()));
-        }
         let parent = match parent {
             Some(id) if self.calls.is_open(id) => self.calls.get(id),
             Some(id) => return Err(Refused::Closed(id.clone())),
             None => None,
         };
-        if let (Some(from), Some(maker)) = (&new.from, parent.map(|parent| &parent.branch))
-            && !self
-                .history
-                .on_path(from, self.branches[maker].tip.as_ref())
-        {
-            return Err(Refused::OffPath {
-                node: from.clone(),
-                branch: maker.clone(),
-            });
-        }
+        self.check(&new, parent)?;
         let inherited = parent.and_then(|parent| parent.deadline);
         let call = Call {
             deadline: new.deadline.into_iter().chain(inherited).min(),
@@ -63,6 +38,36 @@ impl Actor {
             body: new.body,
         };
         self.emit(Event::CallOpened { call });
+        Ok(())
+    }
+
+    fn check(&self, new: &NewCall, parent: Option<&Call>) -> Result<(), Refused> {
+        if new.kind == DECIDE {
+            return Err(Refused::OpensDecision);
+        }
+        let Some(branch) = self.branches.get(&new.branch) else {
+            return Err(Refused::UnknownBranch(new.branch.clone()));
+        };
+        if let Some(from) = &new.from {
+            if self.history.get(from).is_none() {
+                return Err(Refused::UnknownNode(from.clone()));
+            }
+            if let Some(maker) = parent.map(|parent| &parent.branch)
+                && !self
+                    .history
+                    .on_path(from, self.branches[maker].tip.as_ref())
+            {
+                return Err(Refused::OffPath {
+                    node: from.clone(),
+                    branch: maker.clone(),
+                });
+            }
+        }
+        if self.config.guarded.contains(&new.kind)
+            && let Some(call) = self.unanswered(new.from.as_ref().or(branch.tip.as_ref()))
+        {
+            return Err(Refused::Unanswered(call.clone()));
+        }
         Ok(())
     }
 
@@ -104,7 +109,10 @@ impl Actor {
                 usage: None,
             });
         }
-        let answer = self.calls.answered_on(id).cloned().zip(body.clone());
+        let answer = match (self.calls.answered_on(id), &body) {
+            (Some(branch), Some(body)) => Some((branch.clone(), body.clone())),
+            _ => None,
+        };
         self.emit(Event::CallClosed {
             call: id.clone(),
             outcome,
