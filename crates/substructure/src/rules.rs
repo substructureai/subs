@@ -85,17 +85,18 @@ impl Actor {
             }
         }
         if self.config.guarded.contains(&new.kind)
-            && let Some(call) = self.unanswered(new.from.as_ref().or(branch.tip.as_ref()))
+            && let Some(node) = new.from.as_ref().or(branch.tip.as_ref())
+            && let Some(call) = self.unanswered(node)
         {
             return Err(Refused::Unanswered(call.clone()));
         }
         Ok(())
     }
 
-    /// Unanswered calls: the first call made from a node on the path to
-    /// `tip` that has no answer on that path. Guarded calls need none.
-    fn unanswered(&self, tip: Option<&NodeId>) -> Option<&CallId> {
-        let path = self.history.path(tip);
+    /// Unanswered calls: the oldest call made from a node on the path to
+    /// `node` that has no answer on that path. Guarded kinds need none.
+    pub fn unanswered(&self, node: &NodeId) -> Option<&CallId> {
+        let path = self.history.path(Some(node));
         let on_path: HashSet<_> = path.iter().map(|node| &node.id).collect();
         let answered: HashSet<_> = path
             .iter()
@@ -110,8 +111,7 @@ impl Actor {
                     .is_some_and(|from| on_path.contains(from))
             })
             .map(|call| &call.id)
-            .filter(|id| !answered.contains(id))
-            .min()
+            .find(|id| !answered.contains(id))
     }
 
     /// One close: a call closes once, after the calls open under it.

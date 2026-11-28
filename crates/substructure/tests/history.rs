@@ -166,6 +166,7 @@ fn a_model_call_is_refused_while_a_call_made_from_its_path_has_no_answer_on_it()
 
     let early = decide(&mut actor, "main", vec![grep(), model("first model")]);
     decide(&mut actor, "main", vec![grep()]).unwrap();
+    let waiting = actor.unanswered(&"first model".into()).cloned();
 
     act(
         &mut actor,
@@ -175,6 +176,7 @@ fn a_model_call_is_refused_while_a_call_made_from_its_path_has_no_answer_on_it()
     let answered = decide(&mut actor, "main", vec![model("grep")]);
 
     assert_eq!(early, Err(Refused::Unanswered("grep".into())));
+    assert_eq!(waiting, Some("grep".into()));
     assert!(answered.is_ok());
 }
 

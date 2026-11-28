@@ -11,16 +11,19 @@ impl Actor {
         self.branches.get(name)
     }
 
+    pub fn branches(&self) -> impl Iterator<Item = (&BranchName, &Branch)> {
+        self.branches.iter()
+    }
+
+    /// Every open call, oldest first.
+    pub fn open_calls(&self) -> impl Iterator<Item = &Call> {
+        self.calls.open_calls()
+    }
+
     /// The calls open on `branch`, oldest first.
     pub fn open(&self, branch: &BranchName) -> Vec<&Call> {
-        self.log
-            .iter()
-            .filter_map(|fact| match &fact.event {
-                Event::CallOpened { call } => Some(call),
-                _ => None,
-            })
-            .filter(|call| &call.branch == branch && self.calls.is_open(&call.id))
-            .collect()
+        let open = self.calls.open_calls();
+        open.filter(|call| &call.branch == branch).collect()
     }
 
     pub fn call(&self, id: &CallId) -> Option<&Call> {

@@ -31,8 +31,12 @@ pub enum Outcome {
     TimedOut,
 }
 
+/// Calls in the order they opened.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Calls(HashMap<CallId, Entry>);
+pub(crate) struct Calls {
+    entries: Vec<Entry>,
+    index: HashMap<CallId, usize>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
@@ -42,48 +46,56 @@ struct Entry {
 }
 
 impl Calls {
+    fn entry(&self, id: &CallId) -> Option<&Entry> {
+        self.index.get(id).map(|&at| &self.entries[at])
+    }
+
     pub fn get(&self, id: &CallId) -> Option<&Call> {
-        self.0.get(id).map(|entry| &entry.call)
+        self.entry(id).map(|entry| &entry.call)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Call> {
-        self.0.values().map(|entry| &entry.call)
+        self.entries.iter().map(|entry| &entry.call)
+    }
+
+    pub fn open_calls(&self) -> impl Iterator<Item = &Call> {
+        let open = self.entries.iter().filter(|entry| entry.outcome.is_none());
+        open.map(|entry| &entry.call)
     }
 
     pub fn outcome(&self, id: &CallId) -> Option<Outcome> {
-        self.0.get(id).and_then(|entry| entry.outcome)
+        self.entry(id).and_then(|entry| entry.outcome)
     }
 
     pub fn is_open(&self, id: &CallId) -> bool {
-        self.0.get(id).is_some_and(|entry| entry.outcome.is_none())
+        self.entry(id).is_some_and(|entry| entry.outcome.is_none())
     }
 
     pub fn open(&mut self, call: Call) {
-        if let Some(parent) = call.parent.as_ref().and_then(|id| self.0.get_mut(id)) {
-            parent.children.push(call.id.clone());
+        if let Some(&parent) = call.parent.as_ref().and_then(|id| self.index.get(id)) {
+            self.entries[parent].children.push(call.id.clone());
         }
-        let entry = Entry {
+        self.index.insert(call.id.clone(), self.entries.len());
+        self.entries.push(Entry {
             call,
             outcome: None,
             children: Vec::new(),
-        };
-        self.0.insert(entry.call.id.clone(), entry);
+        });
     }
 
     pub fn close(&mut self, id: &CallId, outcome: Outcome) {
-        if let Some(entry) = self.0.get_mut(id) {
-            entry.outcome = Some(outcome);
+        if let Some(&at) = self.index.get(id) {
+            self.entries[at].outcome = Some(outcome);
         }
     }
 
     pub fn open_children(&self, id: &CallId) -> impl Iterator<Item = &Call> {
-        let children = self.0.get(id).map_or(&[][..], |entry| &entry.children);
+        let children = self.entry(id).map_or(&[][..], |entry| &entry.children);
         children
             .iter()
             .filter(|child| self.is_open(child))
             .filter_map(|child| self.get(child))
     }
-
     /// The open calls under `id`, innermost first.
     pub fn open_under(&self, id: &CallId) -> Vec<CallId> {
         let mut under = Vec::new();

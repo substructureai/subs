@@ -57,9 +57,12 @@ fn a_branch_reads_its_own_facts_and_the_calls_it_made() {
 }
 
 #[test]
-fn open_lists_a_branchs_open_calls_oldest_first_with_their_deadlines() {
+fn a_host_finds_every_open_call_and_each_branchs_oldest_first() {
     let mut actor = subagent_at_work();
     send(&mut actor, "waiting", "helper").unwrap();
+
+    let everywhere: Vec<_> = actor.open_calls().map(|call| call.id.0.clone()).collect();
+    let branches: Vec<_> = actor.branches().map(|(name, _)| name.0.clone()).collect();
 
     let open: Vec<_> = actor
         .open(&name("helper"))
@@ -80,6 +83,9 @@ fn open_lists_a_branchs_open_calls_oldest_first_with_their_deadlines() {
         actor.branch(&name("helper")).unwrap().mailbox,
         vec!["waiting".into()]
     );
+    assert_eq!(everywhere[..3], ["turn", "subagent", "tool"]);
+    assert_eq!(everywhere.len(), 5);
+    assert_eq!(branches, ["helper", "main"]);
 }
 
 #[test]
