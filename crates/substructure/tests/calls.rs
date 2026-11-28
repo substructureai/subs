@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, CallId, Command, Event, NewCall, Outcome, Refused, Time};
+use substructure::{Action, CallId, Command, Event, NewCall, Outcome, Refused, Reply, Time};
 use support::*;
 
 #[test]
@@ -185,4 +185,32 @@ fn a_call_never_has_a_later_deadline_than_its_parent() {
     assert_eq!(deadline("unset"), Some(Time(100)));
     assert_eq!(deadline("sooner"), Some(Time(50)));
     assert_eq!(deadline("sent"), Some(Time(500)));
+}
+
+#[test]
+fn the_host_times_out_a_call_and_everything_under_it_is_cancelled() {
+    let mut actor = actor();
+    send(&mut actor, "turn", "main").unwrap();
+    decide(
+        &mut actor,
+        "main",
+        vec![Action::Call(call("slow", "tool", "main"))],
+    )
+    .unwrap();
+
+    let timed_out = Reply {
+        call: "turn".into(),
+        outcome: Outcome::TimedOut,
+        body: None,
+        usage: None,
+    };
+    let events = apply(&mut actor, Command::Reply(timed_out)).unwrap();
+
+    assert_eq!(
+        closed(&events),
+        vec![
+            ("slow".into(), Outcome::Cancelled),
+            ("turn".into(), Outcome::TimedOut),
+        ]
+    );
 }
