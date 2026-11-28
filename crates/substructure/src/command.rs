@@ -2,8 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::call::DECIDE;
-use crate::{Actor, BranchName, Call, CallId, Event, NodeId, Outcome, Position, Time};
+use crate::{BranchName, CallId, NodeId, Outcome, Position, Time};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,83 +114,4 @@ pub enum Refused {
     OffPath { node: NodeId, branch: BranchName },
     #[error("{0} has no answer on the path")]
     Unanswered(CallId),
-}
-
-impl Actor {
-    pub(crate) fn run(&mut self, command: Command) -> Result<(), Refused> {
-        match command {
-            Command::Act(action) => self.act(action, None),
-            Command::Decide { call, actions } => self.decide(call, actions),
-            Command::Dispatched {
-                call,
-                attempt,
-                executor,
-            } => self.dispatched(call, attempt, executor),
-        }
-    }
-
-    fn decide(&mut self, id: CallId, actions: Vec<Action>) -> Result<(), Refused> {
-        let decision = self.known(&id)?;
-        if decision.kind != DECIDE {
-            return Err(Refused::NotADecision(id));
-        }
-        if !self.calls.is_open(&id) {
-            return Ok(());
-        }
-        let decision = decision.clone();
-        let body = serde_json::to_value(&actions).expect("actions are plain data");
-        self.close(Reply {
-            body: Some(body),
-            ..Reply::new(id, Outcome::Ok)
-        });
-        for action in actions {
-            self.act(action, Some(&decision))?;
-        }
-        Ok(())
-    }
-
-    /// Applies `action` from `decision`, or from outside when it is `None`.
-    fn act(&mut self, action: Action, decision: Option<&Call>) -> Result<(), Refused> {
-        let serving = decision.and_then(|decision| decision.parent.as_ref());
-        match action {
-            Action::Append {
-                node,
-                body,
-                answers,
-            } => {
-                let decision = decision.ok_or(Refused::Outside)?;
-                if self.history.get(&node).is_none() {
-                    self.claim(&node.0)?;
-                    let (branch, by) = (decision.branch.clone(), decision.id.clone());
-                    self.append(branch, node, body, answers, by);
-                }
-                Ok(())
-            }
-            Action::Move(to) => self.move_branch(to, decision.map(|decision| decision.id.clone())),
-            Action::Call(call) => {
-                self.open_call(call, Some(serving.ok_or(Refused::Outside)?), None)
-            }
-            Action::Send(call) => self.open_call(call, None, serving),
-            Action::Reply(reply) => self.reply(reply),
-            Action::Cancel { call } => self.reply(Reply::new(call, Outcome::Cancelled)),
-        }
-    }
-
-    fn dispatched(&mut self, call: CallId, attempt: u32, executor: String) -> Result<(), Refused> {
-        self.known(&call)?;
-        if self.calls.is_open(&call) {
-            self.emit(Event::CallDispatched {
-                call,
-                attempt,
-                executor,
-            });
-        }
-        Ok(())
-    }
-
-    fn reply(&mut self, reply: Reply) -> Result<(), Refused> {
-        self.known(&reply.call)?;
-        self.close(reply);
-        Ok(())
-    }
 }

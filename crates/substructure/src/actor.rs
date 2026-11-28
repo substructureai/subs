@@ -3,7 +3,10 @@ use std::mem;
 
 use crate::call::{BRANCH, Calls, DECIDE};
 use crate::history::History;
-use crate::{Branch, BranchName, Call, CallId, Command, Event, Fact, Position, Refused, Time};
+use crate::{
+    Action, Branch, BranchName, Call, CallId, Command, Event, Fact, Outcome, Position, Refused,
+    Reply, Time,
+};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
@@ -56,6 +59,85 @@ impl Actor {
         Ok(&self.log[start..])
     }
 
+    fn run(&mut self, command: Command) -> Result<(), Refused> {
+        match command {
+            Command::Act(action) => self.act(action, None),
+            Command::Decide { call, actions } => self.decide(call, actions),
+            Command::Dispatched {
+                call,
+                attempt,
+                executor,
+            } => self.dispatched(call, attempt, executor),
+        }
+    }
+
+    fn decide(&mut self, id: CallId, actions: Vec<Action>) -> Result<(), Refused> {
+        let decision = self.known(&id)?;
+        if decision.kind != DECIDE {
+            return Err(Refused::NotADecision(id));
+        }
+        if !self.calls.is_open(&id) {
+            return Ok(());
+        }
+        let decision = decision.clone();
+        let body = serde_json::to_value(&actions).expect("actions are plain data");
+        self.close(Reply {
+            body: Some(body),
+            ..Reply::new(id, Outcome::Ok)
+        });
+        for action in actions {
+            self.act(action, Some(&decision))?;
+        }
+        Ok(())
+    }
+
+    /// Applies `action` from `decision`, or from outside when it is `None`.
+    fn act(&mut self, action: Action, decision: Option<&Call>) -> Result<(), Refused> {
+        let serving = decision.and_then(|decision| decision.parent.as_ref());
+        let by = decision.map(|decision| decision.id.clone());
+        match action {
+            Action::Append {
+                node,
+                body,
+                answers,
+            } => {
+                let decision = decision.ok_or(Refused::Outside)?;
+                if self.history.get(&node).is_none() {
+                    self.claim(&node.0)?;
+                    let branch = decision.branch.clone();
+                    self.append(branch, node, body, answers, decision.id.clone());
+                }
+                Ok(())
+            }
+            Action::Move(to) => self.move_branch(to, by),
+            Action::Call(call) => {
+                let serving = serving.ok_or(Refused::Outside)?;
+                self.open_call(call, Some(serving), None)
+            }
+            Action::Send(call) => self.open_call(call, None, serving),
+            Action::Reply(reply) => self.reply(reply),
+            Action::Cancel { call } => self.reply(Reply::new(call, Outcome::Cancelled)),
+        }
+    }
+
+    fn reply(&mut self, reply: Reply) -> Result<(), Refused> {
+        self.known(&reply.call)?;
+        self.close(reply);
+        Ok(())
+    }
+
+    fn dispatched(&mut self, call: CallId, attempt: u32, executor: String) -> Result<(), Refused> {
+        self.known(&call)?;
+        if self.calls.is_open(&call) {
+            self.emit(Event::CallDispatched {
+                call,
+                attempt,
+                executor,
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn emit(&mut self, event: Event) {
         self.fold(&event);
         self.pending.push(event);
@@ -77,9 +159,10 @@ impl Actor {
             Event::CallOpened { call } => {
                 match (call.kind.as_str(), &call.parent) {
                     (BRANCH, _) => self.branch_mut(&call.branch).receive(&call.id),
-                    (DECIDE, Some(serving)) => self
-                        .branch_mut(&call.branch)
-                        .decide(serving, &call.id, position),
+                    (DECIDE, Some(serving)) => {
+                        let branch = self.branch_mut(&call.branch);
+                        branch.serve(serving, &call.id, position);
+                    }
                     _ => {}
                 }
                 self.calls.open(call.clone());
@@ -91,11 +174,11 @@ impl Actor {
                 self.calls.close(id, *outcome);
                 let call = self.calls.get(id).expect("closed calls were opened");
                 let branch = call.branch.clone();
-                let heard = call.parent.clone().filter(|_| call.kind != DECIDE);
+                let made_while_serving = call.parent.clone().filter(|_| call.kind != DECIDE);
                 self.branch_mut(&branch).end(id);
-                if let Some(served) = heard {
+                if let Some(served) = made_while_serving {
                     let maker = self.calls.maker(id).expect("parents exist").clone();
-                    self.branch_mut(&maker).hear(&served);
+                    self.branch_mut(&maker).child_closed(&served);
                 }
             }
             Event::NodeAppended { node, branch, .. } => {

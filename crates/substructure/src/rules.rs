@@ -2,12 +2,16 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::branch::Next;
 use crate::call::DECIDE;
 use crate::{
-    Actor, BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome,
-    Refused, Reply,
+    Actor, Branch, BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome,
+    Refused, Reply, Time,
 };
+
+enum Step {
+    Decide(CallId),
+    Close(CallId),
+}
 
 impl Actor {
     pub(crate) fn open_call(
@@ -26,9 +30,8 @@ impl Actor {
             None => None,
         };
         self.check(&new, parent)?;
-        let inherited = parent.and_then(|parent| parent.deadline);
         let call = Call {
-            deadline: new.deadline.into_iter().chain(inherited).min(),
+            deadline: clamp(new.deadline, parent),
             root: parent.map_or(&new.id, |parent| &parent.root).clone(),
             parent: parent.map(|parent| parent.id.clone()),
             cause: cause.cloned(),
@@ -40,6 +43,20 @@ impl Actor {
             body: new.body,
         };
         self.emit(Event::CallOpened { call });
+        Ok(())
+    }
+
+    /// Ids: calls and nodes share one id space, and `/` is left to the ids
+    /// the actor derives.
+    pub(crate) fn claim(&self, id: &str) -> Result<(), Refused> {
+        if id.contains('/') {
+            return Err(Refused::Reserved(id.into()));
+        }
+        let taken = self.calls.get(&CallId(id.into())).is_some()
+            || self.history.get(&NodeId(id.into())).is_some();
+        if taken {
+            return Err(Refused::Taken(id.into()));
+        }
         Ok(())
     }
 
@@ -75,19 +92,8 @@ impl Actor {
         Ok(())
     }
 
-    /// Calls and nodes share one id space, and `/` is left to derived ids.
-    pub(crate) fn claim(&self, id: &str) -> Result<(), Refused> {
-        if id.contains('/') {
-            return Err(Refused::Reserved(id.into()));
-        }
-        let taken = self.calls.get(&CallId(id.into())).is_some()
-            || self.history.get(&NodeId(id.into())).is_some();
-        if taken {
-            return Err(Refused::Taken(id.into()));
-        }
-        Ok(())
-    }
-
+    /// Unanswered calls: the first call made from a node on the path to
+    /// `tip` that has no answer on that path. Guarded calls need none.
     fn unanswered(&self, tip: Option<&NodeId>) -> Option<&CallId> {
         let path = self.history.path(tip);
         let on_path: HashSet<_> = path.iter().map(|node| &node.id).collect();
@@ -108,17 +114,38 @@ impl Actor {
             .min()
     }
 
+    /// One close: a call closes once, after the calls open under it.
     pub(crate) fn close(&mut self, reply: Reply) {
-        let Reply {
-            call: id,
-            outcome,
-            body,
-            usage,
-        } = reply;
-        let id = &id;
-        if !self.calls.is_open(id) {
+        if !self.calls.is_open(&reply.call) {
             return;
         }
+        self.cascade(&reply.call);
+        let id = reply.call.clone();
+        let answer = match (self.calls.answered_on(&id), &reply.body) {
+            (Some(branch), Some(body)) => Some((branch.clone(), body.clone())),
+            _ => None,
+        };
+        let outcome = reply.outcome;
+        self.emit(Event::CallClosed {
+            call: reply.call,
+            outcome,
+            body: reply.body,
+            usage: reply.usage,
+        });
+        if let Some((branch, body)) = answer {
+            self.append(
+                branch,
+                NodeId(id.0.clone()),
+                body,
+                Some(id.clone()),
+                id.clone(),
+            );
+        }
+        self.fail_served(&id, outcome);
+    }
+
+    /// Cascade: the calls open under `id` are cancelled, innermost first.
+    fn cascade(&mut self, id: &CallId) {
         for under in self.calls.open_under(id) {
             self.emit(Event::CallClosed {
                 call: under,
@@ -127,20 +154,10 @@ impl Actor {
                 usage: None,
             });
         }
-        let answer = match (self.calls.answered_on(id), &body) {
-            (Some(branch), Some(body)) => Some((branch.clone(), body.clone())),
-            _ => None,
-        };
-        self.emit(Event::CallClosed {
-            call: id.clone(),
-            outcome,
-            body,
-            usage,
-        });
-        if let Some((branch, body)) = answer {
-            let node = NodeId(id.0.clone());
-            self.append(branch, node, body, Some(id.clone()), id.clone());
-        }
+    }
+
+    /// A decision that fails fails the call it serves with the same outcome.
+    fn fail_served(&mut self, id: &CallId, outcome: Outcome) {
         let call = self.calls.get(id).expect("closed calls were opened");
         if call.kind == DECIDE
             && outcome != Outcome::Ok
@@ -187,12 +204,14 @@ impl Actor {
             by,
         });
         if let Some(served) = served {
-            self.cancel_off_path(&served, tip.as_ref());
+            self.placement(&served, tip.as_ref());
         }
         Ok(())
     }
 
-    fn cancel_off_path(&mut self, served: &CallId, tip: Option<&NodeId>) {
+    /// Placement: calls made from nodes that left the branch's path are
+    /// cancelled.
+    fn placement(&mut self, served: &CallId, tip: Option<&NodeId>) {
         let left: Vec<CallId> = self
             .calls
             .open_children(served)
@@ -208,39 +227,60 @@ impl Actor {
     }
 
     pub(crate) fn settle(&mut self) {
-        while let Some(next) = self
+        while let Some(step) = self
             .branches
             .values()
-            .find_map(|branch| branch.next(|served| self.calls.is_quiet(served)))
+            .find_map(|branch| self.next_step(branch))
         {
-            match next {
-                Next::Decide(serving) => self.open_decision(serving),
-                Next::Close(served) => self.close(Reply::new(served, Outcome::Ok)),
+            match step {
+                Step::Decide(served) => self.open_decision(served),
+                Step::Close(served) => self.close(Reply::new(served, Outcome::Ok)),
             }
         }
     }
 
-    fn open_decision(&mut self, serving: CallId) {
-        let served = self.calls.get(&serving).expect("served calls exist");
+    /// Lanes: nothing while a decision is open. Serving: an idle branch
+    /// serves its oldest waiting call. Quiet: a served call with nothing
+    /// open under it closes, unless a decision is due.
+    fn next_step(&self, branch: &Branch) -> Option<Step> {
+        if branch.deciding.is_some() {
+            return None;
+        }
+        match &branch.serving {
+            None => branch.mailbox.first().cloned().map(Step::Decide),
+            Some(served) if branch.decision_due => Some(Step::Decide(served.clone())),
+            Some(served) if self.calls.is_quiet(served) => Some(Step::Close(served.clone())),
+            Some(_) => None,
+        }
+    }
+
+    fn open_decision(&mut self, served: CallId) {
+        let call = self.calls.get(&served).expect("served calls exist");
         let until = self.position();
         let decision = Decision {
-            branch: served.branch.clone(),
-            serving: serving.clone(),
-            since: self.branches[&served.branch].seen(),
+            branch: call.branch.clone(),
+            serving: served.clone(),
+            since: self.branches[&call.branch].decided_at,
             until,
         };
         let call = Call {
-            id: CallId(format!("{serving}/decide@{until}")),
+            id: CallId(format!("{served}/decide@{until}")),
             kind: DECIDE.into(),
-            branch: served.branch.clone(),
-            parent: Some(serving),
-            root: served.root.clone(),
+            branch: call.branch.clone(),
+            parent: Some(served),
+            root: call.root.clone(),
             cause: None,
             from: None,
             trace: None,
             body: serde_json::to_value(decision).expect("a decision is plain data"),
-            deadline: served.deadline,
+            deadline: call.deadline,
         };
         self.emit(Event::CallOpened { call });
     }
+}
+
+/// Deadlines: a call's deadline is never later than its parent's.
+fn clamp(deadline: Option<Time>, parent: Option<&Call>) -> Option<Time> {
+    let inherited = parent.and_then(|parent| parent.deadline);
+    deadline.into_iter().chain(inherited).min()
 }
