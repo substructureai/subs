@@ -35,4 +35,8 @@ impl History {
         path.reverse();
         path
     }
+
+    pub fn on_path(&self, node: &NodeId, tip: Option<&NodeId>) -> bool {
+        self.path(tip).iter().any(|on_path| &on_path.id == node)
+    }
 }

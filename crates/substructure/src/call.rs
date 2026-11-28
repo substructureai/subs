@@ -99,4 +99,11 @@ impl Calls {
         let parent = self.get(id)?.parent.as_ref()?;
         self.get(parent).map(|parent| &parent.branch)
     }
+
+    /// The branch where a reply to `id` becomes a node: the maker's, when
+    /// the call was made from a node.
+    pub fn answered_on(&self, id: &CallId) -> Option<&BranchName> {
+        self.get(id)?.from.as_ref()?;
+        self.maker(id)
+    }
 }

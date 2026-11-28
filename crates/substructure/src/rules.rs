@@ -32,6 +32,16 @@ impl Actor {
             Some(id) => return Err(Refused::Closed(id.clone())),
             None => None,
         };
+        if let (Some(from), Some(maker)) = (&new.from, parent.map(|parent| &parent.branch))
+            && !self
+                .history
+                .on_path(from, self.branches[maker].tip.as_ref())
+        {
+            return Err(Refused::OffPath {
+                node: from.clone(),
+                branch: maker.clone(),
+            });
+        }
         let call = Call {
             root: parent.map_or(&new.id, |parent| &parent.root).clone(),
             parent: parent.map(|parent| parent.id.clone()),
@@ -66,12 +76,17 @@ impl Actor {
                 usage: None,
             });
         }
+        let answer = self.calls.answered_on(id).cloned().zip(body.clone());
         self.emit(Event::CallClosed {
             call: id.clone(),
             outcome,
             body,
             usage,
         });
+        if let Some((branch, body)) = answer {
+            let node = NodeId(id.0.clone());
+            self.append(branch, node, body, Some(id.clone()), id.clone());
+        }
     }
 
     pub(crate) fn append(
