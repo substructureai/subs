@@ -7,7 +7,7 @@ use substructure::{
 
 pub fn actor() -> Actor {
     let mut actor = Actor::default();
-    apply(&mut actor, create("main", None)).unwrap();
+    apply(&mut actor, Command::Move(create("main", None))).unwrap();
     actor
 }
 
@@ -16,12 +16,12 @@ pub fn apply(actor: &mut Actor, command: Command) -> Result<Vec<Event>, Refused>
     Ok(facts.iter().map(|fact| fact.event.clone()).collect())
 }
 
-pub fn create(branch: &str, tip: Option<&str>) -> Command {
-    Command::Move(Move {
+pub fn create(branch: &str, tip: Option<&str>) -> Move {
+    Move {
         branch: branch.into(),
         tip: tip.map(Into::into),
         worker: Some("default".into()),
-    })
+    }
 }
 
 pub fn call(id: &str, kind: &str, branch: &str) -> NewCall {

@@ -55,14 +55,23 @@ impl Actor {
         body: Option<Value>,
         usage: Option<Value>,
     ) {
-        if self.calls.is_open(id) {
+        if !self.calls.is_open(id) {
+            return;
+        }
+        for under in self.calls.open_under(id) {
             self.emit(Event::CallClosed {
-                call: id.clone(),
-                outcome,
-                body,
-                usage,
+                call: under,
+                outcome: Outcome::Cancelled,
+                body: None,
+                usage: None,
             });
         }
+        self.emit(Event::CallClosed {
+            call: id.clone(),
+            outcome,
+            body,
+            usage,
+        });
     }
 
     pub(crate) fn append(

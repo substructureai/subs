@@ -80,6 +80,16 @@ impl Calls {
             .filter_map(|child| self.get(child))
     }
 
+    /// The open calls under `id`, innermost first.
+    pub fn open_under(&self, id: &CallId) -> Vec<CallId> {
+        let mut under = Vec::new();
+        for child in self.open_children(id) {
+            under.extend(self.open_under(&child.id));
+            under.push(child.id.clone());
+        }
+        under
+    }
+
     pub fn is_quiet(&self, id: &CallId) -> bool {
         self.open_children(id).next().is_none()
     }

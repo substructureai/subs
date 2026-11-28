@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{CallId, Command, Event, Outcome, Refused};
+use substructure::{Action, CallId, Command, Event, Outcome, Refused};
 use support::*;
 
 #[test]
@@ -68,7 +68,7 @@ fn a_refused_command_writes_nothing() {
             &mut actor,
             Command::Reply(reply("ghost", Outcome::Ok, json!(1))),
         ),
-        apply(&mut actor, create("fork", Some("ghost"))),
+        apply(&mut actor, Command::Move(create("fork", Some("ghost")))),
     ];
 
     assert_eq!(
@@ -105,4 +105,50 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
         }]
     );
     assert!(after_close.is_empty());
+}
+
+#[test]
+fn closing_a_call_cancels_what_it_started_innermost_first() {
+    let mut actor = actor();
+    send(&mut actor, "turn", "main").unwrap();
+    decide(
+        &mut actor,
+        "main",
+        vec![
+            Action::Move(create("helper", None)),
+            Action::Call(call("subagent", "branch", "helper")),
+        ],
+    )
+    .unwrap();
+    decide(
+        &mut actor,
+        "helper",
+        vec![Action::Call(call("grep", "tool", "helper"))],
+    )
+    .unwrap();
+    send(&mut actor, "later", "helper").unwrap();
+    let told_of_later = deciding(&actor, "helper").0;
+
+    let events = apply(
+        &mut actor,
+        Command::Cancel {
+            call: "turn".into(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        closed(&events),
+        vec![
+            ("grep".into(), Outcome::Cancelled),
+            (told_of_later, Outcome::Cancelled),
+            ("subagent".into(), Outcome::Cancelled),
+            ("turn".into(), Outcome::Cancelled),
+        ]
+    );
+    assert_eq!(actor.branch(&name("main")).unwrap().serving, None);
+    assert_eq!(
+        actor.branch(&name("helper")).unwrap().serving,
+        Some("later".into())
+    );
 }
