@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use substructure::{
-    Actor, BranchName, CallId, Command, Event, Move, NewCall, Outcome, Refused, Reply, Time,
+    Action, Actor, BranchName, CallId, Command, Event, Move, NewCall, Outcome, Refused, Reply, Time,
 };
 
 pub fn actor() -> Actor {
@@ -61,4 +61,41 @@ pub fn closed(events: &[Event]) -> Vec<(String, Outcome)> {
 
 pub fn name(branch: &str) -> BranchName {
     branch.into()
+}
+
+pub fn send(actor: &mut Actor, id: &str, branch: &str) -> Result<Vec<Event>, Refused> {
+    apply(actor, Command::Send(call(id, "branch", branch)))
+}
+
+pub fn deciding(actor: &Actor, branch: &str) -> CallId {
+    let branch = actor.branch(&name(branch)).expect("the branch exists");
+    branch.deciding.clone().expect("an open decision")
+}
+
+pub fn decide(
+    actor: &mut Actor,
+    branch: &str,
+    actions: Vec<Action>,
+) -> Result<Vec<Event>, Refused> {
+    let call = deciding(actor, branch);
+    apply(actor, Command::Decide { call, actions })
+}
+
+pub fn append(branch: &str, node: &str) -> Action {
+    Action::Append {
+        branch: branch.into(),
+        node: node.into(),
+        body: json!(node),
+        answers: None,
+    }
+}
+
+pub fn opened(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::CallOpened { call } => Some(call.id.0.clone()),
+            _ => None,
+        })
+        .collect()
 }

@@ -5,6 +5,9 @@ use serde_json::Value;
 
 use crate::{BranchName, CallId, NodeId, Time};
 
+pub const BRANCH: &str = "branch";
+pub const DECIDE: &str = "decide";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Call {
     pub id: CallId,
@@ -35,6 +38,7 @@ pub(crate) struct Calls(HashMap<CallId, Entry>);
 struct Entry {
     call: Call,
     outcome: Option<Outcome>,
+    children: Vec<CallId>,
 }
 
 impl Calls {
@@ -51,9 +55,13 @@ impl Calls {
     }
 
     pub fn open(&mut self, call: Call) {
+        if let Some(parent) = call.parent.as_ref().and_then(|id| self.0.get_mut(id)) {
+            parent.children.push(call.id.clone());
+        }
         let entry = Entry {
             call,
             outcome: None,
+            children: Vec::new(),
         };
         self.0.insert(entry.call.id.clone(), entry);
     }
@@ -62,5 +70,23 @@ impl Calls {
         if let Some(entry) = self.0.get_mut(id) {
             entry.outcome = Some(outcome);
         }
+    }
+
+    pub fn open_children(&self, id: &CallId) -> impl Iterator<Item = &Call> {
+        let children = self.0.get(id).map_or(&[][..], |entry| &entry.children);
+        children
+            .iter()
+            .filter(|child| self.is_open(child))
+            .filter_map(|child| self.get(child))
+    }
+
+    pub fn is_quiet(&self, id: &CallId) -> bool {
+        self.open_children(id).next().is_none()
+    }
+
+    /// The branch of the call that `id` was made under.
+    pub fn maker(&self, id: &CallId) -> Option<&BranchName> {
+        let parent = self.get(id)?.parent.as_ref()?;
+        self.get(parent).map(|parent| &parent.branch)
     }
 }

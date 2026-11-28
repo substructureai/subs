@@ -1,11 +1,23 @@
 use serde_json::Value;
 
-use crate::{Actor, Call, CallId, Event, Move, NewCall, Outcome, Refused};
+use crate::branch::Next;
+use crate::call::DECIDE;
+use crate::{
+    Actor, BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome, Refused,
+};
 
 impl Actor {
-    pub(crate) fn open(&mut self, new: NewCall) -> Result<(), Refused> {
+    pub(crate) fn open(
+        &mut self,
+        new: NewCall,
+        parent: Option<&CallId>,
+        cause: Option<&CallId>,
+    ) -> Result<(), Refused> {
         if self.calls.get(&new.id).is_some() {
             return Ok(());
+        }
+        if new.kind == DECIDE {
+            return Err(Refused::Decision);
         }
         if !self.branches.contains_key(&new.branch) {
             return Err(Refused::UnknownBranch(new.branch));
@@ -15,13 +27,18 @@ impl Actor {
         {
             return Err(Refused::UnknownNode(from.clone()));
         }
+        let parent = match parent {
+            Some(id) if self.calls.is_open(id) => self.calls.get(id),
+            Some(id) => return Err(Refused::Closed(id.clone())),
+            None => None,
+        };
         let call = Call {
-            root: new.id.clone(),
+            root: parent.map_or(&new.id, |parent| &parent.root).clone(),
+            parent: parent.map(|parent| parent.id.clone()),
+            cause: cause.cloned(),
             id: new.id,
             kind: new.kind,
             branch: new.branch,
-            parent: None,
-            cause: None,
             from: new.from,
             trace: new.trace,
             body: new.body,
@@ -48,6 +65,27 @@ impl Actor {
         }
     }
 
+    pub(crate) fn append(
+        &mut self,
+        branch: BranchName,
+        id: NodeId,
+        body: Value,
+        answers: Option<CallId>,
+        by: CallId,
+    ) {
+        if self.history.get(&id).is_some() {
+            return;
+        }
+        let parent = self.branches[&branch].tip.clone();
+        let node = Node {
+            id,
+            parent,
+            body,
+            answers,
+        };
+        self.emit(Event::NodeAppended { node, branch, by });
+    }
+
     pub(crate) fn move_branch(&mut self, to: Move, by: Option<CallId>) -> Result<(), Refused> {
         if let Some(tip) = &to.tip
             && self.history.get(tip).is_none()
@@ -64,5 +102,42 @@ impl Actor {
             by,
         });
         Ok(())
+    }
+
+    pub(crate) fn settle(&mut self) {
+        while let Some(next) = self
+            .branches
+            .values()
+            .find_map(|branch| branch.next(|served| self.calls.is_quiet(served)))
+        {
+            match next {
+                Next::Decide(serving) => self.open_decision(serving),
+                Next::Close(served) => self.close(&served, Outcome::Ok, None, None),
+            }
+        }
+    }
+
+    fn open_decision(&mut self, serving: CallId) {
+        let served = self.calls.get(&serving).expect("served calls exist");
+        let until = self.position();
+        let decision = Decision {
+            branch: served.branch.clone(),
+            serving: serving.clone(),
+            since: self.branches[&served.branch].seen(),
+            until,
+        };
+        let call = Call {
+            id: CallId(format!("{serving}/decide@{until}")),
+            kind: DECIDE.into(),
+            branch: served.branch.clone(),
+            parent: Some(serving),
+            root: served.root.clone(),
+            cause: None,
+            from: None,
+            trace: None,
+            body: serde_json::to_value(decision).expect("a decision is plain data"),
+            deadline: served.deadline,
+        };
+        self.emit(Event::CallOpened { call });
     }
 }

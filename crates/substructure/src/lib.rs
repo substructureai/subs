@@ -10,8 +10,8 @@ mod rules;
 
 pub use actor::Actor;
 pub use branch::Branch;
-pub use call::{Call, Outcome};
-pub use command::{Command, Move, NewCall, Refused, Reply};
+pub use call::{BRANCH, Call, DECIDE, Outcome};
+pub use command::{Action, Command, Decision, Move, NewCall, Refused, Reply};
 pub use event::{Event, Fact};
 pub use history::Node;
 pub use ids::{BranchName, CallId, NodeId, Position, Time};
