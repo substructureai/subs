@@ -74,7 +74,7 @@ pub fn name(branch: &str) -> BranchName {
     branch.into()
 }
 
-pub fn send(actor: &mut Actor, id: &str, branch: &str) -> Result<Vec<Event>, Refused> {
+pub fn send_turn(actor: &mut Actor, id: &str, branch: &str) -> Result<Vec<Event>, Refused> {
     apply(
         actor,
         Command::Act(Action::Send(call(id, "branch", branch))),
@@ -111,4 +111,12 @@ pub fn opened(events: &[Event]) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// The log position where `call` opened.
+pub fn opened_at(actor: &Actor, call: &CallId) -> usize {
+    let mut log = actor.log(0, None, None);
+    let opened =
+        log.find(|(_, fact)| matches!(&fact.event, Event::CallOpened { call: c } if &c.id == call));
+    opened.expect("the call opened").0
 }

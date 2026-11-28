@@ -8,7 +8,7 @@ use support::*;
 fn an_idle_branch_serves_a_call_by_deciding_under_it() {
     let mut actor = actor();
 
-    let events = send(&mut actor, "turn", "main").unwrap();
+    let events = send_turn(&mut actor, "turn", "main").unwrap();
 
     let decision = actor.call(&deciding(&actor, "main")).unwrap().clone();
     assert_eq!(
@@ -24,7 +24,7 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
             branch: name("main"),
             serving: "turn".into(),
             since: 0,
-            until: 2,
+            until: opened_at(&actor, &decision.id),
         }
     );
     assert_eq!(
@@ -36,11 +36,11 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
 #[test]
 fn a_branch_ends_its_call_with_a_reply_or_when_nothing_under_it_is_open() {
     let mut actor = actor();
-    send(&mut actor, "replied", "main").unwrap();
+    send_turn(&mut actor, "replied", "main").unwrap();
     let reply = Action::Reply(reply("replied", Outcome::Ok, json!("done")));
     decide(&mut actor, "main", vec![reply]).unwrap();
 
-    send(&mut actor, "quiet", "main").unwrap();
+    send_turn(&mut actor, "quiet", "main").unwrap();
     let events = decide(&mut actor, "main", vec![append("n1")]).unwrap();
 
     assert_eq!(outcome(&actor, "replied"), Some(Outcome::Ok));
@@ -51,7 +51,8 @@ fn a_branch_ends_its_call_with_a_reply_or_when_nothing_under_it_is_open() {
 #[test]
 fn a_branch_decides_again_when_a_call_it_made_closes() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
+    let first = deciding(&actor, "main");
     decide(
         &mut actor,
         "main",
@@ -69,23 +70,25 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
     let second = actor.call(&deciding(&actor, "main")).unwrap();
     let decision: Decision = from_value(second.body.clone()).unwrap();
     assert_eq!(second.parent, Some(CallId::from("turn")));
-    assert_eq!((decision.since, decision.until), (2, 6));
+    assert_eq!(decision.since, opened_at(&actor, &first));
+    assert_eq!(decision.until, opened_at(&actor, &second.id));
+    let main = name("main");
+    let new: Vec<_> = actor
+        .log(decision.since, Some(decision.until), Some(&main))
+        .map(|(_, fact)| fact.event.clone())
+        .collect();
+    assert_eq!(closed(&new).last(), Some(&("model".into(), Outcome::Ok)));
     assert_eq!(outcome(&actor, "turn"), None);
 }
 
 #[test]
 fn a_failed_decision_fails_the_call_it_serves() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
-    send(&mut actor, "next", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "next", "main").unwrap();
     let decision = deciding(&actor, "main");
 
-    let timed_out = Reply {
-        call: decision,
-        outcome: Outcome::TimedOut,
-        body: None,
-        usage: None,
-    };
+    let timed_out = Reply::new(decision, Outcome::TimedOut);
     act(&mut actor, Action::Reply(timed_out)).unwrap();
 
     assert_eq!(outcome(&actor, "turn"), Some(Outcome::TimedOut));
@@ -98,9 +101,9 @@ fn a_failed_decision_fails_the_call_it_serves() {
 #[test]
 fn calls_that_arrive_while_a_branch_is_busy_are_served_first_in_first_out() {
     let mut actor = actor();
-    send(&mut actor, "first", "main").unwrap();
-    send(&mut actor, "second", "main").unwrap();
-    send(&mut actor, "third", "main").unwrap();
+    send_turn(&mut actor, "first", "main").unwrap();
+    send_turn(&mut actor, "second", "main").unwrap();
+    send_turn(&mut actor, "third", "main").unwrap();
     let main = |actor: &substructure::Actor| actor.branch(&name("main")).unwrap().clone();
     assert_eq!(
         main(&actor).mailbox,
@@ -118,10 +121,10 @@ fn calls_that_arrive_while_a_branch_is_busy_are_served_first_in_first_out() {
 #[test]
 fn a_call_arriving_mid_decision_is_decided_on_once_the_open_decision_closes() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     let first = deciding(&actor, "main");
 
-    let arrival = send(&mut actor, "message", "main").unwrap();
+    let arrival = send_turn(&mut actor, "message", "main").unwrap();
     assert_eq!(opened(&arrival), vec!["message".to_string()]);
 
     let events = decide(&mut actor, "main", vec![]).unwrap();
@@ -134,9 +137,9 @@ fn a_call_arriving_mid_decision_is_decided_on_once_the_open_decision_closes() {
 #[test]
 fn a_worker_refuses_merges_or_cancels_waiting_calls() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     for waiting in ["refused", "merged", "cancelled"] {
-        send(&mut actor, waiting, "main").unwrap();
+        send_turn(&mut actor, waiting, "main").unwrap();
     }
     decide(&mut actor, "main", vec![]).unwrap();
 
@@ -164,7 +167,7 @@ fn a_worker_refuses_merges_or_cancels_waiting_calls() {
 #[test]
 fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     decide(
         &mut actor,
         "main",
@@ -191,7 +194,7 @@ fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
 #[test]
 fn a_refused_decision_applies_none_of_its_actions() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     let before = actor.clone();
 
     let refused = decide(

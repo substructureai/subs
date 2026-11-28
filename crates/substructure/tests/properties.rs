@@ -378,4 +378,33 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn an_open_call_made_from_a_node_stays_on_its_makers_path(steps in steps()) {
+        for actor in run(steps) {
+            for call in actor.open_calls() {
+                let (Some(from), Some(parent)) = (&call.from, &call.parent) else {
+                    continue;
+                };
+                let maker = &actor.call(parent).unwrap().branch;
+                let tip = actor.branch(maker).unwrap().tip.clone();
+                let path = tip.map(|tip| actor.path(&tip)).unwrap_or_default();
+                prop_assert!(path.iter().any(|node| &node.id == from), "{}", call.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_served_call_has_something_open_under_it_until_it_closes(steps in steps()) {
+        for actor in run(steps) {
+            let served = opened(&actor)
+                .filter(|call| call.kind == DECIDE)
+                .filter_map(|call| call.parent.as_ref())
+                .filter(|served| actor.outcome(served).is_none());
+            for served in served {
+                let under = actor.open_calls().any(|call| call.parent.as_ref() == Some(served));
+                prop_assert!(under, "{} is served with nothing open under it", served);
+            }
+        }
+    }
 }

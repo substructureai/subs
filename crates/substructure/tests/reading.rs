@@ -7,7 +7,7 @@ use support::*;
 /// main runs a turn that calls a subagent on helper, which calls a tool.
 fn subagent_at_work() -> Actor {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     decide(
         &mut actor,
         "main",
@@ -59,7 +59,7 @@ fn a_branch_reads_its_own_facts_and_the_calls_it_made() {
 #[test]
 fn a_host_finds_every_open_call_and_each_branchs_oldest_first() {
     let mut actor = subagent_at_work();
-    send(&mut actor, "waiting", "helper").unwrap();
+    send_turn(&mut actor, "waiting", "helper").unwrap();
 
     let everywhere: Vec<_> = actor.open_calls().map(|call| call.id.0.clone()).collect();
     let branches: Vec<_> = actor.branches().map(|(name, _)| name.0.clone()).collect();
@@ -105,5 +105,10 @@ fn the_log_replays_to_the_same_actor_and_reads_the_past_as_it_was() {
     assert_eq!(replayed, actor);
     assert_eq!(outcome(&past, "tool"), None);
     assert_eq!(outcome(&actor, "tool"), Some(Outcome::Ok));
-    assert_eq!(past.open(&name("helper")).len(), 2);
+    let open_then: Vec<_> = past
+        .open(&name("helper"))
+        .iter()
+        .map(|call| call.id.0.clone())
+        .collect();
+    assert_eq!(open_then, ["subagent", "tool"]);
 }

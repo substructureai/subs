@@ -23,7 +23,7 @@ fn path(actor: &substructure::Actor, branch: &str) -> Vec<String> {
 #[test]
 fn a_reply_to_a_call_made_from_a_node_becomes_the_next_node_on_the_makers_branch() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     decide(
         &mut actor,
         "main",
@@ -61,7 +61,7 @@ fn a_reply_to_a_call_made_from_a_node_becomes_the_next_node_on_the_makers_branch
 #[test]
 fn only_a_call_is_made_from_a_node_and_only_from_its_makers_path() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     let keep_turn_open = Action::Call(call("keep", "tool", "main"));
     let left_behind = vec![append("question"), append("elsewhere"), keep_turn_open];
     decide(&mut actor, "main", left_behind).unwrap();
@@ -70,7 +70,7 @@ fn only_a_call_is_made_from_a_node_and_only_from_its_makers_path() {
         ..create("main", None)
     };
     act(&mut actor, Action::Move(rewind)).unwrap();
-    send(&mut actor, "next", "main").unwrap();
+    send_turn(&mut actor, "next", "main").unwrap();
 
     let off_path = decide(
         &mut actor,
@@ -109,7 +109,7 @@ fn only_a_call_is_made_from_a_node_and_only_from_its_makers_path() {
 #[test]
 fn moving_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     decide(
         &mut actor,
         "main",
@@ -137,7 +137,7 @@ fn moving_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
 /// main asked a model, which answered with a tool call to grep.
 fn asked_for_grep() -> substructure::Actor {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     decide(
         &mut actor,
         "main",
@@ -194,7 +194,7 @@ fn a_fork_seals_calls_whose_answers_landed_on_another_branch() {
         Action::Reply(reply("grep", Outcome::Ok, json!("found"))),
     )
     .unwrap();
-    send(&mut actor, "fork turn", "fork").unwrap();
+    send_turn(&mut actor, "fork turn", "fork").unwrap();
     let model = |from| Action::Call(made_from("fork model", "model", "fork", from));
 
     let unsealed = decide(&mut actor, "fork", vec![model("first model")]);

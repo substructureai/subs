@@ -60,7 +60,7 @@ fn a_repeated_id_does_nothing() {
 #[test]
 fn calls_and_nodes_share_one_id_space_and_slash_is_reserved() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     decide(
         &mut actor,
         "main",
@@ -70,7 +70,7 @@ fn calls_and_nodes_share_one_id_space_and_slash_is_reserved() {
         ],
     )
     .unwrap();
-    send(&mut actor, "next", "main").unwrap();
+    send_turn(&mut actor, "next", "main").unwrap();
 
     let node_named_like_a_call = decide(&mut actor, "main", vec![append("keep")]);
     let call_named_like_a_node = act(&mut actor, Action::Send(call("question", "tool", "main")));
@@ -147,7 +147,7 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
 #[test]
 fn closing_a_call_cancels_what_it_started_innermost_first() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     decide(
         &mut actor,
         "main",
@@ -163,7 +163,7 @@ fn closing_a_call_cancels_what_it_started_innermost_first() {
         vec![Action::Call(call("grep", "tool", "helper"))],
     )
     .unwrap();
-    send(&mut actor, "later", "helper").unwrap();
+    send_turn(&mut actor, "later", "helper").unwrap();
     let told_of_later = deciding(&actor, "helper").0;
 
     let events = act(
@@ -227,7 +227,7 @@ fn a_call_never_has_a_later_deadline_than_its_parent() {
 #[test]
 fn the_host_times_out_a_call_and_everything_under_it_is_cancelled() {
     let mut actor = actor();
-    send(&mut actor, "turn", "main").unwrap();
+    send_turn(&mut actor, "turn", "main").unwrap();
     decide(
         &mut actor,
         "main",
@@ -235,12 +235,7 @@ fn the_host_times_out_a_call_and_everything_under_it_is_cancelled() {
     )
     .unwrap();
 
-    let timed_out = Reply {
-        call: "turn".into(),
-        outcome: Outcome::TimedOut,
-        body: None,
-        usage: None,
-    };
+    let timed_out = Reply::new("turn".into(), Outcome::TimedOut);
     let events = act(&mut actor, Action::Reply(timed_out)).unwrap();
 
     assert_eq!(
