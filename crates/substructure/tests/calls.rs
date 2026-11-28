@@ -1,0 +1,108 @@
+mod support;
+
+use serde_json::json;
+use substructure::{CallId, Command, Event, Outcome, Refused};
+use support::*;
+
+#[test]
+fn a_call_sent_from_outside_is_the_root_of_its_own_tree() {
+    let mut actor = actor();
+
+    let events = apply(&mut actor, Command::Send(call("c1", "tool", "main"))).unwrap();
+
+    let opened = actor.call(&CallId::from("c1")).unwrap();
+    assert_eq!(
+        events,
+        vec![Event::CallOpened {
+            call: opened.clone()
+        }]
+    );
+    assert_eq!(opened.root, CallId::from("c1"));
+    assert_eq!((opened.parent.clone(), opened.cause.clone()), (None, None));
+    assert_eq!(outcome(&actor, "c1"), None);
+}
+
+#[test]
+fn a_call_closes_once_and_later_replies_do_nothing() {
+    let mut actor = actor();
+    apply(&mut actor, Command::Send(call("c1", "tool", "main"))).unwrap();
+
+    let first = apply(
+        &mut actor,
+        Command::Reply(reply("c1", Outcome::Ok, json!(1))),
+    )
+    .unwrap();
+    let late = apply(
+        &mut actor,
+        Command::Reply(reply("c1", Outcome::Error, json!(2))),
+    )
+    .unwrap();
+    let cancel = apply(&mut actor, Command::Cancel { call: "c1".into() }).unwrap();
+
+    assert_eq!(closed(&first), vec![("c1".into(), Outcome::Ok)]);
+    assert!(late.is_empty() && cancel.is_empty());
+    assert_eq!(outcome(&actor, "c1"), Some(Outcome::Ok));
+}
+
+#[test]
+fn a_repeated_id_does_nothing() {
+    let mut actor = actor();
+    apply(&mut actor, Command::Send(call("c1", "tool", "main"))).unwrap();
+
+    let mut again = call("c1", "model", "main");
+    again.body = json!("different");
+    let events = apply(&mut actor, Command::Send(again)).unwrap();
+
+    assert!(events.is_empty());
+    assert_eq!(actor.call(&CallId::from("c1")).unwrap().kind, "tool");
+}
+
+#[test]
+fn a_refused_command_writes_nothing() {
+    let mut actor = actor();
+    let before = actor.clone();
+
+    let refusals = [
+        apply(&mut actor, Command::Send(call("c1", "tool", "nowhere"))),
+        apply(
+            &mut actor,
+            Command::Reply(reply("ghost", Outcome::Ok, json!(1))),
+        ),
+        apply(&mut actor, create("fork", Some("ghost"))),
+    ];
+
+    assert_eq!(
+        refusals.map(Result::unwrap_err),
+        [
+            Refused::UnknownBranch("nowhere".into()),
+            Refused::UnknownCall("ghost".into()),
+            Refused::UnknownNode("ghost".into()),
+        ]
+    );
+    assert_eq!(actor, before);
+}
+
+#[test]
+fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
+    let mut actor = actor();
+    apply(&mut actor, Command::Send(call("c1", "tool", "main"))).unwrap();
+    let dispatched = |attempt| Command::Dispatched {
+        call: "c1".into(),
+        attempt,
+        executor: "mcp".into(),
+    };
+
+    let first = apply(&mut actor, dispatched(1)).unwrap();
+    apply(&mut actor, Command::Cancel { call: "c1".into() }).unwrap();
+    let after_close = apply(&mut actor, dispatched(2)).unwrap();
+
+    assert_eq!(
+        first,
+        vec![Event::CallDispatched {
+            call: "c1".into(),
+            attempt: 1,
+            executor: "mcp".into()
+        }]
+    );
+    assert!(after_close.is_empty());
+}
