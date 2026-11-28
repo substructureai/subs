@@ -3433,6 +3433,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "substructure"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "substructure-host"
 version = "0.10.5"
 dependencies = [
