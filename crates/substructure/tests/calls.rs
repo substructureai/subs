@@ -8,7 +8,7 @@ use support::*;
 fn a_call_sent_from_outside_is_the_root_of_its_own_tree() {
     let mut actor = actor();
 
-    let events = apply(&mut actor, Command::Send(call("c1", "tool", "main"))).unwrap();
+    let events = act(&mut actor, Action::Send(call("c1", "tool", "main"))).unwrap();
 
     let opened = actor.call(&CallId::from("c1")).unwrap();
     assert_eq!(
@@ -25,19 +25,19 @@ fn a_call_sent_from_outside_is_the_root_of_its_own_tree() {
 #[test]
 fn a_call_closes_once_and_later_replies_do_nothing() {
     let mut actor = actor();
-    apply(&mut actor, Command::Send(call("c1", "tool", "main"))).unwrap();
+    act(&mut actor, Action::Send(call("c1", "tool", "main"))).unwrap();
 
-    let first = apply(
+    let first = act(
         &mut actor,
-        Command::Reply(reply("c1", Outcome::Ok, json!(1))),
+        Action::Reply(reply("c1", Outcome::Ok, json!(1))),
     )
     .unwrap();
-    let late = apply(
+    let late = act(
         &mut actor,
-        Command::Reply(reply("c1", Outcome::Error, json!(2))),
+        Action::Reply(reply("c1", Outcome::Error, json!(2))),
     )
     .unwrap();
-    let cancel = apply(&mut actor, Command::Cancel { call: "c1".into() }).unwrap();
+    let cancel = act(&mut actor, Action::Cancel { call: "c1".into() }).unwrap();
 
     assert_eq!(closed(&first), vec![("c1".into(), Outcome::Ok)]);
     assert!(late.is_empty() && cancel.is_empty());
@@ -47,11 +47,11 @@ fn a_call_closes_once_and_later_replies_do_nothing() {
 #[test]
 fn a_repeated_id_does_nothing() {
     let mut actor = actor();
-    apply(&mut actor, Command::Send(call("c1", "tool", "main"))).unwrap();
+    act(&mut actor, Action::Send(call("c1", "tool", "main"))).unwrap();
 
     let mut again = call("c1", "model", "main");
     again.body = json!("different");
-    let events = apply(&mut actor, Command::Send(again)).unwrap();
+    let events = act(&mut actor, Action::Send(again)).unwrap();
 
     assert!(events.is_empty());
     assert_eq!(actor.call(&CallId::from("c1")).unwrap().kind, "tool");
@@ -65,18 +65,18 @@ fn calls_and_nodes_share_one_id_space_and_slash_is_reserved() {
         &mut actor,
         "main",
         vec![
-            append("main", "question"),
+            append("question"),
             Action::Call(call("keep", "tool", "main")),
         ],
     )
     .unwrap();
     send(&mut actor, "next", "main").unwrap();
 
-    let node_named_like_a_call = decide(&mut actor, "main", vec![append("main", "keep")]);
-    let call_named_like_a_node = apply(&mut actor, Command::Send(call("question", "tool", "main")));
-    let derived_looking = apply(
+    let node_named_like_a_call = decide(&mut actor, "main", vec![append("keep")]);
+    let call_named_like_a_node = act(&mut actor, Action::Send(call("question", "tool", "main")));
+    let derived_looking = act(
         &mut actor,
-        Command::Send(call("turn/decide@3", "tool", "main")),
+        Action::Send(call("turn/decide@3", "tool", "main")),
     );
 
     assert_eq!(node_named_like_a_call, Err(Refused::Taken("keep".into())));
@@ -96,12 +96,14 @@ fn a_refused_command_writes_nothing() {
     let before = actor.clone();
 
     let refusals = [
-        apply(&mut actor, Command::Send(call("c1", "tool", "nowhere"))),
-        apply(
+        act(&mut actor, Action::Send(call("c1", "tool", "nowhere"))),
+        act(
             &mut actor,
-            Command::Reply(reply("ghost", Outcome::Ok, json!(1))),
+            Action::Reply(reply("ghost", Outcome::Ok, json!(1))),
         ),
-        apply(&mut actor, Command::Move(create("fork", Some("ghost")))),
+        act(&mut actor, Action::Move(create("fork", Some("ghost")))),
+        act(&mut actor, Action::Call(call("c2", "tool", "main"))),
+        act(&mut actor, append("n1")),
     ];
 
     assert_eq!(
@@ -110,6 +112,8 @@ fn a_refused_command_writes_nothing() {
             Refused::UnknownBranch("nowhere".into()),
             Refused::UnknownCall("ghost".into()),
             Refused::UnknownNode("ghost".into()),
+            Refused::Outside,
+            Refused::Outside,
         ]
     );
     assert_eq!(actor, before);
@@ -118,7 +122,7 @@ fn a_refused_command_writes_nothing() {
 #[test]
 fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
     let mut actor = actor();
-    apply(&mut actor, Command::Send(call("c1", "tool", "main"))).unwrap();
+    act(&mut actor, Action::Send(call("c1", "tool", "main"))).unwrap();
     let dispatched = |attempt| Command::Dispatched {
         call: "c1".into(),
         attempt,
@@ -126,7 +130,7 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
     };
 
     let first = apply(&mut actor, dispatched(1)).unwrap();
-    apply(&mut actor, Command::Cancel { call: "c1".into() }).unwrap();
+    act(&mut actor, Action::Cancel { call: "c1".into() }).unwrap();
     let after_close = apply(&mut actor, dispatched(2)).unwrap();
 
     assert_eq!(
@@ -162,9 +166,9 @@ fn closing_a_call_cancels_what_it_started_innermost_first() {
     send(&mut actor, "later", "helper").unwrap();
     let told_of_later = deciding(&actor, "helper").0;
 
-    let events = apply(
+    let events = act(
         &mut actor,
-        Command::Cancel {
+        Action::Cancel {
             call: "turn".into(),
         },
     )
@@ -193,7 +197,7 @@ fn a_call_never_has_a_later_deadline_than_its_parent() {
         deadline: Some(Time(100)),
         ..call("turn", "branch", "main")
     };
-    apply(&mut actor, Command::Send(turn)).unwrap();
+    act(&mut actor, Action::Send(turn)).unwrap();
     let due = |id: &str, deadline: Option<u64>| NewCall {
         deadline: deadline.map(Time),
         ..call(id, "tool", "main")
@@ -237,7 +241,7 @@ fn the_host_times_out_a_call_and_everything_under_it_is_cancelled() {
         body: None,
         usage: None,
     };
-    let events = apply(&mut actor, Command::Reply(timed_out)).unwrap();
+    let events = act(&mut actor, Action::Reply(timed_out)).unwrap();
 
     assert_eq!(
         closed(&events),

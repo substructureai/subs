@@ -41,7 +41,7 @@ fn a_branch_ends_its_call_with_a_reply_or_when_nothing_under_it_is_open() {
     decide(&mut actor, "main", vec![reply]).unwrap();
 
     send(&mut actor, "quiet", "main").unwrap();
-    let events = decide(&mut actor, "main", vec![append("main", "n1")]).unwrap();
+    let events = decide(&mut actor, "main", vec![append("n1")]).unwrap();
 
     assert_eq!(outcome(&actor, "replied"), Some(Outcome::Ok));
     assert_eq!(closed(&events).last(), Some(&("quiet".into(), Outcome::Ok)));
@@ -60,9 +60,9 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
     .unwrap();
     assert_eq!(actor.branch(&name("main")).unwrap().deciding, None);
 
-    apply(
+    act(
         &mut actor,
-        Command::Reply(reply("model", Outcome::Ok, json!("hi"))),
+        Action::Reply(reply("model", Outcome::Ok, json!("hi"))),
     )
     .unwrap();
 
@@ -86,7 +86,7 @@ fn a_failed_decision_fails_the_call_it_serves() {
         body: None,
         usage: None,
     };
-    apply(&mut actor, Command::Reply(timed_out)).unwrap();
+    act(&mut actor, Action::Reply(timed_out)).unwrap();
 
     assert_eq!(outcome(&actor, "turn"), Some(Outcome::TimedOut));
     assert_eq!(
@@ -145,7 +145,7 @@ fn a_worker_refuses_merges_or_cancels_waiting_calls() {
         "main",
         vec![
             Action::Reply(reply("refused", Outcome::Error, json!("busy"))),
-            append("main", "merged message"),
+            append("merged message"),
             Action::Reply(reply("merged", Outcome::Ok, json!("merged"))),
             Action::Cancel {
                 call: "cancelled".into(),
@@ -173,9 +173,9 @@ fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
     .unwrap();
     assert_eq!(outcome(&actor, "turn"), Some(Outcome::Ok));
 
-    let events = apply(
+    let events = act(
         &mut actor,
-        Command::Reply(reply("detached", Outcome::Ok, json!(1))),
+        Action::Reply(reply("detached", Outcome::Ok, json!(1))),
     )
     .unwrap();
 
@@ -197,10 +197,7 @@ fn a_refused_decision_applies_none_of_its_actions() {
     let refused = decide(
         &mut actor,
         "main",
-        vec![
-            append("main", "n1"),
-            Action::Call(call("lost", "tool", "nowhere")),
-        ],
+        vec![append("n1"), Action::Call(call("lost", "tool", "nowhere"))],
     );
 
     assert_eq!(refused, Err(Refused::UnknownBranch("nowhere".into())));

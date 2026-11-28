@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, Actor, Command, Event, NewCall, Outcome, Time};
+use substructure::{Action, Actor, Event, NewCall, Outcome, Time};
 use support::*;
 
 /// main runs a turn that calls a subagent on helper, which calls a tool.
@@ -12,7 +12,7 @@ fn subagent_at_work() -> Actor {
         &mut actor,
         "main",
         vec![
-            append("main", "question"),
+            append("question"),
             Action::Move(create("helper", Some("question"))),
             Action::Call(call("subagent", "branch", "helper")),
         ],
@@ -25,7 +25,7 @@ fn subagent_at_work() -> Actor {
     decide(
         &mut actor,
         "helper",
-        vec![append("helper", "plan"), Action::Call(tool)],
+        vec![append("plan"), Action::Call(tool)],
     )
     .unwrap();
     actor
@@ -86,9 +86,9 @@ fn open_lists_a_branchs_open_calls_oldest_first_with_their_deadlines() {
 fn the_log_replays_to_the_same_actor_and_reads_the_past_as_it_was() {
     let mut actor = subagent_at_work();
     let before_reply = actor.log(0, None, None).count();
-    apply(
+    act(
         &mut actor,
-        Command::Reply(reply("tool", Outcome::Ok, json!("done"))),
+        Action::Reply(reply("tool", Outcome::Ok, json!("done"))),
     )
     .unwrap();
 

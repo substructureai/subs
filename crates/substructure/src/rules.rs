@@ -5,7 +5,8 @@ use serde_json::Value;
 use crate::branch::Next;
 use crate::call::DECIDE;
 use crate::{
-    Actor, BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome, Refused,
+    Actor, BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome,
+    Refused, Reply,
 };
 
 impl Actor {
@@ -107,13 +108,14 @@ impl Actor {
             .min()
     }
 
-    pub(crate) fn close(
-        &mut self,
-        id: &CallId,
-        outcome: Outcome,
-        body: Option<Value>,
-        usage: Option<Value>,
-    ) {
+    pub(crate) fn close(&mut self, reply: Reply) {
+        let Reply {
+            call: id,
+            outcome,
+            body,
+            usage,
+        } = reply;
+        let id = &id;
         if !self.calls.is_open(id) {
             return;
         }
@@ -144,7 +146,7 @@ impl Actor {
             && outcome != Outcome::Ok
             && let Some(served) = call.parent.clone()
         {
-            self.close(&served, outcome, None, None);
+            self.close(Reply::new(served, outcome));
         }
     }
 
@@ -201,7 +203,7 @@ impl Actor {
             .map(|call| call.id.clone())
             .collect();
         for call in left {
-            self.close(&call, Outcome::Cancelled, None, None);
+            self.close(Reply::new(call, Outcome::Cancelled));
         }
     }
 
@@ -213,7 +215,7 @@ impl Actor {
         {
             match next {
                 Next::Decide(serving) => self.open_decision(serving),
-                Next::Close(served) => self.close(&served, Outcome::Ok, None, None),
+                Next::Close(served) => self.close(Reply::new(served, Outcome::Ok)),
             }
         }
     }

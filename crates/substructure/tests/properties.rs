@@ -135,7 +135,7 @@ impl World {
         let mut actor = actor();
         for branch in ["left", "right"] {
             actor
-                .apply(Time(0), Command::Move(create(branch, None)))
+                .apply(Time(0), Command::Act(Action::Move(create(branch, None))))
                 .unwrap();
         }
         Self { actor, fresh: 0 }
@@ -143,21 +143,7 @@ impl World {
 
     fn step(&mut self, step: Step) -> Option<Result<(), Refused>> {
         let command = match step {
-            Step::Outside(Act::Send(make)) => Command::Send(self.new_call(make, None)),
-            Step::Outside(Act::Move {
-                branch,
-                tip,
-                worker,
-            }) => Command::Move(self.moved(branch, tip, worker)),
-            Step::Outside(Act::Reply {
-                call,
-                outcome,
-                body,
-            }) => Command::Reply(self.reply(call, outcome, body)?),
-            Step::Outside(Act::Cancel { call }) => Command::Cancel {
-                call: pick(&self.calls(), call)?,
-            },
-            Step::Outside(_) => return None,
+            Step::Outside(act) => Command::Act(self.action(act, None)?),
             Step::Dispatched { call } => Command::Dispatched {
                 call: pick(&self.calls(), call)?,
                 attempt: 1,
@@ -173,7 +159,7 @@ impl World {
                 let branch = self.actor.call(&call)?.branch.clone();
                 let actions = actions
                     .into_iter()
-                    .filter_map(|act| self.action(act, &branch))
+                    .filter_map(|act| self.action(act, Some(&branch)))
                     .collect();
                 Command::Decide { call, actions }
             }
@@ -182,10 +168,9 @@ impl World {
         Some(self.actor.apply(at, command).map(|_| ()))
     }
 
-    fn action(&mut self, act: Act, deciding: &BranchName) -> Option<Action> {
+    fn action(&mut self, act: Act, deciding: Option<&BranchName>) -> Option<Action> {
         Some(match act {
             Act::Append { answers } => Action::Append {
-                branch: deciding.clone(),
                 node: NodeId(self.fresh("n")),
                 body: json!(null),
                 answers: answers.and_then(|call| pick(&self.calls(), call)),
@@ -195,7 +180,7 @@ impl World {
                 tip,
                 worker,
             } => Action::Move(self.moved(branch, tip, worker)),
-            Act::Call(make) => Action::Call(self.new_call(make, Some(deciding))),
+            Act::Call(make) => Action::Call(self.new_call(make, deciding)),
             Act::Send(make) => Action::Send(self.new_call(make, None)),
             Act::Reply {
                 call,

@@ -14,13 +14,17 @@ pub fn config() -> Config {
 
 pub fn actor() -> Actor {
     let mut actor = Actor::new(config());
-    apply(&mut actor, Command::Move(create("main", None))).unwrap();
+    act(&mut actor, Action::Move(create("main", None))).unwrap();
     actor
 }
 
 pub fn apply(actor: &mut Actor, command: Command) -> Result<Vec<Event>, Refused> {
     let facts = actor.apply(Time(0), command)?;
     Ok(facts.iter().map(|fact| fact.event.clone()).collect())
+}
+
+pub fn act(actor: &mut Actor, action: Action) -> Result<Vec<Event>, Refused> {
+    apply(actor, Command::Act(action))
 }
 
 pub fn create(branch: &str, tip: Option<&str>) -> Move {
@@ -71,7 +75,10 @@ pub fn name(branch: &str) -> BranchName {
 }
 
 pub fn send(actor: &mut Actor, id: &str, branch: &str) -> Result<Vec<Event>, Refused> {
-    apply(actor, Command::Send(call(id, "branch", branch)))
+    apply(
+        actor,
+        Command::Act(Action::Send(call(id, "branch", branch))),
+    )
 }
 
 pub fn deciding(actor: &Actor, branch: &str) -> CallId {
@@ -88,9 +95,8 @@ pub fn decide(
     apply(actor, Command::Decide { call, actions })
 }
 
-pub fn append(branch: &str, node: &str) -> Action {
+pub fn append(node: &str) -> Action {
     Action::Append {
-        branch: branch.into(),
         node: node.into(),
         body: json!(node),
         answers: None,

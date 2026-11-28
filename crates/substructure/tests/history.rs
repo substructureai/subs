@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, Command, Move, NewCall, NodeId, Outcome, Refused};
+use substructure::{Action, Move, NewCall, NodeId, Outcome, Refused};
 use support::*;
 
 fn made_from(id: &str, kind: &str, branch: &str, node: &str) -> NewCall {
@@ -28,14 +28,14 @@ fn a_reply_to_a_call_made_from_a_node_becomes_the_next_node_on_the_makers_branch
         &mut actor,
         "main",
         vec![
-            append("main", "question"),
+            append("question"),
             Action::Call(made_from("model", "model", "main", "question")),
         ],
     )
     .unwrap();
-    apply(
+    act(
         &mut actor,
-        Command::Reply(reply("model", Outcome::Ok, json!("use a helper"))),
+        Action::Reply(reply("model", Outcome::Ok, json!("use a helper"))),
     )
     .unwrap();
     decide(
@@ -63,22 +63,19 @@ fn only_a_call_is_made_from_a_node_and_only_from_its_makers_path() {
     let mut actor = actor();
     send(&mut actor, "turn", "main").unwrap();
     let keep_turn_open = Action::Call(call("keep", "tool", "main"));
-    decide(
-        &mut actor,
-        "main",
-        vec![append("main", "question"), keep_turn_open],
-    )
-    .unwrap();
+    let left_behind = vec![append("question"), append("elsewhere"), keep_turn_open];
+    decide(&mut actor, "main", left_behind).unwrap();
+    let rewind = Move {
+        tip: Some("question".into()),
+        ..create("main", None)
+    };
+    act(&mut actor, Action::Move(rewind)).unwrap();
     send(&mut actor, "next", "main").unwrap();
 
     let off_path = decide(
         &mut actor,
         "main",
-        vec![
-            Action::Move(create("other", None)),
-            append("other", "elsewhere"),
-            Action::Call(made_from("tool", "tool", "main", "elsewhere")),
-        ],
+        vec![Action::Call(made_from("tool", "tool", "main", "elsewhere"))],
     );
     let sent_by_worker = decide(
         &mut actor,
@@ -87,9 +84,9 @@ fn only_a_call_is_made_from_a_node_and_only_from_its_makers_path() {
             "detached", "tool", "main", "question",
         ))],
     );
-    let sent_from_outside = apply(
+    let sent_from_outside = act(
         &mut actor,
-        Command::Send(made_from("outside", "tool", "main", "question")),
+        Action::Send(made_from("outside", "tool", "main", "question")),
     );
 
     assert_eq!(
@@ -117,8 +114,8 @@ fn moving_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
         &mut actor,
         "main",
         vec![
-            append("main", "kept"),
-            append("main", "dropped"),
+            append("kept"),
+            append("dropped"),
             Action::Call(made_from("still needed", "tool", "main", "kept")),
             Action::Call(made_from("stale", "tool", "main", "dropped")),
         ],
@@ -130,7 +127,7 @@ fn moving_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
         tip: Some("kept".into()),
         worker: None,
     };
-    let events = apply(&mut actor, Command::Move(rewind)).unwrap();
+    let events = act(&mut actor, Action::Move(rewind)).unwrap();
 
     assert_eq!(closed(&events), vec![("stale".into(), Outcome::Cancelled)]);
     assert_eq!(outcome(&actor, "still needed"), None);
@@ -145,14 +142,14 @@ fn asked_for_grep() -> substructure::Actor {
         &mut actor,
         "main",
         vec![
-            append("main", "question"),
+            append("question"),
             Action::Call(made_from("first model", "model", "main", "question")),
         ],
     )
     .unwrap();
-    apply(
+    act(
         &mut actor,
-        Command::Reply(reply("first model", Outcome::Ok, json!("grep"))),
+        Action::Reply(reply("first model", Outcome::Ok, json!("grep"))),
     )
     .unwrap();
     actor
@@ -170,9 +167,9 @@ fn a_model_call_is_refused_while_a_call_made_from_its_path_has_no_answer_on_it()
     let early = decide(&mut actor, "main", vec![grep(), model("first model")]);
     decide(&mut actor, "main", vec![grep()]).unwrap();
 
-    apply(
+    act(
         &mut actor,
-        Command::Reply(reply("grep", Outcome::Ok, json!("found"))),
+        Action::Reply(reply("grep", Outcome::Ok, json!("found"))),
     )
     .unwrap();
     let answered = decide(&mut actor, "main", vec![model("grep")]);
@@ -185,14 +182,14 @@ fn a_model_call_is_refused_while_a_call_made_from_its_path_has_no_answer_on_it()
 fn a_fork_seals_calls_whose_answers_landed_on_another_branch() {
     let mut actor = asked_for_grep();
     decide(&mut actor, "main", vec![grep()]).unwrap();
-    apply(
+    act(
         &mut actor,
-        Command::Move(create("fork", Some("first model"))),
+        Action::Move(create("fork", Some("first model"))),
     )
     .unwrap();
-    apply(
+    act(
         &mut actor,
-        Command::Reply(reply("grep", Outcome::Ok, json!("found"))),
+        Action::Reply(reply("grep", Outcome::Ok, json!("found"))),
     )
     .unwrap();
     send(&mut actor, "fork turn", "fork").unwrap();
@@ -200,7 +197,6 @@ fn a_fork_seals_calls_whose_answers_landed_on_another_branch() {
 
     let unsealed = decide(&mut actor, "fork", vec![model("first model")]);
     let seal = Action::Append {
-        branch: name("fork"),
         node: "stub".into(),
         body: json!("not run on this fork"),
         answers: Some("grep".into()),
