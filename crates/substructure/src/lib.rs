@@ -8,7 +8,7 @@ mod ids;
 mod read;
 mod rules;
 
-pub use actor::Actor;
+pub use actor::{Actor, Config};
 pub use branch::Branch;
 pub use call::{BRANCH, Call, DECIDE, Outcome};
 pub use command::{Action, Command, Decision, Move, NewCall, Refused, Reply};

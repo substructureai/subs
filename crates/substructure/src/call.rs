@@ -46,6 +46,10 @@ impl Calls {
         self.0.get(id).map(|entry| &entry.call)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &Call> {
+        self.0.values().map(|entry| &entry.call)
+    }
+
     pub fn outcome(&self, id: &CallId) -> Option<Outcome> {
         self.0.get(id).and_then(|entry| entry.outcome)
     }

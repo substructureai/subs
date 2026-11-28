@@ -98,6 +98,8 @@ pub enum Refused {
     Closed(CallId),
     #[error("{node} is not on the path of {branch}")]
     OffPath { node: NodeId, branch: BranchName },
+    #[error("{0} has no answer on the path")]
+    Unanswered(CallId),
 }
 
 impl Actor {

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use crate::branch::Next;
@@ -19,8 +21,13 @@ impl Actor {
         if new.kind == DECIDE {
             return Err(Refused::Decision);
         }
-        if !self.branches.contains_key(&new.branch) {
+        let Some(branch) = self.branches.get(&new.branch) else {
             return Err(Refused::UnknownBranch(new.branch));
+        };
+        if self.config.guarded.contains(&new.kind)
+            && let Some(call) = self.unanswered(new.from.as_ref().or(branch.tip.as_ref()))
+        {
+            return Err(Refused::Unanswered(call.clone()));
         }
         if let Some(from) = &new.from
             && self.history.get(from).is_none()
@@ -57,6 +64,26 @@ impl Actor {
         };
         self.emit(Event::CallOpened { call });
         Ok(())
+    }
+
+    fn unanswered(&self, tip: Option<&NodeId>) -> Option<&CallId> {
+        let path = self.history.path(tip);
+        let on_path: HashSet<_> = path.iter().map(|node| &node.id).collect();
+        let answered: HashSet<_> = path
+            .iter()
+            .filter_map(|node| node.answers.as_ref())
+            .collect();
+        self.calls
+            .iter()
+            .filter(|call| !self.config.guarded.contains(&call.kind))
+            .filter(|call| {
+                call.from
+                    .as_ref()
+                    .is_some_and(|from| on_path.contains(from))
+            })
+            .map(|call| &call.id)
+            .filter(|id| !answered.contains(id))
+            .min()
     }
 
     pub(crate) fn close(

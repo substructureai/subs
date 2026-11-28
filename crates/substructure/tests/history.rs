@@ -109,3 +109,77 @@ fn moving_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
     assert_eq!(outcome(&actor, "still needed"), None);
     assert_eq!(path(&actor, "main"), vec!["kept"]);
 }
+
+/// main asked a model, which answered with a tool call to grep.
+fn asked_for_grep() -> substructure::Actor {
+    let mut actor = actor();
+    send(&mut actor, "turn", "main").unwrap();
+    decide(
+        &mut actor,
+        "main",
+        vec![
+            append("main", "question"),
+            Action::Call(made_from("first model", "model", "main", "question")),
+        ],
+    )
+    .unwrap();
+    apply(
+        &mut actor,
+        Command::Reply(reply("first model", Outcome::Ok, json!("grep"))),
+    )
+    .unwrap();
+    actor
+}
+
+fn grep() -> Action {
+    Action::Call(made_from("grep", "tool", "main", "first model"))
+}
+
+#[test]
+fn a_model_call_is_refused_while_a_call_made_from_its_path_has_no_answer_on_it() {
+    let mut actor = asked_for_grep();
+    let model = |from| Action::Call(made_from("next model", "model", "main", from));
+
+    let early = decide(&mut actor, "main", vec![grep(), model("first model")]);
+    decide(&mut actor, "main", vec![grep()]).unwrap();
+
+    apply(
+        &mut actor,
+        Command::Reply(reply("grep", Outcome::Ok, json!("found"))),
+    )
+    .unwrap();
+    let answered = decide(&mut actor, "main", vec![model("grep")]);
+
+    assert_eq!(early, Err(Refused::Unanswered("grep".into())));
+    assert!(answered.is_ok());
+}
+
+#[test]
+fn a_fork_seals_calls_whose_answers_landed_on_another_branch() {
+    let mut actor = asked_for_grep();
+    decide(&mut actor, "main", vec![grep()]).unwrap();
+    apply(
+        &mut actor,
+        Command::Move(create("fork", Some("first model"))),
+    )
+    .unwrap();
+    apply(
+        &mut actor,
+        Command::Reply(reply("grep", Outcome::Ok, json!("found"))),
+    )
+    .unwrap();
+    send(&mut actor, "fork turn", "fork").unwrap();
+    let model = |from| Action::Call(made_from("fork model", "model", "fork", from));
+
+    let unsealed = decide(&mut actor, "fork", vec![model("first model")]);
+    let seal = Action::Append {
+        branch: name("fork"),
+        node: "stub".into(),
+        body: json!("not run on this fork"),
+        answers: Some("grep".into()),
+    };
+    let sealed = decide(&mut actor, "fork", vec![seal, model("stub")]);
+
+    assert_eq!(unsealed, Err(Refused::Unanswered("grep".into())));
+    assert!(sealed.is_ok());
+}

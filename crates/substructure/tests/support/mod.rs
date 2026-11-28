@@ -2,11 +2,14 @@
 
 use serde_json::{Value, json};
 use substructure::{
-    Action, Actor, BranchName, CallId, Command, Event, Move, NewCall, Outcome, Refused, Reply, Time,
+    Action, Actor, BranchName, CallId, Command, Config, Event, Move, NewCall, Outcome, Refused,
+    Reply, Time,
 };
 
 pub fn actor() -> Actor {
-    let mut actor = Actor::default();
+    let mut actor = Actor::new(Config {
+        guarded: ["model".into()].into(),
+    });
     apply(&mut actor, Command::Move(create("main", None))).unwrap();
     actor
 }

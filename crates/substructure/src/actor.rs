@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 use crate::call::{BRANCH, Calls, DECIDE};
@@ -6,7 +6,14 @@ use crate::history::History;
 use crate::{Branch, BranchName, Call, CallId, Command, Event, Fact, Position, Refused, Time};
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct Config {
+    /// Kinds refused while a call made from their path has no answer on it.
+    pub guarded: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Actor {
+    pub(crate) config: Config,
     pub(crate) log: Vec<Fact>,
     pending: Vec<Event>,
     pub(crate) history: History,
@@ -15,8 +22,19 @@ pub struct Actor {
 }
 
 impl Actor {
-    pub fn replay(log: impl IntoIterator<Item = Fact>) -> Self {
-        let mut actor = Self::default();
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            log: Vec::new(),
+            pending: Vec::new(),
+            history: History::default(),
+            branches: BTreeMap::new(),
+            calls: Calls::default(),
+        }
+    }
+
+    pub fn replay(config: Config, log: impl IntoIterator<Item = Fact>) -> Self {
+        let mut actor = Self::new(config);
         for fact in log {
             actor.fold(&fact.event);
             actor.log.push(fact);
@@ -29,7 +47,7 @@ impl Actor {
     pub fn apply(&mut self, at: Time, command: Command) -> Result<&[Fact], Refused> {
         let start = self.log.len();
         if let Err(refused) = self.run(command) {
-            *self = Self::replay(mem::take(&mut self.log));
+            *self = Self::replay(self.config.clone(), mem::take(&mut self.log));
             return Err(refused);
         }
         self.settle();
