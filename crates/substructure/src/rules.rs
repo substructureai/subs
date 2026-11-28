@@ -42,7 +42,9 @@ impl Actor {
                 branch: maker.clone(),
             });
         }
+        let inherited = parent.and_then(|parent| parent.deadline);
         let call = Call {
+            deadline: new.deadline.into_iter().chain(inherited).min(),
             root: parent.map_or(&new.id, |parent| &parent.root).clone(),
             parent: parent.map(|parent| parent.id.clone()),
             cause: cause.cloned(),
@@ -52,7 +54,6 @@ impl Actor {
             from: new.from,
             trace: new.trace,
             body: new.body,
-            deadline: new.deadline,
         };
         self.emit(Event::CallOpened { call });
         Ok(())

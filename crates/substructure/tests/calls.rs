@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, CallId, Command, Event, Outcome, Refused};
+use substructure::{Action, CallId, Command, Event, NewCall, Outcome, Refused, Time};
 use support::*;
 
 #[test]
@@ -151,4 +151,38 @@ fn closing_a_call_cancels_what_it_started_innermost_first() {
         actor.branch(&name("helper")).unwrap().serving,
         Some("later".into())
     );
+}
+
+#[test]
+fn a_call_never_has_a_later_deadline_than_its_parent() {
+    let mut actor = actor();
+    let turn = NewCall {
+        deadline: Some(Time(100)),
+        ..call("turn", "branch", "main")
+    };
+    apply(&mut actor, Command::Send(turn)).unwrap();
+    let due = |id: &str, deadline: Option<u64>| NewCall {
+        deadline: deadline.map(Time),
+        ..call(id, "tool", "main")
+    };
+    let decision = deciding(&actor, "main");
+
+    decide(
+        &mut actor,
+        "main",
+        vec![
+            Action::Call(due("later", Some(500))),
+            Action::Call(due("unset", None)),
+            Action::Call(due("sooner", Some(50))),
+            Action::Send(due("sent", Some(500))),
+        ],
+    )
+    .unwrap();
+
+    let deadline = |id: &str| actor.call(&CallId::from(id)).unwrap().deadline;
+    assert_eq!(deadline(&decision.0), Some(Time(100)));
+    assert_eq!(deadline("later"), Some(Time(100)));
+    assert_eq!(deadline("unset"), Some(Time(100)));
+    assert_eq!(deadline("sooner"), Some(Time(50)));
+    assert_eq!(deadline("sent"), Some(Time(500)));
 }
