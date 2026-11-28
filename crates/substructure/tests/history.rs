@@ -59,11 +59,19 @@ fn a_reply_to_a_call_made_from_a_node_becomes_the_next_node_on_the_makers_branch
 }
 
 #[test]
-fn a_call_is_made_from_a_node_on_its_makers_path() {
+fn only_a_call_is_made_from_a_node_and_only_from_its_makers_path() {
     let mut actor = actor();
     send(&mut actor, "turn", "main").unwrap();
+    let keep_turn_open = Action::Call(call("keep", "tool", "main"));
+    decide(
+        &mut actor,
+        "main",
+        vec![append("main", "question"), keep_turn_open],
+    )
+    .unwrap();
+    send(&mut actor, "next", "main").unwrap();
 
-    let refused = decide(
+    let off_path = decide(
         &mut actor,
         "main",
         vec![
@@ -72,13 +80,32 @@ fn a_call_is_made_from_a_node_on_its_makers_path() {
             Action::Call(made_from("tool", "tool", "main", "elsewhere")),
         ],
     );
+    let sent_by_worker = decide(
+        &mut actor,
+        "main",
+        vec![Action::Send(made_from(
+            "detached", "tool", "main", "question",
+        ))],
+    );
+    let sent_from_outside = apply(
+        &mut actor,
+        Command::Send(made_from("outside", "tool", "main", "question")),
+    );
 
     assert_eq!(
-        refused,
+        off_path,
         Err(Refused::OffPath {
             node: "elsewhere".into(),
             branch: name("main"),
         })
+    );
+    assert_eq!(
+        sent_by_worker,
+        Err(Refused::SentFromNode("detached".into()))
+    );
+    assert_eq!(
+        sent_from_outside,
+        Err(Refused::SentFromNode("outside".into()))
     );
 }
 

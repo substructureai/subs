@@ -49,13 +49,15 @@ impl Actor {
             return Err(Refused::UnknownBranch(new.branch.clone()));
         };
         if let Some(from) = &new.from {
+            let Some(maker) = parent.map(|parent| &parent.branch) else {
+                return Err(Refused::SentFromNode(new.id.clone()));
+            };
             if self.history.get(from).is_none() {
                 return Err(Refused::UnknownNode(from.clone()));
             }
-            if let Some(maker) = parent.map(|parent| &parent.branch)
-                && !self
-                    .history
-                    .on_path(from, self.branches[maker].tip.as_ref())
+            if !self
+                .history
+                .on_path(from, self.branches[maker].tip.as_ref())
             {
                 return Err(Refused::OffPath {
                     node: from.clone(),

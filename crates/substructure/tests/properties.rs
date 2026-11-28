@@ -102,7 +102,7 @@ fn action() -> impl Strategy<Value = Act> {
         4 => option::of(0..8usize).prop_map(|answers| Act::Append { answers }),
         1 => moved(),
         4 => make().prop_map(Act::Call),
-        1 => make().prop_map(Act::Send),
+        1 => make().prop_map(|make| Act::Send(Make { from: None, ..make })),
         2 => reply(),
         1 => cancel(),
     ]
@@ -110,7 +110,7 @@ fn action() -> impl Strategy<Value = Act> {
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
     let outside = prop_oneof![
-        3 => make().prop_map(|make| Act::Send(Make { kind: 0, ..make })),
+        3 => make().prop_map(|make| Act::Send(Make { kind: 0, from: None, ..make })),
         1 => moved(),
         3 => reply(),
         1 => cancel(),

@@ -96,6 +96,8 @@ pub enum Refused {
     OpensDecision,
     #[error("{0} has closed")]
     Closed(CallId),
+    #[error("{0} is sent, so nothing answers it on a path")]
+    SentFromNode(CallId),
     #[error("{node} is not on the path of {branch}")]
     OffPath { node: NodeId, branch: BranchName },
     #[error("{0} has no answer on the path")]
