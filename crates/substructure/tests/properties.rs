@@ -273,7 +273,7 @@ fn opened(actor: &Actor) -> impl Iterator<Item = &Call> {
     actor
         .log(0, None, None)
         .filter_map(|(_, fact)| match &fact.event {
-            Event::CallOpened { call } => Some(call),
+            Event::CallOpened { call, .. } => Some(call),
             _ => None,
         })
 }
@@ -325,7 +325,7 @@ proptest! {
     fn each_call_closes_at_most_once(steps in steps()) {
         for actor in run(steps) {
             let closes = count_by(actor.log(0, None, None).filter_map(|(_, fact)| match &fact.event {
-                Event::CallClosed { call, .. } => Some(call.clone()),
+                Event::CallClosed { call, .. } => Some(call.id.clone()),
                 _ => None,
             }));
             prop_assert!(closes.values().all(|&count| count == 1), "{:?}", closes);

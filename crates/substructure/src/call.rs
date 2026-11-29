@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::{BranchName, CallId, NodeId, Time};
 
@@ -13,12 +12,13 @@ pub struct Call {
     pub id: CallId,
     pub kind: String,
     pub branch: BranchName,
+    /// The branch that made it, or `None` from outside.
+    pub maker: Option<BranchName>,
     pub parent: Option<CallId>,
     pub root: CallId,
     pub cause: Option<CallId>,
     pub from: Option<NodeId>,
     pub trace: Option<String>,
-    pub body: Value,
     pub deadline: Option<Time>,
 }
 
@@ -111,11 +111,5 @@ impl Calls {
 
     pub fn is_quiet(&self, id: &CallId) -> bool {
         self.open_children(id).next().is_none()
-    }
-
-    /// The branch of the call that `id` was made under.
-    pub fn maker(&self, id: &CallId) -> Option<&BranchName> {
-        let parent = self.get(id)?.parent.as_ref()?;
-        self.get(parent).map(|parent| &parent.branch)
     }
 }

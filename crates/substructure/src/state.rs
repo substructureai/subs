@@ -106,9 +106,9 @@ impl State {
         Ok(())
     }
 
-    fn dispatched(&mut self, call: CallId, attempt: u32, executor: String) -> Result<(), Refused> {
-        self.known(&call)?;
-        if self.calls.is_open(&call) {
+    fn dispatched(&mut self, id: CallId, attempt: u32, executor: String) -> Result<(), Refused> {
+        let call = self.known(&id)?.clone();
+        if self.calls.is_open(&id) {
             self.emit(Event::CallDispatched {
                 call,
                 attempt,
@@ -133,25 +133,10 @@ impl State {
             .ok_or_else(|| Refused::UnknownCall(id.clone()))
     }
 
-    /// Whether `event` belongs to `branch`'s log.
-    pub fn concerns(&self, event: &Event, branch: &BranchName) -> bool {
-        let call = match event {
-            Event::CallOpened { call } => &call.id,
-            Event::CallDispatched { call, .. } | Event::CallClosed { call, .. } => call,
-            Event::NodeAppended { branch: on, .. } | Event::BranchMoved { branch: on, .. } => {
-                return on == branch;
-            }
-        };
-        self.calls
-            .get(call)
-            .is_some_and(|call| &call.branch == branch)
-            || self.calls.maker(call) == Some(branch)
-    }
-
     fn fold(&mut self, event: &Event) {
         let position = self.position();
         match event {
-            Event::CallOpened { call } => {
+            Event::CallOpened { call, .. } => {
                 match (call.kind.as_str(), &call.parent) {
                     (BRANCH, _) => self.lane(&call.branch).receive(&call.id),
                     (DECIDE, Some(serving)) => {
@@ -162,17 +147,11 @@ impl State {
                 self.calls.open(call.clone());
             }
             Event::CallDispatched { .. } => {}
-            Event::CallClosed {
-                call: id, outcome, ..
-            } => {
-                self.calls.close(id, *outcome);
-                let call = self.calls.get(id).expect("closed calls were opened");
-                let branch = call.branch.clone();
-                let made_while_serving = call.parent.clone().filter(|_| call.kind != DECIDE);
-                self.lane(&branch).end(id);
-                if let Some(served) = made_while_serving {
-                    let maker = self.calls.maker(id).expect("parents exist").clone();
-                    self.lane(&maker).child_closed(&served);
+            Event::CallClosed { call, outcome, .. } => {
+                self.calls.close(&call.id, *outcome);
+                self.lane(&call.branch).end(&call.id);
+                if let (Some(maker), Some(served)) = (&call.maker, &call.parent) {
+                    self.lane(maker).child_closed(served);
                 }
             }
             Event::NodeAppended { node, branch, .. } => {

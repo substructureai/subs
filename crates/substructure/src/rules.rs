@@ -39,11 +39,14 @@ impl State {
             id,
             kind: new.kind,
             branch: new.branch,
+            maker,
             from: new.from,
             trace: new.trace,
-            body: new.body,
         };
-        self.emit(Event::CallOpened { call });
+        self.emit(Event::CallOpened {
+            call,
+            body: new.body,
+        });
         Ok(())
     }
 
@@ -95,22 +98,26 @@ impl State {
             return;
         }
         self.cascade(&close.call);
-        let id = close.call.clone();
+        let call = self
+            .calls
+            .get(&close.call)
+            .expect("open calls exist")
+            .clone();
         let outcome = close.outcome;
         self.emit(Event::CallClosed {
-            call: close.call,
+            call: call.clone(),
             outcome,
             body: close.body,
             attributes: close.attributes,
         });
-        self.fail_served(&id, outcome);
+        self.fail_served(&call, outcome);
     }
 
     /// Cascade: the calls open under `id` are cancelled, innermost first.
     fn cascade(&mut self, id: &CallId) {
         for under in self.calls.open_under(id) {
             self.emit(Event::CallClosed {
-                call: under,
+                call: self.calls.get(&under).expect("open calls exist").clone(),
                 outcome: Outcome::Cancelled,
                 body: None,
                 attributes: None,
@@ -119,8 +126,7 @@ impl State {
     }
 
     /// A decision that fails fails the call it serves with the same outcome.
-    fn fail_served(&mut self, id: &CallId, outcome: Outcome) {
-        let call = self.calls.get(id).expect("closed calls were opened");
+    fn fail_served(&mut self, call: &Call, outcome: Outcome) {
         if call.kind == DECIDE
             && outcome != Outcome::Ok
             && let Some(served) = call.parent.clone()
@@ -214,15 +220,16 @@ impl State {
             id: CallId(format!("@{until}")),
             kind: DECIDE.into(),
             branch: call.branch.clone(),
+            maker: None,
             parent: Some(served),
             root: call.root.clone(),
             cause: None,
             from: None,
             trace: None,
-            body: serde_json::to_value(decision).expect("a decision is plain data"),
             deadline: call.deadline,
         };
-        self.emit(Event::CallOpened { call });
+        let body = serde_json::to_value(decision).expect("a decision is plain data");
+        self.emit(Event::CallOpened { call, body });
     }
 }
 

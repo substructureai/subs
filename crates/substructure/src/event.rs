@@ -7,16 +7,16 @@ use crate::{BranchName, Call, CallId, Node, NodeId, Outcome, Time};
 #[serde(tag = "type")]
 pub enum Event {
     #[serde(rename = "call.opened")]
-    CallOpened { call: Call },
+    CallOpened { call: Call, body: Value },
     #[serde(rename = "call.dispatched")]
     CallDispatched {
-        call: CallId,
+        call: Call,
         attempt: u32,
         executor: String,
     },
     #[serde(rename = "call.closed")]
     CallClosed {
-        call: CallId,
+        call: Call,
         outcome: Outcome,
         body: Option<Value>,
         attributes: Option<Value>,
@@ -40,4 +40,21 @@ pub enum Event {
 pub struct Fact {
     pub at: Time,
     pub event: Event,
+}
+
+impl Event {
+    /// Whether this event is in `branch`'s log: its nodes and moves, and
+    /// the calls that work on it or that it made.
+    pub fn concerns(&self, branch: &BranchName) -> bool {
+        match self {
+            Event::CallOpened { call, .. }
+            | Event::CallDispatched { call, .. }
+            | Event::CallClosed { call, .. } => {
+                &call.branch == branch || call.maker.as_ref() == Some(branch)
+            }
+            Event::NodeAppended { branch: on, .. } | Event::BranchMoved { branch: on, .. } => {
+                on == branch
+            }
+        }
+    }
 }

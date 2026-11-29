@@ -121,7 +121,7 @@ pub fn events(session: &Session) -> Vec<Event> {
 
 pub fn opened(events: &[Event]) -> Vec<CallId> {
     let opened = events.iter().filter_map(|event| match event {
-        Event::CallOpened { call } => Some(call.id.clone()),
+        Event::CallOpened { call, .. } => Some(call.id.clone()),
         _ => None,
     });
     opened.collect()
@@ -129,24 +129,28 @@ pub fn opened(events: &[Event]) -> Vec<CallId> {
 
 pub fn closed(events: &[Event]) -> Vec<(CallId, Outcome)> {
     let closed = events.iter().filter_map(|event| match event {
-        Event::CallClosed { call, outcome, .. } => Some((call.clone(), *outcome)),
+        Event::CallClosed { call, outcome, .. } => Some((call.id.clone(), *outcome)),
         _ => None,
     });
     closed.collect()
 }
 
-/// The call as it opened.
-pub fn opened_call(session: &Session, id: &CallId) -> Call {
+/// The call as it opened, and its body.
+pub fn opening(session: &Session, id: &CallId) -> (Call, Value) {
     let mut log = session.log(0, None, None);
     let opened = log.find_map(|(_, fact)| match &fact.event {
-        Event::CallOpened { call } if &call.id == id => Some(call.clone()),
+        Event::CallOpened { call, body } if &call.id == id => Some((call.clone(), body.clone())),
         _ => None,
     });
     opened.expect("the call opened")
 }
 
+pub fn opened_call(session: &Session, id: &CallId) -> Call {
+    opening(session, id).0
+}
+
 pub fn decision(session: &Session, id: &CallId) -> Decision {
-    serde_json::from_value(opened_call(session, id).body).unwrap()
+    serde_json::from_value(opening(session, id).1).unwrap()
 }
 
 pub fn outcome(session: &Session, id: &CallId) -> Option<Outcome> {
@@ -160,6 +164,6 @@ pub fn outcome(session: &Session, id: &CallId) -> Option<Outcome> {
 /// The log position where `call` opened.
 pub fn opened_position(session: &Session, id: &CallId) -> usize {
     let events = events(session);
-    let opened = |event: &Event| matches!(event, Event::CallOpened { call } if &call.id == id);
+    let opened = |event: &Event| matches!(event, Event::CallOpened { call, .. } if &call.id == id);
     events.iter().position(opened).expect("the call opened")
 }

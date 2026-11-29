@@ -26,6 +26,7 @@ fn a_call_sent_from_outside_is_named_by_the_head_and_roots_its_own_tree() {
 fn a_call_closes_once_and_later_closes_do_nothing() {
     let mut session = session();
     let lookup = send(&mut session, call("lookup", "tool", "main"));
+    let sent = opened_call(&session, &lookup);
 
     let first = Close {
         body: Some(json!("found")),
@@ -38,7 +39,7 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
     assert_eq!(
         first,
         vec![Event::CallClosed {
-            call: lookup.clone(),
+            call: sent,
             outcome: Outcome::Ok,
             body: Some(json!("found")),
             attributes: Some(json!({ "tokens": 12 })),
@@ -147,6 +148,7 @@ fn a_refused_command_writes_nothing() {
 fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
     let mut session = session();
     let lookup = send(&mut session, call("lookup", "tool", "main"));
+    let sent = opened_call(&session, &lookup);
     let dispatched = |attempt| Command::Dispatched {
         call: lookup.clone(),
         attempt,
@@ -160,7 +162,7 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
     assert_eq!(
         first,
         vec![Event::CallDispatched {
-            call: lookup.clone(),
+            call: sent,
             attempt: 1,
             executor: "mcp".into()
         }]

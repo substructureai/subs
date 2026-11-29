@@ -71,9 +71,7 @@ impl Actor {
         let since = since.min(until);
         (since..until)
             .zip(&log[since..until])
-            .filter(move |(_, fact)| {
-                branch.is_none_or(|branch| self.state.concerns(&fact.event, branch))
-            })
+            .filter(move |(_, fact)| branch.is_none_or(|branch| fact.event.concerns(branch)))
     }
 
     /// The actor as it was before the fact at `position`.
