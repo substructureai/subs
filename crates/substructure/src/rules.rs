@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use serde_json::Value;
 
 use crate::branch::Lane;
@@ -31,7 +29,10 @@ impl State {
             Some(id) => return Err(Refused::Closed(id.clone())),
             None => None,
         };
-        self.check(&new, parent)?;
+        let maker = parent
+            .or_else(|| cause.and_then(|cause| self.calls.get(cause)))
+            .map(|call| call.branch.clone());
+        self.check(&new, parent, maker.as_ref())?;
         let call = Call {
             deadline: clamp(new.deadline, parent),
             root: parent.map_or(&new.id, |parent| &parent.root).clone(),
@@ -62,7 +63,12 @@ impl State {
         Ok(())
     }
 
-    fn check(&self, new: &NewCall, parent: Option<&Call>) -> Result<(), Refused> {
+    fn check(
+        &self,
+        new: &NewCall,
+        parent: Option<&Call>,
+        maker: Option<&BranchName>,
+    ) -> Result<(), Refused> {
         if new.kind == DECIDE {
             return Err(Refused::OpensDecision);
         }
@@ -79,8 +85,8 @@ impl State {
             return Err(Refused::Cycle(new.id.clone()));
         }
         if let Some(from) = &new.from {
-            let Some(maker) = parent.map(|parent| &parent.branch) else {
-                return Err(Refused::SentFromNode(new.id.clone()));
+            let Some(maker) = maker else {
+                return Err(Refused::Outside);
             };
             if self.history.get(from).is_none() {
                 return Err(Refused::UnknownNode(from.clone()));
@@ -95,32 +101,7 @@ impl State {
                 });
             }
         }
-        if self.config.guarded.contains(&new.kind)
-            && let Some(node) = new.from.as_ref().or(branch.tip.as_ref())
-            && let Some(call) = self.unanswered(node)
-        {
-            return Err(Refused::Unanswered(call.clone()));
-        }
         Ok(())
-    }
-
-    pub fn unanswered(&self, node: &NodeId) -> Option<&CallId> {
-        let path = self.history.path(Some(node));
-        let on_path: HashSet<_> = path.iter().map(|node| &node.id).collect();
-        let answered: HashSet<_> = path
-            .iter()
-            .filter_map(|node| node.answers.as_ref())
-            .collect();
-        self.calls
-            .iter()
-            .filter(|call| !self.config.guarded.contains(&call.kind))
-            .filter(|call| {
-                call.from
-                    .as_ref()
-                    .is_some_and(|from| on_path.contains(from))
-            })
-            .map(|call| &call.id)
-            .find(|id| !answered.contains(id))
     }
 
     /// One close: a call closes once, after the calls open under it.
@@ -130,10 +111,6 @@ impl State {
         }
         self.cascade(&reply.call);
         let id = reply.call.clone();
-        let answer = match (self.calls.answered_on(&id), &reply.body) {
-            (Some(branch), Some(body)) => Some((branch.clone(), body.clone())),
-            _ => None,
-        };
         let outcome = reply.outcome;
         self.emit(Event::CallClosed {
             call: reply.call,
@@ -141,15 +118,6 @@ impl State {
             body: reply.body,
             usage: reply.usage,
         });
-        if let Some((branch, body)) = answer {
-            self.append(
-                branch,
-                NodeId(id.0.clone()),
-                body,
-                Some(id.clone()),
-                id.clone(),
-            );
-        }
         self.fail_served(&id, outcome);
     }
 
@@ -176,21 +144,9 @@ impl State {
         }
     }
 
-    pub fn append(
-        &mut self,
-        branch: BranchName,
-        id: NodeId,
-        body: Value,
-        answers: Option<CallId>,
-        by: CallId,
-    ) {
+    pub fn append(&mut self, branch: BranchName, id: NodeId, body: Value, by: CallId) {
         let parent = self.branches[&branch].branch.tip.clone();
-        let node = Node {
-            id,
-            parent,
-            body,
-            answers,
-        };
+        let node = Node { id, parent, body };
         self.emit(Event::NodeAppended { node, branch, by });
     }
 

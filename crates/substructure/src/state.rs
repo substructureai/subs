@@ -5,13 +5,11 @@ use crate::branch::Lane;
 use crate::call::{BRANCH, Calls, DECIDE};
 use crate::history::History;
 use crate::{
-    Action, BranchName, Call, CallId, Command, Config, Event, Fact, Outcome, Position, Refused,
-    Reply, Time,
+    Action, BranchName, Call, CallId, Command, Event, Fact, Outcome, Position, Refused, Reply, Time,
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
-    pub config: Config,
     pub log: Vec<Fact>,
     pending: Vec<Event>,
     pub history: History,
@@ -20,19 +18,8 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(config: Config) -> Self {
-        Self {
-            config,
-            log: Vec::new(),
-            pending: Vec::new(),
-            history: History::default(),
-            branches: BTreeMap::new(),
-            calls: Calls::default(),
-        }
-    }
-
-    pub fn replay(config: Config, log: impl IntoIterator<Item = Fact>) -> Self {
-        let mut state = Self::new(config);
+    pub fn replay(log: impl IntoIterator<Item = Fact>) -> Self {
+        let mut state = Self::default();
         for fact in log {
             state.fold(&fact.event);
             state.log.push(fact);
@@ -43,7 +30,7 @@ impl State {
     pub fn apply(&mut self, at: Time, command: Command) -> Result<&[Fact], Refused> {
         let start = self.log.len();
         if let Err(refused) = self.run(command) {
-            *self = Self::replay(self.config.clone(), mem::take(&mut self.log));
+            *self = Self::replay(mem::take(&mut self.log));
             return Err(refused);
         }
         self.settle();
@@ -89,16 +76,12 @@ impl State {
         let serving = decision.and_then(|decision| decision.parent.as_ref());
         let by = decision.map(|decision| decision.id.clone());
         match action {
-            Action::Append {
-                node,
-                body,
-                answers,
-            } => {
+            Action::Append { node, body } => {
                 let decision = decision.ok_or(Refused::Outside)?;
                 if self.history.get(&node).is_none() {
                     self.claim(&node.0)?;
                     let branch = decision.branch.clone();
-                    self.append(branch, node, body, answers, decision.id.clone());
+                    self.append(branch, node, body, decision.id.clone());
                 }
                 Ok(())
             }

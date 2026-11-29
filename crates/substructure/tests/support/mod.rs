@@ -2,18 +2,11 @@
 
 use serde_json::{Value, json};
 use substructure::{
-    Action, Actor, BranchName, CallId, Command, Config, Event, Move, NewCall, Outcome, Refused,
-    Reply, Time,
+    Action, Actor, BranchName, CallId, Command, Event, Move, NewCall, Outcome, Refused, Reply, Time,
 };
 
-pub fn config() -> Config {
-    Config {
-        guarded: ["model".into()].into(),
-    }
-}
-
 pub fn actor() -> Actor {
-    let mut actor = Actor::new(config());
+    let mut actor = Actor::new();
     act(&mut actor, Action::Move(create("main", None))).unwrap();
     actor
 }
@@ -99,7 +92,6 @@ pub fn append(node: &str) -> Action {
     Action::Append {
         node: node.into(),
         body: json!(node),
-        answers: None,
     }
 }
 

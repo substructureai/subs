@@ -1,31 +1,21 @@
-use std::collections::BTreeSet;
-
 use crate::state::State;
 use crate::{
     Branch, BranchName, Call, CallId, Command, Fact, Node, NodeId, Outcome, Position, Refused, Time,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Config {
-    /// Kinds refused while a call made from their path has no answer on it.
-    pub guarded: BTreeSet<String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Actor {
     state: State,
 }
 
 impl Actor {
-    pub fn new(config: Config) -> Self {
-        Self {
-            state: State::new(config),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub fn replay(config: Config, log: impl IntoIterator<Item = Fact>) -> Self {
+    pub fn replay(log: impl IntoIterator<Item = Fact>) -> Self {
         Self {
-            state: State::replay(config, log),
+            state: State::replay(log),
         }
     }
 
@@ -68,12 +58,6 @@ impl Actor {
         self.state.calls.outcome(id)
     }
 
-    /// Unanswered calls: the oldest call made from a node on the path to
-    /// `node` that has no answer on that path. Guarded kinds need none.
-    pub fn unanswered(&self, node: &NodeId) -> Option<&CallId> {
-        self.state.unanswered(node)
-    }
-
     /// The facts from `since` up to `until`. A branch's facts are its nodes
     /// and moves, and the calls that work on it or that it made.
     pub fn log(
@@ -96,6 +80,6 @@ impl Actor {
     pub fn at(&self, position: Position) -> Actor {
         let log = &self.state.log;
         let position = position.min(log.len());
-        Actor::replay(self.state.config.clone(), log[..position].iter().cloned())
+        Actor::replay(log[..position].iter().cloned())
     }
 }

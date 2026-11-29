@@ -4,15 +4,13 @@ use std::iter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{CallId, NodeId};
+use crate::NodeId;
 
-/// A reply to a call made from a node becomes a node with the call's id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
     pub parent: Option<NodeId>,
     pub body: Value,
-    pub answers: Option<CallId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

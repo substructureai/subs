@@ -10,7 +10,7 @@ use substructure::{
     Action, Actor, BranchName, Call, CallId, Command, DECIDE, Event, Move, NewCall, NodeId,
     Outcome, Refused, Reply, Time,
 };
-use support::{actor, config, create};
+use support::{actor, create};
 
 const BRANCHES: [&str; 4] = ["main", "left", "right", "new"];
 const KINDS: [&str; 3] = ["branch", "model", "tool"];
@@ -32,9 +32,7 @@ struct Make {
 
 #[derive(Clone, Debug)]
 enum Act {
-    Append {
-        answers: Option<usize>,
-    },
+    Append,
     Move {
         branch: usize,
         tip: Option<usize>,
@@ -99,10 +97,10 @@ fn cancel() -> impl Strategy<Value = Act> {
 
 fn action() -> impl Strategy<Value = Act> {
     prop_oneof![
-        4 => option::of(0..8usize).prop_map(|answers| Act::Append { answers }),
+        4 => Just(Act::Append),
         1 => moved(),
         4 => make().prop_map(Act::Call),
-        1 => make().prop_map(|make| Act::Send(Make { from: None, ..make })),
+        1 => make().prop_map(Act::Send),
         2 => reply(),
         1 => cancel(),
     ]
@@ -170,10 +168,9 @@ impl World {
 
     fn action(&mut self, act: Act, deciding: Option<&BranchName>) -> Option<Action> {
         Some(match act {
-            Act::Append { answers } => Action::Append {
+            Act::Append => Action::Append {
                 node: NodeId(self.fresh("n")),
                 body: json!(null),
-                answers: answers.and_then(|call| pick(&self.calls(), call)),
             },
             Act::Move {
                 branch,
@@ -181,7 +178,7 @@ impl World {
                 worker,
             } => Action::Move(self.moved(branch, tip, worker)),
             Act::Call(make) => Action::Call(self.new_call(make, deciding)),
-            Act::Send(make) => Action::Send(self.new_call(make, None)),
+            Act::Send(make) => Action::Send(self.new_call(make, deciding)),
             Act::Reply {
                 call,
                 outcome,
@@ -307,7 +304,7 @@ proptest! {
     fn replay_equals_live_state(steps in steps()) {
         for actor in run(steps) {
             let log = actor.log(0, None, None).map(|(_, fact)| fact.clone());
-            prop_assert_eq!(Actor::replay(config(), log), actor);
+            prop_assert_eq!(Actor::replay(log), actor);
         }
     }
 

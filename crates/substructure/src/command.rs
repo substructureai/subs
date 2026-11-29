@@ -24,18 +24,12 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    Append {
-        node: NodeId,
-        body: Value,
-        answers: Option<CallId>,
-    },
+    Append { node: NodeId, body: Value },
     Move(Move),
     Call(NewCall),
     Send(NewCall),
     Reply(Reply),
-    Cancel {
-        call: CallId,
-    },
+    Cancel { call: CallId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,10 +104,6 @@ pub enum Refused {
     Closed(CallId),
     #[error("{0} would wait on a branch serving a call it nests under")]
     Cycle(CallId),
-    #[error("{0} is sent, so nothing answers it on a path")]
-    SentFromNode(CallId),
     #[error("{node} is not on the path of {branch}")]
     OffPath { node: NodeId, branch: BranchName },
-    #[error("{0} has no answer on the path")]
-    Unanswered(CallId),
 }

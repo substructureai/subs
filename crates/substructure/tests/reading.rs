@@ -99,7 +99,7 @@ fn the_log_replays_to_the_same_actor_and_reads_the_past_as_it_was() {
     .unwrap();
 
     let log = actor.log(0, None, None).map(|(_, fact)| fact.clone());
-    let replayed = Actor::replay(config(), log);
+    let replayed = Actor::replay(log);
     let past = actor.at(before_reply);
 
     assert_eq!(replayed, actor);

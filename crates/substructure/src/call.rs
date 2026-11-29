@@ -54,10 +54,6 @@ impl Calls {
         self.entry(id).map(|entry| &entry.call)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &Call> {
-        self.entries.iter().map(|entry| &entry.call)
-    }
-
     pub fn open_calls(&self) -> impl Iterator<Item = &Call> {
         let open = self.entries.iter().filter(|entry| entry.outcome.is_none());
         open.map(|entry| &entry.call)
@@ -121,12 +117,5 @@ impl Calls {
     pub fn maker(&self, id: &CallId) -> Option<&BranchName> {
         let parent = self.get(id)?.parent.as_ref()?;
         self.get(parent).map(|parent| &parent.branch)
-    }
-
-    /// The branch where a reply to `id` becomes a node: the maker's, when
-    /// the call was made from a node.
-    pub fn answered_on(&self, id: &CallId) -> Option<&BranchName> {
-        self.get(id)?.from.as_ref()?;
-        self.maker(id)
     }
 }
