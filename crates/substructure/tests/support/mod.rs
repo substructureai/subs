@@ -1,9 +1,11 @@
 #![allow(dead_code)]
 
+use std::fmt::Debug;
+
 use serde_json::{Value, json};
 use substructure::{
     Action, Actor, Branch, Call, CallId, Close, Command, Decision, Error, Event, MemoryStore, Move,
-    NewCall, NodeId, Outcome, Refused, Time,
+    NewCall, NodeId, Outcome, Refused, Store, Time,
 };
 
 pub type Session = Actor<MemoryStore>;
@@ -15,42 +17,55 @@ pub fn session() -> Session {
     session
 }
 
-pub fn apply(session: &mut Session, branch: &str, command: Command) -> Result<Vec<Event>, Refused> {
+/// A copy of the session as it is now.
+pub fn snapshot(session: &Session) -> Session {
+    Actor::open(session.store().clone()).unwrap()
+}
+
+pub fn apply<S: Store<Error: Debug>>(
+    session: &mut Actor<S>,
+    branch: &str,
+    command: Command,
+) -> Result<Vec<Event>, Refused> {
     match session.apply(Time(0), &branch.into(), command) {
         Ok(events) => Ok(events),
         Err(Error::Refused(refused)) => Err(refused),
-        Err(Error::Store(failed)) => panic!("{failed}"),
+        Err(Error::Store(failed)) => panic!("{failed:?}"),
     }
 }
 
-pub fn act(session: &mut Session, branch: &str, action: Action) -> Result<Vec<Event>, Refused> {
+pub fn act<S: Store<Error: Debug>>(
+    session: &mut Actor<S>,
+    branch: &str,
+    action: Action,
+) -> Result<Vec<Event>, Refused> {
     apply(session, branch, Command::Act(action))
 }
 
 /// Sends `new` from outside and returns the id it opened as.
-pub fn send(session: &mut Session, new: NewCall) -> CallId {
+pub fn send<S: Store<Error: Debug>>(session: &mut Actor<S>, new: NewCall) -> CallId {
     let branch = new.branch.0.clone();
     let events = act(session, &branch, Action::Send(new)).unwrap();
     opened(&events)[0].clone()
 }
 
 /// Sends a branch call from outside, such as a person's message.
-pub fn turn(session: &mut Session, id: &str, branch: &str) -> CallId {
+pub fn turn<S: Store<Error: Debug>>(session: &mut Actor<S>, id: &str, branch: &str) -> CallId {
     send(session, call(id, "branch", branch))
 }
 
-pub fn branch(session: &Session, name: &str) -> Branch {
-    let branch = session.branch(&name.into()).unwrap();
+pub fn branch<S: Store<Error: Debug>>(session: &Actor<S>, name: &str) -> Branch {
+    let branch = session.store().branch(&name.into()).unwrap();
     branch.expect("the branch exists")
 }
 
-pub fn deciding(session: &Session, branch: &str) -> CallId {
+pub fn deciding<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> CallId {
     let deciding = self::branch(session, branch).deciding;
     deciding.expect("an open decision").id
 }
 
-pub fn decide(
-    session: &mut Session,
+pub fn decide<S: Store<Error: Debug>>(
+    session: &mut Actor<S>,
     branch: &str,
     actions: Vec<Action>,
 ) -> Result<Vec<Event>, Refused> {
@@ -58,8 +73,8 @@ pub fn decide(
     apply(session, branch, Command::Decide { call, actions })
 }
 
-pub fn close(
-    session: &mut Session,
+pub fn close<S: Store<Error: Debug>>(
+    session: &mut Actor<S>,
     branch: &str,
     call: &CallId,
     outcome: Outcome,
@@ -95,26 +110,26 @@ pub fn create(branch: &str, tip: Option<&NodeId>) -> Move {
     }
 }
 
-pub fn serving(session: &Session, branch: &str) -> Option<CallId> {
+pub fn serving<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Option<CallId> {
     self::branch(session, branch).serving.map(|call| call.id)
 }
 
-pub fn mailbox(session: &Session, branch: &str) -> Vec<CallId> {
+pub fn mailbox<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Vec<CallId> {
     let mailbox = self::branch(session, branch).mailbox;
     mailbox.into_iter().map(|call| call.id).collect()
 }
 
-pub fn path(session: &Session, branch: &str) -> Vec<NodeId> {
+pub fn path<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Vec<NodeId> {
     let tip = self::branch(session, branch).tip;
-    let path = tip.map(|tip| session.path(&tip).unwrap());
+    let path = tip.map(|tip| session.store().path(&tip).unwrap());
     path.unwrap_or_default()
         .into_iter()
         .map(|node| node.id)
         .collect()
 }
 
-pub fn events(session: &Session) -> Vec<Event> {
-    session.events(0, session.head(), None).unwrap()
+pub fn events<S: Store<Error: Debug>>(session: &Actor<S>) -> Vec<Event> {
+    session.store().events(0, session.head(), None).unwrap()
 }
 
 pub fn opened(events: &[Event]) -> Vec<CallId> {
@@ -134,7 +149,7 @@ pub fn closed(events: &[Event]) -> Vec<(CallId, Outcome)> {
 }
 
 /// The call as it opened, and its body.
-pub fn opening(session: &Session, id: &CallId) -> (Call, Value) {
+pub fn opening<S: Store<Error: Debug>>(session: &Actor<S>, id: &CallId) -> (Call, Value) {
     let opened = events(session).into_iter().find_map(|event| match event {
         Event::CallOpened { call, body, .. } if &call.id == id => Some((call, body)),
         _ => None,
@@ -142,15 +157,15 @@ pub fn opening(session: &Session, id: &CallId) -> (Call, Value) {
     opened.expect("the call opened")
 }
 
-pub fn opened_call(session: &Session, id: &CallId) -> Call {
+pub fn opened_call<S: Store<Error: Debug>>(session: &Actor<S>, id: &CallId) -> Call {
     opening(session, id).0
 }
 
-pub fn decision(session: &Session, id: &CallId) -> Decision {
+pub fn decision<S: Store<Error: Debug>>(session: &Actor<S>, id: &CallId) -> Decision {
     serde_json::from_value(opening(session, id).1).unwrap()
 }
 
-pub fn outcome(session: &Session, id: &CallId) -> Option<Outcome> {
+pub fn outcome<S: Store<Error: Debug>>(session: &Actor<S>, id: &CallId) -> Option<Outcome> {
     let mut closes = closed(&events(session)).into_iter();
     closes
         .find(|(call, _)| call == id)
@@ -158,7 +173,7 @@ pub fn outcome(session: &Session, id: &CallId) -> Option<Outcome> {
 }
 
 /// The log position where `call` opened.
-pub fn opened_position(session: &Session, id: &CallId) -> usize {
+pub fn opened_position<S: Store<Error: Debug>>(session: &Actor<S>, id: &CallId) -> usize {
     let events = events(session);
     let opened = |event: &Event| matches!(event, Event::CallOpened { call, .. } if &call.id == id);
     events.iter().position(opened).expect("the call opened")

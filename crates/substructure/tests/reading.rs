@@ -1,6 +1,6 @@
 mod support;
 
-use substructure::{Action, DECIDE, Event, NewCall, Outcome, Time};
+use substructure::{Action, DECIDE, Event, NewCall, Outcome, Store, Time};
 use support::*;
 
 /// main runs a turn that calls a subagent on helper, which calls a tool.
@@ -35,7 +35,7 @@ fn a_branch_reads_its_own_events_and_the_calls_it_made() {
     let session = subagent_at_work();
     let read = |branch: &str| {
         let branch = Some(&branch.into());
-        session.events(0, session.head(), branch).unwrap()
+        session.store().events(0, session.head(), branch).unwrap()
     };
 
     let (main, helper) = (read("main"), read("helper"));
@@ -71,7 +71,7 @@ fn the_log_replays_to_the_same_session_and_to_any_past_one() {
     let log = events(&session);
     let past = replayed(log[..before_close].to_vec());
 
-    assert_eq!(replayed(log), session);
+    assert_eq!(replayed(log).store(), session.store());
     assert_eq!(outcome(&past, &tool), None);
     assert_eq!(outcome(&session, &tool), Some(Outcome::Ok));
     assert_eq!(serving(&past, "helper"), Some(helper.id));

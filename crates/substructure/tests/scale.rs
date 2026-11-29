@@ -4,16 +4,17 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use substructure::{
-    Action, Actor, Branch, BranchName, Commit, Event, Fenced, MemoryStore, NewCall, Node, NodeId,
-    Outcome, Position, Store,
+    Action, Actor, Branch, BranchName, Close, Commit, Event, Fenced, MemoryStore, NewCall, Node,
+    NodeId, Outcome, Position, Store,
 };
-use support::{append, call, create};
+use support::{act, append, call, create, decide};
 
-/// A memory store that counts the branches it loads.
+/// A memory store that counts the branches and nodes it reads.
 #[derive(Default)]
 struct Counting {
     store: MemoryStore,
     loads: Cell<usize>,
+    nodes: Cell<usize>,
 }
 
 impl Store for Counting {
@@ -29,6 +30,7 @@ impl Store for Counting {
     }
 
     fn node(&self, id: &NodeId) -> Result<Option<Node>, Fenced> {
+        self.nodes.set(self.nodes.get() + 1);
         self.store.node(id)
     }
 
@@ -50,34 +52,12 @@ impl Store for Counting {
     }
 }
 
-fn act<S: Store>(actor: &mut Actor<S>, branch: &str, action: Action) -> Vec<Event>
-where
-    S::Error: std::fmt::Debug,
-{
-    let command = substructure::Command::Act(action);
-    actor
-        .apply(Default::default(), &branch.into(), command)
-        .unwrap()
-}
-
-fn decide<S: Store>(actor: &mut Actor<S>, branch: &str, actions: Vec<Action>)
-where
-    S::Error: std::fmt::Debug,
-{
-    let deciding = actor.branch(&branch.into()).unwrap().unwrap().deciding;
-    let call = deciding.expect("an open decision").id;
-    let command = substructure::Command::Decide { call, actions };
-    actor
-        .apply(Default::default(), &branch.into(), command)
-        .unwrap();
-}
-
 #[test]
 fn a_command_loads_only_the_branches_it_touches() {
     let mut actor = Actor::open(Counting::default()).unwrap();
     for n in 0..1000 {
         let branch = format!("idle{n}");
-        act(&mut actor, &branch, Action::Move(create(&branch, None)));
+        act(&mut actor, &branch, Action::Move(create(&branch, None))).unwrap();
     }
     actor.store().loads.set(0);
 
@@ -85,52 +65,48 @@ fn a_command_loads_only_the_branches_it_touches() {
         &mut actor,
         "idle500",
         Action::Send(call("turn", "branch", "idle500")),
-    );
+    )
+    .unwrap();
 
     assert_eq!(events.len(), 2);
     assert_eq!(actor.store().loads.get(), 1);
 }
 
 #[test]
-fn a_long_session_stays_fast() {
-    let mut actor = Actor::open(MemoryStore::default()).unwrap();
-    act(&mut actor, "main", Action::Move(create("main", None)));
+fn a_long_session_costs_the_same_per_command_however_long_it_grows() {
+    let mut actor = Actor::open(Counting::default()).unwrap();
+    act(&mut actor, "main", Action::Move(create("main", None))).unwrap();
     let started = Instant::now();
-    let mut tenths = Vec::new();
+    let mut commands = 0;
 
     for turn in 0..10_000 {
-        if turn % 1000 == 0 {
-            tenths.push(Instant::now());
-        }
         let [question, model, answer] =
             ["question", "model", "answer"].map(|id| format!("{id}{turn}"));
-        act(
-            &mut actor,
-            "main",
-            Action::Send(call(&format!("turn{turn}"), "branch", "main")),
-        );
+        let turn = call(&format!("turn{turn}"), "branch", "main");
+        act(&mut actor, "main", Action::Send(turn)).unwrap();
         let model_call = NewCall {
             from: Some(question.as_str().into()),
             ..call(&model, "model", "main")
         };
-        decide(
-            &mut actor,
-            "main",
-            vec![append(&question), Action::Call(model_call)],
-        );
-        let close = substructure::Close::new(model.as_str().into(), Outcome::Ok);
-        act(&mut actor, "main", Action::Close(close));
-        decide(&mut actor, "main", vec![append(&answer)]);
+        let asked = vec![append(&question), Action::Call(model_call)];
+        decide(&mut actor, "main", asked).unwrap();
+        let close = Close::new(model.as_str().into(), Outcome::Ok);
+        act(&mut actor, "main", Action::Close(close)).unwrap();
+        decide(&mut actor, "main", vec![append(&answer)]).unwrap();
+        commands += 4;
     }
-    tenths.push(Instant::now());
 
-    let elapsed = started.elapsed();
-    let first = tenths[1] - tenths[0];
-    let last = tenths[10] - tenths[9];
+    let store = actor.store();
     assert!(actor.head() > 100_000, "{}", actor.head());
-    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    let loads = store.loads.get();
     assert!(
-        last < first * 3,
-        "the last tenth took {last:?}, the first {first:?}"
+        loads <= 2 * commands,
+        "{loads} branch loads, with the helpers' reads"
     );
+    assert!(
+        store.nodes.get() <= commands,
+        "{} node reads",
+        store.nodes.get()
+    );
+    assert!(started.elapsed() < Duration::from_secs(60));
 }

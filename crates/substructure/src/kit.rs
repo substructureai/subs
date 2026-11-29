@@ -11,30 +11,23 @@ use crate::{
 const BRANCHES: [&str; 3] = ["main", "fork", "missing"];
 
 /// Checks that a store does what an actor relies on: commits read back,
-/// a branch reads exactly the events that concern it, paths run root
-/// first, a commit at the wrong head changes nothing, and events replayed
+/// a branch reads the events that concern it, paths run root first, a commit at the wrong head changes nothing, and events replayed
 /// into an empty store give the same branches and nodes. `empty` makes an
 /// empty store. Panics on the first failure.
 pub fn check_store<S: Store>(empty: impl Fn() -> S)
 where
     S::Error: Debug,
 {
-    let expected = session(MemoryStore::default());
-    let live = session(empty());
-    reads_match(&live, &expected);
-
-    let path = live.path(&"done".into()).unwrap();
+    let expected = session(MemoryStore::default()).into_store();
+    let mut store = session(empty()).into_store();
+    reads_match(&store, &expected);
+    let path = store.path(&"done".into()).unwrap();
     let path: Vec<NodeId> = path.into_iter().map(|node| node.id).collect();
     assert_eq!(path, ["question", "plan", "done"].map(NodeId::from));
-    let all = live.events(0, live.head(), None).unwrap();
-    for name in BRANCHES.map(BranchName::from) {
-        let concerning = all.iter().filter(|event| event.concerns(&name));
-        let read = live.events(0, live.head(), Some(&name)).unwrap();
-        assert_eq!(read, concerning.cloned().collect::<Vec<_>>(), "{name}");
-    }
 
-    let mut store = live.into_store();
-    for at in [expected.head() - 1, expected.head() + 1] {
+    let head = expected.head().unwrap();
+    let all = expected.events(0, head, None).unwrap();
+    for at in [head - 1, head + 1] {
         let commit = Commit {
             at,
             events: all[..1].to_vec(),
@@ -43,11 +36,11 @@ where
         };
         assert!(store.commit(commit).is_err(), "a commit at {at} went in");
     }
-    reads_match(&Actor::open(store).unwrap(), &expected);
+    reads_match(&store, &expected);
 
     let mut replayed = Actor::open(empty()).unwrap();
     replayed.replay(all).unwrap();
-    reads_match(&replayed, &expected);
+    reads_match(replayed.store(), &expected);
 }
 
 /// main serves a turn that forks a subagent, which calls a tool.
@@ -120,41 +113,41 @@ fn decide<S: Store>(actor: &mut Actor<S>, branch: &str, actions: Vec<Action>)
 where
     S::Error: Debug,
 {
-    let deciding = actor.branch(&branch.into()).unwrap().unwrap().deciding;
+    let deciding = actor
+        .store()
+        .branch(&branch.into())
+        .unwrap()
+        .unwrap()
+        .deciding;
     let call: CallId = deciding.expect("an open decision").id;
     let decide = Command::Decide { call, actions };
     actor.apply(Time(1), &branch.into(), decide).unwrap();
 }
 
-fn reads_match<S: Store, T: Store>(actual: &Actor<S>, expected: &Actor<T>)
+/// A branch's events are checked against the memory store, which reads
+/// exactly those that concern it.
+fn reads_match<S: Store>(actual: &S, expected: &MemoryStore)
 where
     S::Error: Debug,
-    T::Error: Debug,
 {
-    let head = expected.head();
-    assert_eq!(actual.head(), head);
-    let events = |branch: Option<&BranchName>| {
-        let read: Vec<Event> = actual.events(0, head, branch).unwrap();
-        (read, expected.events(0, head, branch).unwrap())
+    let head = expected.head().unwrap();
+    assert_eq!(actual.head().unwrap(), head);
+    let events = |since, until, branch: Option<&BranchName>| {
+        let read: Vec<Event> = actual.events(since, until, branch).unwrap();
+        assert_eq!(read, expected.events(since, until, branch).unwrap());
     };
-    let (all, all_expected) = events(None);
-    assert_eq!(all, all_expected);
-    assert_eq!(actual.events(2, 5, None).unwrap(), all_expected[2..5]);
+    events(0, head, None);
+    events(2, 5, None);
     for name in BRANCHES.map(BranchName::from) {
         let branch = actual.branch(&name).unwrap();
         assert_eq!(branch, expected.branch(&name).unwrap(), "{name}");
         if let Some(tip) = branch.and_then(|branch| branch.tip) {
-            assert_eq!(
-                actual.path(&tip).unwrap(),
-                expected.path(&tip).unwrap(),
-                "{name}"
-            );
+            let path = actual.path(&tip).unwrap();
+            assert_eq!(path, expected.path(&tip).unwrap(), "{name}");
         }
-        let (read, read_expected) = events(Some(&name));
-        assert_eq!(read, read_expected, "{name}");
+        events(0, head, Some(&name));
     }
     let ids = ["question", "grep", "unknown"].map(String::from);
-    let existing = actual.store().existing(&ids).unwrap();
-    let existing: HashSet<String> = existing.into_iter().collect();
+    let existing: HashSet<String> = actual.existing(&ids).unwrap().into_iter().collect();
     assert_eq!(existing, ["question", "grep"].map(String::from).into());
 }

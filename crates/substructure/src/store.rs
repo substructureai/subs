@@ -50,7 +50,7 @@ pub trait Store {
 
 /// What one command wrote: its events, from position `at`, and the
 /// branches and nodes they changed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Commit {
     pub at: Position,
     pub events: Vec<Event>,
@@ -66,7 +66,7 @@ pub struct MemoryStore {
     ids: HashSet<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Error)]
+#[derive(Debug, Error)]
 #[error("a commit at {at} is refused while the head is {head}")]
 pub struct Fenced {
     pub at: Position,

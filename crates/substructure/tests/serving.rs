@@ -185,7 +185,7 @@ fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
 fn a_refused_decision_applies_none_of_its_actions() {
     let mut session = session();
     turn(&mut session, "turn", "main");
-    let before = session.clone();
+    let before = session.store().clone();
 
     let refused = decide(
         &mut session,
@@ -212,7 +212,7 @@ fn a_refused_decision_applies_none_of_its_actions() {
     assert_eq!(refused, Err(Refused::UnknownBranch("nowhere".into())));
     assert_eq!(opens_a_decision, Err(Refused::OpensDecision));
     assert_eq!(works_elsewhere, Err(Refused::WorksElsewhere("tool".into())));
-    assert_eq!(session, before);
+    assert_eq!(session.store(), &before);
 }
 
 #[test]

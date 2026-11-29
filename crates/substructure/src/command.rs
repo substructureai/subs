@@ -102,7 +102,7 @@ pub enum Refused {
 }
 
 /// Why a command wrote nothing: it was refused, or the store failed.
-#[derive(Clone, Debug, PartialEq, Error)]
+#[derive(Debug, Error)]
 pub enum Error<E> {
     #[error(transparent)]
     Refused(#[from] Refused),

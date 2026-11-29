@@ -85,7 +85,7 @@ fn making_what_exists_does_nothing_so_retries_are_safe() {
 #[test]
 fn a_refused_command_writes_nothing() {
     let mut session = session();
-    let before = session.clone();
+    let before = session.store().clone();
 
     let refusals = [
         act(
@@ -139,7 +139,7 @@ fn a_refused_command_writes_nothing() {
             Refused::Outside,
         ]
     );
-    assert_eq!(session, before);
+    assert_eq!(session.store(), &before);
 }
 
 #[test]

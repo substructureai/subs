@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use serde_json::json;
 use substructure::{
     Action, Branch, BranchName, Call, CallId, Close, Command, DECIDE, Error, Event, Move, NewCall,
-    NodeId, Outcome, Refused, Time,
+    NodeId, Outcome, Refused, Store, Time,
 };
 use support::{Session, create, session};
 
@@ -278,7 +278,7 @@ impl World {
     }
 
     fn held(&self, branch: &BranchName) -> Vec<CallId> {
-        let Some(branch) = self.session.branch(branch).unwrap() else {
+        let Some(branch) = self.session.store().branch(branch).unwrap() else {
             return Vec::new();
         };
         let held = branch
@@ -317,7 +317,7 @@ fn run(steps: Vec<Step>) -> Vec<Session> {
     let mut world = World::new();
     steps
         .into_iter()
-        .filter_map(|step| world.step(step).map(|_| world.session.clone()))
+        .filter_map(|step| world.step(step).map(|_| support::snapshot(&world.session)))
         .collect()
 }
 
@@ -332,7 +332,7 @@ fn count_by<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> HashMap<K
 fn branches(session: &Session) -> impl Iterator<Item = Branch> {
     BRANCHES
         .iter()
-        .filter_map(|name| session.branch(&(*name).into()).unwrap())
+        .filter_map(|name| session.store().branch(&(*name).into()).unwrap())
 }
 
 proptest! {
@@ -341,7 +341,8 @@ proptest! {
     #[test]
     fn replay_equals_live_state(steps in steps()) {
         for session in run(steps) {
-            prop_assert_eq!(support::replayed(support::events(&session)), session);
+            let replayed = support::replayed(support::events(&session));
+            prop_assert_eq!(replayed.store(), session.store());
         }
     }
 
@@ -349,9 +350,9 @@ proptest! {
     fn a_refused_command_changes_nothing(steps in steps()) {
         let mut world = World::new();
         for step in steps {
-            let before = world.session.clone();
+            let before = world.session.store().clone();
             if let Some(Err(_)) = world.step(step) {
-                prop_assert_eq!(&world.session, &before);
+                prop_assert_eq!(world.session.store(), &before);
             }
         }
     }
