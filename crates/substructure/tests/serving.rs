@@ -15,7 +15,7 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
         opened(&events(&session)),
         vec![turn.clone(), decision.id.clone()]
     );
-    assert_eq!(decision.id, "turn/decide@2".into());
+    assert_eq!(decision.id, "975835de1c9756ce".into());
     assert_eq!(decision.kind, DECIDE);
     assert_eq!(decision.parent, Some(turn.clone()));
     assert_eq!(decision.root, turn);

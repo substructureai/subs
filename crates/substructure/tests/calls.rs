@@ -53,56 +53,33 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
 }
 
 #[test]
-fn a_repeated_id_does_nothing() {
+fn making_what_exists_does_nothing_so_retries_are_safe() {
     let mut session = session();
     send(&mut session, call("lookup", "tool", "main"));
-
-    let again = NewCall {
+    let retried = NewCall {
         body: json!("different"),
         ..call("lookup", "model", "main")
     };
-    let events = act(&mut session, "main", Action::Send(again)).unwrap();
 
-    assert!(events.is_empty());
-    assert_eq!(opened_call(&session, &"lookup".into()).kind, "tool");
-}
-
-#[test]
-fn calls_and_nodes_share_one_id_space_and_slash_is_reserved() {
-    let mut session = session();
+    let retry = act(&mut session, "main", Action::Send(retried)).unwrap();
     turn(&mut session, "turn", "main");
-    decide(
+    let decided = decide(
         &mut session,
         "main",
         vec![
             append("question"),
-            Action::Call(call("keep", "tool", "main")),
+            append("question"),
+            Action::Call(call("question", "tool", "main")),
+            append("lookup"),
         ],
     )
     .unwrap();
-    turn(&mut session, "next", "main");
 
-    let node_named_like_a_call = decide(&mut session, "main", vec![append("keep")]);
-    let call_named_like_a_node = act(
-        &mut session,
-        "main",
-        Action::Send(call("question", "tool", "main")),
-    );
-    let derived_looking = act(
-        &mut session,
-        "main",
-        Action::Send(call("turn/decide@3", "tool", "main")),
-    );
-
-    assert_eq!(node_named_like_a_call, Err(Refused::Taken("keep".into())));
-    assert_eq!(
-        call_named_like_a_node,
-        Err(Refused::Taken("question".into()))
-    );
-    assert_eq!(
-        derived_looking,
-        Err(Refused::Reserved("turn/decide@3".into()))
-    );
+    assert!(retry.is_empty());
+    assert_eq!(opened_call(&session, &"lookup".into()).kind, "tool");
+    let appended = |event: &Event| matches!(event, Event::NodeAppended { .. });
+    assert_eq!(decided.iter().filter(|event| appended(event)).count(), 1);
+    assert_eq!(path(&session, "main"), vec!["question".into()]);
 }
 
 #[test]

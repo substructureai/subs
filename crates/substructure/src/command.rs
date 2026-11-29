@@ -83,10 +83,6 @@ pub struct Decision {
 
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum Refused {
-    #[error("{0} contains /, which only derived ids use")]
-    Reserved(String),
-    #[error("{0} names a call or a node already")]
-    Taken(String),
     #[error("no branch {0}")]
     UnknownBranch(BranchName),
     #[error("no node {0}")]

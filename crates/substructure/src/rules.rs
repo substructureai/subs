@@ -1,8 +1,10 @@
 use std::collections::HashSet;
+use std::slice;
 
 use serde_json::Value;
 
 use crate::call::{BRANCH, DECIDE};
+use crate::ids::decision_id;
 use crate::work::Work;
 use crate::{
     Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Move, NewCall, Node,
@@ -18,7 +20,10 @@ impl<E> Work<'_, E> {
     pub fn run(&mut self, branch: &BranchName, command: Command) -> Result<(), Error<E>> {
         self.branch(branch)?;
         match command {
-            Command::Act(action) => self.act(branch, action),
+            Command::Act(action) => {
+                self.look_up(made(slice::from_ref(&action)))?;
+                self.act(branch, action)
+            }
             Command::Decide { call, actions } => self.decide(branch, &call, actions),
             Command::Dispatched {
                 call,
@@ -60,6 +65,7 @@ impl<E> Work<'_, E> {
         let Some(decision) = deciding.filter(|decision| &decision.id == id) else {
             return Ok(());
         };
+        self.look_up(made(&actions))?;
         let body = serde_json::to_value(&actions).expect("actions are plain data");
         self.close(decision.clone(), Outcome::Ok, Some(body), None)?;
         for action in actions {
@@ -81,11 +87,10 @@ impl<E> Work<'_, E> {
         match action {
             Action::Append { node, body } => {
                 let by = by.ok_or(Refused::Outside)?;
-                if self.node(&node)?.is_none() {
-                    self.claim(&node.0)?;
-                    self.append(branch, node, body, by)?;
+                match self.exists(&node.0) {
+                    true => Ok(()),
+                    false => self.append(branch, node, body, by),
                 }
-                Ok(())
             }
             Action::Move(to) => self.move_branch(to, by),
             Action::Call(new) => self.open_call(new, Some(maker.ok_or(Refused::Outside)?), true),
@@ -116,10 +121,9 @@ impl<E> Work<'_, E> {
         maker: Option<&BranchName>,
         waits: bool,
     ) -> Result<(), Error<E>> {
-        if self.opened(&new.id)? {
+        if self.exists(&new.id.0) {
             return Ok(());
         }
-        self.claim(&new.id.0)?;
         let served = match maker {
             Some(maker) => self.serving(maker)?,
             None => None,
@@ -149,18 +153,6 @@ impl<E> Work<'_, E> {
             call,
             body: new.body,
         })
-    }
-
-    /// Ids: calls and nodes share one id space, and `/` is left to the ids
-    /// the actor derives.
-    fn claim(&self, id: &str) -> Result<(), Error<E>> {
-        if id.contains('/') {
-            return Err(Refused::Reserved(id.into()).into());
-        }
-        if self.opened(&CallId(id.into()))? || self.node(&NodeId(id.into()))?.is_some() {
-            return Err(Refused::Taken(id.into()).into());
-        }
-        Ok(())
     }
 
     fn check(
@@ -363,7 +355,7 @@ impl<E> Work<'_, E> {
             until,
         };
         let call = Call {
-            id: CallId(format!("{}/decide@{until}", served.id)),
+            id: decision_id(until),
             kind: DECIDE.into(),
             branch: served.branch,
             maker: None,
@@ -404,4 +396,15 @@ fn next_step(branch: &Branch) -> Option<Step> {
 fn clamp(deadline: Option<Time>, parent: Option<&Call>) -> Option<Time> {
     let inherited = parent.and_then(|parent| parent.deadline);
     deadline.into_iter().chain(inherited).min()
+}
+
+/// Ids: calls and nodes share one id space, and making one that exists
+/// does nothing. These are the ids `actions` would make.
+fn made(actions: &[Action]) -> Vec<String> {
+    let made = actions.iter().filter_map(|action| match action {
+        Action::Append { node, .. } => Some(node.0.clone()),
+        Action::Call(new) | Action::Send(new) => Some(new.id.0.clone()),
+        Action::Move(_) | Action::Close(_) => None,
+    });
+    made.collect()
 }

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
-use crate::{Branch, BranchName, CallId, Event, Node, NodeId, Position};
+use crate::{Branch, BranchName, Event, Node, NodeId, Position};
 
 /// Where an actor keeps its log, its branches and its nodes. The host
 /// implements it; `kit::check_store` says what it must do.
@@ -16,8 +16,8 @@ pub trait Store {
 
     fn node(&self, id: &NodeId) -> Result<Option<Node>, Self::Error>;
 
-    /// Whether a call with this id has ever opened.
-    fn opened(&self, id: &CallId) -> Result<bool, Self::Error>;
+    /// Which of `ids` name a call or a node already.
+    fn existing(&self, ids: &[String]) -> Result<Vec<String>, Self::Error>;
 
     /// The nodes from the root to `tip`, root first.
     fn path(&self, tip: &NodeId) -> Result<Vec<Node>, Self::Error> {
@@ -57,7 +57,7 @@ pub struct MemoryStore {
     events: Vec<Event>,
     branches: HashMap<BranchName, Branch>,
     nodes: HashMap<NodeId, Node>,
-    calls: HashSet<CallId>,
+    ids: HashSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Error)]
@@ -82,8 +82,12 @@ impl Store for MemoryStore {
         Ok(self.nodes.get(id).cloned())
     }
 
-    fn opened(&self, id: &CallId) -> Result<bool, Fenced> {
-        Ok(self.calls.contains(id))
+    fn existing(&self, ids: &[String]) -> Result<Vec<String>, Fenced> {
+        Ok(ids
+            .iter()
+            .filter(|id| self.ids.contains(*id))
+            .cloned()
+            .collect())
     }
 
     fn events(&self, since: Position, until: Position) -> Result<Vec<Event>, Fenced> {
@@ -101,9 +105,11 @@ impl Store for MemoryStore {
         }
         for event in &commit.events {
             if let Event::CallOpened { call, .. } = event {
-                self.calls.insert(call.id.clone());
+                self.ids.insert(call.id.0.clone());
             }
         }
+        self.ids
+            .extend(commit.nodes.iter().map(|node| node.id.0.clone()));
         self.events.extend(commit.events);
         let branches = commit.branches.into_iter();
         self.branches
