@@ -8,37 +8,44 @@ pub struct Branch {
     /// Branch calls waiting to be served, oldest first.
     pub mailbox: Vec<CallId>,
     pub deciding: Option<CallId>,
-    pub(crate) decision_due: bool,
-    pub(crate) decided_at: Position,
 }
 
-impl Branch {
-    pub(crate) fn receive(&mut self, call: &CallId) {
-        self.decision_due |= self.serving.is_some();
-        self.mailbox.push(call.clone());
+/// A branch and what its next decision needs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lane {
+    pub branch: Branch,
+    pub decision_due: bool,
+    pub decided_at: Position,
+}
+
+impl Lane {
+    pub fn receive(&mut self, call: &CallId) {
+        self.decision_due |= self.branch.serving.is_some();
+        self.branch.mailbox.push(call.clone());
     }
 
-    pub(crate) fn serve(&mut self, served: &CallId, decision: &CallId, at: Position) {
-        self.mailbox.retain(|call| call != served);
-        self.serving = Some(served.clone());
-        self.deciding = Some(decision.clone());
+    pub fn serve(&mut self, served: &CallId, decision: &CallId, at: Position) {
+        self.branch.mailbox.retain(|call| call != served);
+        self.branch.serving = Some(served.clone());
+        self.branch.deciding = Some(decision.clone());
         self.decision_due = false;
         self.decided_at = at;
     }
 
     /// A call this branch made while serving `served` has closed.
-    pub(crate) fn child_closed(&mut self, served: &CallId) {
-        self.decision_due |= self.serving.as_ref() == Some(served);
+    pub fn child_closed(&mut self, served: &CallId) {
+        self.decision_due |= self.branch.serving.as_ref() == Some(served);
     }
 
-    pub(crate) fn end(&mut self, call: &CallId) {
-        self.mailbox.retain(|waiting| waiting != call);
-        if self.serving.as_ref() == Some(call) {
-            self.serving = None;
+    pub fn end(&mut self, call: &CallId) {
+        let branch = &mut self.branch;
+        branch.mailbox.retain(|waiting| waiting != call);
+        if branch.serving.as_ref() == Some(call) {
+            branch.serving = None;
             self.decision_due = false;
         }
-        if self.deciding.as_ref() == Some(call) {
-            self.deciding = None;
+        if branch.deciding.as_ref() == Some(call) {
+            branch.deciding = None;
         }
     }
 }

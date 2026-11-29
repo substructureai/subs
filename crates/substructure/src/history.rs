@@ -16,7 +16,7 @@ pub struct Node {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct History(HashMap<NodeId, Node>);
+pub struct History(HashMap<NodeId, Node>);
 
 impl History {
     pub fn get(&self, id: &NodeId) -> Option<&Node> {

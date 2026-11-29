@@ -2,10 +2,12 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
+use crate::branch::Lane;
 use crate::call::{BRANCH, DECIDE};
+use crate::state::State;
 use crate::{
-    Actor, Branch, BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome,
-    Refused, Reply, Time,
+    BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome, Refused,
+    Reply, Time,
 };
 
 enum Step {
@@ -13,8 +15,8 @@ enum Step {
     Close(CallId),
 }
 
-impl Actor {
-    pub(crate) fn open_call(
+impl State {
+    pub fn open_call(
         &mut self,
         new: NewCall,
         parent: Option<&CallId>,
@@ -48,7 +50,7 @@ impl Actor {
 
     /// Ids: calls and nodes share one id space, and `/` is left to the ids
     /// the actor derives.
-    pub(crate) fn claim(&self, id: &str) -> Result<(), Refused> {
+    pub fn claim(&self, id: &str) -> Result<(), Refused> {
         if id.contains('/') {
             return Err(Refused::Reserved(id.into()));
         }
@@ -64,7 +66,7 @@ impl Actor {
         if new.kind == DECIDE {
             return Err(Refused::OpensDecision);
         }
-        let Some(branch) = self.branches.get(&new.branch) else {
+        let Some(branch) = self.branches.get(&new.branch).map(|lane| &lane.branch) else {
             return Err(Refused::UnknownBranch(new.branch.clone()));
         };
         if new.kind == BRANCH
@@ -85,7 +87,7 @@ impl Actor {
             }
             if !self
                 .history
-                .on_path(from, self.branches[maker].tip.as_ref())
+                .on_path(from, self.branches[maker].branch.tip.as_ref())
             {
                 return Err(Refused::OffPath {
                     node: from.clone(),
@@ -102,8 +104,6 @@ impl Actor {
         Ok(())
     }
 
-    /// Unanswered calls: the oldest call made from a node on the path to
-    /// `node` that has no answer on that path. Guarded kinds need none.
     pub fn unanswered(&self, node: &NodeId) -> Option<&CallId> {
         let path = self.history.path(Some(node));
         let on_path: HashSet<_> = path.iter().map(|node| &node.id).collect();
@@ -124,7 +124,7 @@ impl Actor {
     }
 
     /// One close: a call closes once, after the calls open under it.
-    pub(crate) fn close(&mut self, reply: Reply) {
+    pub fn close(&mut self, reply: Reply) {
         if !self.calls.is_open(&reply.call) {
             return;
         }
@@ -176,7 +176,7 @@ impl Actor {
         }
     }
 
-    pub(crate) fn append(
+    pub fn append(
         &mut self,
         branch: BranchName,
         id: NodeId,
@@ -184,7 +184,7 @@ impl Actor {
         answers: Option<CallId>,
         by: CallId,
     ) {
-        let parent = self.branches[&branch].tip.clone();
+        let parent = self.branches[&branch].branch.tip.clone();
         let node = Node {
             id,
             parent,
@@ -194,14 +194,14 @@ impl Actor {
         self.emit(Event::NodeAppended { node, branch, by });
     }
 
-    pub(crate) fn move_branch(&mut self, to: Move, by: Option<CallId>) -> Result<(), Refused> {
+    pub fn move_branch(&mut self, to: Move, by: Option<CallId>) -> Result<(), Refused> {
         if let Some(tip) = &to.tip
             && self.history.get(tip).is_none()
         {
             return Err(Refused::UnknownNode(tip.clone()));
         }
         let served = match self.branches.get(&to.branch) {
-            Some(branch) => branch.serving.clone(),
+            Some(lane) => lane.branch.serving.clone(),
             None if to.worker.is_some() => None,
             None => return Err(Refused::NoWorker(to.branch)),
         };
@@ -235,12 +235,8 @@ impl Actor {
         }
     }
 
-    pub(crate) fn settle(&mut self) {
-        while let Some(step) = self
-            .branches
-            .values()
-            .find_map(|branch| self.next_step(branch))
-        {
+    pub fn settle(&mut self) {
+        while let Some(step) = self.branches.values().find_map(|lane| self.next_step(lane)) {
             match step {
                 Step::Decide(served) => self.open_decision(served),
                 Step::Close(served) => self.close(Reply::new(served, Outcome::Ok)),
@@ -251,13 +247,14 @@ impl Actor {
     /// Lanes: nothing while a decision is open. Serving: an idle branch
     /// serves its oldest waiting call. Quiet: a served call with nothing
     /// open under it closes, unless a decision is due.
-    fn next_step(&self, branch: &Branch) -> Option<Step> {
+    fn next_step(&self, lane: &Lane) -> Option<Step> {
+        let branch = &lane.branch;
         if branch.deciding.is_some() {
             return None;
         }
         match &branch.serving {
             None => branch.mailbox.first().cloned().map(Step::Decide),
-            Some(served) if branch.decision_due => Some(Step::Decide(served.clone())),
+            Some(served) if lane.decision_due => Some(Step::Decide(served.clone())),
             Some(served) if self.calls.is_quiet(served) => Some(Step::Close(served.clone())),
             Some(_) => None,
         }

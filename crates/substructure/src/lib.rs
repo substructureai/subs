@@ -5,8 +5,8 @@ mod command;
 mod event;
 mod history;
 mod ids;
-mod read;
 mod rules;
+mod state;
 
 pub use actor::{Actor, Config};
 pub use branch::Branch;

@@ -33,7 +33,7 @@ pub enum Outcome {
 
 /// Calls in the order they opened.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Calls {
+pub struct Calls {
     entries: Vec<Entry>,
     index: HashMap<CallId, usize>,
 }

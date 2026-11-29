@@ -1,11 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::mem;
+use std::collections::BTreeSet;
 
-use crate::call::{BRANCH, Calls, DECIDE};
-use crate::history::History;
+use crate::state::State;
 use crate::{
-    Action, Branch, BranchName, Call, CallId, Command, Event, Fact, Outcome, Position, Refused,
-    Reply, Time,
+    Branch, BranchName, Call, CallId, Command, Fact, Node, NodeId, Outcome, Position, Refused, Time,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -16,193 +13,89 @@ pub struct Config {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Actor {
-    pub(crate) config: Config,
-    pub(crate) log: Vec<Fact>,
-    pending: Vec<Event>,
-    pub(crate) history: History,
-    pub(crate) branches: BTreeMap<BranchName, Branch>,
-    pub(crate) calls: Calls,
+    state: State,
 }
 
 impl Actor {
     pub fn new(config: Config) -> Self {
         Self {
-            config,
-            log: Vec::new(),
-            pending: Vec::new(),
-            history: History::default(),
-            branches: BTreeMap::new(),
-            calls: Calls::default(),
+            state: State::new(config),
         }
     }
 
     pub fn replay(config: Config, log: impl IntoIterator<Item = Fact>) -> Self {
-        let mut actor = Self::new(config);
-        for fact in log {
-            actor.fold(&fact.event);
-            actor.log.push(fact);
+        Self {
+            state: State::replay(config, log),
         }
-        actor
     }
 
     /// Checks `command` against the state and returns the facts it wrote.
     /// A refused command writes nothing.
     pub fn apply(&mut self, at: Time, command: Command) -> Result<&[Fact], Refused> {
-        let start = self.log.len();
-        if let Err(refused) = self.run(command) {
-            *self = Self::replay(self.config.clone(), mem::take(&mut self.log));
-            return Err(refused);
-        }
-        self.settle();
-        let facts = self.pending.drain(..).map(|event| Fact { at, event });
-        self.log.extend(facts);
-        Ok(&self.log[start..])
+        self.state.apply(at, command)
     }
 
-    fn run(&mut self, command: Command) -> Result<(), Refused> {
-        match command {
-            Command::Act(action) => self.act(action, None),
-            Command::Decide { call, actions } => self.decide(call, actions),
-            Command::Dispatched {
-                call,
-                attempt,
-                executor,
-            } => self.dispatched(call, attempt, executor),
-        }
+    pub fn path(&self, node: &NodeId) -> Vec<&Node> {
+        self.state.history.path(Some(node))
     }
 
-    fn decide(&mut self, id: CallId, actions: Vec<Action>) -> Result<(), Refused> {
-        let decision = self.known(&id)?;
-        if decision.kind != DECIDE {
-            return Err(Refused::NotADecision(id));
-        }
-        if !self.calls.is_open(&id) {
-            return Ok(());
-        }
-        let decision = decision.clone();
-        let body = serde_json::to_value(&actions).expect("actions are plain data");
-        self.close(Reply {
-            body: Some(body),
-            ..Reply::new(id, Outcome::Ok)
-        });
-        for action in actions {
-            self.act(action, Some(&decision))?;
-        }
-        Ok(())
+    pub fn branch(&self, name: &BranchName) -> Option<&Branch> {
+        self.state.branches.get(name).map(|lane| &lane.branch)
     }
 
-    /// Applies `action` from `decision`, or from outside when it is `None`.
-    fn act(&mut self, action: Action, decision: Option<&Call>) -> Result<(), Refused> {
-        let serving = decision.and_then(|decision| decision.parent.as_ref());
-        let by = decision.map(|decision| decision.id.clone());
-        match action {
-            Action::Append {
-                node,
-                body,
-                answers,
-            } => {
-                let decision = decision.ok_or(Refused::Outside)?;
-                if self.history.get(&node).is_none() {
-                    self.claim(&node.0)?;
-                    let branch = decision.branch.clone();
-                    self.append(branch, node, body, answers, decision.id.clone());
-                }
-                Ok(())
-            }
-            Action::Move(to) => self.move_branch(to, by),
-            Action::Call(call) => {
-                let serving = serving.ok_or(Refused::Outside)?;
-                self.open_call(call, Some(serving), None)
-            }
-            Action::Send(call) => self.open_call(call, None, serving),
-            Action::Reply(reply) => self.reply(reply),
-            Action::Cancel { call } => self.reply(Reply::new(call, Outcome::Cancelled)),
-        }
+    pub fn branches(&self) -> impl Iterator<Item = (&BranchName, &Branch)> {
+        let lanes = self.state.branches.iter();
+        lanes.map(|(name, lane)| (name, &lane.branch))
     }
 
-    fn reply(&mut self, reply: Reply) -> Result<(), Refused> {
-        self.known(&reply.call)?;
-        self.close(reply);
-        Ok(())
+    /// Every open call, oldest first.
+    pub fn open_calls(&self) -> impl Iterator<Item = &Call> {
+        self.state.calls.open_calls()
     }
 
-    fn dispatched(&mut self, call: CallId, attempt: u32, executor: String) -> Result<(), Refused> {
-        self.known(&call)?;
-        if self.calls.is_open(&call) {
-            self.emit(Event::CallDispatched {
-                call,
-                attempt,
-                executor,
-            });
-        }
-        Ok(())
+    /// The calls open on `branch`, oldest first.
+    pub fn open(&self, branch: &BranchName) -> Vec<&Call> {
+        let open = self.state.calls.open_calls();
+        open.filter(|call| &call.branch == branch).collect()
     }
 
-    pub(crate) fn emit(&mut self, event: Event) {
-        self.fold(&event);
-        self.pending.push(event);
+    pub fn call(&self, id: &CallId) -> Option<&Call> {
+        self.state.calls.get(id)
     }
 
-    pub(crate) fn position(&self) -> Position {
-        self.log.len() + self.pending.len()
+    /// How a call closed, or `None` while it is open.
+    pub fn outcome(&self, id: &CallId) -> Option<Outcome> {
+        self.state.calls.outcome(id)
     }
 
-    pub(crate) fn known(&self, id: &CallId) -> Result<&Call, Refused> {
-        self.calls
-            .get(id)
-            .ok_or_else(|| Refused::UnknownCall(id.clone()))
+    /// Unanswered calls: the oldest call made from a node on the path to
+    /// `node` that has no answer on that path. Guarded kinds need none.
+    pub fn unanswered(&self, node: &NodeId) -> Option<&CallId> {
+        self.state.unanswered(node)
     }
 
-    fn fold(&mut self, event: &Event) {
-        let position = self.position();
-        match event {
-            Event::CallOpened { call } => {
-                match (call.kind.as_str(), &call.parent) {
-                    (BRANCH, _) => self.branch_mut(&call.branch).receive(&call.id),
-                    (DECIDE, Some(serving)) => {
-                        let branch = self.branch_mut(&call.branch);
-                        branch.serve(serving, &call.id, position);
-                    }
-                    _ => {}
-                }
-                self.calls.open(call.clone());
-            }
-            Event::CallDispatched { .. } => {}
-            Event::CallClosed {
-                call: id, outcome, ..
-            } => {
-                self.calls.close(id, *outcome);
-                let call = self.calls.get(id).expect("closed calls were opened");
-                let branch = call.branch.clone();
-                let made_while_serving = call.parent.clone().filter(|_| call.kind != DECIDE);
-                self.branch_mut(&branch).end(id);
-                if let Some(served) = made_while_serving {
-                    let maker = self.calls.maker(id).expect("parents exist").clone();
-                    self.branch_mut(&maker).child_closed(&served);
-                }
-            }
-            Event::NodeAppended { node, branch, .. } => {
-                self.history.insert(node.clone());
-                self.branch_mut(branch).tip = Some(node.id.clone());
-            }
-            Event::BranchMoved {
-                branch,
-                tip,
-                worker,
-                ..
-            } => {
-                let moved = self.branches.entry(branch.clone()).or_default();
-                moved.tip = tip.clone();
-                if let Some(worker) = worker {
-                    moved.worker = worker.clone();
-                }
-            }
-        }
+    /// The facts from `since` up to `until`. A branch's facts are its nodes
+    /// and moves, and the calls that work on it or that it made.
+    pub fn log(
+        &self,
+        since: Position,
+        until: Option<Position>,
+        branch: Option<&BranchName>,
+    ) -> impl Iterator<Item = (Position, &Fact)> {
+        let log = &self.state.log;
+        let until = until.unwrap_or(log.len()).min(log.len());
+        let since = since.min(until);
+        (since..until)
+            .zip(&log[since..until])
+            .filter(move |(_, fact)| {
+                branch.is_none_or(|branch| self.state.concerns(&fact.event, branch))
+            })
     }
 
-    fn branch_mut(&mut self, name: &BranchName) -> &mut Branch {
-        self.branches
-            .get_mut(name)
-            .expect("facts name branches that exist")
+    /// The actor as it was before the fact at `position`.
+    pub fn at(&self, position: Position) -> Actor {
+        let log = &self.state.log;
+        let position = position.min(log.len());
+        Actor::replay(self.state.config.clone(), log[..position].iter().cloned())
     }
 }
