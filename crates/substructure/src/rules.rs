@@ -7,8 +7,8 @@ use crate::call::{BRANCH, DECIDE};
 use crate::ids::decision_id;
 use crate::work::{Work, find, under};
 use crate::{
-    Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Id, Move, NewCall,
-    Node, NodeId, Outcome, Refused, Time,
+    Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Fork, Id, NewCall,
+    Node, NodeId, Outcome, Refused, Reset, Time,
 };
 
 enum Step {
@@ -40,10 +40,11 @@ impl<E> Work<'_, E> {
         }
     }
 
-    /// An action from outside addresses the branch it sends to or moves.
+    /// An action from outside addresses the branch it works on.
     fn act(&mut self, branch: &BranchName, action: Action) -> Result<(), Error<E>> {
-        if let Action::Send(NewCall { branch: to, .. }) | Action::Move(Move { branch: to, .. }) =
-            &action
+        if let Action::Send(NewCall { branch: to, .. })
+        | Action::Fork(Fork { branch: to, .. })
+        | Action::Reset(Reset { branch: to, .. }) = &action
             && to != branch
         {
             return Err(Refused::Misaddressed(branch.clone()).into());
@@ -91,7 +92,8 @@ impl<E> Work<'_, E> {
                 }
                 self.append(branch, node, body, by)
             }
-            Action::Move(to) => self.move_branch(to, by),
+            Action::Fork(fork) => self.fork(fork, by),
+            Action::Reset(reset) => self.reset(reset, by),
             Action::Call(new) => self.open_call(new, Some(maker.ok_or(Refused::Outside)?), true),
             Action::Send(new) => self.open_call(new, maker, false),
             Action::Close(close) => match self.held(branch, &close.call)? {
@@ -316,24 +318,42 @@ impl<E> Work<'_, E> {
         })
     }
 
-    fn move_branch(&mut self, to: Move, by: Option<CallId>) -> Result<(), Error<E>> {
-        if let Some(tip) = &to.tip
-            && self.node(tip)?.is_none()
-        {
-            return Err(Refused::UnknownNode(tip.clone()).into());
+    fn fork(&mut self, fork: Fork, by: Option<CallId>) -> Result<(), Error<E>> {
+        self.known_node(fork.at.as_ref())?;
+        if self.branch(&fork.branch)?.is_some() {
+            return Err(Refused::Exists(fork.branch).into());
         }
-        if self.branch(&to.branch)?.is_none() && to.worker.is_none() {
-            return Err(Refused::NoWorker(to.branch).into());
-        }
-        let branch = to.branch.clone();
-        self.emit(Event::BranchMoved {
+        self.emit(Event::BranchForked {
             at: self.at(),
-            branch: to.branch,
-            tip: to.tip,
-            worker: to.worker,
+            branch: fork.branch,
+            tip: fork.at,
+            worker: fork.worker,
+            by,
+        })
+    }
+
+    fn reset(&mut self, reset: Reset, by: Option<CallId>) -> Result<(), Error<E>> {
+        self.known_node(reset.to.as_ref())?;
+        if self.branch(&reset.branch)?.is_none() {
+            return Err(Refused::UnknownBranch(reset.branch).into());
+        }
+        let branch = reset.branch.clone();
+        self.emit(Event::BranchReset {
+            at: self.at(),
+            branch: reset.branch,
+            tip: reset.to,
             by: by.clone(),
         })?;
         self.placement(&branch, by.as_ref())
+    }
+
+    fn known_node(&mut self, node: Option<&NodeId>) -> Result<(), Error<E>> {
+        match node {
+            Some(node) if self.node(node)?.is_none() => {
+                Err(Refused::UnknownNode(node.clone()).into())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Placement: the calls a branch holds that were made from nodes off
@@ -445,7 +465,7 @@ fn made(actions: &[Action]) -> Vec<Id> {
     let made = actions.iter().filter_map(|action| match action {
         Action::Append { node, .. } => Some(Id::from(node)),
         Action::Call(new) | Action::Send(new) => Some(Id::from(&new.id)),
-        Action::Move(_) | Action::Close(_) => None,
+        Action::Fork(_) | Action::Reset(_) | Action::Close(_) => None,
     });
     made.collect()
 }

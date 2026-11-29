@@ -7,10 +7,10 @@ use proptest::option;
 use proptest::prelude::*;
 use serde_json::json;
 use substructure::{
-    Action, Branch, BranchName, Call, CallId, Close, Command, DECIDE, Error, Event, Move, NewCall,
+    Action, Branch, BranchName, Call, CallId, Close, Command, DECIDE, Error, Event, NewCall,
     NodeId, Outcome, Refused, Store, Time,
 };
-use support::{Session, create, session};
+use support::{Session, session};
 
 const BRANCHES: [&str; 4] = ["main", "left", "right", "new"];
 const KINDS: [&str; 3] = ["branch", "model", "tool"];
@@ -33,10 +33,10 @@ struct Make {
 #[derive(Clone, Debug)]
 enum Act {
     Append,
-    Move {
+    Point {
         branch: usize,
         tip: Option<usize>,
-        worker: bool,
+        fork: bool,
     },
     Call(Make),
     Send(Make),
@@ -68,14 +68,9 @@ fn make() -> impl Strategy<Value = Make> {
     )
 }
 
-fn moved() -> impl Strategy<Value = Act> {
-    (0..4usize, option::of(0..8usize), prop::bool::weighted(0.3)).prop_map(
-        |(branch, tip, worker)| Act::Move {
-            branch,
-            tip,
-            worker,
-        },
-    )
+fn pointed() -> impl Strategy<Value = Act> {
+    (0..4usize, option::of(0..8usize), prop::bool::weighted(0.3))
+        .prop_map(|(branch, tip, fork)| Act::Point { branch, tip, fork })
 }
 
 fn closed() -> impl Strategy<Value = Act> {
@@ -85,7 +80,7 @@ fn closed() -> impl Strategy<Value = Act> {
 fn action() -> impl Strategy<Value = Act> {
     prop_oneof![
         4 => Just(Act::Append),
-        1 => moved(),
+        1 => pointed(),
         4 => make().prop_map(Act::Call),
         1 => make().prop_map(Act::Send),
         3 => closed(),
@@ -95,7 +90,7 @@ fn action() -> impl Strategy<Value = Act> {
 fn steps() -> impl Strategy<Value = Vec<Step>> {
     let outside = prop_oneof![
         3 => make().prop_map(|make| Act::Send(Make { from: None, ..make })),
-        1 => moved(),
+        1 => pointed(),
         3 => closed(),
     ];
     let address = option::weighted(0.1, 0..4usize);
@@ -160,7 +155,7 @@ impl World {
     fn new() -> Self {
         let mut session = session();
         for branch in ["left", "right"] {
-            support::act(&mut session, branch, Action::Move(create(branch, None))).unwrap();
+            support::act(&mut session, branch, support::fork(branch, None)).unwrap();
         }
         Self { session, fresh: 0 }
     }
@@ -179,8 +174,9 @@ impl World {
                         let action = self.action(act, None, &[])?;
                         let target = match &action {
                             Action::Send(new) => new.branch.clone(),
-                            Action::Move(to) => to.branch.clone(),
-                            _ => unreachable!("outside steps send, move or close"),
+                            Action::Fork(fork) => fork.branch.clone(),
+                            Action::Reset(reset) => reset.branch.clone(),
+                            _ => unreachable!("outside steps send, fork, reset or close"),
                         };
                         (target, action)
                     }
@@ -236,15 +232,14 @@ impl World {
                 node: NodeId(self.fresh("n")),
                 body: json!(null),
             },
-            Act::Move {
-                branch,
-                tip,
-                worker,
-            } => Action::Move(Move {
-                branch: BRANCHES[branch].into(),
-                tip: tip.and_then(|node| pick(&self.nodes(), node)),
-                worker: worker.then(|| "worker".into()),
-            }),
+            Act::Point { branch, tip, fork } => {
+                let branch = BRANCHES[branch];
+                let tip = tip.and_then(|node| pick(&self.nodes(), node));
+                match fork {
+                    true => support::fork(branch, tip.as_ref()),
+                    false => support::reset(branch, tip.as_ref()),
+                }
+            }
             Act::Call(make) => Action::Call(self.new_call(make, deciding)),
             Act::Send(make) => Action::Send(self.new_call(make, deciding)),
             Act::Close { call, outcome } => close(pick(held, call)?, outcome),

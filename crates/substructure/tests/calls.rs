@@ -2,7 +2,7 @@ mod support;
 
 use serde_json::json;
 use substructure::{
-    Action, CallId, Close, Command, DECIDE, Event, Move, NewCall, Outcome, Refused, Time,
+    Action, CallId, Close, Command, DECIDE, Event, NewCall, Outcome, Refused, Time,
 };
 use support::*;
 
@@ -97,19 +97,9 @@ fn a_refused_command_writes_nothing() {
             "nowhere",
             Action::Send(call("lost", "tool", "nowhere")),
         ),
-        act(
-            &mut session,
-            "fork",
-            Action::Move(create("fork", Some(&"ghost".into()))),
-        ),
-        act(
-            &mut session,
-            "fork",
-            Action::Move(Move {
-                worker: None,
-                ..create("fork", None)
-            }),
-        ),
+        act(&mut session, "fork", fork("fork", Some(&"ghost".into()))),
+        act(&mut session, "main", fork("main", None)),
+        act(&mut session, "fork", reset("fork", None)),
         act(
             &mut session,
             "main",
@@ -142,7 +132,7 @@ fn a_refused_command_writes_nothing() {
             Action::Call(call("orphan", "tool", "main")),
         ],
         vec![
-            Action::Move(create("helper", None)),
+            fork("helper", None),
             Action::Send(call("tool", "tool", "helper")),
         ],
     ]
@@ -162,7 +152,8 @@ fn a_refused_command_writes_nothing() {
         [
             Refused::UnknownBranch("nowhere".into()),
             Refused::UnknownNode("ghost".into()),
-            Refused::NoWorker("fork".into()),
+            Refused::Exists("main".into()),
+            Refused::UnknownBranch("fork".into()),
             Refused::Outside,
             Refused::Outside,
             Refused::Misaddressed("main".into()),
@@ -207,7 +198,7 @@ fn timing_out_a_call_cancels_what_it_started_innermost_first_across_branches() {
         &mut session,
         "main",
         vec![
-            Action::Move(create("helper", None)),
+            fork("helper", None),
             Action::Call(call("subagent", "branch", "helper")),
         ],
     )

@@ -8,7 +8,7 @@ use crate::{BranchName, CallId, NodeId, Outcome, Position, Time};
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     /// An action from outside, such as a person's send, an executor's
-    /// close or the host's move. Only a decision can call or append.
+    /// close or the host's fork. Only a decision can call or append.
     Act(Action),
     Decide {
         call: CallId,
@@ -26,7 +26,8 @@ pub enum Command {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
     Append { node: NodeId, body: Value },
-    Move(Move),
+    Fork(Fork),
+    Reset(Reset),
     Call(NewCall),
     Send(NewCall),
     Close(Close),
@@ -43,12 +44,20 @@ pub struct NewCall {
     pub deadline: Option<Time>,
 }
 
-/// Points a branch at `tip`, creating it when it does not exist yet.
+/// Starts a new branch at node `at`, or as an empty root, with the worker
+/// that decides for it from then on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Move {
+pub struct Fork {
     pub branch: BranchName,
-    pub tip: Option<NodeId>,
-    pub worker: Option<String>,
+    pub at: Option<NodeId>,
+    pub worker: String,
+}
+
+/// Points an existing branch at another node, or at none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reset {
+    pub branch: BranchName,
+    pub to: Option<NodeId>,
 }
 
 /// Closes an open call. `attributes` are opaque, such as token counts.
@@ -87,8 +96,8 @@ pub enum Refused {
     UnknownBranch(BranchName),
     #[error("no node {0}")]
     UnknownNode(NodeId),
-    #[error("the new branch {0} needs a worker")]
-    NoWorker(BranchName),
+    #[error("the branch {0} exists already")]
+    Exists(BranchName),
     #[error("only a decision can call or append")]
     Outside,
     #[error("the command addresses {0}, but its action is for another branch")]

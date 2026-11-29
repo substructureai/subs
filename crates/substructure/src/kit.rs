@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use serde_json::Value;
 
 use crate::{
-    Action, Actor, BranchName, CallId, Close, Command, Commit, Event, Id, MemoryStore, Move,
+    Action, Actor, BranchName, CallId, Close, Command, Commit, Event, Fork, Id, MemoryStore,
     NewCall, NodeId, Outcome, Store, Time,
 };
 
@@ -61,11 +61,11 @@ where
         node: node.into(),
         body: node.into(),
     };
-    let create = |branch: &str, tip: Option<&str>| {
-        Action::Move(Move {
+    let create = |branch: &str, at: Option<&str>| {
+        Action::Fork(Fork {
             branch: branch.into(),
-            tip: tip.map(NodeId::from),
-            worker: Some("default".into()),
+            at: at.map(NodeId::from),
+            worker: "default".into(),
         })
     };
     let mut actor = Actor::open(store).unwrap();

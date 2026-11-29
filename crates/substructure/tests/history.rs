@@ -1,27 +1,21 @@
 mod support;
 
-use substructure::{Action, CallId, Event, Move, NewCall, NodeId, Outcome, Refused};
+use substructure::{Action, CallId, Event, NewCall, NodeId, Outcome, Refused};
 use support::*;
 
 #[test]
-fn a_decision_grows_its_branch_and_a_move_forks_or_rewinds_one() {
+fn a_branch_is_appended_to_forked_and_reset() {
     let mut session = session();
     turn(&mut session, "turn", "main");
     let [first, second] = ["first", "second"].map(NodeId::from);
-    let rewind = Move {
-        branch: "main".into(),
-        tip: Some(first.clone()),
-        worker: None,
-    };
-
     decide(
         &mut session,
         "main",
         vec![
             append("first"),
             append("second"),
-            Action::Move(create("fork", Some(&second))),
-            Action::Move(rewind),
+            fork("fork", Some(&second)),
+            reset("main", Some(&first)),
             append("third"),
         ],
     )
@@ -33,7 +27,7 @@ fn a_decision_grows_its_branch_and_a_move_forks_or_rewinds_one() {
 }
 
 #[test]
-fn moving_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
+fn resetting_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
     let mut session = session();
     turn(&mut session, "turn", "main");
     let [kept, dropped] = ["kept", "dropped"].map(NodeId::from);
@@ -55,12 +49,7 @@ fn moving_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
     )
     .unwrap();
 
-    let rewind = Move {
-        branch: "main".into(),
-        tip: Some(kept.clone()),
-        worker: None,
-    };
-    let events = act(&mut session, "main", Action::Move(rewind)).unwrap();
+    let events = act(&mut session, "main", reset("main", Some(&kept))).unwrap();
 
     assert_eq!(
         closed(&events),
@@ -104,7 +93,7 @@ fn a_call_is_made_only_from_a_node_on_its_makers_path() {
         "main",
         vec![
             append("kept"),
-            Action::Move(create("other", Some(&"kept".into()))),
+            fork("other", Some(&"kept".into())),
             append("question"),
             Action::Call(call("other's", "branch", "other")),
         ],

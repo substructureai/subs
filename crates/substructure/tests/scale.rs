@@ -4,10 +4,10 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use substructure::{
-    Action, Actor, Branch, BranchName, Close, Commit, Event, Fenced, Id, MemoryStore, Move,
-    NewCall, Node, NodeId, Outcome, Position, Store,
+    Action, Actor, Branch, BranchName, Close, Commit, Event, Fenced, Id, MemoryStore, NewCall,
+    Node, NodeId, Outcome, Position, Store,
 };
-use support::{act, append, call, create, decide};
+use support::{act, append, call, decide, fork, reset};
 
 /// A memory store that counts the branches and nodes it reads.
 #[derive(Default)]
@@ -57,7 +57,7 @@ fn a_command_loads_only_the_branches_it_touches() {
     let mut actor = Actor::open(Counting::default()).unwrap();
     for n in 0..1000 {
         let branch = format!("idle{n}");
-        act(&mut actor, &branch, Action::Move(create(&branch, None))).unwrap();
+        act(&mut actor, &branch, fork(&branch, None)).unwrap();
     }
     actor.store().loads.set(0);
 
@@ -73,9 +73,9 @@ fn a_command_loads_only_the_branches_it_touches() {
 }
 
 #[test]
-fn a_move_reads_back_only_as_far_as_the_calls_it_made() {
+fn a_reset_reads_back_only_as_far_as_the_calls_it_made() {
     let mut actor = Actor::open(Counting::default()).unwrap();
-    act(&mut actor, "main", Action::Move(create("main", None))).unwrap();
+    act(&mut actor, "main", fork("main", None)).unwrap();
     act(
         &mut actor,
         "main",
@@ -91,13 +91,7 @@ fn a_move_reads_back_only_as_far_as_the_calls_it_made() {
     };
     long.extend([made_from("near", "n4999"), made_from("nearer", "n4998")]);
     decide(&mut actor, "main", long).unwrap();
-    let rewind = |tip: &str| {
-        Action::Move(Move {
-            branch: "main".into(),
-            tip: Some(tip.into()),
-            worker: None,
-        })
-    };
+    let rewind = |tip: &str| reset("main", Some(&tip.into()));
     let reads = |actor: &Actor<Counting>| actor.store().nodes.replace(0);
     reads(&actor);
 
@@ -120,7 +114,7 @@ fn a_move_reads_back_only_as_far_as_the_calls_it_made() {
 #[test]
 fn a_long_session_costs_the_same_per_command_and_replays_in_chunks() {
     let mut actor = Actor::open(Counting::default()).unwrap();
-    act(&mut actor, "main", Action::Move(create("main", None))).unwrap();
+    act(&mut actor, "main", fork("main", None)).unwrap();
     let started = Instant::now();
     let mut commands = 0;
 

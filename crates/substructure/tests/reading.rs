@@ -12,7 +12,7 @@ fn subagent_at_work() -> Session {
         "main",
         vec![
             append("question"),
-            Action::Move(create("helper", None)),
+            fork("helper", None),
             Action::Call(call("subagent", "branch", "helper")),
         ],
     )

@@ -13,7 +13,7 @@ mod work;
 pub use actor::Actor;
 pub use branch::Branch;
 pub use call::{BRANCH, Call, DECIDE, Outcome};
-pub use command::{Action, Close, Command, Decision, Error, Move, NewCall, Refused};
+pub use command::{Action, Close, Command, Decision, Error, Fork, NewCall, Refused, Reset};
 pub use event::Event;
 pub use history::Node;
 pub use ids::{BranchName, CallId, Id, NodeId, Position, Time};

@@ -144,25 +144,24 @@ impl<'a, E> Work<'a, E> {
                 self.known.insert(Id::from(&node.id));
                 self.nodes.push(node.clone());
             }
-            Event::BranchMoved {
+            Event::BranchForked {
                 branch,
                 tip,
                 worker,
                 ..
             } => {
-                if self.branch(branch)?.is_none() {
-                    let created = Branch {
-                        name: branch.clone(),
-                        since: position,
-                        ..Branch::default()
-                    };
-                    self.branches.insert(branch.clone(), Some(created));
-                }
-                let moved = self.folding(branch)?;
-                moved.tip = tip.clone();
-                if let Some(worker) = worker {
-                    moved.worker = worker.clone();
-                }
+                let forked = Branch {
+                    name: branch.clone(),
+                    tip: tip.clone(),
+                    worker: worker.clone(),
+                    since: position,
+                    ..Branch::default()
+                };
+                self.branches.insert(branch.clone(), Some(forked));
+                self.changed.insert(branch.clone());
+            }
+            Event::BranchReset { branch, tip, .. } => {
+                self.folding(branch)?.tip = tip.clone();
             }
         }
         Ok(())

@@ -4,8 +4,8 @@ use std::fmt::Debug;
 
 use serde_json::{Value, json};
 use substructure::{
-    Action, Actor, Branch, Call, CallId, Close, Command, Decision, Error, Event, MemoryStore, Move,
-    NewCall, NodeId, Outcome, Refused, Store, Time,
+    Action, Actor, Branch, Call, CallId, Close, Command, Decision, Error, Event, Fork, MemoryStore,
+    NewCall, NodeId, Outcome, Refused, Reset, Store, Time,
 };
 
 pub type Session = Actor<MemoryStore>;
@@ -13,7 +13,7 @@ pub type Session = Actor<MemoryStore>;
 /// A session with a `main` branch, made at position 0.
 pub fn session() -> Session {
     let mut session = Actor::open(MemoryStore::default()).unwrap();
-    act(&mut session, "main", Action::Move(create("main", None))).unwrap();
+    act(&mut session, "main", fork("main", None)).unwrap();
     session
 }
 
@@ -102,12 +102,19 @@ pub fn append(node: &str) -> Action {
     }
 }
 
-pub fn create(branch: &str, tip: Option<&NodeId>) -> Move {
-    Move {
+pub fn fork(branch: &str, at: Option<&NodeId>) -> Action {
+    Action::Fork(Fork {
         branch: branch.into(),
-        tip: tip.cloned(),
-        worker: Some("default".into()),
-    }
+        at: at.cloned(),
+        worker: "default".into(),
+    })
+}
+
+pub fn reset(branch: &str, to: Option<&NodeId>) -> Action {
+    Action::Reset(Reset {
+        branch: branch.into(),
+        to: to.cloned(),
+    })
 }
 
 pub fn serving<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Option<CallId> {

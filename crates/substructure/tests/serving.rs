@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, CallId, Close, DECIDE, Decision, Move, NewCall, Outcome, Refused};
+use substructure::{Action, CallId, Close, DECIDE, Decision, NewCall, Outcome, Refused};
 use support::*;
 
 #[test]
@@ -179,18 +179,12 @@ fn a_worker_is_not_asked_again_about_what_it_closed_itself() {
     )
     .unwrap();
     close(&mut session, "main", &"a".into(), Outcome::Ok).unwrap();
-    let rewind = Move {
-        branch: "main".into(),
-        tip: None,
-        worker: None,
-    };
-
     let events = decide(
         &mut session,
         "main",
         vec![
             Action::Close(Close::new("b".into(), Outcome::Cancelled)),
-            Action::Move(rewind),
+            reset("main", None),
         ],
     )
     .unwrap();
@@ -230,7 +224,7 @@ fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
 #[test]
 fn no_branch_waits_on_itself_however_indirectly() {
     let mut session = session();
-    act(&mut session, "helper", Action::Move(create("helper", None))).unwrap();
+    act(&mut session, "helper", fork("helper", None)).unwrap();
     turn(&mut session, "turn", "main");
     turn(&mut session, "job", "helper");
     let waits = |id: &str, on: &str| vec![Action::Call(call(id, "branch", on))];

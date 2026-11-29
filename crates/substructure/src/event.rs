@@ -34,18 +34,25 @@ pub enum Event {
         branch: BranchName,
         by: CallId,
     },
-    #[serde(rename = "branch.moved")]
-    BranchMoved {
+    #[serde(rename = "branch.forked")]
+    BranchForked {
         at: Time,
         branch: BranchName,
         tip: Option<NodeId>,
-        worker: Option<String>,
+        worker: String,
+        by: Option<CallId>,
+    },
+    #[serde(rename = "branch.reset")]
+    BranchReset {
+        at: Time,
+        branch: BranchName,
+        tip: Option<NodeId>,
         by: Option<CallId>,
     },
 }
 
 impl Event {
-    /// The branches whose log this event is in: a node's or a move's
+    /// The branches whose log this event is in: a node's, fork's or reset's
     /// branch, and the branch a call works on and the one that made it.
     pub fn branches(&self) -> Vec<&BranchName> {
         match self {
@@ -55,7 +62,9 @@ impl Event {
                 Some(maker) if maker != &call.branch => vec![&call.branch, maker],
                 _ => vec![&call.branch],
             },
-            Event::NodeAppended { branch, .. } | Event::BranchMoved { branch, .. } => {
+            Event::NodeAppended { branch, .. }
+            | Event::BranchForked { branch, .. }
+            | Event::BranchReset { branch, .. } => {
                 vec![branch]
             }
         }
