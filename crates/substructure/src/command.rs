@@ -99,6 +99,8 @@ pub enum Refused {
     OpensDecision,
     #[error("{0} would wait on a branch serving a call it nests under")]
     Cycle(CallId),
+    #[error("{0} would wait, but its maker serves nothing it could nest under")]
+    NotServing(CallId),
     #[error("{0} is not on the path of the branch that makes the call")]
     OffPath(NodeId),
 }

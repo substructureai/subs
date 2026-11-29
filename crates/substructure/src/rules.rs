@@ -127,6 +127,7 @@ impl<E> Work<'_, E> {
             None => None,
         };
         let (parent, cause) = match waits {
+            true if served.is_none() => return Err(Refused::NotServing(new.id).into()),
             true => (served, None),
             false => (None, served.map(|served| served.id)),
         };

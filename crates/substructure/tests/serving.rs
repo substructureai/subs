@@ -200,6 +200,15 @@ fn a_refused_decision_applies_none_of_its_actions() {
         "main",
         vec![Action::Call(call("decide", DECIDE, "main"))],
     );
+    let turn = serving(&session, "main").unwrap();
+    let after_closing_what_it_serves = decide(
+        &mut session,
+        "main",
+        vec![
+            Action::Close(Close::new(turn, Outcome::Ok)),
+            Action::Call(call("orphan", "tool", "main")),
+        ],
+    );
     let works_elsewhere = decide(
         &mut session,
         "main",
@@ -211,6 +220,10 @@ fn a_refused_decision_applies_none_of_its_actions() {
 
     assert_eq!(refused, Err(Refused::UnknownBranch("nowhere".into())));
     assert_eq!(opens_a_decision, Err(Refused::OpensDecision));
+    assert_eq!(
+        after_closing_what_it_serves,
+        Err(Refused::NotServing("orphan".into()))
+    );
     assert_eq!(works_elsewhere, Err(Refused::WorksElsewhere("tool".into())));
     assert_eq!(session.store(), &before);
 }
