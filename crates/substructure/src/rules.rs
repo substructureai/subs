@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::call::{BRANCH, DECIDE};
 use crate::ids::decision_id;
-use crate::work::Work;
+use crate::work::{Work, find, under};
 use crate::{
     Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Move, NewCall, Node,
     NodeId, Outcome, Refused, Time,
@@ -18,7 +18,6 @@ enum Step {
 
 impl<E> Work<'_, E> {
     pub fn run(&mut self, branch: &BranchName, command: Command) -> Result<(), Error<E>> {
-        self.branch(branch)?;
         match command {
             Command::Act(action) => {
                 self.look_up(made(slice::from_ref(&action)))?;
@@ -105,7 +104,7 @@ impl<E> Work<'_, E> {
     /// The open call `id` held by `branch`. Unknown and closed are the same.
     fn held(&mut self, branch: &BranchName, id: &CallId) -> Result<Option<Call>, Error<E>> {
         let branch = self.branch(branch)?;
-        Ok(branch.and_then(|branch| branch.find(id)).cloned())
+        Ok(branch.and_then(|branch| find(branch, id)).cloned())
     }
 
     fn serving(&mut self, branch: &BranchName) -> Result<Option<Call>, Error<E>> {
@@ -228,16 +227,12 @@ impl<E> Work<'_, E> {
         self.fail_served(&call, outcome)
     }
 
-    fn end(&mut self, call: Call, outcome: Outcome) -> Result<(), Error<E>> {
-        self.close(call, outcome, None, None)
-    }
-
     /// Cascade: the calls open under `call`, innermost first, across
     /// branches.
     fn open_under(&mut self, call: &Call) -> Result<Vec<Call>, Error<E>> {
         let branch = self.branch(&call.branch)?;
         let made: Vec<Call> = branch.map_or(Vec::new(), |branch| {
-            branch.under(&call.id).cloned().collect()
+            under(branch, &call.id).cloned().collect()
         });
         let mut under = Vec::new();
         for child in made {
@@ -254,7 +249,7 @@ impl<E> Work<'_, E> {
             && let Some(served) = &decision.parent
             && let Some(served) = self.held(&decision.branch, served)?
         {
-            self.end(served, outcome)?;
+            self.close(served, outcome, None, None)?;
         }
         Ok(())
     }
@@ -318,7 +313,7 @@ impl<E> Work<'_, E> {
         for call in made_from {
             let stays = call.from.as_ref().is_some_and(|from| path.contains(from));
             if !stays && let Some(call) = self.held(name, &call.id)? {
-                self.end(call, Outcome::Cancelled)?;
+                self.close(call, Outcome::Cancelled, None, None)?;
             }
         }
         Ok(())
@@ -329,7 +324,7 @@ impl<E> Work<'_, E> {
         while let Some(step) = self.next_step() {
             match step {
                 Step::Decide(served) => self.open_decision(served)?,
-                Step::Close(served) => self.end(served, Outcome::Ok)?,
+                Step::Close(served) => self.close(served, Outcome::Ok, None, None)?,
             }
         }
         Ok(())
@@ -381,7 +376,7 @@ fn next_step(branch: &Branch) -> Option<Step> {
     match &branch.serving {
         None => branch.mailbox.first().cloned().map(Step::Decide),
         Some(served) if branch.due => Some(Step::Decide(served.clone())),
-        Some(served) if branch.under(&served.id).next().is_none() => {
+        Some(served) if under(branch, &served.id).next().is_none() => {
             Some(Step::Close(served.clone()))
         }
         Some(_) => None,

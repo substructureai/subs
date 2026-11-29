@@ -125,14 +125,14 @@ impl<'a, E> Work<'a, E> {
             }
             Event::CallDispatched { .. } => {}
             Event::CallClosed { call, .. } => {
-                end(self.folding(&call.branch)?, &call.id);
+                remove(self.folding(&call.branch)?, &call.id);
                 if let Some(maker) = &call.maker {
                     let maker = self.folding(maker)?;
                     maker.open.retain(|open| open.id != call.id);
                     maker.due |= call
                         .parent
                         .as_ref()
-                        .is_some_and(|parent| maker.serves(parent));
+                        .is_some_and(|parent| serves(maker, parent));
                 }
             }
             Event::NodeAppended { node, branch, .. } => {
@@ -146,29 +146,18 @@ impl<'a, E> Work<'a, E> {
                 worker,
                 ..
             } => {
-                self.branch(branch)?;
-                self.changed.insert(branch.clone());
-                match self.branches.get_mut(branch).and_then(Option::as_mut) {
-                    Some(moved) => {
-                        moved.tip = tip.clone();
-                        if let Some(worker) = worker {
-                            moved.worker = worker.clone();
-                        }
-                    }
-                    None => {
-                        let created = Branch {
-                            name: branch.clone(),
-                            tip: tip.clone(),
-                            worker: worker.clone().expect("a new branch has a worker"),
-                            serving: None,
-                            mailbox: Vec::new(),
-                            deciding: None,
-                            open: Vec::new(),
-                            due: false,
-                            since: position,
-                        };
-                        self.branches.insert(branch.clone(), Some(created));
-                    }
+                if self.branch(branch)?.is_none() {
+                    let created = Branch {
+                        name: branch.clone(),
+                        since: position,
+                        ..Branch::default()
+                    };
+                    self.branches.insert(branch.clone(), Some(created));
+                }
+                let moved = self.folding(branch)?;
+                moved.tip = tip.clone();
+                if let Some(worker) = worker {
+                    moved.worker = worker.clone();
                 }
             }
         }
@@ -198,8 +187,8 @@ fn serve(branch: &mut Branch, decision: &Call, at: Position) {
     branch.since = at;
 }
 
-fn end(branch: &mut Branch, id: &CallId) {
-    if branch.serves(id) {
+fn remove(branch: &mut Branch, id: &CallId) {
+    if serves(branch, id) {
         branch.serving = None;
         branch.due = false;
     }
@@ -212,4 +201,24 @@ fn end(branch: &mut Branch, id: &CallId) {
     }
     branch.mailbox.retain(|call| &call.id != id);
     branch.open.retain(|call| &call.id != id);
+}
+
+/// The open call `id`, if `branch` holds it.
+pub fn find<'a>(branch: &'a Branch, id: &CallId) -> Option<&'a Call> {
+    let held = branch.serving.iter().chain(&branch.mailbox);
+    let mut held = held.chain(&branch.deciding).chain(&branch.open);
+    held.find(|call| &call.id == id)
+}
+
+/// The open calls `branch` made while serving `id`, oldest first.
+pub fn under<'a>(branch: &'a Branch, id: &'a CallId) -> impl Iterator<Item = &'a Call> {
+    let made = branch.open.iter().chain(&branch.deciding);
+    made.filter(move |call| call.parent.as_ref() == Some(id))
+}
+
+fn serves(branch: &Branch, id: &CallId) -> bool {
+    branch
+        .serving
+        .as_ref()
+        .is_some_and(|served| &served.id == id)
 }
