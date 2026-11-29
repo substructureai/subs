@@ -1,6 +1,6 @@
 mod support;
 
-use substructure::{Action, CallId, Event, Move, NewCall, NodeId, Outcome, Refused};
+use substructure::{Action, CallId, Event, Move, NewCall, NodeId, Outcome};
 use support::*;
 
 #[test]
@@ -93,30 +93,4 @@ fn a_close_appends_nothing_and_the_maker_appends_what_it_wants() {
         path(&session, "main"),
         vec![NodeId::from("question"), NodeId::from("answer")]
     );
-}
-
-#[test]
-fn a_call_is_made_only_from_its_makers_path() {
-    let mut session = session();
-    turn(&mut session, "turn", "main");
-    decide(
-        &mut session,
-        "main",
-        vec![
-            Action::Move(create("other", None)),
-            Action::Call(call("other's", "branch", "other")),
-        ],
-    )
-    .unwrap();
-    decide(&mut session, "other", vec![append("elsewhere")]).unwrap();
-
-    let made_from = |id: &str| NewCall {
-        from: Some(NodeId::from("elsewhere")),
-        ..call(id, "tool", "main")
-    };
-    let off_path = decide(&mut session, "main", vec![Action::Call(made_from("tool"))]);
-    let from_outside = act(&mut session, "main", Action::Send(made_from("sent")));
-
-    assert!(matches!(off_path, Err(Refused::OffPath { .. })));
-    assert_eq!(from_outside, Err(Refused::Outside));
 }

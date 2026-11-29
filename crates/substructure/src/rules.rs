@@ -3,9 +3,9 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::call::{BRANCH, DECIDE};
-use crate::state::State;
+use crate::work::Work;
 use crate::{
-    Action, Branch, BranchName, Call, CallId, Command, Decision, Event, Move, NewCall, Node,
+    Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Move, NewCall, Node,
     NodeId, Outcome, Refused, Time,
 };
 
@@ -14,8 +14,9 @@ enum Step {
     Close(Call),
 }
 
-impl State {
-    pub fn run(&mut self, branch: &BranchName, command: Command) -> Result<(), Refused> {
+impl<E> Work<'_, E> {
+    pub fn run(&mut self, branch: &BranchName, command: Command) -> Result<(), Error<E>> {
+        self.branch(branch)?;
         match command {
             Command::Act(action) => self.act(branch, action),
             Command::Decide { call, actions } => self.decide(branch, &call, actions),
@@ -23,26 +24,25 @@ impl State {
                 call,
                 attempt,
                 executor,
-            } => {
-                if let Some(call) = self.held(branch, &call) {
-                    self.emit(Event::CallDispatched {
-                        call,
-                        attempt,
-                        executor,
-                    });
-                }
-                Ok(())
-            }
+            } => match self.held(branch, &call)? {
+                Some(call) => self.emit(Event::CallDispatched {
+                    at: self.at(),
+                    call,
+                    attempt,
+                    executor,
+                }),
+                None => Ok(()),
+            },
         }
     }
 
     /// An action from outside addresses the branch it sends to or moves.
-    fn act(&mut self, branch: &BranchName, action: Action) -> Result<(), Refused> {
+    fn act(&mut self, branch: &BranchName, action: Action) -> Result<(), Error<E>> {
         if let Action::Send(NewCall { branch: to, .. }) | Action::Move(Move { branch: to, .. }) =
             &action
             && to != branch
         {
-            return Err(Refused::Misaddressed(branch.clone()));
+            return Err(Refused::Misaddressed(branch.clone()).into());
         }
         self.action(branch, action, None)
     }
@@ -53,15 +53,15 @@ impl State {
         branch: &BranchName,
         id: &CallId,
         actions: Vec<Action>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), Error<E>> {
         let deciding = self
-            .branch(branch)
+            .branch(branch)?
             .and_then(|branch| branch.deciding.clone());
         let Some(decision) = deciding.filter(|decision| &decision.id == id) else {
             return Ok(());
         };
         let body = serde_json::to_value(&actions).expect("actions are plain data");
-        self.close(decision.clone(), Outcome::Ok, Some(body), None);
+        self.close(decision.clone(), Outcome::Ok, Some(body), None)?;
         for action in actions {
             self.action(branch, action, Some(&decision))?;
         }
@@ -75,33 +75,37 @@ impl State {
         branch: &BranchName,
         action: Action,
         decision: Option<&Call>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), Error<E>> {
         let by = decision.map(|decision| decision.id.clone());
         let maker = decision.map(|_| branch);
         match action {
             Action::Append { node, body } => {
                 let by = by.ok_or(Refused::Outside)?;
-                if self.history.get(&node).is_none() {
+                if self.node(&node)?.is_none() {
                     self.claim(&node.0)?;
-                    self.append(branch, node, body, by);
+                    self.append(branch, node, body, by)?;
                 }
                 Ok(())
             }
             Action::Move(to) => self.move_branch(to, by),
             Action::Call(new) => self.open_call(new, Some(maker.ok_or(Refused::Outside)?), true),
             Action::Send(new) => self.open_call(new, maker, false),
-            Action::Close(close) => {
-                if let Some(call) = self.held(branch, &close.call) {
-                    self.close(call, close.outcome, close.body, close.attributes);
-                }
-                Ok(())
-            }
+            Action::Close(close) => match self.held(branch, &close.call)? {
+                Some(call) => self.close(call, close.outcome, close.body, close.attributes),
+                None => Ok(()),
+            },
         }
     }
 
     /// The open call `id` held by `branch`. Unknown and closed are the same.
-    fn held(&self, branch: &BranchName, id: &CallId) -> Option<Call> {
-        self.branch(branch)?.find(id).cloned()
+    fn held(&mut self, branch: &BranchName, id: &CallId) -> Result<Option<Call>, Error<E>> {
+        let branch = self.branch(branch)?;
+        Ok(branch.and_then(|branch| branch.find(id)).cloned())
+    }
+
+    fn serving(&mut self, branch: &BranchName) -> Result<Option<Call>, Error<E>> {
+        let branch = self.branch(branch)?;
+        Ok(branch.and_then(|branch| branch.serving.clone()))
     }
 
     /// A call `waits` under the call its maker serves, or is sent with that
@@ -111,14 +115,15 @@ impl State {
         new: NewCall,
         maker: Option<&BranchName>,
         waits: bool,
-    ) -> Result<(), Refused> {
-        if self.calls.contains(&new.id) {
+    ) -> Result<(), Error<E>> {
+        if self.opened(&new.id)? {
             return Ok(());
         }
         self.claim(&new.id.0)?;
-        let served = maker
-            .and_then(|maker| self.branch(maker))
-            .and_then(|maker| maker.serving.clone());
+        let served = match maker {
+            Some(maker) => self.serving(maker)?,
+            None => None,
+        };
         let (parent, cause) = match waits {
             true => (served, None),
             false => (None, served.map(|served| served.id)),
@@ -140,87 +145,68 @@ impl State {
             trace: new.trace,
         };
         self.emit(Event::CallOpened {
+            at: self.at(),
             call,
             body: new.body,
-        });
-        Ok(())
+        })
     }
 
     /// Ids: calls and nodes share one id space, and `/` is left to the ids
     /// the actor derives.
-    fn claim(&self, id: &str) -> Result<(), Refused> {
+    fn claim(&self, id: &str) -> Result<(), Error<E>> {
         if id.contains('/') {
-            return Err(Refused::Reserved(id.into()));
+            return Err(Refused::Reserved(id.into()).into());
         }
-        let taken = self.calls.contains(&CallId(id.into()))
-            || self.history.get(&NodeId(id.into())).is_some();
-        if taken {
-            return Err(Refused::Taken(id.into()));
+        if self.opened(&CallId(id.into()))? || self.node(&NodeId(id.into()))?.is_some() {
+            return Err(Refused::Taken(id.into()).into());
         }
         Ok(())
     }
 
     fn check(
-        &self,
+        &mut self,
         new: &NewCall,
         maker: Option<&BranchName>,
         parent: Option<&Call>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), Error<E>> {
         if new.kind == DECIDE {
-            return Err(Refused::OpensDecision);
+            return Err(Refused::OpensDecision.into());
         }
         if new.kind != BRANCH && maker.is_some_and(|maker| maker != &new.branch) {
-            return Err(Refused::WorksElsewhere(new.id.clone()));
+            return Err(Refused::WorksElsewhere(new.id.clone()).into());
         }
-        if self.branch(&new.branch).is_none() {
-            return Err(Refused::UnknownBranch(new.branch.clone()));
+        if new.from.is_some() && maker.is_none() {
+            return Err(Refused::Outside.into());
+        }
+        if self.branch(&new.branch)?.is_none() {
+            return Err(Refused::UnknownBranch(new.branch.clone()).into());
         }
         if new.kind == BRANCH
             && let Some(parent) = parent
-            && self.waits_on_itself(&new.branch, parent)
+            && self.waits_on_itself(&new.branch, parent)?
         {
-            return Err(Refused::Cycle(new.id.clone()));
-        }
-        if let Some(from) = &new.from {
-            let Some(maker) = maker else {
-                return Err(Refused::Outside);
-            };
-            if self.history.get(from).is_none() {
-                return Err(Refused::UnknownNode(from.clone()));
-            }
-            if !self
-                .history
-                .on_path(from, self.branches[maker].tip.as_ref())
-            {
-                return Err(Refused::OffPath {
-                    node: from.clone(),
-                    branch: maker.clone(),
-                });
-            }
+            return Err(Refused::Cycle(new.id.clone()).into());
         }
         Ok(())
     }
 
     /// Cycles: whether `target` serves `call` or a call above it, found by
     /// walking up the calls each maker serves.
-    fn waits_on_itself(&self, target: &BranchName, call: &Call) -> bool {
-        let Some(blocking) = self
-            .branch(target)
-            .and_then(|target| target.serving.as_ref())
-        else {
-            return false;
+    fn waits_on_itself(&mut self, target: &BranchName, call: &Call) -> Result<bool, Error<E>> {
+        let Some(blocking) = self.serving(target)? else {
+            return Ok(false);
         };
-        let mut above = Some(call);
+        let mut above = Some(call.clone());
         while let Some(call) = above {
             if call.id == blocking.id {
-                return true;
+                return Ok(true);
             }
-            let maker = call.parent.as_ref().and(call.maker.as_ref());
-            above = maker
-                .and_then(|maker| self.branch(maker))
-                .and_then(|maker| maker.serving.as_ref());
+            above = match (&call.parent, &call.maker) {
+                (Some(_), Some(maker)) => self.serving(maker)?,
+                _ => None,
+            };
         }
-        false
+        Ok(false)
     }
 
     /// One close: a call closes once, after the calls open under it.
@@ -230,84 +216,99 @@ impl State {
         outcome: Outcome,
         body: Option<Value>,
         attributes: Option<Value>,
-    ) {
-        for under in self.open_under(&call) {
+    ) -> Result<(), Error<E>> {
+        for under in self.open_under(&call)? {
             self.emit(Event::CallClosed {
+                at: self.at(),
                 call: under,
                 outcome: Outcome::Cancelled,
                 body: None,
                 attributes: None,
-            });
+            })?;
         }
         self.emit(Event::CallClosed {
+            at: self.at(),
             call: call.clone(),
             outcome,
             body,
             attributes,
-        });
-        self.fail_served(&call, outcome);
+        })?;
+        self.fail_served(&call, outcome)
     }
 
-    fn end(&mut self, call: Call, outcome: Outcome) {
-        self.close(call, outcome, None, None);
+    fn end(&mut self, call: Call, outcome: Outcome) -> Result<(), Error<E>> {
+        self.close(call, outcome, None, None)
     }
 
     /// Cascade: the calls open under `call`, innermost first, across
     /// branches.
-    fn open_under(&self, call: &Call) -> Vec<Call> {
+    fn open_under(&mut self, call: &Call) -> Result<Vec<Call>, Error<E>> {
+        let branch = self.branch(&call.branch)?;
+        let made: Vec<Call> = branch.map_or(Vec::new(), |branch| {
+            branch.under(&call.id).cloned().collect()
+        });
         let mut under = Vec::new();
-        let Some(branch) = self.branch(&call.branch) else {
-            return under;
-        };
-        for child in branch.under(&call.id) {
-            under.extend(self.open_under(child));
-            under.push(child.clone());
+        for child in made {
+            under.extend(self.open_under(&child)?);
+            under.push(child);
         }
-        under
+        Ok(under)
     }
 
     /// A decision that fails fails the call it serves with the same outcome.
-    fn fail_served(&mut self, decision: &Call, outcome: Outcome) {
+    fn fail_served(&mut self, decision: &Call, outcome: Outcome) -> Result<(), Error<E>> {
         if decision.kind == DECIDE
             && outcome != Outcome::Ok
-            && let Some(served) = decision.parent.as_ref()
-            && let Some(served) = self.held(&decision.branch, served)
+            && let Some(served) = &decision.parent
+            && let Some(served) = self.held(&decision.branch, served)?
         {
-            self.end(served, outcome);
+            self.end(served, outcome)?;
         }
+        Ok(())
     }
 
-    fn append(&mut self, branch: &BranchName, id: NodeId, body: Value, by: CallId) {
-        let parent = self.branches[branch].tip.clone();
-        let node = Node { id, parent, body };
-        let branch = branch.clone();
-        self.emit(Event::NodeAppended { node, branch, by });
+    fn append(
+        &mut self,
+        branch: &BranchName,
+        id: NodeId,
+        body: Value,
+        by: CallId,
+    ) -> Result<(), Error<E>> {
+        let parent = self.branch(branch)?.and_then(|branch| branch.tip.clone());
+        self.emit(Event::NodeAppended {
+            at: self.at(),
+            node: Node { id, parent, body },
+            branch: branch.clone(),
+            by,
+        })
     }
 
-    fn move_branch(&mut self, to: Move, by: Option<CallId>) -> Result<(), Refused> {
+    fn move_branch(&mut self, to: Move, by: Option<CallId>) -> Result<(), Error<E>> {
         if let Some(tip) = &to.tip
-            && self.history.get(tip).is_none()
+            && self.node(tip)?.is_none()
         {
-            return Err(Refused::UnknownNode(tip.clone()));
+            return Err(Refused::UnknownNode(tip.clone()).into());
         }
-        if self.branch(&to.branch).is_none() && to.worker.is_none() {
-            return Err(Refused::NoWorker(to.branch));
+        if self.branch(&to.branch)?.is_none() && to.worker.is_none() {
+            return Err(Refused::NoWorker(to.branch).into());
         }
         let branch = to.branch.clone();
         self.emit(Event::BranchMoved {
+            at: self.at(),
             branch: to.branch,
             tip: to.tip,
             worker: to.worker,
             by,
-        });
-        self.placement(&branch);
-        Ok(())
+        })?;
+        self.placement(&branch)
     }
 
     /// Placement: the calls a branch holds that were made from nodes off
-    /// its new path are cancelled.
-    fn placement(&mut self, name: &BranchName) {
-        let branch = &self.branches[name];
+    /// its new path are cancelled. The one rule that reads a path.
+    fn placement(&mut self, name: &BranchName) -> Result<(), Error<E>> {
+        let Some(branch) = self.branch(name)? else {
+            return Ok(());
+        };
         let made_from: Vec<Call> = branch
             .open
             .iter()
@@ -315,37 +316,50 @@ impl State {
             .cloned()
             .collect();
         if made_from.is_empty() {
-            return;
+            return Ok(());
         }
-        let path = self.history.path(branch.tip.as_ref());
-        let on_path: HashSet<NodeId> = path.into_iter().map(|node| node.id.clone()).collect();
+        let path = match branch.tip.clone() {
+            Some(tip) => self.path(&tip)?,
+            None => Vec::new(),
+        };
+        let on_path: HashSet<NodeId> = path.into_iter().map(|node| node.id).collect();
         for call in made_from {
             if !call
                 .from
                 .as_ref()
                 .is_some_and(|from| on_path.contains(from))
-                && let Some(call) = self.held(name, &call.id)
+                && let Some(call) = self.held(name, &call.id)?
             {
-                self.end(call, Outcome::Cancelled);
+                self.end(call, Outcome::Cancelled)?;
             }
         }
+        Ok(())
     }
 
-    pub fn settle(&mut self) {
-        while let Some(step) = self.branches.values().find_map(next_step) {
+    /// Settles the branches in the working set; no other branch changed.
+    pub fn settle(&mut self) -> Result<(), Error<E>> {
+        while let Some(step) = self.next_step() {
             match step {
-                Step::Decide(served) => self.open_decision(served),
-                Step::Close(served) => self.end(served, Outcome::Ok),
+                Step::Decide(served) => self.open_decision(served)?,
+                Step::Close(served) => self.end(served, Outcome::Ok)?,
             }
         }
+        Ok(())
     }
 
-    fn open_decision(&mut self, served: Call) {
+    fn next_step(&self) -> Option<Step> {
+        self.loaded().find_map(next_step)
+    }
+
+    fn open_decision(&mut self, served: Call) -> Result<(), Error<E>> {
         let until = self.position();
+        let since = self
+            .branch(&served.branch)?
+            .map_or(0, |branch| branch.since);
         let decision = Decision {
             branch: served.branch.clone(),
             serving: served.id.clone(),
-            since: self.branches[&served.branch].since,
+            since,
             until,
         };
         let call = Call {
@@ -361,7 +375,11 @@ impl State {
             deadline: served.deadline,
         };
         let body = serde_json::to_value(decision).expect("a decision is plain data");
-        self.emit(Event::CallOpened { call, body });
+        self.emit(Event::CallOpened {
+            at: self.at(),
+            call,
+            body,
+        })
     }
 }
 

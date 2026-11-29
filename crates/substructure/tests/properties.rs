@@ -7,8 +7,8 @@ use proptest::option;
 use proptest::prelude::*;
 use serde_json::json;
 use substructure::{
-    Action, Actor, BranchName, Call, CallId, Close, Command, DECIDE, Event, Move, NewCall, NodeId,
-    Outcome, Refused, Time,
+    Action, Branch, BranchName, Call, CallId, Close, Command, DECIDE, Error, Event, Move, NewCall,
+    NodeId, Outcome, Refused, Time,
 };
 use support::{Session, create, session};
 
@@ -218,8 +218,11 @@ impl World {
             }
         };
         let at = Time(support::events(&self.session).len() as u64);
-        let applied = self.session.apply(at, &branch, command);
-        Some(applied.map(|_| ()))
+        match self.session.apply(at, &branch, command) {
+            Ok(_) => Some(Ok(())),
+            Err(Error::Refused(refused)) => Some(Err(refused)),
+            Err(Error::Store(failed)) => panic!("{failed}"),
+        }
     }
 
     fn action(
@@ -275,7 +278,7 @@ impl World {
     }
 
     fn held(&self, branch: &BranchName) -> Vec<CallId> {
-        let Some(branch) = self.session.branch(branch) else {
+        let Some(branch) = self.session.branch(branch).unwrap() else {
             return Vec::new();
         };
         let held = branch
@@ -326,10 +329,10 @@ fn count_by<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> HashMap<K
     counts
 }
 
-fn branches(session: &Session) -> impl Iterator<Item = &substructure::Branch> {
+fn branches(session: &Session) -> impl Iterator<Item = Branch> {
     BRANCHES
         .iter()
-        .filter_map(|name| session.branch(&(*name).into()))
+        .filter_map(|name| session.branch(&(*name).into()).unwrap())
 }
 
 proptest! {
@@ -338,8 +341,7 @@ proptest! {
     #[test]
     fn replay_equals_live_state(steps in steps()) {
         for session in run(steps) {
-            let log = session.log(0, None, None).map(|(_, fact)| fact.clone());
-            prop_assert_eq!(Actor::replay(log), session);
+            prop_assert_eq!(support::replayed(support::events(&session)), session);
         }
     }
 
@@ -442,7 +444,7 @@ proptest! {
         for session in run(steps) {
             let calls = Calls::of(&session);
             for call in calls.open().filter(|call| call.kind == "branch") {
-                let target = session.branch(&call.branch).unwrap();
+                let target = support::branch(&session, &call.branch.0);
                 let served = target.serving.as_ref().map(|served| &served.id);
                 let mut ancestor = call.parent.as_ref();
                 while let Some(id) = ancestor {

@@ -2,22 +2,25 @@
 
 use serde_json::{Value, json};
 use substructure::{
-    Action, Actor, Call, CallId, Close, Command, Decision, Event, Move, NewCall, NodeId, Outcome,
-    Refused, Time,
+    Action, Actor, Branch, Call, CallId, Close, Command, Decision, Error, Event, MemoryStore, Move,
+    NewCall, NodeId, Outcome, Refused, Time,
 };
 
-pub type Session = Actor;
+pub type Session = Actor<MemoryStore>;
 
 /// A session with a `main` branch, made at position 0.
 pub fn session() -> Session {
-    let mut session = Actor::new();
+    let mut session = Actor::open(MemoryStore::default()).unwrap();
     act(&mut session, "main", Action::Move(create("main", None))).unwrap();
     session
 }
 
 pub fn apply(session: &mut Session, branch: &str, command: Command) -> Result<Vec<Event>, Refused> {
-    let facts = session.apply(Time(0), &branch.into(), command)?;
-    Ok(facts.iter().map(|fact| fact.event.clone()).collect())
+    match session.apply(Time(0), &branch.into(), command) {
+        Ok(events) => Ok(events),
+        Err(Error::Refused(refused)) => Err(refused),
+        Err(Error::Store(failed)) => panic!("{failed}"),
+    }
 }
 
 pub fn act(session: &mut Session, branch: &str, action: Action) -> Result<Vec<Event>, Refused> {
@@ -36,14 +39,14 @@ pub fn turn(session: &mut Session, id: &str, branch: &str) -> CallId {
     send(session, call(id, "branch", branch))
 }
 
+pub fn branch(session: &Session, name: &str) -> Branch {
+    let branch = session.branch(&name.into()).unwrap();
+    branch.expect("the branch exists")
+}
+
 pub fn deciding(session: &Session, branch: &str) -> CallId {
-    let branch = session.branch(&branch.into()).expect("the branch exists");
-    branch
-        .deciding
-        .as_ref()
-        .expect("an open decision")
-        .id
-        .clone()
+    let deciding = self::branch(session, branch).deciding;
+    deciding.expect("an open decision").id
 }
 
 pub fn decide(
@@ -93,24 +96,25 @@ pub fn create(branch: &str, tip: Option<&NodeId>) -> Move {
 }
 
 pub fn serving(session: &Session, branch: &str) -> Option<CallId> {
-    let serving = session.branch(&branch.into()).unwrap().serving.as_ref();
-    serving.map(|call| call.id.clone())
+    self::branch(session, branch).serving.map(|call| call.id)
 }
 
 pub fn mailbox(session: &Session, branch: &str) -> Vec<CallId> {
-    let mailbox = &session.branch(&branch.into()).unwrap().mailbox;
-    mailbox.iter().map(|call| call.id.clone()).collect()
+    let mailbox = self::branch(session, branch).mailbox;
+    mailbox.into_iter().map(|call| call.id).collect()
 }
 
 pub fn path(session: &Session, branch: &str) -> Vec<NodeId> {
-    let tip = session.branch(&branch.into()).unwrap().tip.clone();
-    let path = tip.map(|tip| session.path(&tip)).unwrap_or_default();
-    path.into_iter().map(|node| node.id.clone()).collect()
+    let tip = self::branch(session, branch).tip;
+    let path = tip.map(|tip| session.path(&tip).unwrap());
+    path.unwrap_or_default()
+        .into_iter()
+        .map(|node| node.id)
+        .collect()
 }
 
 pub fn events(session: &Session) -> Vec<Event> {
-    let log = session.log(0, None, None);
-    log.map(|(_, fact)| fact.event.clone()).collect()
+    session.events(0, session.head()).unwrap()
 }
 
 pub fn opened(events: &[Event]) -> Vec<CallId> {
@@ -131,9 +135,8 @@ pub fn closed(events: &[Event]) -> Vec<(CallId, Outcome)> {
 
 /// The call as it opened, and its body.
 pub fn opening(session: &Session, id: &CallId) -> (Call, Value) {
-    let mut log = session.log(0, None, None);
-    let opened = log.find_map(|(_, fact)| match &fact.event {
-        Event::CallOpened { call, body } if &call.id == id => Some((call.clone(), body.clone())),
+    let opened = events(session).into_iter().find_map(|event| match event {
+        Event::CallOpened { call, body, .. } if &call.id == id => Some((call, body)),
         _ => None,
     });
     opened.expect("the call opened")
@@ -148,9 +151,8 @@ pub fn decision(session: &Session, id: &CallId) -> Decision {
 }
 
 pub fn outcome(session: &Session, id: &CallId) -> Option<Outcome> {
-    let closes = closed(&events(session));
+    let mut closes = closed(&events(session)).into_iter();
     closes
-        .into_iter()
         .find(|(call, _)| call == id)
         .map(|(_, outcome)| outcome)
 }
@@ -160,4 +162,11 @@ pub fn opened_position(session: &Session, id: &CallId) -> usize {
     let events = events(session);
     let opened = |event: &Event| matches!(event, Event::CallOpened { call, .. } if &call.id == id);
     events.iter().position(opened).expect("the call opened")
+}
+
+/// A fresh session that `events` are replayed into.
+pub fn replayed(events: Vec<Event>) -> Session {
+    let mut session = Actor::open(MemoryStore::default()).unwrap();
+    session.replay(events).unwrap();
+    session
 }

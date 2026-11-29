@@ -41,6 +41,7 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
     assert_eq!(
         first,
         vec![Event::CallClosed {
+            at: Time(0),
             call: sent,
             outcome: Outcome::Ok,
             body: Some(json!("found")),
@@ -139,6 +140,14 @@ fn a_refused_command_writes_nothing() {
             "main",
             Action::Send(call("lost", "tool", "fork")),
         ),
+        act(
+            &mut session,
+            "main",
+            Action::Send(NewCall {
+                from: Some("ghost".into()),
+                ..call("lost", "tool", "main")
+            }),
+        ),
     ];
 
     assert_eq!(
@@ -150,6 +159,7 @@ fn a_refused_command_writes_nothing() {
             Refused::Outside,
             Refused::Outside,
             Refused::Misaddressed("main".into()),
+            Refused::Outside,
         ]
     );
     assert_eq!(session, before);
@@ -173,6 +183,7 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
     assert_eq!(
         first,
         vec![Event::CallDispatched {
+            at: Time(0),
             call: sent,
             attempt: 1,
             executor: "mcp".into()

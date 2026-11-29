@@ -1,6 +1,6 @@
 mod support;
 
-use substructure::{Action, Actor, DECIDE, Event, NewCall, Outcome, Time};
+use substructure::{Action, DECIDE, Event, NewCall, Outcome, Time};
 use support::*;
 
 /// main runs a turn that calls a subagent on helper, which calls a tool.
@@ -34,9 +34,10 @@ fn subagent_at_work() -> Session {
 fn a_branch_reads_its_own_events_and_the_calls_it_made() {
     let session = subagent_at_work();
     let read = |branch: &str| -> Vec<Event> {
-        let branch = branch.into();
-        let log = session.log(0, None, Some(&branch));
-        log.map(|(_, fact)| fact.event.clone()).collect()
+        let events = events(&session).into_iter();
+        events
+            .filter(|event| event.concerns(&branch.into()))
+            .collect()
     };
 
     let (main, helper) = (read("main"), read("helper"));
@@ -69,11 +70,10 @@ fn the_log_replays_to_the_same_session_and_to_any_past_one() {
     let tool = opened(&events(&session)).pop().unwrap();
     close(&mut session, "helper", &tool, Outcome::Ok).unwrap();
 
-    let log = session.log(0, None, None).map(|(_, fact)| fact.clone());
-    let replayed = Actor::replay(log);
-    let past = session.at(before_close);
+    let log = events(&session);
+    let past = replayed(log[..before_close].to_vec());
 
-    assert_eq!(replayed, session);
+    assert_eq!(replayed(log), session);
     assert_eq!(outcome(&past, &tool), None);
     assert_eq!(outcome(&session, &tool), Some(Outcome::Ok));
     assert_eq!(serving(&past, "helper"), Some(helper.id));

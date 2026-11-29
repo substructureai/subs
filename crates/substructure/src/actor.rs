@@ -1,60 +1,73 @@
-use crate::state::State;
-use crate::{Branch, BranchName, Command, Fact, Node, NodeId, Position, Refused, Time};
+use crate::work::Work;
+use crate::{
+    Branch, BranchName, Command, Commit, Error, Event, Node, NodeId, Position, Store, Time,
+};
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Actor {
-    state: State,
+/// A handle on one actor's store. It holds nothing else but the head, so a
+/// command costs what it touches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Actor<S> {
+    store: S,
+    head: Position,
 }
 
-impl Actor {
-    pub fn new() -> Self {
-        Self::default()
+impl<S: Store> Actor<S> {
+    pub fn open(store: S) -> Result<Self, S::Error> {
+        let head = store.head()?;
+        Ok(Self { store, head })
     }
 
-    pub fn replay(log: impl IntoIterator<Item = Fact>) -> Self {
-        Self {
-            state: State::replay(log),
-        }
-    }
-
-    /// Checks `command`, addressed to `branch`, and returns the facts it
-    /// wrote. A refused command writes nothing.
+    /// Checks `command`, addressed to `branch`, commits what it wrote and
+    /// returns its events. A refused command writes nothing.
     pub fn apply(
         &mut self,
         at: Time,
         branch: &BranchName,
         command: Command,
-    ) -> Result<&[Fact], Refused> {
-        self.state.apply(at, branch, command)
+    ) -> Result<Vec<Event>, Error<S::Error>> {
+        let mut work = Work::new(&self.store, self.head, at);
+        work.run(branch, command)?;
+        work.settle()?;
+        let commit = work.into_commit();
+        self.commit(commit)
     }
 
-    pub fn path(&self, node: &NodeId) -> Vec<&Node> {
-        self.state.history.path(Some(node))
+    /// Folds `events` into the store as if they had been applied here.
+    pub fn replay(&mut self, events: Vec<Event>) -> Result<(), Error<S::Error>> {
+        let mut work = Work::new(&self.store, self.head, Time::default());
+        for event in events {
+            work.emit(event)?;
+        }
+        let commit = work.into_commit();
+        self.commit(commit).map(drop)
     }
 
-    pub fn branch(&self, name: &BranchName) -> Option<&Branch> {
-        self.state.branch(name)
+    fn commit(&mut self, commit: Commit) -> Result<Vec<Event>, Error<S::Error>> {
+        let events = commit.events.clone();
+        if !events.is_empty() {
+            self.store.commit(commit).map_err(Error::Store)?;
+            self.head += events.len();
+        }
+        Ok(events)
     }
 
-    /// The facts from `since` up to `until`, or those that concern `branch`.
-    pub fn log(
-        &self,
-        since: Position,
-        until: Option<Position>,
-        branch: Option<&BranchName>,
-    ) -> impl Iterator<Item = (Position, &Fact)> {
-        let log = &self.state.log;
-        let until = until.unwrap_or(log.len()).min(log.len());
-        let since = since.min(until);
-        (since..until)
-            .zip(&log[since..until])
-            .filter(move |(_, fact)| branch.is_none_or(|branch| fact.event.concerns(branch)))
+    pub fn head(&self) -> Position {
+        self.head
     }
 
-    /// The actor as it was before the fact at `position`.
-    pub fn at(&self, position: Position) -> Actor {
-        let log = &self.state.log;
-        let position = position.min(log.len());
-        Actor::replay(log[..position].iter().cloned())
+    pub fn branch(&self, name: &BranchName) -> Result<Option<Branch>, S::Error> {
+        self.store.branch(name)
+    }
+
+    pub fn path(&self, tip: &NodeId) -> Result<Vec<Node>, S::Error> {
+        self.store.path(tip)
+    }
+
+    pub fn events(&self, since: Position, until: Position) -> Result<Vec<Event>, S::Error> {
+        self.store.events(since, until)
+    }
+
+    pub fn store(&self) -> &S {
+        &self.store
     }
 }
