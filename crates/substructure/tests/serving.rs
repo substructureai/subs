@@ -1,9 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{
-    Action, CallId, Close, DECIDE, Decision, Event, Move, NewCall, Outcome, Refused,
-};
+use substructure::{Action, CallId, Close, DECIDE, Decision, Move, NewCall, Outcome, Refused};
 use support::*;
 
 #[test]
@@ -227,76 +225,6 @@ fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
     assert_eq!(sent.cause, Some(turn));
     assert_eq!((sent.parent, sent.root), (None, detached.clone()));
     assert_eq!(closed(&events), vec![(detached, Outcome::Ok)]);
-}
-
-#[test]
-fn a_refused_decision_applies_none_of_its_actions() {
-    let mut session = session();
-    turn(&mut session, "turn", "main");
-    let before = session.store().clone();
-
-    let refused = decide(
-        &mut session,
-        "main",
-        vec![
-            append("note"),
-            Action::Call(call("lost", "branch", "nowhere")),
-        ],
-    );
-    let opens_a_decision = decide(
-        &mut session,
-        "main",
-        vec![Action::Call(call("decide", DECIDE, "main"))],
-    );
-    let turn = serving(&session, "main").unwrap();
-    let after_closing_what_it_serves = decide(
-        &mut session,
-        "main",
-        vec![
-            Action::Close(Close::new(turn, Outcome::Ok)),
-            Action::Call(call("orphan", "tool", "main")),
-        ],
-    );
-    let works_elsewhere = decide(
-        &mut session,
-        "main",
-        vec![
-            Action::Move(create("helper", None)),
-            Action::Send(call("tool", "tool", "helper")),
-        ],
-    );
-
-    assert_eq!(refused, Err(Refused::UnknownBranch("nowhere".into())));
-    assert_eq!(opens_a_decision, Err(Refused::OpensDecision));
-    assert_eq!(
-        after_closing_what_it_serves,
-        Err(Refused::NotServing("orphan".into()))
-    );
-    assert_eq!(works_elsewhere, Err(Refused::WorksElsewhere("tool".into())));
-    assert_eq!(session.store(), &before);
-}
-
-#[test]
-fn a_decision_applies_once() {
-    let mut session = session();
-    turn(&mut session, "turn", "main");
-    let decision = deciding(&session, "main");
-    let decide_again = || substructure::Command::Decide {
-        call: decision.clone(),
-        actions: vec![append("note")],
-    };
-
-    let first = apply(&mut session, "main", decide_again()).unwrap();
-    let retried = apply(&mut session, "main", decide_again()).unwrap();
-
-    let appended = |events: &[Event]| {
-        let appended = events
-            .iter()
-            .filter(|event| matches!(event, Event::NodeAppended { .. }));
-        appended.count()
-    };
-    assert_eq!(appended(&first), 1);
-    assert!(retried.is_empty());
 }
 
 #[test]

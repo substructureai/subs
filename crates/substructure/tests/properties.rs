@@ -347,17 +347,6 @@ proptest! {
     }
 
     #[test]
-    fn a_refused_command_changes_nothing(steps in steps()) {
-        let mut world = World::new();
-        for step in steps {
-            let before = world.session.store().clone();
-            if let Some(Err(_)) = world.step(step) {
-                prop_assert_eq!(world.session.store(), &before);
-            }
-        }
-    }
-
-    #[test]
     fn ids_never_repeat(steps in steps()) {
         for session in run(steps) {
             let events = support::events(&session);

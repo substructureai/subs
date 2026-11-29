@@ -1,7 +1,9 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, CallId, Close, Command, Event, Move, NewCall, Outcome, Refused, Time};
+use substructure::{
+    Action, CallId, Close, Command, DECIDE, Event, Move, NewCall, Outcome, Refused, Time,
+};
 use support::*;
 
 #[test]
@@ -23,7 +25,7 @@ fn a_call_sent_from_outside_is_the_root_of_its_own_tree() {
 }
 
 #[test]
-fn a_call_closes_once_and_later_closes_do_nothing() {
+fn a_close_carries_its_reply_and_does_nothing_where_the_call_is_not_open() {
     let mut session = session();
     let lookup = send(&mut session, call("lookup", "tool", "main"));
     let sent = opened_call(&session, &lookup);
@@ -35,7 +37,7 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
         ..Close::new(lookup.clone(), Outcome::Ok)
     };
     let first = act(&mut session, "main", Action::Close(first)).unwrap();
-    let late = close(&mut session, "main", &lookup, Outcome::Error).unwrap();
+    let closed = close(&mut session, "main", &lookup, Outcome::Error).unwrap();
     let unknown = close(&mut session, "main", &"ghost".into(), Outcome::Ok).unwrap();
 
     assert_eq!(
@@ -49,7 +51,7 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
             by: None,
         }]
     );
-    assert!(misaddressed.is_empty() && late.is_empty() && unknown.is_empty());
+    assert!(misaddressed.is_empty() && closed.is_empty() && unknown.is_empty());
     assert_eq!(outcome(&session, &lookup), Some(Outcome::Ok));
 }
 
@@ -64,19 +66,19 @@ fn making_what_exists_does_nothing_so_retries_are_safe() {
 
     let retry = act(&mut session, "main", Action::Send(retried)).unwrap();
     turn(&mut session, "turn", "main");
-    let decided = decide(
-        &mut session,
-        "main",
-        vec![
+    let decision = Command::Decide {
+        call: deciding(&session, "main"),
+        actions: vec![
             append("question"),
             append("question"),
             Action::Call(call("question", "tool", "main")),
             append("lookup"),
         ],
-    )
-    .unwrap();
+    };
+    let decided = apply(&mut session, "main", decision.clone()).unwrap();
+    let decided_again = apply(&mut session, "main", decision).unwrap();
 
-    assert!(retry.is_empty());
+    assert!(retry.is_empty() && decided_again.is_empty());
     assert_eq!(opened_call(&session, &"lookup".into()).kind, "tool");
     let appended = |event: &Event| matches!(event, Event::NodeAppended { .. });
     assert_eq!(decided.iter().filter(|event| appended(event)).count(), 1);
@@ -86,9 +88,10 @@ fn making_what_exists_does_nothing_so_retries_are_safe() {
 #[test]
 fn a_refused_command_writes_nothing() {
     let mut session = session();
+    let turn = turn(&mut session, "turn", "main");
     let before = session.store().clone();
 
-    let refusals = [
+    let outside = [
         act(
             &mut session,
             "nowhere",
@@ -128,8 +131,34 @@ fn a_refused_command_writes_nothing() {
         ),
     ];
 
+    let decided = [
+        vec![
+            append("note"),
+            Action::Call(call("lost", "branch", "nowhere")),
+        ],
+        vec![Action::Call(call("decide", DECIDE, "main"))],
+        vec![
+            Action::Close(Close::new(turn, Outcome::Ok)),
+            Action::Call(call("orphan", "tool", "main")),
+        ],
+        vec![
+            Action::Move(create("helper", None)),
+            Action::Send(call("tool", "tool", "helper")),
+        ],
+    ]
+    .map(|actions| decide(&mut session, "main", actions));
+
     assert_eq!(
-        refusals.map(Result::unwrap_err),
+        decided.map(Result::unwrap_err),
+        [
+            Refused::UnknownBranch("nowhere".into()),
+            Refused::OpensDecision,
+            Refused::NotServing("orphan".into()),
+            Refused::WorksElsewhere("tool".into()),
+        ]
+    );
+    assert_eq!(
+        outside.map(Result::unwrap_err),
         [
             Refused::UnknownBranch("nowhere".into()),
             Refused::UnknownNode("ghost".into()),
