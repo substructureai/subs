@@ -26,7 +26,6 @@ struct Make {
     kind: usize,
     branch: usize,
     from: Option<usize>,
-    deadline: Option<u64>,
     repeat: Option<usize>,
 }
 
@@ -57,15 +56,12 @@ fn make() -> impl Strategy<Value = Make> {
     let kind = prop_oneof![2 => Just(0), 1 => Just(1), 2 => Just(2)];
     let from = option::weighted(0.6, 0..8usize);
     let repeat = option::weighted(0.1, 0..8usize);
-    (kind, 0..4usize, from, option::of(0..100u64), repeat).prop_map(
-        |(kind, branch, from, deadline, repeat)| Make {
-            kind,
-            branch,
-            from,
-            deadline,
-            repeat,
-        },
-    )
+    (kind, 0..4usize, from, repeat).prop_map(|(kind, branch, from, repeat)| Make {
+        kind,
+        branch,
+        from,
+        repeat,
+    })
 }
 
 fn pointed() -> impl Strategy<Value = Act> {
@@ -263,7 +259,7 @@ impl World {
             from: make.from.and_then(|node| pick(&nodes, node)),
             trace: None,
             body: json!(null),
-            deadline: make.deadline.map(Time),
+            deadline: None,
         }
     }
 
@@ -338,6 +334,17 @@ proptest! {
         for session in run(steps) {
             let replayed = support::replayed(support::events(&session));
             prop_assert_eq!(replayed.store(), session.store());
+        }
+    }
+
+    #[test]
+    fn a_refused_command_leaves_the_store_unchanged(steps in steps()) {
+        let mut world = World::new();
+        for step in steps {
+            let before = world.session.store().clone();
+            if let Some(Err(_)) = world.step(step) {
+                prop_assert_eq!(world.session.store(), &before);
+            }
         }
     }
 

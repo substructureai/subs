@@ -15,8 +15,8 @@ impl<E> Work<'_, E> {
     pub fn run(&mut self, branch: &BranchName, command: Command) -> Result<(), Error<E>> {
         match command {
             Command::Act(action) => {
-                self.look_up(made(slice::from_ref(&action)))?;
-                self.act(branch, action)
+                self.look_up(slice::from_ref(&action).iter().filter_map(makes).collect())?;
+                self.action(branch, action, None)
             }
             Command::Decide { call, actions } => self.decide(branch, &call, actions),
             Command::Dispatched {
@@ -35,18 +35,6 @@ impl<E> Work<'_, E> {
         }
     }
 
-    /// An action from outside addresses the branch it works on.
-    fn act(&mut self, branch: &BranchName, action: Action) -> Result<(), Error<E>> {
-        if let Action::Send(NewCall { branch: to, .. })
-        | Action::Fork(Fork { branch: to, .. })
-        | Action::Reset(Reset { branch: to, .. }) = &action
-            && to != branch
-        {
-            return Err(Refused::Misaddressed(branch.clone()).into());
-        }
-        self.action(branch, action, None)
-    }
-
     /// A decide on a decision that is not open does nothing.
     fn decide(
         &mut self,
@@ -60,7 +48,7 @@ impl<E> Work<'_, E> {
         let Some(decision) = deciding.filter(|decision| &decision.id == id) else {
             return Ok(());
         };
-        self.look_up(made(&actions))?;
+        self.look_up(actions.iter().filter_map(makes).collect())?;
         let body = serde_json::to_value(&actions).expect("actions are plain data");
         self.close(decision.clone(), Outcome::Ok, Some(body), None, Some(id))?;
         for action in actions {
@@ -69,36 +57,42 @@ impl<E> Work<'_, E> {
         Ok(())
     }
 
-    /// Applies `action` from `decision` on `branch`, or from outside when
-    /// it is `None`.
+    /// Applies `action` on `branch`, from its open `decision` or from
+    /// outside.
     fn action(
         &mut self,
         branch: &BranchName,
         action: Action,
         decision: Option<&Call>,
     ) -> Result<(), Error<E>> {
+        allowed(branch, &action, decision.is_some())?;
+        if self.repeats(&action) {
+            return Ok(());
+        }
         let by = decision.map(|decision| decision.id.clone());
         let maker = decision.map(|_| branch);
         match action {
             Action::Append { node, body } => {
-                let by = by.ok_or(Refused::Outside)?;
-                if self.exists(&node) {
-                    return Ok(());
-                }
-                self.append(branch, node, body, by)
+                self.append(branch, node, body, by.expect("only decisions append"))
             }
             Action::Fork(fork) => self.fork(fork, by),
             Action::Reset(reset) => self.reset(reset, by),
-            Action::Call(new) => self.open_call(new, Some(maker.ok_or(Refused::Outside)?), true),
-            Action::Send(new) => self.open_call(new, maker, false),
+            Action::Call(new) => self.open(new, maker, true),
+            Action::Send(new) => self.open(new, maker, false),
             Action::Close(close) => match self.held(branch, &close.call)? {
                 Some(call) => {
-                    let by = by.as_ref();
-                    self.close(call, close.outcome, close.body, close.attributes, by)
+                    let (body, attributes) = (close.body, close.attributes);
+                    self.close(call, close.outcome, body, attributes, by.as_ref())
                 }
                 None => Ok(()),
             },
         }
+    }
+
+    /// Repeats: making a node or call whose id exists, in the store or
+    /// earlier in the command, does nothing.
+    fn repeats(&self, action: &Action) -> bool {
+        makes(action).is_some_and(|id| self.exists(id))
     }
 
     /// The open call `id` held by `branch`. Unknown and closed are the same.
@@ -107,24 +101,31 @@ impl<E> Work<'_, E> {
         Ok(branch.and_then(|branch| find(branch, id)).cloned())
     }
 
-    fn serving(&mut self, branch: &BranchName) -> Result<Option<Call>, Error<E>> {
-        let branch = self.branch(branch)?;
-        Ok(branch.and_then(|branch| branch.serving.clone()))
+    /// Branches exist once forked.
+    fn forked(&mut self, name: &BranchName) -> Result<&Branch, Error<E>> {
+        let branch = self.branch(name)?;
+        branch.ok_or_else(|| Refused::UnknownBranch(name.clone()).into())
     }
 
-    /// A call `waits` under the call its maker serves, or is sent with that
-    /// call as its cause.
-    fn open_call(
+    fn known_node(&mut self, node: Option<&NodeId>) -> Result<(), Error<E>> {
+        match node {
+            Some(node) if self.node(node)?.is_none() => {
+                Err(Refused::UnknownNode(node.clone()).into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A call waits under what its maker serves; a send starts its own
+    /// tree, with that as its cause.
+    fn open(
         &mut self,
         new: NewCall,
         maker: Option<&BranchName>,
         waits: bool,
     ) -> Result<(), Error<E>> {
-        if self.exists(&new.id) {
-            return Ok(());
-        }
         let served = match maker {
-            Some(maker) => self.serving(maker)?,
+            Some(maker) => self.forked(maker)?.serving.clone(),
             None => None,
         };
         let (parent, cause) = match waits {
@@ -132,9 +133,18 @@ impl<E> Work<'_, E> {
             true => (served, None),
             false => (None, served.map(|served| served.id)),
         };
-        self.check(&new, maker, parent.as_ref())?;
+        self.forked(&new.branch)?;
+        if let Some(from) = &new.from
+            && !self.on_path(from, maker)?
+        {
+            return Err(Refused::OffPath(from.clone()).into());
+        }
+        if let (true, Some(maker)) = (waits && new.kind == BRANCH, maker)
+            && self.waits_on(&new.branch, maker)?
+        {
+            return Err(Refused::Cycle(new.id).into());
+        }
         let call = Call {
-            deadline: new.deadline,
             root: parent
                 .as_ref()
                 .map_or(&new.id, |parent| &parent.root)
@@ -147,42 +157,14 @@ impl<E> Work<'_, E> {
             branch: new.branch,
             from: new.from,
             trace: new.trace,
+            deadline: new.deadline,
         };
+        let body = new.body;
         self.emit(Event::CallOpened {
             at: self.at(),
             call,
-            body: new.body,
+            body,
         })
-    }
-
-    fn check(
-        &mut self,
-        new: &NewCall,
-        maker: Option<&BranchName>,
-        parent: Option<&Call>,
-    ) -> Result<(), Error<E>> {
-        if new.kind == DECIDE {
-            return Err(Refused::OpensDecision.into());
-        }
-        if new.kind != BRANCH && maker.is_some_and(|maker| maker != &new.branch) {
-            return Err(Refused::WorksElsewhere(new.id.clone()).into());
-        }
-        if let Some(from) = &new.from
-            && !self.on_path(from, maker)?
-        {
-            return Err(Refused::OffPath(from.clone()).into());
-        }
-        if self.branch(&new.branch)?.is_none() {
-            return Err(Refused::UnknownBranch(new.branch.clone()).into());
-        }
-        if new.kind == BRANCH
-            && parent.is_some()
-            && let Some(maker) = maker
-            && self.waits_on(&new.branch, maker)?
-        {
-            return Err(Refused::Cycle(new.id.clone()).into());
-        }
-        Ok(())
     }
 
     /// Whether `node` is on the path of `branch`, walking back from its tip
@@ -191,7 +173,7 @@ impl<E> Work<'_, E> {
         let Some(branch) = branch else {
             return Ok(false);
         };
-        let tip = self.branch(branch)?.and_then(|branch| branch.tip.clone());
+        let tip = self.forked(branch)?.tip.clone();
         if tip.as_ref() == Some(node) {
             return Ok(true);
         }
@@ -201,9 +183,9 @@ impl<E> Work<'_, E> {
         Ok(self.back_to(tip.as_ref(), node.depth)?.contains(&node.id))
     }
 
-    /// Cycles: whether `target` waits on `waiter`, directly or through
-    /// other branches. A branch waits on the branches its open branch calls
-    /// wait on.
+    /// No waiting on yourself: whether `target` waits on `waiter`,
+    /// directly or through other branches. A branch waits on the targets
+    /// of the branch calls it holds open.
     fn waits_on(&mut self, target: &BranchName, waiter: &BranchName) -> Result<bool, Error<E>> {
         let mut seen = HashSet::new();
         let mut next = vec![target.clone()];
@@ -226,7 +208,8 @@ impl<E> Work<'_, E> {
         Ok(false)
     }
 
-    /// One close: a call closes once, after the calls open under it.
+    /// One close: a call closes once, after its cascade. A failed decision
+    /// fails what it serves.
     fn close(
         &mut self,
         call: Call,
@@ -235,55 +218,46 @@ impl<E> Work<'_, E> {
         attributes: Option<Value>,
         by: Option<&CallId>,
     ) -> Result<(), Error<E>> {
-        for under in self.open_under(&call)? {
-            self.emit(Event::CallClosed {
-                at: self.at(),
-                call: under,
-                outcome: Outcome::Cancelled,
-                body: None,
-                attributes: None,
-                by: by.cloned(),
-            })?;
-        }
+        self.cascade(&call, by)?;
+        let served = call
+            .parent
+            .clone()
+            .filter(|_| call.kind == DECIDE && outcome != Outcome::Ok);
+        let branch = call.branch.clone();
         self.emit(Event::CallClosed {
             at: self.at(),
-            call: call.clone(),
+            call,
             outcome,
             body,
             attributes,
             by: by.cloned(),
         })?;
-        self.fail_served(&call, outcome, by)
+        match served {
+            Some(served) => match self.held(&branch, &served)? {
+                Some(served) => self.close(served, outcome, None, None, by),
+                None => Ok(()),
+            },
+            None => Ok(()),
+        }
     }
 
-    /// Cascade: the calls open under `call`, innermost first, across
-    /// branches.
-    fn open_under(&mut self, call: &Call) -> Result<Vec<Call>, Error<E>> {
+    /// Cascade: the calls open under `call` are cancelled, innermost first,
+    /// across branches.
+    fn cascade(&mut self, call: &Call, by: Option<&CallId>) -> Result<(), Error<E>> {
         let branch = self.branch(&call.branch)?;
         let made: Vec<Call> = branch.map_or(Vec::new(), |branch| {
             under(branch, &call.id).cloned().collect()
         });
-        let mut under = Vec::new();
         for child in made {
-            under.extend(self.open_under(&child)?);
-            under.push(child);
-        }
-        Ok(under)
-    }
-
-    /// A decision that fails fails the call it serves with the same outcome.
-    fn fail_served(
-        &mut self,
-        decision: &Call,
-        outcome: Outcome,
-        by: Option<&CallId>,
-    ) -> Result<(), Error<E>> {
-        if decision.kind == DECIDE
-            && outcome != Outcome::Ok
-            && let Some(served) = &decision.parent
-            && let Some(served) = self.held(&decision.branch, served)?
-        {
-            self.close(served, outcome, None, None, by)?;
+            self.cascade(&child, by)?;
+            self.emit(Event::CallClosed {
+                at: self.at(),
+                call: child,
+                outcome: Outcome::Cancelled,
+                body: None,
+                attributes: None,
+                by: by.cloned(),
+            })?;
         }
         Ok(())
     }
@@ -295,19 +269,20 @@ impl<E> Work<'_, E> {
         body: Value,
         by: CallId,
     ) -> Result<(), Error<E>> {
-        let parent = self.branch(branch)?.and_then(|branch| branch.tip.clone());
+        let parent = self.forked(branch)?.tip.clone();
         let depth = match &parent {
             Some(parent) => self.node(parent)?.map_or(0, |parent| parent.depth + 1),
             None => 0,
         };
+        let node = Node {
+            id,
+            parent,
+            body,
+            depth,
+        };
         self.emit(Event::NodeAppended {
             at: self.at(),
-            node: Node {
-                id,
-                parent,
-                body,
-                depth,
-            },
+            node,
             branch: branch.clone(),
             by,
         })
@@ -329,9 +304,7 @@ impl<E> Work<'_, E> {
 
     fn reset(&mut self, reset: Reset, by: Option<CallId>) -> Result<(), Error<E>> {
         self.known_node(reset.to.as_ref())?;
-        if self.branch(&reset.branch)?.is_none() {
-            return Err(Refused::UnknownBranch(reset.branch).into());
-        }
+        self.forked(&reset.branch)?;
         let branch = reset.branch.clone();
         self.emit(Event::BranchReset {
             at: self.at(),
@@ -342,22 +315,11 @@ impl<E> Work<'_, E> {
         self.placement(&branch, by.as_ref())
     }
 
-    fn known_node(&mut self, node: Option<&NodeId>) -> Result<(), Error<E>> {
-        match node {
-            Some(node) if self.node(node)?.is_none() => {
-                Err(Refused::UnknownNode(node.clone()).into())
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// Placement: the calls a branch holds that were made from nodes off
     /// its new path are cancelled. It walks back only as far as the
     /// shallowest of those nodes.
     fn placement(&mut self, name: &BranchName, by: Option<&CallId>) -> Result<(), Error<E>> {
-        let Some(branch) = self.branch(name)? else {
-            return Ok(());
-        };
+        let branch = self.forked(name)?;
         let tip = branch.tip.clone();
         let made_from: Vec<(Call, NodeId)> = branch
             .open
@@ -384,7 +346,8 @@ impl<E> Work<'_, E> {
         Ok(())
     }
 
-    /// Settles the branches in the working set; no other branch changed.
+    /// Opens a decision on every branch in the working set that needs one;
+    /// no other branch changed.
     pub fn settle(&mut self) -> Result<(), Error<E>> {
         loop {
             let Some(served) = self.loaded().find_map(next_decision) else {
@@ -396,13 +359,10 @@ impl<E> Work<'_, E> {
 
     fn open_decision(&mut self, served: Call) -> Result<(), Error<E>> {
         let until = self.position();
-        let since = self
-            .branch(&served.branch)?
-            .map_or(0, |branch| branch.since);
         let decision = Decision {
             branch: served.branch.clone(),
             serving: served.id.clone(),
-            since,
+            since: self.forked(&served.branch)?.since,
             until,
         };
         let call = Call {
@@ -426,8 +386,9 @@ impl<E> Work<'_, E> {
     }
 }
 
-/// Lanes: nothing while a decision is open. Serving: an idle branch serves
-/// its oldest waiting call. Due: a serving branch decides when it has news.
+/// The call a branch decides about next. Lanes: none while a decision is
+/// open. Serving: an idle branch serves its oldest waiting call. Due: a
+/// serving branch decides again when there is news for it.
 fn next_decision(branch: &Branch) -> Option<Call> {
     match (&branch.deciding, &branch.serving) {
         (Some(_), _) => None,
@@ -436,13 +397,33 @@ fn next_decision(branch: &Branch) -> Option<Call> {
     }
 }
 
-/// Ids: calls and nodes share one id space, and making one that exists
-/// does nothing. These are the ids `actions` would make.
-fn made(actions: &[Action]) -> Vec<Id> {
-    let made = actions.iter().filter_map(|action| match action {
+/// Who may do what. Only a branch's own decision appends or calls, and
+/// its calls of other kinds work on its branch. An action from outside
+/// works on the branch it addresses. Only the actor opens decisions.
+fn allowed(branch: &BranchName, action: &Action, decided: bool) -> Result<(), Refused> {
+    let works_on = match action {
+        Action::Append { .. } | Action::Call(_) if !decided => return Err(Refused::Outside),
+        Action::Call(new) | Action::Send(new) if new.kind == DECIDE => {
+            return Err(Refused::OpensDecision);
+        }
+        Action::Call(new) | Action::Send(new) if new.kind == BRANCH || !decided => &new.branch,
+        Action::Call(new) | Action::Send(new) if &new.branch != branch => {
+            return Err(Refused::WorksElsewhere(new.id.clone()));
+        }
+        Action::Fork(Fork { branch, .. }) | Action::Reset(Reset { branch, .. }) => branch,
+        Action::Append { .. } | Action::Call(_) | Action::Send(_) | Action::Close(_) => branch,
+    };
+    match decided || works_on == branch {
+        true => Ok(()),
+        false => Err(Refused::Misaddressed(branch.clone())),
+    }
+}
+
+/// The id an action makes, in the one space calls and nodes share.
+fn makes(action: &Action) -> Option<Id> {
+    match action {
         Action::Append { node, .. } => Some(Id::from(node)),
         Action::Call(new) | Action::Send(new) => Some(Id::from(&new.id)),
         Action::Fork(_) | Action::Reset(_) | Action::Close(_) => None,
-    });
-    made.collect()
+    }
 }
