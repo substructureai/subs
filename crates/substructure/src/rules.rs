@@ -4,8 +4,8 @@ use crate::branch::Lane;
 use crate::call::{BRANCH, DECIDE};
 use crate::state::State;
 use crate::{
-    BranchName, Call, CallId, Decision, Event, Move, NewCall, Node, NodeId, Outcome, Refused,
-    Reply, Time,
+    BranchName, Call, CallId, Close, Decision, Event, Move, NewCall, Node, NodeId, Outcome,
+    Refused, Time,
 };
 
 enum Step {
@@ -105,18 +105,18 @@ impl State {
     }
 
     /// One close: a call closes once, after the calls open under it.
-    pub fn close(&mut self, reply: Reply) {
-        if !self.calls.is_open(&reply.call) {
+    pub fn close(&mut self, close: Close) {
+        if !self.calls.is_open(&close.call) {
             return;
         }
-        self.cascade(&reply.call);
-        let id = reply.call.clone();
-        let outcome = reply.outcome;
+        self.cascade(&close.call);
+        let id = close.call.clone();
+        let outcome = close.outcome;
         self.emit(Event::CallClosed {
-            call: reply.call,
+            call: close.call,
             outcome,
-            body: reply.body,
-            usage: reply.usage,
+            body: close.body,
+            attributes: close.attributes,
         });
         self.fail_served(&id, outcome);
     }
@@ -128,7 +128,7 @@ impl State {
                 call: under,
                 outcome: Outcome::Cancelled,
                 body: None,
-                usage: None,
+                attributes: None,
             });
         }
     }
@@ -140,7 +140,7 @@ impl State {
             && outcome != Outcome::Ok
             && let Some(served) = call.parent.clone()
         {
-            self.close(Reply::new(served, outcome));
+            self.close(Close::new(served, outcome));
         }
     }
 
@@ -187,7 +187,7 @@ impl State {
             .map(|call| call.id.clone())
             .collect();
         for call in left {
-            self.close(Reply::new(call, Outcome::Cancelled));
+            self.close(Close::new(call, Outcome::Cancelled));
         }
     }
 
@@ -195,7 +195,7 @@ impl State {
         while let Some(step) = self.branches.values().find_map(|lane| self.next_step(lane)) {
             match step {
                 Step::Decide(served) => self.open_decision(served),
-                Step::Close(served) => self.close(Reply::new(served, Outcome::Ok)),
+                Step::Close(served) => self.close(Close::new(served, Outcome::Ok)),
             }
         }
     }

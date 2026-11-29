@@ -7,8 +7,8 @@ use proptest::option;
 use proptest::prelude::*;
 use serde_json::json;
 use substructure::{
-    Action, Actor, BranchName, Call, CallId, Command, DECIDE, Event, Move, NewCall, NodeId,
-    Outcome, Refused, Reply, Time,
+    Action, Actor, BranchName, Call, CallId, Close, Command, DECIDE, Event, Move, NewCall, NodeId,
+    Outcome, Refused, Time,
 };
 use support::{actor, create};
 
@@ -183,10 +183,10 @@ impl World {
                 call,
                 outcome,
                 body,
-            } => Action::Reply(self.reply(call, outcome, body)?),
-            Act::Cancel { call } => Action::Cancel {
-                call: pick(&self.calls(), call)?,
-            },
+            } => Action::Close(self.reply(call, outcome, body)?),
+            Act::Cancel { call } => {
+                Action::Close(Close::new(pick(&self.calls(), call)?, Outcome::Cancelled))
+            }
         })
     }
 
@@ -215,17 +215,17 @@ impl World {
         }
     }
 
-    fn reply(&self, call: usize, outcome: usize, body: bool) -> Option<Reply> {
+    fn reply(&self, call: usize, outcome: usize, body: bool) -> Option<Close> {
         let open: Vec<CallId> = self
             .calls()
             .into_iter()
             .filter(|id| self.actor.outcome(id).is_none())
             .collect();
-        Some(Reply {
+        Some(Close {
             call: pick(&open, call)?,
             outcome: OUTCOMES[outcome],
             body: body.then(|| json!("reply")),
-            usage: None,
+            attributes: None,
         })
     }
 

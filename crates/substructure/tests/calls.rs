@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, CallId, Command, Event, NewCall, Outcome, Refused, Reply, Time};
+use substructure::{Action, CallId, Close, Command, Event, NewCall, Outcome, Refused, Time};
 use support::*;
 
 #[test]
@@ -29,15 +29,19 @@ fn a_call_closes_once_and_later_replies_do_nothing() {
 
     let first = act(
         &mut actor,
-        Action::Reply(reply("c1", Outcome::Ok, json!(1))),
+        Action::Close(close("c1", Outcome::Ok, json!(1))),
     )
     .unwrap();
     let late = act(
         &mut actor,
-        Action::Reply(reply("c1", Outcome::Error, json!(2))),
+        Action::Close(close("c1", Outcome::Error, json!(2))),
     )
     .unwrap();
-    let cancel = act(&mut actor, Action::Cancel { call: "c1".into() }).unwrap();
+    let cancel = act(
+        &mut actor,
+        Action::Close(Close::new("c1".into(), Outcome::Cancelled)),
+    )
+    .unwrap();
 
     assert_eq!(closed(&first), vec![("c1".into(), Outcome::Ok)]);
     assert!(late.is_empty() && cancel.is_empty());
@@ -99,7 +103,7 @@ fn a_refused_command_writes_nothing() {
         act(&mut actor, Action::Send(call("c1", "tool", "nowhere"))),
         act(
             &mut actor,
-            Action::Reply(reply("ghost", Outcome::Ok, json!(1))),
+            Action::Close(close("ghost", Outcome::Ok, json!(1))),
         ),
         act(&mut actor, Action::Move(create("fork", Some("ghost")))),
         act(&mut actor, Action::Call(call("c2", "tool", "main"))),
@@ -130,7 +134,11 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
     };
 
     let first = apply(&mut actor, dispatched(1)).unwrap();
-    act(&mut actor, Action::Cancel { call: "c1".into() }).unwrap();
+    act(
+        &mut actor,
+        Action::Close(Close::new("c1".into(), Outcome::Cancelled)),
+    )
+    .unwrap();
     let after_close = apply(&mut actor, dispatched(2)).unwrap();
 
     assert_eq!(
@@ -168,9 +176,7 @@ fn closing_a_call_cancels_what_it_started_innermost_first() {
 
     let events = act(
         &mut actor,
-        Action::Cancel {
-            call: "turn".into(),
-        },
+        Action::Close(Close::new("turn".into(), Outcome::Cancelled)),
     )
     .unwrap();
 
@@ -235,8 +241,8 @@ fn the_host_times_out_a_call_and_everything_under_it_is_cancelled() {
     )
     .unwrap();
 
-    let timed_out = Reply::new("turn".into(), Outcome::TimedOut);
-    let events = act(&mut actor, Action::Reply(timed_out)).unwrap();
+    let timed_out = Close::new("turn".into(), Outcome::TimedOut);
+    let events = act(&mut actor, Action::Close(timed_out)).unwrap();
 
     assert_eq!(
         closed(&events),

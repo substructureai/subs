@@ -94,7 +94,7 @@ fn the_log_replays_to_the_same_actor_and_reads_the_past_as_it_was() {
     let before_reply = actor.log(0, None, None).count();
     act(
         &mut actor,
-        Action::Reply(reply("tool", Outcome::Ok, json!("done"))),
+        Action::Close(close("tool", Outcome::Ok, json!("done"))),
     )
     .unwrap();
 

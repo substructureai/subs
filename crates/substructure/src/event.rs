@@ -19,7 +19,7 @@ pub enum Event {
         call: CallId,
         outcome: Outcome,
         body: Option<Value>,
-        usage: Option<Value>,
+        attributes: Option<Value>,
     },
     #[serde(rename = "node.appended")]
     NodeAppended {

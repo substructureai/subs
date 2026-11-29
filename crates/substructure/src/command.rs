@@ -28,8 +28,7 @@ pub enum Action {
     Move(Move),
     Call(NewCall),
     Send(NewCall),
-    Reply(Reply),
-    Cancel { call: CallId },
+    Close(Close),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,21 +50,22 @@ pub struct Move {
     pub worker: Option<String>,
 }
 
+/// Closes an open call. `attributes` are opaque, such as token counts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Reply {
+pub struct Close {
     pub call: CallId,
     pub outcome: Outcome,
     pub body: Option<Value>,
-    pub usage: Option<Value>,
+    pub attributes: Option<Value>,
 }
 
-impl Reply {
+impl Close {
     pub fn new(call: CallId, outcome: Outcome) -> Self {
         Self {
             call,
             outcome,
             body: None,
-            usage: None,
+            attributes: None,
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use substructure::{
-    Action, Actor, BranchName, CallId, Command, Event, Move, NewCall, Outcome, Refused, Reply, Time,
+    Action, Actor, BranchName, CallId, Close, Command, Event, Move, NewCall, Outcome, Refused, Time,
 };
 
 pub fn actor() -> Actor {
@@ -40,12 +40,10 @@ pub fn call(id: &str, kind: &str, branch: &str) -> NewCall {
     }
 }
 
-pub fn reply(call: &str, outcome: Outcome, body: Value) -> Reply {
-    Reply {
-        call: call.into(),
-        outcome,
+pub fn close(call: &str, outcome: Outcome, body: Value) -> Close {
+    Close {
         body: Some(body),
-        usage: None,
+        ..Close::new(call.into(), outcome)
     }
 }
 

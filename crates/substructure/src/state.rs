@@ -5,7 +5,7 @@ use crate::branch::Lane;
 use crate::call::{BRANCH, Calls, DECIDE};
 use crate::history::History;
 use crate::{
-    Action, BranchName, Call, CallId, Command, Event, Fact, Outcome, Position, Refused, Reply, Time,
+    Action, BranchName, Call, CallId, Close, Command, Event, Fact, Outcome, Position, Refused, Time,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,9 +61,9 @@ impl State {
         }
         let decision = decision.clone();
         let body = serde_json::to_value(&actions).expect("actions are plain data");
-        self.close(Reply {
+        self.close(Close {
             body: Some(body),
-            ..Reply::new(id, Outcome::Ok)
+            ..Close::new(id, Outcome::Ok)
         });
         for action in actions {
             self.act(action, Some(&decision))?;
@@ -91,14 +91,13 @@ impl State {
                 self.open_call(call, Some(serving), None)
             }
             Action::Send(call) => self.open_call(call, None, serving),
-            Action::Reply(reply) => self.reply(reply),
-            Action::Cancel { call } => self.reply(Reply::new(call, Outcome::Cancelled)),
+            Action::Close(close) => self.close_known(close),
         }
     }
 
-    fn reply(&mut self, reply: Reply) -> Result<(), Refused> {
-        self.known(&reply.call)?;
-        self.close(reply);
+    fn close_known(&mut self, close: Close) -> Result<(), Refused> {
+        self.known(&close.call)?;
+        self.close(close);
         Ok(())
     }
 

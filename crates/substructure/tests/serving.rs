@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::{from_value, json};
-use substructure::{Action, CallId, Command, DECIDE, Decision, Outcome, Refused, Reply};
+use substructure::{Action, CallId, Close, Command, DECIDE, Decision, Outcome, Refused};
 use support::*;
 
 #[test]
@@ -34,11 +34,11 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
 }
 
 #[test]
-fn a_branch_ends_its_call_with_a_reply_or_when_nothing_under_it_is_open() {
+fn a_branch_ends_its_call_with_a_close_or_when_nothing_under_it_is_open() {
     let mut actor = actor();
     send_turn(&mut actor, "replied", "main").unwrap();
-    let reply = Action::Reply(reply("replied", Outcome::Ok, json!("done")));
-    decide(&mut actor, "main", vec![reply]).unwrap();
+    let close = Action::Close(close("replied", Outcome::Ok, json!("done")));
+    decide(&mut actor, "main", vec![close]).unwrap();
 
     send_turn(&mut actor, "quiet", "main").unwrap();
     let events = decide(&mut actor, "main", vec![append("n1")]).unwrap();
@@ -63,7 +63,7 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
 
     act(
         &mut actor,
-        Action::Reply(reply("model", Outcome::Ok, json!("hi"))),
+        Action::Close(close("model", Outcome::Ok, json!("hi"))),
     )
     .unwrap();
 
@@ -88,8 +88,8 @@ fn a_failed_decision_fails_the_call_it_serves() {
     send_turn(&mut actor, "next", "main").unwrap();
     let decision = deciding(&actor, "main");
 
-    let timed_out = Reply::new(decision, Outcome::TimedOut);
-    act(&mut actor, Action::Reply(timed_out)).unwrap();
+    let timed_out = Close::new(decision, Outcome::TimedOut);
+    act(&mut actor, Action::Close(timed_out)).unwrap();
 
     assert_eq!(outcome(&actor, "turn"), Some(Outcome::TimedOut));
     assert_eq!(
@@ -147,12 +147,10 @@ fn a_worker_refuses_merges_or_cancels_waiting_calls() {
         &mut actor,
         "main",
         vec![
-            Action::Reply(reply("refused", Outcome::Error, json!("busy"))),
+            Action::Close(close("refused", Outcome::Error, json!("busy"))),
             append("merged message"),
-            Action::Reply(reply("merged", Outcome::Ok, json!("merged"))),
-            Action::Cancel {
-                call: "cancelled".into(),
-            },
+            Action::Close(close("merged", Outcome::Ok, json!("merged"))),
+            Action::Close(Close::new("cancelled".into(), Outcome::Cancelled)),
         ],
     )
     .unwrap();
@@ -178,7 +176,7 @@ fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
 
     let events = act(
         &mut actor,
-        Action::Reply(reply("detached", Outcome::Ok, json!(1))),
+        Action::Close(close("detached", Outcome::Ok, json!(1))),
     )
     .unwrap();
 

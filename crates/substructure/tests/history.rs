@@ -36,7 +36,7 @@ fn a_close_appends_nothing_and_the_maker_appends_what_it_wants() {
 
     let events = act(
         &mut actor,
-        Action::Reply(reply("model", Outcome::Ok, json!("an answer"))),
+        Action::Close(close("model", Outcome::Ok, json!("an answer"))),
     )
     .unwrap();
     decide(&mut actor, "main", vec![append("answer")]).unwrap();
