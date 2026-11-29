@@ -11,7 +11,7 @@ The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
 
 ### Added
 
-- Add the `substructure` crate, the v2 actor layer: history, branches, calls, decisions and the log.
+- Add the `substructure` crate, the v2 actor layer: history, branches, calls, decisions and the log, kept in a `Store` the host implements. `MemoryStore` and a store test kit ship with it.
 
 ## [0.10.5] - 2026-11-06
 

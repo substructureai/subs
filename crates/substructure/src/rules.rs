@@ -87,10 +87,10 @@ impl<E> Work<'_, E> {
         match action {
             Action::Append { node, body } => {
                 let by = by.ok_or(Refused::Outside)?;
-                match self.exists(&node.0) {
-                    true => Ok(()),
-                    false => self.append(branch, node, body, by),
+                if self.exists(&node.0) {
+                    return Ok(());
                 }
+                self.append(branch, node, body, by)
             }
             Action::Move(to) => self.move_branch(to, by),
             Action::Call(new) => self.open_call(new, Some(maker.ok_or(Refused::Outside)?), true),
@@ -314,14 +314,10 @@ impl<E> Work<'_, E> {
             Some(tip) => self.path(&tip)?,
             None => Vec::new(),
         };
-        let on_path: HashSet<NodeId> = path.into_iter().map(|node| node.id).collect();
+        let path: HashSet<NodeId> = path.into_iter().map(|node| node.id).collect();
         for call in made_from {
-            if !call
-                .from
-                .as_ref()
-                .is_some_and(|from| on_path.contains(from))
-                && let Some(call) = self.held(name, &call.id)?
-            {
+            let stays = call.from.as_ref().is_some_and(|from| path.contains(from));
+            if !stays && let Some(call) = self.held(name, &call.id)? {
                 self.end(call, Outcome::Cancelled)?;
             }
         }
