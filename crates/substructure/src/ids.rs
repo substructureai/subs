@@ -53,7 +53,8 @@ pub struct Time(pub u64);
 pub type Position = usize;
 
 /// A decision's id: its position through the splitmix64 mix, which is a
-/// bijection, so no two positions share one.
+/// bijection, so no two positions share one. Nothing checks it against
+/// caller ids, so a caller must not reuse one.
 pub fn decision_id(position: Position) -> CallId {
     let mut mixed = (position as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
     mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
