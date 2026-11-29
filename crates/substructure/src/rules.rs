@@ -8,7 +8,7 @@ use crate::ids::decision_id;
 use crate::work::{Work, find, under};
 use crate::{
     Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Fork, Id, NewCall,
-    Node, NodeId, Outcome, Refused, Reset, Time,
+    Node, NodeId, Outcome, Refused, Reset,
 };
 
 impl<E> Work<'_, E> {
@@ -134,7 +134,7 @@ impl<E> Work<'_, E> {
         };
         self.check(&new, maker, parent.as_ref())?;
         let call = Call {
-            deadline: clamp(new.deadline, parent.as_ref()),
+            deadline: new.deadline,
             root: parent
                 .as_ref()
                 .map_or(&new.id, |parent| &parent.root)
@@ -415,7 +415,7 @@ impl<E> Work<'_, E> {
             cause: None,
             from: None,
             trace: None,
-            deadline: served.deadline,
+            deadline: None,
         };
         let body = serde_json::to_value(decision).expect("a decision is plain data");
         self.emit(Event::CallOpened {
@@ -434,12 +434,6 @@ fn next_decision(branch: &Branch) -> Option<Call> {
         (None, None) => branch.mailbox.first().cloned(),
         (None, Some(served)) => branch.due.then(|| served.clone()),
     }
-}
-
-/// Deadlines: a call's deadline is never later than its parent's.
-fn clamp(deadline: Option<Time>, parent: Option<&Call>) -> Option<Time> {
-    let inherited = parent.and_then(|parent| parent.deadline);
-    deadline.into_iter().chain(inherited).min()
 }
 
 /// Ids: calls and nodes share one id space, and making one that exists

@@ -401,19 +401,6 @@ proptest! {
     }
 
     #[test]
-    fn a_deadline_is_never_later_than_the_parents(steps in steps()) {
-        for session in run(steps) {
-            let calls = Calls::of(&session);
-            for call in &calls.opened {
-                let parent = call.parent.as_ref().and_then(|parent| calls.get(parent));
-                if let Some(limit) = parent.and_then(|parent| parent.deadline) {
-                    prop_assert!(call.deadline.is_some_and(|deadline| deadline <= limit));
-                }
-            }
-        }
-    }
-
-    #[test]
     fn no_branch_waits_on_itself(steps in steps()) {
         for session in run(steps) {
             let calls = Calls::of(&session);
