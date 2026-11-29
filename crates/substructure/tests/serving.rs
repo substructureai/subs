@@ -1,7 +1,9 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, CallId, Close, DECIDE, Decision, Event, Outcome, Refused};
+use substructure::{
+    Action, CallId, Close, DECIDE, Decision, Event, Move, NewCall, Outcome, Refused,
+};
 use support::*;
 
 #[test]
@@ -158,6 +160,52 @@ fn a_worker_refuses_merges_or_cancels_waiting_calls() {
     assert_eq!(outcome(&session, &cancelled), Some(Outcome::Cancelled));
     assert!(mailbox(&session, "main").is_empty());
     assert_eq!(outcome(&session, &turn), Some(Outcome::Ok));
+}
+
+#[test]
+fn a_worker_is_not_asked_again_about_what_it_closed_itself() {
+    let mut session = session();
+    let turn = turn(&mut session, "turn", "main");
+    decide(
+        &mut session,
+        "main",
+        vec![
+            append("question"),
+            Action::Call(call("a", "tool", "main")),
+            Action::Call(call("b", "tool", "main")),
+            Action::Call(NewCall {
+                from: Some("question".into()),
+                ..call("c", "tool", "main")
+            }),
+        ],
+    )
+    .unwrap();
+    close(&mut session, "main", &"a".into(), Outcome::Ok).unwrap();
+    let rewind = Move {
+        branch: "main".into(),
+        tip: None,
+        worker: None,
+    };
+
+    let events = decide(
+        &mut session,
+        "main",
+        vec![
+            Action::Close(Close::new("b".into(), Outcome::Cancelled)),
+            Action::Move(rewind),
+        ],
+    )
+    .unwrap();
+
+    assert!(opened(&events).is_empty());
+    assert_eq!(
+        closed(&events)[1..],
+        [
+            ("b".into(), Outcome::Cancelled),
+            ("c".into(), Outcome::Cancelled),
+            (turn, Outcome::Ok),
+        ]
+    );
 }
 
 #[test]

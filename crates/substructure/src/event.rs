@@ -17,12 +17,15 @@ pub enum Event {
         executor: String,
     },
     #[serde(rename = "call.closed")]
+    /// `by` is the decision that closed it, directly, by cascade or by
+    /// placement.
     CallClosed {
         at: Time,
         call: Call,
         outcome: Outcome,
         body: Option<Value>,
         attributes: Option<Value>,
+        by: Option<CallId>,
     },
     #[serde(rename = "node.appended")]
     NodeAppended {

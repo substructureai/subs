@@ -46,6 +46,7 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
             outcome: Outcome::Ok,
             body: Some(json!("found")),
             attributes: Some(json!({ "tokens": 12 })),
+            by: None,
         }]
     );
     assert!(misaddressed.is_empty() && late.is_empty() && unknown.is_empty());

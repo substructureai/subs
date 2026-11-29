@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::call::{BRANCH, DECIDE};
+use crate::ids::decision_id;
 use crate::{
     Branch, BranchName, Call, CallId, Commit, Error, Event, Id, Node, NodeId, Position, Store, Time,
 };
@@ -126,15 +127,16 @@ impl<'a, E> Work<'a, E> {
                 }
             }
             Event::CallDispatched { .. } => {}
-            Event::CallClosed { call, .. } => {
+            Event::CallClosed { call, by, .. } => {
                 remove(self.folding(&call.branch)?, &call.id);
                 if let Some(maker) = &call.maker {
                     let maker = self.folding(maker)?;
                     maker.open.retain(|open| open.id != call.id);
-                    maker.due |= call
+                    let news = call
                         .parent
                         .as_ref()
                         .is_some_and(|parent| serves(maker, parent));
+                    maker.due |= news && !decided(maker, by.as_ref());
                 }
             }
             Event::NodeAppended { node, branch, .. } => {
@@ -216,6 +218,12 @@ pub fn find<'a>(branch: &'a Branch, id: &CallId) -> Option<&'a Call> {
 pub fn under<'a>(branch: &'a Branch, id: &'a CallId) -> impl Iterator<Item = &'a Call> {
     let made = branch.open.iter().chain(&branch.deciding);
     made.filter(move |call| call.parent.as_ref() == Some(id))
+}
+
+/// Whether `by` is the branch's own latest decision, whose id is its
+/// position.
+fn decided(branch: &Branch, by: Option<&CallId>) -> bool {
+    by == Some(&decision_id(branch.since))
 }
 
 fn serves(branch: &Branch, id: &CallId) -> bool {

@@ -66,7 +66,7 @@ impl<E> Work<'_, E> {
         };
         self.look_up(made(&actions))?;
         let body = serde_json::to_value(&actions).expect("actions are plain data");
-        self.close(decision.clone(), Outcome::Ok, Some(body), None)?;
+        self.close(decision.clone(), Outcome::Ok, Some(body), None, Some(id))?;
         for action in actions {
             self.action(branch, action, Some(&decision))?;
         }
@@ -95,7 +95,10 @@ impl<E> Work<'_, E> {
             Action::Call(new) => self.open_call(new, Some(maker.ok_or(Refused::Outside)?), true),
             Action::Send(new) => self.open_call(new, maker, false),
             Action::Close(close) => match self.held(branch, &close.call)? {
-                Some(call) => self.close(call, close.outcome, close.body, close.attributes),
+                Some(call) => {
+                    let by = by.as_ref();
+                    self.close(call, close.outcome, close.body, close.attributes, by)
+                }
                 None => Ok(()),
             },
         }
@@ -233,6 +236,7 @@ impl<E> Work<'_, E> {
         outcome: Outcome,
         body: Option<Value>,
         attributes: Option<Value>,
+        by: Option<&CallId>,
     ) -> Result<(), Error<E>> {
         for under in self.open_under(&call)? {
             self.emit(Event::CallClosed {
@@ -241,6 +245,7 @@ impl<E> Work<'_, E> {
                 outcome: Outcome::Cancelled,
                 body: None,
                 attributes: None,
+                by: by.cloned(),
             })?;
         }
         self.emit(Event::CallClosed {
@@ -249,8 +254,9 @@ impl<E> Work<'_, E> {
             outcome,
             body,
             attributes,
+            by: by.cloned(),
         })?;
-        self.fail_served(&call, outcome)
+        self.fail_served(&call, outcome, by)
     }
 
     /// Cascade: the calls open under `call`, innermost first, across
@@ -269,13 +275,18 @@ impl<E> Work<'_, E> {
     }
 
     /// A decision that fails fails the call it serves with the same outcome.
-    fn fail_served(&mut self, decision: &Call, outcome: Outcome) -> Result<(), Error<E>> {
+    fn fail_served(
+        &mut self,
+        decision: &Call,
+        outcome: Outcome,
+        by: Option<&CallId>,
+    ) -> Result<(), Error<E>> {
         if decision.kind == DECIDE
             && outcome != Outcome::Ok
             && let Some(served) = &decision.parent
             && let Some(served) = self.held(&decision.branch, served)?
         {
-            self.close(served, outcome, None, None)?;
+            self.close(served, outcome, None, None, by)?;
         }
         Ok(())
     }
@@ -320,15 +331,15 @@ impl<E> Work<'_, E> {
             branch: to.branch,
             tip: to.tip,
             worker: to.worker,
-            by,
+            by: by.clone(),
         })?;
-        self.placement(&branch)
+        self.placement(&branch, by.as_ref())
     }
 
     /// Placement: the calls a branch holds that were made from nodes off
     /// its new path are cancelled. It walks back only as far as the
     /// shallowest of those nodes.
-    fn placement(&mut self, name: &BranchName) -> Result<(), Error<E>> {
+    fn placement(&mut self, name: &BranchName, by: Option<&CallId>) -> Result<(), Error<E>> {
         let Some(branch) = self.branch(name)? else {
             return Ok(());
         };
@@ -352,7 +363,7 @@ impl<E> Work<'_, E> {
             if !path.contains(&from)
                 && let Some(call) = self.held(name, &call.id)?
             {
-                self.close(call, Outcome::Cancelled, None, None)?;
+                self.close(call, Outcome::Cancelled, None, None, by)?;
             }
         }
         Ok(())
@@ -363,7 +374,7 @@ impl<E> Work<'_, E> {
         while let Some(step) = self.next_step() {
             match step {
                 Step::Decide(served) => self.open_decision(served)?,
-                Step::Close(served) => self.close(served, Outcome::Ok, None, None)?,
+                Step::Close(served) => self.close(served, Outcome::Ok, None, None, None)?,
             }
         }
         Ok(())
