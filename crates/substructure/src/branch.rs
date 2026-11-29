@@ -1,51 +1,42 @@
-use crate::{CallId, NodeId, Position};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+use crate::{BranchName, Call, CallId, NodeId, Position};
+
+/// A branch keeps its whole present: where it points, who decides for it,
+/// and the open calls it holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Branch {
+    pub name: BranchName,
     pub tip: Option<NodeId>,
     pub worker: String,
-    pub serving: Option<CallId>,
+    pub serving: Option<Call>,
     /// Branch calls waiting to be served, oldest first.
-    pub mailbox: Vec<CallId>,
-    pub deciding: Option<CallId>,
+    pub mailbox: Vec<Call>,
+    pub deciding: Option<Call>,
+    /// The other open calls it holds: those it made, and those of other
+    /// kinds that work on it.
+    pub open: Vec<Call>,
+    /// A decision is needed.
+    pub due: bool,
+    /// Where its last decision started.
+    pub since: Position,
 }
 
-/// A branch and what its next decision needs.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Lane {
-    pub branch: Branch,
-    pub decision_due: bool,
-    pub decided_at: Position,
-}
-
-impl Lane {
-    pub fn receive(&mut self, call: &CallId) {
-        self.decision_due |= self.branch.serving.is_some();
-        self.branch.mailbox.push(call.clone());
+impl Branch {
+    /// The open call `id`, if this branch holds it.
+    pub fn find(&self, id: &CallId) -> Option<&Call> {
+        let held = self.serving.iter().chain(&self.mailbox);
+        let mut held = held.chain(&self.deciding).chain(&self.open);
+        held.find(|call| &call.id == id)
     }
 
-    pub fn serve(&mut self, served: &CallId, decision: &CallId, at: Position) {
-        self.branch.mailbox.retain(|call| call != served);
-        self.branch.serving = Some(served.clone());
-        self.branch.deciding = Some(decision.clone());
-        self.decision_due = false;
-        self.decided_at = at;
+    /// The open calls made while serving `id`, oldest first.
+    pub fn under<'a>(&'a self, id: &'a CallId) -> impl Iterator<Item = &'a Call> {
+        let made = self.open.iter().chain(&self.deciding);
+        made.filter(move |call| call.parent.as_ref() == Some(id))
     }
 
-    /// A call this branch made while serving `served` has closed.
-    pub fn child_closed(&mut self, served: &CallId) {
-        self.decision_due |= self.branch.serving.as_ref() == Some(served);
-    }
-
-    pub fn end(&mut self, call: &CallId) {
-        let branch = &mut self.branch;
-        branch.mailbox.retain(|waiting| waiting != call);
-        if branch.serving.as_ref() == Some(call) {
-            branch.serving = None;
-            self.decision_due = false;
-        }
-        if branch.deciding.as_ref() == Some(call) {
-            branch.deciding = None;
-        }
+    pub fn serves(&self, id: &CallId) -> bool {
+        self.serving.as_ref().is_some_and(|served| &served.id == id)
     }
 }

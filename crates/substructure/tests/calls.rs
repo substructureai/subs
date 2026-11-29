@@ -28,6 +28,7 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
     let lookup = send(&mut session, call("lookup", "tool", "main"));
     let sent = opened_call(&session, &lookup);
 
+    let misaddressed = close(&mut session, "elsewhere", &lookup, Outcome::Ok).unwrap();
     let first = Close {
         body: Some(json!("found")),
         attributes: Some(json!({ "tokens": 12 })),
@@ -35,6 +36,7 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
     };
     let first = act(&mut session, "main", Action::Close(first)).unwrap();
     let late = close(&mut session, "main", &lookup, Outcome::Error).unwrap();
+    let unknown = close(&mut session, "main", &"ghost".into(), Outcome::Ok).unwrap();
 
     assert_eq!(
         first,
@@ -45,7 +47,7 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
             attributes: Some(json!({ "tokens": 12 })),
         }]
     );
-    assert!(late.is_empty());
+    assert!(misaddressed.is_empty() && late.is_empty() && unknown.is_empty());
     assert_eq!(outcome(&session, &lookup), Some(Outcome::Ok));
 }
 
@@ -116,7 +118,7 @@ fn a_refused_command_writes_nothing() {
         act(
             &mut session,
             "fork",
-            Action::Move(create("fork", Some(&"@0/ghost".into()))),
+            Action::Move(create("fork", Some(&"ghost".into()))),
         ),
         act(
             &mut session,
@@ -132,16 +134,22 @@ fn a_refused_command_writes_nothing() {
             Action::Call(call("lost", "tool", "main")),
         ),
         act(&mut session, "main", append("lost")),
+        act(
+            &mut session,
+            "main",
+            Action::Send(call("lost", "tool", "fork")),
+        ),
     ];
 
     assert_eq!(
         refusals.map(Result::unwrap_err),
         [
             Refused::UnknownBranch("nowhere".into()),
-            Refused::UnknownNode("@0/ghost".into()),
+            Refused::UnknownNode("ghost".into()),
             Refused::NoWorker("fork".into()),
             Refused::Outside,
             Refused::Outside,
+            Refused::Misaddressed("main".into()),
         ]
     );
     assert_eq!(session, before);
@@ -220,9 +228,9 @@ fn a_call_never_has_a_later_deadline_than_its_parent() {
             ..call("turn", "branch", "main")
         },
     );
-    let due = |label: &str, deadline: Option<u64>| NewCall {
+    let due = |id: &str, deadline: Option<u64>| NewCall {
         deadline: deadline.map(Time),
-        ..call(label, "tool", "main")
+        ..call(id, "tool", "main")
     };
     let decision = deciding(&session, "main");
 

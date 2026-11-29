@@ -15,12 +15,8 @@ pub fn session() -> Session {
     session
 }
 
-pub fn apply(
-    session: &mut Session,
-    _branch: &str,
-    command: Command,
-) -> Result<Vec<Event>, Refused> {
-    let facts = session.apply(Time(0), command)?;
+pub fn apply(session: &mut Session, branch: &str, command: Command) -> Result<Vec<Event>, Refused> {
+    let facts = session.apply(Time(0), &branch.into(), command)?;
     Ok(facts.iter().map(|fact| fact.event.clone()).collect())
 }
 
@@ -42,7 +38,12 @@ pub fn turn(session: &mut Session, id: &str, branch: &str) -> CallId {
 
 pub fn deciding(session: &Session, branch: &str) -> CallId {
     let branch = session.branch(&branch.into()).expect("the branch exists");
-    branch.deciding.clone().expect("an open decision")
+    branch
+        .deciding
+        .as_ref()
+        .expect("an open decision")
+        .id
+        .clone()
 }
 
 pub fn decide(
@@ -92,11 +93,13 @@ pub fn create(branch: &str, tip: Option<&NodeId>) -> Move {
 }
 
 pub fn serving(session: &Session, branch: &str) -> Option<CallId> {
-    session.branch(&branch.into()).unwrap().serving.clone()
+    let serving = session.branch(&branch.into()).unwrap().serving.as_ref();
+    serving.map(|call| call.id.clone())
 }
 
 pub fn mailbox(session: &Session, branch: &str) -> Vec<CallId> {
-    session.branch(&branch.into()).unwrap().mailbox.clone()
+    let mailbox = &session.branch(&branch.into()).unwrap().mailbox;
+    mailbox.iter().map(|call| call.id.clone()).collect()
 }
 
 pub fn path(session: &Session, branch: &str) -> Vec<NodeId> {

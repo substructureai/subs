@@ -1,6 +1,6 @@
 mod support;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use proptest::collection::vec;
 use proptest::option;
@@ -10,7 +10,7 @@ use substructure::{
     Action, Actor, BranchName, Call, CallId, Close, Command, DECIDE, Event, Move, NewCall, NodeId,
     Outcome, Refused, Time,
 };
-use support::{create, session};
+use support::{Session, create, session};
 
 const BRANCHES: [&str; 4] = ["main", "left", "right", "new"];
 const KINDS: [&str; 3] = ["branch", "model", "tool"];
@@ -40,37 +40,32 @@ enum Act {
     },
     Call(Make),
     Send(Make),
-    Reply {
+    Close {
         call: usize,
         outcome: usize,
-        body: bool,
-    },
-    Cancel {
-        call: usize,
     },
 }
 
 #[derive(Clone, Debug)]
 enum Step {
-    Outside(Act),
+    Outside { act: Act, address: Option<usize> },
     Dispatched { call: usize },
     Decide { decision: usize, actions: Vec<Act> },
 }
 
 fn make() -> impl Strategy<Value = Make> {
     let kind = prop_oneof![2 => Just(0), 1 => Just(1), 2 => Just(2)];
-    let deadline = option::of(0..100u64);
+    let from = option::weighted(0.6, 0..8usize);
     let repeat = option::weighted(0.1, 0..8usize);
-    let from = option::weighted(0.8, 0..8usize);
-    (kind, 0..3usize, from, deadline, repeat).prop_map(|(kind, branch, from, deadline, repeat)| {
-        Make {
+    (kind, 0..4usize, from, option::of(0..100u64), repeat).prop_map(
+        |(kind, branch, from, deadline, repeat)| Make {
             kind,
             branch,
             from,
             deadline,
             repeat,
-        }
-    })
+        },
+    )
 }
 
 fn moved() -> impl Strategy<Value = Act> {
@@ -83,16 +78,8 @@ fn moved() -> impl Strategy<Value = Act> {
     )
 }
 
-fn reply() -> impl Strategy<Value = Act> {
-    (0..8usize, 0..4usize, any::<bool>()).prop_map(|(call, outcome, body)| Act::Reply {
-        call,
-        outcome,
-        body,
-    })
-}
-
-fn cancel() -> impl Strategy<Value = Act> {
-    (0..8usize).prop_map(|call| Act::Cancel { call })
+fn closed() -> impl Strategy<Value = Act> {
+    (0..8usize, 0..4usize).prop_map(|(call, outcome)| Act::Close { call, outcome })
 }
 
 fn action() -> impl Strategy<Value = Act> {
@@ -101,20 +88,19 @@ fn action() -> impl Strategy<Value = Act> {
         1 => moved(),
         4 => make().prop_map(Act::Call),
         1 => make().prop_map(Act::Send),
-        2 => reply(),
-        1 => cancel(),
+        3 => closed(),
     ]
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
     let outside = prop_oneof![
-        3 => make().prop_map(|make| Act::Send(Make { kind: 0, from: None, ..make })),
+        3 => make().prop_map(|make| Act::Send(Make { from: None, ..make })),
         1 => moved(),
-        3 => reply(),
-        1 => cancel(),
+        3 => closed(),
     ];
+    let address = option::weighted(0.1, 0..4usize);
     let step = prop_oneof![
-        4 => outside.prop_map(Step::Outside),
+        4 => (outside, address).prop_map(|(act, address)| Step::Outside { act, address }),
         1 => (0..8usize).prop_map(|call| Step::Dispatched { call }),
         4 => (0..4usize, vec(action(), 1..5))
             .prop_map(|(decision, actions)| Step::Decide { decision, actions }),
@@ -122,51 +108,126 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
     vec(step, 1..80)
 }
 
-/// Turns generated steps into commands that name what the actor holds.
+/// What the log says about calls.
+struct Calls {
+    opened: Vec<Call>,
+    closes: HashMap<CallId, usize>,
+}
+
+impl Calls {
+    fn of(session: &Session) -> Self {
+        let mut calls = Calls {
+            opened: Vec::new(),
+            closes: HashMap::new(),
+        };
+        for event in support::events(session) {
+            match event {
+                Event::CallOpened { call, .. } => calls.opened.push(call),
+                Event::CallClosed { call, .. } => *calls.closes.entry(call.id).or_default() += 1,
+                _ => {}
+            }
+        }
+        calls
+    }
+
+    fn get(&self, id: &CallId) -> Option<&Call> {
+        self.opened.iter().find(|call| &call.id == id)
+    }
+
+    fn is_open(&self, id: &CallId) -> bool {
+        self.get(id).is_some() && !self.closes.contains_key(id)
+    }
+
+    fn open(&self) -> impl Iterator<Item = &Call> {
+        self.opened.iter().filter(|call| self.is_open(&call.id))
+    }
+
+    /// The open calls that an open decision serves.
+    fn served(&self) -> impl Iterator<Item = &Call> {
+        let decisions = self.open().filter(|call| call.kind == DECIDE);
+        let served: HashSet<&CallId> = decisions.filter_map(|call| call.parent.as_ref()).collect();
+        self.open().filter(move |call| served.contains(&call.id))
+    }
+}
+
+/// Turns generated steps into commands that name what the session holds.
 struct World {
-    actor: Actor,
+    session: Session,
     fresh: usize,
 }
 
 impl World {
     fn new() -> Self {
-        let mut actor = session();
+        let mut session = session();
         for branch in ["left", "right"] {
-            actor
-                .apply(Time(0), Command::Act(Action::Move(create(branch, None))))
-                .unwrap();
+            support::act(&mut session, branch, Action::Move(create(branch, None))).unwrap();
         }
-        Self { actor, fresh: 0 }
+        Self { session, fresh: 0 }
     }
 
     fn step(&mut self, step: Step) -> Option<Result<(), Refused>> {
-        let command = match step {
-            Step::Outside(act) => Command::Act(self.action(act, None)?),
-            Step::Dispatched { call } => Command::Dispatched {
-                call: pick(&self.calls(), call)?,
-                attempt: 1,
-                executor: "executor".into(),
-            },
+        let calls = Calls::of(&self.session);
+        let (branch, command) = match step {
+            Step::Outside { act, address } => {
+                let open: Vec<Call> = calls.open().cloned().collect();
+                let (natural, action) = match act {
+                    Act::Close { call, outcome } => {
+                        let call = pick(&open, call)?;
+                        (call.branch.clone(), close(call.id, outcome))
+                    }
+                    act => {
+                        let action = self.action(act, None, &[])?;
+                        let target = match &action {
+                            Action::Send(new) => new.branch.clone(),
+                            Action::Move(to) => to.branch.clone(),
+                            _ => unreachable!("outside steps send, move or close"),
+                        };
+                        (target, action)
+                    }
+                };
+                let branch = address.map_or(natural, |branch| BRANCHES[branch].into());
+                (branch, Command::Act(action))
+            }
+            Step::Dispatched { call } => {
+                let open: Vec<Call> = calls.open().cloned().collect();
+                let call = pick(&open, call)?;
+                let dispatched = Command::Dispatched {
+                    call: call.id,
+                    attempt: 1,
+                    executor: "executor".into(),
+                };
+                (call.branch, dispatched)
+            }
             Step::Decide { decision, actions } => {
-                let open: Vec<CallId> = self
-                    .opened()
-                    .filter(open_of_kind(&self.actor, DECIDE))
-                    .map(|call| call.id.clone())
+                let open: Vec<Call> = calls
+                    .open()
+                    .filter(|call| call.kind == DECIDE)
+                    .cloned()
                     .collect();
-                let call = pick(&open, decision)?;
-                let branch = self.actor.call(&call)?.branch.clone();
+                let decision = pick(&open, decision)?;
+                let held = self.held(&decision.branch);
                 let actions = actions
                     .into_iter()
-                    .filter_map(|act| self.action(act, Some(&branch)))
+                    .filter_map(|act| self.action(act, Some(&decision.branch), &held))
                     .collect();
-                Command::Decide { call, actions }
+                let decide = Command::Decide {
+                    call: decision.id,
+                    actions,
+                };
+                (decision.branch, decide)
             }
         };
-        let at = Time(self.actor.log(0, None, None).count() as u64);
-        Some(self.actor.apply(at, command).map(|_| ()))
+        let at = Time(support::events(&self.session).len() as u64);
+        let applied = self.session.apply(at, &branch, command);
+        Some(applied.map(|_| ()))
     }
 
-    fn action(&mut self, act: Act, deciding: Option<&BranchName>) -> Option<Action> {
+    fn action(
+        &mut self,
+        act: Act,
+        deciding: Option<&BranchName>,
+        held: &[CallId],
+    ) -> Option<Action> {
         Some(match act {
             Act::Append => Action::Append {
                 node: NodeId(self.fresh("n")),
@@ -176,30 +237,31 @@ impl World {
                 branch,
                 tip,
                 worker,
-            } => Action::Move(self.moved(branch, tip, worker)),
+            } => Action::Move(Move {
+                branch: BRANCHES[branch].into(),
+                tip: tip.and_then(|node| pick(&self.nodes(), node)),
+                worker: worker.then(|| "worker".into()),
+            }),
             Act::Call(make) => Action::Call(self.new_call(make, deciding)),
             Act::Send(make) => Action::Send(self.new_call(make, deciding)),
-            Act::Reply {
-                call,
-                outcome,
-                body,
-            } => Action::Close(self.reply(call, outcome, body)?),
-            Act::Cancel { call } => {
-                Action::Close(Close::new(pick(&self.calls(), call)?, Outcome::Cancelled))
-            }
+            Act::Close { call, outcome } => close(pick(held, call)?, outcome),
         })
     }
 
     fn new_call(&mut self, make: Make, maker: Option<&BranchName>) -> NewCall {
-        let nodes = match maker {
-            Some(maker) => self.path(maker),
-            None => self.nodes(),
+        let nodes = maker.map(|maker| self.path(maker)).unwrap_or_default();
+        let calls = Calls::of(&self.session);
+        let ids: Vec<CallId> = calls.opened.iter().map(|call| call.id.clone()).collect();
+        let repeated = make.repeat.and_then(|call| pick(&ids, call));
+        let kind = KINDS[make.kind];
+        let branch = match (kind, maker) {
+            ("branch", _) | (_, None) => BRANCHES[make.branch].into(),
+            (_, Some(maker)) => maker.clone(),
         };
-        let repeated = make.repeat.and_then(|call| pick(&self.calls(), call));
         NewCall {
             id: repeated.unwrap_or_else(|| CallId(self.fresh("c"))),
-            kind: KINDS[make.kind].into(),
-            branch: BRANCHES[make.branch].into(),
+            kind: kind.into(),
+            branch,
             from: make.from.and_then(|node| pick(&nodes, node)),
             trace: None,
             body: json!(null),
@@ -207,85 +269,52 @@ impl World {
         }
     }
 
-    fn moved(&self, branch: usize, tip: Option<usize>, worker: bool) -> Move {
-        Move {
-            branch: BRANCHES[branch].into(),
-            tip: tip.and_then(|node| pick(&self.nodes(), node)),
-            worker: worker.then(|| "worker".into()),
-        }
-    }
-
-    fn reply(&self, call: usize, outcome: usize, body: bool) -> Option<Close> {
-        let open: Vec<CallId> = self
-            .calls()
-            .into_iter()
-            .filter(|id| self.actor.outcome(id).is_none())
-            .collect();
-        Some(Close {
-            call: pick(&open, call)?,
-            outcome: OUTCOMES[outcome],
-            body: body.then(|| json!("reply")),
-            attributes: None,
-        })
-    }
-
     fn fresh(&mut self, prefix: &str) -> String {
         self.fresh += 1;
         format!("{prefix}{}", self.fresh)
     }
 
-    fn opened(&self) -> impl Iterator<Item = &Call> {
-        opened(&self.actor)
-    }
-
-    fn calls(&self) -> Vec<CallId> {
-        self.opened().map(|call| call.id.clone()).collect()
+    fn held(&self, branch: &BranchName) -> Vec<CallId> {
+        let Some(branch) = self.session.branch(branch) else {
+            return Vec::new();
+        };
+        let held = branch
+            .serving
+            .iter()
+            .chain(&branch.mailbox)
+            .chain(&branch.open);
+        held.map(|call| call.id.clone()).collect()
     }
 
     fn nodes(&self) -> Vec<NodeId> {
-        let appended = self
-            .actor
-            .log(0, None, None)
-            .filter_map(|(_, fact)| match &fact.event {
-                Event::NodeAppended { node, .. } => Some(node.id.clone()),
+        let appended = support::events(&self.session)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::NodeAppended { node, .. } => Some(node.id),
                 _ => None,
             });
         appended.collect()
     }
 
     fn path(&self, branch: &BranchName) -> Vec<NodeId> {
-        let tip = self
-            .actor
-            .branch(branch)
-            .and_then(|branch| branch.tip.clone());
-        let path = tip.map(|tip| self.actor.path(&tip)).unwrap_or_default();
-        path.into_iter().map(|node| node.id.clone()).collect()
+        support::path(&self.session, &branch.0)
     }
+}
+
+fn close(call: CallId, outcome: usize) -> Action {
+    Action::Close(Close::new(call, OUTCOMES[outcome]))
 }
 
 fn pick<T: Clone>(items: &[T], index: usize) -> Option<T> {
     (!items.is_empty()).then(|| items[index % items.len()].clone())
 }
 
-fn opened(actor: &Actor) -> impl Iterator<Item = &Call> {
-    actor
-        .log(0, None, None)
-        .filter_map(|(_, fact)| match &fact.event {
-            Event::CallOpened { call, .. } => Some(call),
-            _ => None,
-        })
-}
-
-fn open_of_kind<'a>(actor: &'a Actor, kind: &'a str) -> impl Fn(&&Call) -> bool + 'a {
-    move |call| call.kind == kind && actor.outcome(&call.id).is_none()
-}
-
-/// The actor after each step that became a command.
-fn run(steps: Vec<Step>) -> Vec<Actor> {
+/// The session after each step that became a command.
+fn run(steps: Vec<Step>) -> Vec<Session> {
     let mut world = World::new();
     steps
         .into_iter()
-        .filter_map(|step| world.step(step).map(|_| world.actor.clone()))
+        .filter_map(|step| world.step(step).map(|_| world.session.clone()))
         .collect()
 }
 
@@ -297,14 +326,20 @@ fn count_by<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> HashMap<K
     counts
 }
 
+fn branches(session: &Session) -> impl Iterator<Item = &substructure::Branch> {
+    BRANCHES
+        .iter()
+        .filter_map(|name| session.branch(&(*name).into()))
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
     #[test]
     fn replay_equals_live_state(steps in steps()) {
-        for actor in run(steps) {
-            let log = actor.log(0, None, None).map(|(_, fact)| fact.clone());
-            prop_assert_eq!(Actor::replay(log), actor);
+        for session in run(steps) {
+            let log = session.log(0, None, None).map(|(_, fact)| fact.clone());
+            prop_assert_eq!(Actor::replay(log), session);
         }
     }
 
@@ -312,63 +347,78 @@ proptest! {
     fn a_refused_command_changes_nothing(steps in steps()) {
         let mut world = World::new();
         for step in steps {
-            let before = world.actor.clone();
+            let before = world.session.clone();
             if let Some(Err(_)) = world.step(step) {
-                prop_assert_eq!(&world.actor, &before);
+                prop_assert_eq!(&world.session, &before);
             }
         }
     }
 
     #[test]
-    fn each_call_closes_at_most_once(steps in steps()) {
-        for actor in run(steps) {
-            let closes = count_by(actor.log(0, None, None).filter_map(|(_, fact)| match &fact.event {
-                Event::CallClosed { call, .. } => Some(call.id.clone()),
+    fn ids_never_repeat(steps in steps()) {
+        for session in run(steps) {
+            let events = support::events(&session);
+            let ids = events.iter().filter_map(|event| match event {
+                Event::CallOpened { call, .. } => Some(call.id.0.clone()),
+                Event::NodeAppended { node, .. } => Some(node.id.0.clone()),
                 _ => None,
-            }));
+            });
+            let counts = count_by(ids);
+            prop_assert!(counts.values().all(|&count| count == 1), "{:?}", counts);
+        }
+    }
+
+    #[test]
+    fn each_call_closes_at_most_once(steps in steps()) {
+        for session in run(steps) {
+            let closes = Calls::of(&session).closes;
             prop_assert!(closes.values().all(|&count| count == 1), "{:?}", closes);
         }
     }
 
     #[test]
     fn no_open_call_sits_under_a_closed_one(steps in steps()) {
-        for actor in run(steps) {
-            for call in opened(&actor).filter(|call| actor.outcome(&call.id).is_none()) {
+        for session in run(steps) {
+            let calls = Calls::of(&session);
+            for call in calls.open() {
                 if let Some(parent) = &call.parent {
-                    prop_assert_eq!(actor.outcome(parent), None, "{} is open", call.id);
+                    prop_assert!(calls.is_open(parent), "{} is open under {}", call.id, parent);
                 }
             }
         }
     }
 
     #[test]
-    fn a_branch_never_serves_two_calls_at_once(steps in steps()) {
-        for actor in run(steps) {
-            let decided: Vec<&CallId> = opened(&actor)
-                .filter(|call| call.kind == DECIDE)
-                .filter_map(|call| call.parent.as_ref())
-                .collect();
-            let served = opened(&actor)
-                .filter(|call| decided.contains(&&call.id) && actor.outcome(&call.id).is_none());
-            let serving = count_by(served.map(|call| call.branch.clone()));
-            prop_assert!(serving.values().all(|&count| count == 1), "{:?}", serving);
+    fn branches_hold_exactly_the_open_calls(steps in steps()) {
+        for session in run(steps) {
+            let open: HashSet<CallId> = Calls::of(&session).open().map(|call| call.id.clone()).collect();
+            let mut held = HashSet::new();
+            for branch in branches(&session) {
+                let holds = branch.serving.iter().chain(&branch.mailbox).chain(&branch.deciding);
+                held.extend(holds.chain(&branch.open).map(|call| call.id.clone()));
+            }
+            prop_assert_eq!(held, open);
         }
     }
 
     #[test]
-    fn a_branch_has_at_most_one_open_decision(steps in steps()) {
-        for actor in run(steps) {
-            let deciding = opened(&actor).filter(open_of_kind(&actor, DECIDE));
-            let decisions = count_by(deciding.map(|call| call.branch.clone()));
-            prop_assert!(decisions.values().all(|&count| count == 1), "{:?}", decisions);
+    fn a_branch_serves_one_call_and_has_at_most_one_decision(steps in steps()) {
+        for session in run(steps) {
+            let calls = Calls::of(&session);
+            let serving = count_by(calls.served().map(|call| call.branch.clone()));
+            let deciding = calls.open().filter(|call| call.kind == DECIDE);
+            let deciding = count_by(deciding.map(|call| call.branch.clone()));
+            prop_assert!(serving.values().all(|&count| count == 1), "{:?}", serving);
+            prop_assert!(deciding.values().all(|&count| count == 1), "{:?}", deciding);
         }
     }
 
     #[test]
     fn a_deadline_is_never_later_than_the_parents(steps in steps()) {
-        for actor in run(steps) {
-            for call in opened(&actor) {
-                let parent = call.parent.as_ref().and_then(|parent| actor.call(parent));
+        for session in run(steps) {
+            let calls = Calls::of(&session);
+            for call in &calls.opened {
+                let parent = call.parent.as_ref().and_then(|parent| calls.get(parent));
                 if let Some(limit) = parent.and_then(|parent| parent.deadline) {
                     prop_assert!(call.deadline.is_some_and(|deadline| deadline <= limit));
                 }
@@ -377,43 +427,27 @@ proptest! {
     }
 
     #[test]
-    fn an_open_call_made_from_a_node_stays_on_its_makers_path(steps in steps()) {
-        for actor in run(steps) {
-            for call in actor.open_calls() {
-                let (Some(from), Some(parent)) = (&call.from, &call.parent) else {
-                    continue;
-                };
-                let maker = &actor.call(parent).unwrap().branch;
-                let tip = actor.branch(maker).unwrap().tip.clone();
-                let path = tip.map(|tip| actor.path(&tip)).unwrap_or_default();
-                prop_assert!(path.iter().any(|node| &node.id == from), "{}", call.id);
-            }
-        }
-    }
-
-    #[test]
     fn a_served_call_has_something_open_under_it_until_it_closes(steps in steps()) {
-        for actor in run(steps) {
-            let served = opened(&actor)
-                .filter(|call| call.kind == DECIDE)
-                .filter_map(|call| call.parent.as_ref())
-                .filter(|served| actor.outcome(served).is_none());
-            for served in served {
-                let under = actor.open_calls().any(|call| call.parent.as_ref() == Some(served));
-                prop_assert!(under, "{} is served with nothing open under it", served);
+        for session in run(steps) {
+            let calls = Calls::of(&session);
+            for served in calls.served() {
+                let under = calls.open().any(|call| call.parent.as_ref() == Some(&served.id));
+                prop_assert!(under, "{} is served with nothing open under it", served.id);
             }
         }
     }
 
     #[test]
     fn no_waiting_branch_call_targets_a_branch_serving_its_ancestor(steps in steps()) {
-        for actor in run(steps) {
-            for call in actor.open_calls().filter(|call| call.kind == "branch") {
-                let served = actor.branch(&call.branch).unwrap().serving.as_ref();
+        for session in run(steps) {
+            let calls = Calls::of(&session);
+            for call in calls.open().filter(|call| call.kind == "branch") {
+                let target = session.branch(&call.branch).unwrap();
+                let served = target.serving.as_ref().map(|served| &served.id);
                 let mut ancestor = call.parent.as_ref();
                 while let Some(id) = ancestor {
                     prop_assert_ne!(Some(id), served, "{} waits on {}", call.id, call.branch);
-                    ancestor = actor.call(id).unwrap().parent.as_ref();
+                    ancestor = calls.get(id).unwrap().parent.as_ref();
                 }
             }
         }

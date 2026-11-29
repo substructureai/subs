@@ -1,20 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::mem;
 
-use crate::branch::Lane;
-use crate::call::{BRANCH, Calls, DECIDE};
+use crate::call::{BRANCH, DECIDE};
 use crate::history::History;
-use crate::{
-    Action, BranchName, Call, CallId, Close, Command, Event, Fact, Outcome, Position, Refused, Time,
-};
+use crate::{Branch, BranchName, Call, CallId, Command, Event, Fact, Position, Refused, Time};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub log: Vec<Fact>,
     pending: Vec<Event>,
     pub history: History,
-    pub branches: BTreeMap<BranchName, Lane>,
-    pub calls: Calls,
+    pub branches: BTreeMap<BranchName, Branch>,
+    /// Every call id ever opened.
+    pub calls: HashSet<CallId>,
 }
 
 impl State {
@@ -27,9 +25,14 @@ impl State {
         state
     }
 
-    pub fn apply(&mut self, at: Time, command: Command) -> Result<&[Fact], Refused> {
+    pub fn apply(
+        &mut self,
+        at: Time,
+        branch: &BranchName,
+        command: Command,
+    ) -> Result<&[Fact], Refused> {
         let start = self.log.len();
-        if let Err(refused) = self.run(command) {
+        if let Err(refused) = self.run(branch, command) {
             *self = Self::replay(mem::take(&mut self.log));
             return Err(refused);
         }
@@ -37,80 +40,6 @@ impl State {
         let facts = self.pending.drain(..).map(|event| Fact { at, event });
         self.log.extend(facts);
         Ok(&self.log[start..])
-    }
-
-    fn run(&mut self, command: Command) -> Result<(), Refused> {
-        match command {
-            Command::Act(action) => self.act(action, None),
-            Command::Decide { call, actions } => self.decide(call, actions),
-            Command::Dispatched {
-                call,
-                attempt,
-                executor,
-            } => self.dispatched(call, attempt, executor),
-        }
-    }
-
-    fn decide(&mut self, id: CallId, actions: Vec<Action>) -> Result<(), Refused> {
-        let decision = self.known(&id)?;
-        if decision.kind != DECIDE {
-            return Err(Refused::NotADecision(id));
-        }
-        if !self.calls.is_open(&id) {
-            return Ok(());
-        }
-        let decision = decision.clone();
-        let body = serde_json::to_value(&actions).expect("actions are plain data");
-        self.close(Close {
-            body: Some(body),
-            ..Close::new(id, Outcome::Ok)
-        });
-        for action in actions {
-            self.act(action, Some(&decision))?;
-        }
-        Ok(())
-    }
-
-    /// Applies `action` from `decision`, or from outside when it is `None`.
-    fn act(&mut self, action: Action, decision: Option<&Call>) -> Result<(), Refused> {
-        let serving = decision.and_then(|decision| decision.parent.as_ref());
-        let by = decision.map(|decision| decision.id.clone());
-        match action {
-            Action::Append { node, body } => {
-                let decision = decision.ok_or(Refused::Outside)?;
-                if self.history.get(&node).is_none() {
-                    self.claim(&node.0)?;
-                    let branch = decision.branch.clone();
-                    self.append(branch, node, body, decision.id.clone());
-                }
-                Ok(())
-            }
-            Action::Move(to) => self.move_branch(to, by),
-            Action::Call(call) => {
-                let serving = serving.ok_or(Refused::Outside)?;
-                self.open_call(call, Some(serving), None)
-            }
-            Action::Send(call) => self.open_call(call, None, serving),
-            Action::Close(close) => self.close_known(close),
-        }
-    }
-
-    fn close_known(&mut self, close: Close) -> Result<(), Refused> {
-        self.known(&close.call)?;
-        self.close(close);
-        Ok(())
-    }
-
-    fn dispatched(&mut self, id: CallId, attempt: u32, executor: String) -> Result<(), Refused> {
-        let call = self.known(&id)?.clone();
-        if self.calls.is_open(&id) {
-            self.emit(Event::CallDispatched {
-                call,
-                attempt,
-                executor,
-            });
-        }
-        Ok(())
     }
 
     pub fn emit(&mut self, event: Event) {
@@ -122,55 +51,108 @@ impl State {
         self.log.len() + self.pending.len()
     }
 
-    pub fn known(&self, id: &CallId) -> Result<&Call, Refused> {
-        self.calls
-            .get(id)
-            .ok_or_else(|| Refused::UnknownCall(id.clone()))
+    pub fn branch(&self, name: &BranchName) -> Option<&Branch> {
+        self.branches.get(name)
     }
 
     fn fold(&mut self, event: &Event) {
         let position = self.position();
         match event {
             Event::CallOpened { call, .. } => {
-                match (call.kind.as_str(), &call.parent) {
-                    (BRANCH, _) => self.lane(&call.branch).receive(&call.id),
-                    (DECIDE, Some(serving)) => {
-                        self.lane(&call.branch).serve(serving, &call.id, position);
+                self.calls.insert(call.id.clone());
+                let target = self.folding(&call.branch);
+                match call.kind.as_str() {
+                    BRANCH => {
+                        target.due |= target.serving.is_some();
+                        target.mailbox.push(call.clone());
                     }
-                    _ => {}
+                    DECIDE => serve(target, call, position),
+                    _ => target.open.push(call.clone()),
                 }
-                self.calls.open(call.clone());
+                if let (BRANCH, Some(maker)) = (call.kind.as_str(), &call.maker) {
+                    self.folding(maker).open.push(call.clone());
+                }
             }
             Event::CallDispatched { .. } => {}
-            Event::CallClosed { call, outcome, .. } => {
-                self.calls.close(&call.id, *outcome);
-                self.lane(&call.branch).end(&call.id);
-                if let (Some(maker), Some(served)) = (&call.maker, &call.parent) {
-                    self.lane(maker).child_closed(served);
+            Event::CallClosed { call, .. } => {
+                end(self.folding(&call.branch), &call.id);
+                if let Some(maker) = &call.maker {
+                    let maker = self.folding(maker);
+                    maker.open.retain(|open| open.id != call.id);
+                    maker.due |= call
+                        .parent
+                        .as_ref()
+                        .is_some_and(|parent| maker.serves(parent));
                 }
             }
             Event::NodeAppended { node, branch, .. } => {
                 self.history.insert(node.clone());
-                self.lane(branch).branch.tip = Some(node.id.clone());
+                self.folding(branch).tip = Some(node.id.clone());
             }
             Event::BranchMoved {
                 branch,
                 tip,
                 worker,
                 ..
-            } => {
-                let moved = &mut self.branches.entry(branch.clone()).or_default().branch;
-                moved.tip = tip.clone();
-                if let Some(worker) = worker {
-                    moved.worker = worker.clone();
+            } => match self.branches.get_mut(branch) {
+                Some(moved) => {
+                    moved.tip = tip.clone();
+                    if let Some(worker) = worker {
+                        moved.worker = worker.clone();
+                    }
                 }
-            }
+                None => {
+                    let created = Branch {
+                        name: branch.clone(),
+                        tip: tip.clone(),
+                        worker: worker.clone().expect("a new branch has a worker"),
+                        serving: None,
+                        mailbox: Vec::new(),
+                        deciding: None,
+                        open: Vec::new(),
+                        due: false,
+                        since: position,
+                    };
+                    self.branches.insert(branch.clone(), created);
+                }
+            },
         }
     }
 
-    fn lane(&mut self, name: &BranchName) -> &mut Lane {
+    fn folding(&mut self, name: &BranchName) -> &mut Branch {
         self.branches
             .get_mut(name)
-            .expect("facts name branches that exist")
+            .expect("events name branches that exist")
     }
+}
+
+/// A decision serves its parent, taking it from the mailbox if it waits there.
+fn serve(branch: &mut Branch, decision: &Call, at: Position) {
+    let served = decision.parent.as_ref();
+    if let Some(waiting) = branch
+        .mailbox
+        .iter()
+        .position(|call| Some(&call.id) == served)
+    {
+        branch.serving = Some(branch.mailbox.remove(waiting));
+    }
+    branch.deciding = Some(decision.clone());
+    branch.due = false;
+    branch.since = at;
+}
+
+fn end(branch: &mut Branch, id: &CallId) {
+    if branch.serves(id) {
+        branch.serving = None;
+        branch.due = false;
+    }
+    if branch
+        .deciding
+        .as_ref()
+        .is_some_and(|decision| &decision.id == id)
+    {
+        branch.deciding = None;
+    }
+    branch.mailbox.retain(|call| &call.id != id);
+    branch.open.retain(|call| &call.id != id);
 }

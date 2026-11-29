@@ -7,7 +7,8 @@ use crate::{BranchName, CallId, NodeId, Outcome, Position, Time};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
-    /// An action from outside. Only a decision can call or append.
+    /// An action from outside, such as a person's send, an executor's
+    /// close or the host's move. Only a decision can call or append.
     Act(Action),
     Decide {
         call: CallId,
@@ -70,8 +71,8 @@ impl Close {
     }
 }
 
-/// The body of a decide call: the facts for `branch` from `since` up to
-/// `until` are what is new.
+/// The body of a decide call: the events from `since` up to `until` that
+/// concern `branch` are what is new.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
     pub branch: BranchName,
@@ -86,8 +87,6 @@ pub enum Refused {
     Reserved(String),
     #[error("{0} names a call or a node already")]
     Taken(String),
-    #[error("no call {0}")]
-    UnknownCall(CallId),
     #[error("no branch {0}")]
     UnknownBranch(BranchName),
     #[error("no node {0}")]
@@ -96,12 +95,12 @@ pub enum Refused {
     NoWorker(BranchName),
     #[error("only a decision can call or append")]
     Outside,
-    #[error("{0} is not a decision")]
-    NotADecision(CallId),
+    #[error("the command addresses {0}, but its action is for another branch")]
+    Misaddressed(BranchName),
+    #[error("{0} is not a branch call, so it works on the branch that makes it")]
+    WorksElsewhere(CallId),
     #[error("only the actor opens decide calls")]
     OpensDecision,
-    #[error("{0} has closed")]
-    Closed(CallId),
     #[error("{0} would wait on a branch serving a call it nests under")]
     Cycle(CallId),
     #[error("{node} is not on the path of {branch}")]

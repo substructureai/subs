@@ -134,7 +134,7 @@ fn a_worker_refuses_merges_or_cancels_waiting_calls() {
     let mut session = session();
     let turn = turn(&mut session, "turn", "main");
     let [refused, merged, cancelled] =
-        ["refused", "merged", "cancelled"].map(|label| support::turn(&mut session, label, "main"));
+        ["refused", "merged", "cancelled"].map(|id| support::turn(&mut session, id, "main"));
     decide(&mut session, "main", vec![]).unwrap();
 
     let refuse = Close {
@@ -192,7 +192,7 @@ fn a_refused_decision_applies_none_of_its_actions() {
         "main",
         vec![
             append("note"),
-            Action::Call(call("lost", "tool", "nowhere")),
+            Action::Call(call("lost", "branch", "nowhere")),
         ],
     );
     let opens_a_decision = decide(
@@ -200,9 +200,18 @@ fn a_refused_decision_applies_none_of_its_actions() {
         "main",
         vec![Action::Call(call("decide", DECIDE, "main"))],
     );
+    let works_elsewhere = decide(
+        &mut session,
+        "main",
+        vec![
+            Action::Move(create("helper", None)),
+            Action::Send(call("tool", "tool", "helper")),
+        ],
+    );
 
     assert_eq!(refused, Err(Refused::UnknownBranch("nowhere".into())));
     assert_eq!(opens_a_decision, Err(Refused::OpensDecision));
+    assert_eq!(works_elsewhere, Err(Refused::WorksElsewhere("tool".into())));
     assert_eq!(session, before);
 }
 

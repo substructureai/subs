@@ -37,10 +37,10 @@ fn moving_a_branch_cancels_the_calls_it_made_from_nodes_that_left_its_path() {
     let mut session = session();
     turn(&mut session, "turn", "main");
     let [kept, dropped] = ["kept", "dropped"].map(NodeId::from);
-    let made_from = |label: &str, node: &substructure::NodeId| {
+    let made_from = |id: &str, node: &substructure::NodeId| {
         Action::Call(NewCall {
             from: Some(node.clone()),
-            ..call(label, "tool", "main")
+            ..call(id, "tool", "main")
         })
     };
     decide(
@@ -110,9 +110,9 @@ fn a_call_is_made_only_from_its_makers_path() {
     .unwrap();
     decide(&mut session, "other", vec![append("elsewhere")]).unwrap();
 
-    let made_from = |label: &str| NewCall {
+    let made_from = |id: &str| NewCall {
         from: Some(NodeId::from("elsewhere")),
-        ..call(label, "tool", "main")
+        ..call(id, "tool", "main")
     };
     let off_path = decide(&mut session, "main", vec![Action::Call(made_from("tool"))]);
     let from_outside = act(&mut session, "main", Action::Send(made_from("sent")));

@@ -1,7 +1,5 @@
 use crate::state::State;
-use crate::{
-    Branch, BranchName, Call, CallId, Command, Fact, Node, NodeId, Outcome, Position, Refused, Time,
-};
+use crate::{Branch, BranchName, Command, Fact, Node, NodeId, Position, Refused, Time};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Actor {
@@ -19,10 +17,15 @@ impl Actor {
         }
     }
 
-    /// Checks `command` against the state and returns the facts it wrote.
-    /// A refused command writes nothing.
-    pub fn apply(&mut self, at: Time, command: Command) -> Result<&[Fact], Refused> {
-        self.state.apply(at, command)
+    /// Checks `command`, addressed to `branch`, and returns the facts it
+    /// wrote. A refused command writes nothing.
+    pub fn apply(
+        &mut self,
+        at: Time,
+        branch: &BranchName,
+        command: Command,
+    ) -> Result<&[Fact], Refused> {
+        self.state.apply(at, branch, command)
     }
 
     pub fn path(&self, node: &NodeId) -> Vec<&Node> {
@@ -30,36 +33,10 @@ impl Actor {
     }
 
     pub fn branch(&self, name: &BranchName) -> Option<&Branch> {
-        self.state.branches.get(name).map(|lane| &lane.branch)
+        self.state.branch(name)
     }
 
-    pub fn branches(&self) -> impl Iterator<Item = (&BranchName, &Branch)> {
-        let lanes = self.state.branches.iter();
-        lanes.map(|(name, lane)| (name, &lane.branch))
-    }
-
-    /// Every open call, oldest first.
-    pub fn open_calls(&self) -> impl Iterator<Item = &Call> {
-        self.state.calls.open_calls()
-    }
-
-    /// The calls open on `branch`, oldest first.
-    pub fn open(&self, branch: &BranchName) -> Vec<&Call> {
-        let open = self.state.calls.open_calls();
-        open.filter(|call| &call.branch == branch).collect()
-    }
-
-    pub fn call(&self, id: &CallId) -> Option<&Call> {
-        self.state.calls.get(id)
-    }
-
-    /// How a call closed, or `None` while it is open.
-    pub fn outcome(&self, id: &CallId) -> Option<Outcome> {
-        self.state.calls.outcome(id)
-    }
-
-    /// The facts from `since` up to `until`. A branch's facts are its nodes
-    /// and moves, and the calls that work on it or that it made.
+    /// The facts from `since` up to `until`, or those that concern `branch`.
     pub fn log(
         &self,
         since: Position,
