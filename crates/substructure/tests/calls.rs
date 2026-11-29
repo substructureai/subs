@@ -5,7 +5,7 @@ use substructure::{Action, CallId, Close, Command, Event, Move, NewCall, Outcome
 use support::*;
 
 #[test]
-fn a_call_sent_from_outside_is_named_by_the_head_and_roots_its_own_tree() {
+fn a_call_sent_from_outside_is_the_root_of_its_own_tree() {
     let mut session = session();
 
     let events = act(
@@ -15,7 +15,7 @@ fn a_call_sent_from_outside_is_named_by_the_head_and_roots_its_own_tree() {
     )
     .unwrap();
 
-    let lookup = opened_call(&session, &"@1/lookup".into());
+    let lookup = opened_call(&session, &"lookup".into());
     assert_eq!(opened(&events), vec![lookup.id.clone()]);
     assert_eq!(lookup.root, lookup.id);
     assert_eq!((lookup.parent, lookup.cause), (None, None));
@@ -50,53 +50,56 @@ fn a_call_closes_once_and_later_closes_do_nothing() {
 }
 
 #[test]
-fn a_worker_names_what_it_makes_and_knows_each_id_in_advance() {
+fn a_repeated_id_does_nothing() {
     let mut session = session();
-    turn(&mut session, "turn", "main");
-    let decision = deciding(&session, "main");
-    let question = node(&decision, "question");
-    let model = NewCall {
-        from: Some(question.clone()),
-        ..call("model", "model", "main")
+    send(&mut session, call("lookup", "tool", "main"));
+
+    let again = NewCall {
+        body: json!("different"),
+        ..call("lookup", "model", "main")
     };
+    let events = act(&mut session, "main", Action::Send(again)).unwrap();
 
-    decide(
-        &mut session,
-        "main",
-        vec![append("question"), Action::Call(model)],
-    )
-    .unwrap();
-
-    let model = opened_call(&session, &id(&decision, "model"));
-    assert_eq!(model.from, Some(question.clone()));
-    assert_eq!(path(&session, "main"), vec![question]);
+    assert!(events.is_empty());
+    assert_eq!(opened_call(&session, &"lookup".into()).kind, "tool");
 }
 
 #[test]
-fn a_label_is_non_empty_unique_in_its_command_and_has_no_slash() {
+fn calls_and_nodes_share_one_id_space_and_slash_is_reserved() {
     let mut session = session();
     turn(&mut session, "turn", "main");
+    decide(
+        &mut session,
+        "main",
+        vec![
+            append("question"),
+            Action::Call(call("keep", "tool", "main")),
+        ],
+    )
+    .unwrap();
+    turn(&mut session, "next", "main");
 
-    let refusals = [
-        decide(&mut session, "main", vec![append("")]),
-        decide(&mut session, "main", vec![append("a/b")]),
-        decide(
-            &mut session,
-            "main",
-            vec![append("x"), Action::Call(call("x", "tool", "main"))],
-        ),
-    ];
-    let once = decide(&mut session, "main", vec![append("x")]);
-
-    assert_eq!(
-        refusals.map(Result::unwrap_err),
-        [
-            Refused::Label("".into()),
-            Refused::Label("a/b".into()),
-            Refused::Label("x".into()),
-        ]
+    let node_named_like_a_call = decide(&mut session, "main", vec![append("keep")]);
+    let call_named_like_a_node = act(
+        &mut session,
+        "main",
+        Action::Send(call("question", "tool", "main")),
     );
-    assert!(once.is_ok());
+    let derived_looking = act(
+        &mut session,
+        "main",
+        Action::Send(call("turn/decide@3", "tool", "main")),
+    );
+
+    assert_eq!(node_named_like_a_call, Err(Refused::Taken("keep".into())));
+    assert_eq!(
+        call_named_like_a_node,
+        Err(Refused::Taken("question".into()))
+    );
+    assert_eq!(
+        derived_looking,
+        Err(Refused::Reserved("turn/decide@3".into()))
+    );
 }
 
 #[test]
@@ -174,7 +177,6 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
 fn timing_out_a_call_cancels_what_it_started_innermost_first_across_branches() {
     let mut session = session();
     let turn = turn(&mut session, "turn", "main");
-    let main = deciding(&session, "main");
     decide(
         &mut session,
         "main",
@@ -184,7 +186,6 @@ fn timing_out_a_call_cancels_what_it_started_innermost_first_across_branches() {
         ],
     )
     .unwrap();
-    let helper = deciding(&session, "helper");
     decide(
         &mut session,
         "helper",
@@ -199,9 +200,9 @@ fn timing_out_a_call_cancels_what_it_started_innermost_first_across_branches() {
     assert_eq!(
         closed(&events),
         vec![
-            (id(&helper, "grep"), Outcome::Cancelled),
+            (CallId::from("grep"), Outcome::Cancelled),
             (told_of_later, Outcome::Cancelled),
-            (id(&main, "subagent"), Outcome::Cancelled),
+            (CallId::from("subagent"), Outcome::Cancelled),
             (turn, Outcome::TimedOut),
         ]
     );
@@ -240,8 +241,8 @@ fn a_call_never_has_a_later_deadline_than_its_parent() {
     let deadline = |id: &CallId| opened_call(&session, id).deadline;
     assert_eq!(deadline(&turn), Some(Time(100)));
     assert_eq!(deadline(&decision), Some(Time(100)));
-    assert_eq!(deadline(&id(&decision, "later")), Some(Time(100)));
-    assert_eq!(deadline(&id(&decision, "unset")), Some(Time(100)));
-    assert_eq!(deadline(&id(&decision, "sooner")), Some(Time(50)));
-    assert_eq!(deadline(&id(&decision, "sent")), Some(Time(500)));
+    assert_eq!(deadline(&CallId::from("later")), Some(Time(100)));
+    assert_eq!(deadline(&CallId::from("unset")), Some(Time(100)));
+    assert_eq!(deadline(&CallId::from("sooner")), Some(Time(50)));
+    assert_eq!(deadline(&CallId::from("sent")), Some(Time(500)));
 }

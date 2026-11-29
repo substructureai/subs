@@ -36,8 +36,8 @@ pub fn send(session: &mut Session, new: NewCall) -> CallId {
 }
 
 /// Sends a branch call from outside, such as a person's message.
-pub fn turn(session: &mut Session, label: &str, branch: &str) -> CallId {
-    send(session, call(label, "branch", branch))
+pub fn turn(session: &mut Session, id: &str, branch: &str) -> CallId {
+    send(session, call(id, "branch", branch))
 }
 
 pub fn deciding(session: &Session, branch: &str) -> CallId {
@@ -64,9 +64,9 @@ pub fn close(
     act(session, branch, Action::Close(close))
 }
 
-pub fn call(label: &str, kind: &str, branch: &str) -> NewCall {
+pub fn call(id: &str, kind: &str, branch: &str) -> NewCall {
     NewCall {
-        label: label.into(),
+        id: id.into(),
         kind: kind.into(),
         branch: branch.into(),
         from: None,
@@ -76,10 +76,10 @@ pub fn call(label: &str, kind: &str, branch: &str) -> NewCall {
     }
 }
 
-pub fn append(label: &str) -> Action {
+pub fn append(node: &str) -> Action {
     Action::Append {
-        label: label.into(),
-        body: json!(label),
+        node: node.into(),
+        body: json!(node),
     }
 }
 
@@ -89,15 +89,6 @@ pub fn create(branch: &str, tip: Option<&NodeId>) -> Move {
         tip: tip.cloned(),
         worker: Some("default".into()),
     }
-}
-
-/// What `label` names in the command scoped by `scope`.
-pub fn id(scope: &CallId, label: &str) -> CallId {
-    CallId(format!("{scope}/{label}"))
-}
-
-pub fn node(scope: &CallId, label: &str) -> NodeId {
-    NodeId(format!("{scope}/{label}"))
 }
 
 pub fn serving(session: &Session, branch: &str) -> Option<CallId> {

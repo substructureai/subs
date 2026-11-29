@@ -1,6 +1,6 @@
 mod support;
 
-use substructure::{Action, Actor, Event, NewCall, Outcome, Time};
+use substructure::{Action, Actor, DECIDE, Event, NewCall, Outcome, Time};
 use support::*;
 
 /// main runs a turn that calls a subagent on helper, which calls a tool.
@@ -42,16 +42,15 @@ fn a_branch_reads_its_own_events_and_the_calls_it_made() {
     let (main, helper) = (read("main"), read("helper"));
 
     let calls = |events: &[Event]| -> Vec<String> {
-        let opened = opened(events).into_iter();
-        let labels =
-            opened.filter_map(|id| id.0.split_once('/').map(|(_, label)| label.to_owned()));
-        labels.collect()
+        let made = events.iter().filter_map(|event| match event {
+            Event::CallOpened { call, .. } if call.kind != DECIDE => Some(call.id.0.clone()),
+            _ => None,
+        });
+        made.collect()
     };
     let nodes = |events: &[Event]| -> Vec<String> {
         let appended = events.iter().filter_map(|event| match event {
-            Event::NodeAppended { node, .. } => {
-                Some(node.id.0.split_once('/').unwrap().1.to_owned())
-            }
+            Event::NodeAppended { node, .. } => Some(node.id.0.clone()),
             _ => None,
         });
         appended.collect()

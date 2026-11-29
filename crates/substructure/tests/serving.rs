@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, Close, DECIDE, Decision, Event, Outcome, Refused};
+use substructure::{Action, CallId, Close, DECIDE, Decision, Event, Outcome, Refused};
 use support::*;
 
 #[test]
@@ -15,7 +15,7 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
         opened(&events(&session)),
         vec![turn.clone(), decision.id.clone()]
     );
-    assert_eq!(decision.id, "@2".into());
+    assert_eq!(decision.id, "turn/decide@2".into());
     assert_eq!(decision.kind, DECIDE);
     assert_eq!(decision.parent, Some(turn.clone()));
     assert_eq!(decision.root, turn);
@@ -60,7 +60,7 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
         vec![Action::Call(call("model", "model", "main"))],
     )
     .unwrap();
-    let model = id(&first, "model");
+    let model = CallId::from("model");
 
     close(&mut session, "main", &model, Outcome::Ok).unwrap();
 
@@ -164,7 +164,6 @@ fn a_worker_refuses_merges_or_cancels_waiting_calls() {
 fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
     let mut session = session();
     let turn = turn(&mut session, "turn", "main");
-    let decision = deciding(&session, "main");
     decide(
         &mut session,
         "main",
@@ -172,7 +171,7 @@ fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
     )
     .unwrap();
     assert_eq!(outcome(&session, &turn), Some(Outcome::Ok));
-    let detached = id(&decision, "detached");
+    let detached = CallId::from("detached");
 
     let events = close(&mut session, "main", &detached, Outcome::Ok).unwrap();
 
@@ -234,7 +233,6 @@ fn a_decision_applies_once() {
 fn a_branch_cannot_wait_on_itself_but_can_send_to_itself() {
     let mut session = session();
     turn(&mut session, "turn", "main");
-    let decision = deciding(&session, "main");
 
     let waits_on_itself = decide(
         &mut session,
@@ -248,8 +246,8 @@ fn a_branch_cannot_wait_on_itself_but_can_send_to_itself() {
     )
     .unwrap();
 
-    assert_eq!(waits_on_itself, Err(Refused::Cycle(id(&decision, "self"))));
-    assert_eq!(mailbox(&session, "main"), vec![id(&decision, "later")]);
+    assert_eq!(waits_on_itself, Err(Refused::Cycle(CallId::from("self"))));
+    assert_eq!(mailbox(&session, "main"), vec![CallId::from("later")]);
 }
 
 #[test]
@@ -265,7 +263,6 @@ fn a_branch_cannot_call_back_a_branch_that_waits_on_it() {
         ],
     )
     .unwrap();
-    let decision = deciding(&session, "helper");
 
     let calls_back = decide(
         &mut session,
@@ -273,5 +270,5 @@ fn a_branch_cannot_call_back_a_branch_that_waits_on_it() {
         vec![Action::Call(call("back", "branch", "main"))],
     );
 
-    assert_eq!(calls_back, Err(Refused::Cycle(id(&decision, "back"))));
+    assert_eq!(calls_back, Err(Refused::Cycle(CallId::from("back"))));
 }
