@@ -414,17 +414,6 @@ proptest! {
     }
 
     #[test]
-    fn a_served_call_has_something_open_under_it_until_it_closes(steps in steps()) {
-        for session in run(steps) {
-            let calls = Calls::of(&session);
-            for served in calls.served() {
-                let under = calls.open().any(|call| call.parent.as_ref() == Some(&served.id));
-                prop_assert!(under, "{} is served with nothing open under it", served.id);
-            }
-        }
-    }
-
-    #[test]
     fn no_branch_waits_on_itself(steps in steps()) {
         for session in run(steps) {
             let calls = Calls::of(&session);

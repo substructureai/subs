@@ -32,21 +32,23 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
 }
 
 #[test]
-fn a_branch_ends_its_call_with_a_close_or_when_nothing_under_it_is_open() {
+fn a_served_call_stays_open_until_the_worker_closes_it() {
     let mut session = session();
-    let closed_by_worker = turn(&mut session, "closed", "main");
+    let turn = turn(&mut session, "turn", "main");
+    decide(&mut session, "main", vec![append("note")]).unwrap();
+    let waiting = branch(&session, "main");
+
+    let message = support::turn(&mut session, "message", "main");
     let close = Close {
         body: Some(json!("done")),
-        ..Close::new(closed_by_worker.clone(), Outcome::Ok)
+        ..Close::new(turn.clone(), Outcome::Ok)
     };
     decide(&mut session, "main", vec![Action::Close(close)]).unwrap();
 
-    let quiet = turn(&mut session, "quiet", "main");
-    let events = decide(&mut session, "main", vec![append("note")]).unwrap();
-
-    assert_eq!(outcome(&session, &closed_by_worker), Some(Outcome::Ok));
-    assert_eq!(closed(&events).last(), Some(&(quiet, Outcome::Ok)));
-    assert_eq!(serving(&session, "main"), None);
+    assert_eq!(waiting.serving.map(|call| call.id), Some(turn.clone()));
+    assert_eq!(waiting.deciding, None);
+    assert_eq!(outcome(&session, &turn), Some(Outcome::Ok));
+    assert_eq!(serving(&session, "main"), Some(message));
 }
 
 #[test]
@@ -86,7 +88,8 @@ fn a_failed_decision_fails_the_call_it_serves_and_an_ok_close_decides_nothing() 
     close(&mut session, "main", &decision, Outcome::Ok).unwrap();
 
     assert_eq!(outcome(&session, &failed), Some(Outcome::TimedOut));
-    assert_eq!(outcome(&session, &next), Some(Outcome::Ok));
+    assert_eq!(outcome(&session, &next), None);
+    assert_eq!(branch(&session, "main").deciding, None);
 }
 
 #[test]
@@ -100,8 +103,8 @@ fn calls_that_arrive_while_a_branch_is_busy_are_served_first_in_first_out() {
         vec![second.clone(), third.clone()]
     );
 
-    decide(&mut session, "main", vec![]).unwrap();
-    decide(&mut session, "main", vec![]).unwrap();
+    let done = Close::new(first.clone(), Outcome::Ok);
+    decide(&mut session, "main", vec![Action::Close(done)]).unwrap();
 
     assert_eq!(outcome(&session, &first), Some(Outcome::Ok));
     assert_eq!(serving(&session, "main"), Some(second));
@@ -157,7 +160,7 @@ fn a_worker_refuses_merges_or_cancels_waiting_calls() {
     assert_eq!(outcome(&session, &merged), Some(Outcome::Ok));
     assert_eq!(outcome(&session, &cancelled), Some(Outcome::Cancelled));
     assert!(mailbox(&session, "main").is_empty());
-    assert_eq!(outcome(&session, &turn), Some(Outcome::Ok));
+    assert_eq!(serving(&session, "main"), Some(turn));
 }
 
 #[test]
@@ -195,9 +198,9 @@ fn a_worker_is_not_asked_again_about_what_it_closed_itself() {
         [
             ("b".into(), Outcome::Cancelled),
             ("c".into(), Outcome::Cancelled),
-            (turn, Outcome::Ok),
         ]
     );
+    assert_eq!(serving(&session, "main"), Some(turn));
 }
 
 #[test]
@@ -207,7 +210,10 @@ fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
     decide(
         &mut session,
         "main",
-        vec![Action::Send(call("detached", "tool", "main"))],
+        vec![
+            Action::Send(call("detached", "tool", "main")),
+            Action::Close(Close::new(turn.clone(), Outcome::Ok)),
+        ],
     )
     .unwrap();
     assert_eq!(outcome(&session, &turn), Some(Outcome::Ok));

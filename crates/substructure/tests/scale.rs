@@ -121,8 +121,13 @@ fn a_long_session_costs_the_same_per_command_and_replays_in_chunks() {
     for turn in 0..10_000 {
         let [question, model, answer] =
             ["question", "model", "answer"].map(|id| format!("{id}{turn}"));
-        let turn = call(&format!("turn{turn}"), "branch", "main");
-        act(&mut actor, "main", Action::Send(turn)).unwrap();
+        let turn = format!("turn{turn}");
+        act(
+            &mut actor,
+            "main",
+            Action::Send(call(&turn, "branch", "main")),
+        )
+        .unwrap();
         let model_call = NewCall {
             from: Some(question.as_str().into()),
             ..call(&model, "model", "main")
@@ -131,7 +136,9 @@ fn a_long_session_costs_the_same_per_command_and_replays_in_chunks() {
         decide(&mut actor, "main", asked).unwrap();
         let close = Close::new(model.as_str().into(), Outcome::Ok);
         act(&mut actor, "main", Action::Close(close)).unwrap();
-        decide(&mut actor, "main", vec![append(&answer)]).unwrap();
+        let done = Close::new(turn.as_str().into(), Outcome::Ok);
+        let answered = vec![append(&answer), Action::Close(done)];
+        decide(&mut actor, "main", answered).unwrap();
         commands += 4;
     }
 

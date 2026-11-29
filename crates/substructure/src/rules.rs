@@ -11,11 +11,6 @@ use crate::{
     Node, NodeId, Outcome, Refused, Reset, Time,
 };
 
-enum Step {
-    Decide(Call),
-    Close(Call),
-}
-
 impl<E> Work<'_, E> {
     pub fn run(&mut self, branch: &BranchName, command: Command) -> Result<(), Error<E>> {
         match command {
@@ -391,17 +386,12 @@ impl<E> Work<'_, E> {
 
     /// Settles the branches in the working set; no other branch changed.
     pub fn settle(&mut self) -> Result<(), Error<E>> {
-        while let Some(step) = self.next_step() {
-            match step {
-                Step::Decide(served) => self.open_decision(served)?,
-                Step::Close(served) => self.close(served, Outcome::Ok, None, None, None)?,
-            }
+        loop {
+            let Some(served) = self.loaded().find_map(next_decision) else {
+                return Ok(());
+            };
+            self.open_decision(served)?;
         }
-        Ok(())
-    }
-
-    fn next_step(&self) -> Option<Step> {
-        self.loaded().find_map(next_step)
     }
 
     fn open_decision(&mut self, served: Call) -> Result<(), Error<E>> {
@@ -437,19 +427,12 @@ impl<E> Work<'_, E> {
 }
 
 /// Lanes: nothing while a decision is open. Serving: an idle branch serves
-/// its oldest waiting call. Quiet: a served call with nothing open under it
-/// closes, unless a decision is due.
-fn next_step(branch: &Branch) -> Option<Step> {
-    if branch.deciding.is_some() {
-        return None;
-    }
-    match &branch.serving {
-        None => branch.mailbox.first().cloned().map(Step::Decide),
-        Some(served) if branch.due => Some(Step::Decide(served.clone())),
-        Some(served) if under(branch, &served.id).next().is_none() => {
-            Some(Step::Close(served.clone()))
-        }
-        Some(_) => None,
+/// its oldest waiting call. Due: a serving branch decides when it has news.
+fn next_decision(branch: &Branch) -> Option<Call> {
+    match (&branch.deciding, &branch.serving) {
+        (Some(_), _) => None,
+        (None, None) => branch.mailbox.first().cloned(),
+        (None, Some(served)) => branch.due.then(|| served.clone()),
     }
 }
 

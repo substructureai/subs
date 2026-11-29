@@ -1,6 +1,6 @@
 mod support;
 
-use substructure::{Action, CallId, Event, NewCall, NodeId, Outcome, Refused};
+use substructure::{Action, CallId, Close, Event, NewCall, NodeId, Outcome, Refused};
 use support::*;
 
 #[test]
@@ -99,7 +99,13 @@ fn a_call_is_made_only_from_a_node_on_its_makers_path() {
         ],
     )
     .unwrap();
-    decide(&mut session, "other", vec![append("elsewhere")]).unwrap();
+    let done = Close::new("other's".into(), Outcome::Ok);
+    decide(
+        &mut session,
+        "other",
+        vec![append("elsewhere"), Action::Close(done)],
+    )
+    .unwrap();
     let made_from = |id: &str, node: &str| NewCall {
         from: Some(node.into()),
         ..call(id, "tool", "main")

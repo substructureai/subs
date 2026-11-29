@@ -95,8 +95,9 @@ where
         "fork",
         Action::Close(Close::new("grep".into(), Outcome::Ok)),
     );
-    decide(&mut actor, "fork", vec![]);
-    decide(&mut actor, "main", vec![append("done")]);
+    let done = |call: &str| Action::Close(Close::new(call.into(), Outcome::Ok));
+    decide(&mut actor, "fork", vec![done("subagent")]);
+    decide(&mut actor, "main", vec![append("done"), done("turn")]);
     actor
 }
 
