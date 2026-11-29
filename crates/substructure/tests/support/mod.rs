@@ -114,7 +114,7 @@ pub fn path(session: &Session, branch: &str) -> Vec<NodeId> {
 }
 
 pub fn events(session: &Session) -> Vec<Event> {
-    session.events(0, session.head()).unwrap()
+    session.events(0, session.head(), None).unwrap()
 }
 
 pub fn opened(events: &[Event]) -> Vec<CallId> {

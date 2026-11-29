@@ -33,11 +33,9 @@ fn subagent_at_work() -> Session {
 #[test]
 fn a_branch_reads_its_own_events_and_the_calls_it_made() {
     let session = subagent_at_work();
-    let read = |branch: &str| -> Vec<Event> {
-        let events = events(&session).into_iter();
-        events
-            .filter(|event| event.concerns(&branch.into()))
-            .collect()
+    let read = |branch: &str| {
+        let branch = Some(&branch.into());
+        session.events(0, session.head(), branch).unwrap()
     };
 
     let (main, helper) = (read("main"), read("helper"));

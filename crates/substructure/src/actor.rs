@@ -63,8 +63,15 @@ impl<S: Store> Actor<S> {
         self.store.path(tip)
     }
 
-    pub fn events(&self, since: Position, until: Position) -> Result<Vec<Event>, S::Error> {
-        self.store.events(since, until)
+    /// The events from `since` up to `until`, or only those that concern
+    /// `branch`, as a worker reads a decision's range.
+    pub fn events(
+        &self,
+        since: Position,
+        until: Position,
+        branch: Option<&BranchName>,
+    ) -> Result<Vec<Event>, S::Error> {
+        self.store.events(since, until, branch)
     }
 
     pub fn store(&self) -> &S {

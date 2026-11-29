@@ -34,8 +34,14 @@ pub trait Store {
         Ok(path)
     }
 
-    /// The events from `since` up to `until`.
-    fn events(&self, since: Position, until: Position) -> Result<Vec<Event>, Self::Error>;
+    /// The events from `since` up to `until`, or only those that concern
+    /// `branch`.
+    fn events(
+        &self,
+        since: Position,
+        until: Position,
+        branch: Option<&BranchName>,
+    ) -> Result<Vec<Event>, Self::Error>;
 
     /// Writes `commit` atomically, or refuses it, changing nothing, when
     /// `commit.at` is not the head.
@@ -90,9 +96,16 @@ impl Store for MemoryStore {
             .collect())
     }
 
-    fn events(&self, since: Position, until: Position) -> Result<Vec<Event>, Fenced> {
+    fn events(
+        &self,
+        since: Position,
+        until: Position,
+        branch: Option<&BranchName>,
+    ) -> Result<Vec<Event>, Fenced> {
         let until = until.min(self.events.len());
-        Ok(self.events[since.min(until)..until].to_vec())
+        let range = self.events[since.min(until)..until].iter();
+        let concern = |event: &&Event| branch.is_none_or(|branch| event.concerns(branch));
+        Ok(range.filter(concern).cloned().collect())
     }
 
     fn commit(&mut self, commit: Commit) -> Result<(), Fenced> {

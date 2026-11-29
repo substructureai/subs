@@ -42,18 +42,23 @@ pub enum Event {
 }
 
 impl Event {
-    /// Whether this event is in `branch`'s log: its nodes and moves, and
-    /// the calls that work on it or that it made.
-    pub fn concerns(&self, branch: &BranchName) -> bool {
+    /// The branches whose log this event is in: a node's or a move's
+    /// branch, and the branch a call works on and the one that made it.
+    pub fn branches(&self) -> Vec<&BranchName> {
         match self {
             Event::CallOpened { call, .. }
             | Event::CallDispatched { call, .. }
-            | Event::CallClosed { call, .. } => {
-                &call.branch == branch || call.maker.as_ref() == Some(branch)
-            }
-            Event::NodeAppended { branch: on, .. } | Event::BranchMoved { branch: on, .. } => {
-                on == branch
+            | Event::CallClosed { call, .. } => match &call.maker {
+                Some(maker) if maker != &call.branch => vec![&call.branch, maker],
+                _ => vec![&call.branch],
+            },
+            Event::NodeAppended { branch, .. } | Event::BranchMoved { branch, .. } => {
+                vec![branch]
             }
         }
+    }
+
+    pub fn concerns(&self, branch: &BranchName) -> bool {
+        self.branches().contains(&branch)
     }
 }
