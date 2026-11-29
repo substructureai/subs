@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use substructure::{
-    Action, Actor, Branch, BranchName, Close, Commit, Event, Fenced, Id, MemoryStore, NewCall,
-    Node, NodeId, Outcome, Position, Store,
+    Action, Actor, Branch, BranchName, Close, Commit, Event, Fenced, Id, MemoryStore, Move,
+    NewCall, Node, NodeId, Outcome, Position, Store,
 };
 use support::{act, append, call, create, decide};
 
@@ -70,6 +70,51 @@ fn a_command_loads_only_the_branches_it_touches() {
 
     assert_eq!(events.len(), 2);
     assert_eq!(actor.store().loads.get(), 1);
+}
+
+#[test]
+fn a_move_reads_back_only_as_far_as_the_calls_it_made() {
+    let mut actor = Actor::open(Counting::default()).unwrap();
+    act(&mut actor, "main", Action::Move(create("main", None))).unwrap();
+    act(
+        &mut actor,
+        "main",
+        Action::Send(call("turn", "branch", "main")),
+    )
+    .unwrap();
+    let mut long: Vec<Action> = (0..5000).map(|n| append(&format!("n{n}"))).collect();
+    let made_from = |id: &str, node: &str| {
+        Action::Call(NewCall {
+            from: Some(node.into()),
+            ..call(id, "tool", "main")
+        })
+    };
+    long.extend([made_from("near", "n4999"), made_from("nearer", "n4998")]);
+    decide(&mut actor, "main", long).unwrap();
+    let rewind = |tip: &str| {
+        Action::Move(Move {
+            branch: "main".into(),
+            tip: Some(tip.into()),
+            worker: None,
+        })
+    };
+    let reads = |actor: &Actor<Counting>| actor.store().nodes.replace(0);
+    reads(&actor);
+
+    let stay = act(&mut actor, "main", rewind("n4999")).unwrap();
+    let stay_reads = reads(&actor);
+    let back = act(&mut actor, "main", rewind("n4998")).unwrap();
+    let back_reads = reads(&actor);
+
+    assert!(support::closed(&stay).is_empty());
+    assert_eq!(
+        support::closed(&back),
+        vec![("near".into(), Outcome::Cancelled)]
+    );
+    assert!(
+        stay_reads < 10 && back_reads < 10,
+        "{stay_reads} and {back_reads} node reads"
+    );
 }
 
 #[test]

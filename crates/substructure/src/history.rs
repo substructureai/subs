@@ -9,4 +9,6 @@ pub struct Node {
     pub id: NodeId,
     pub parent: Option<NodeId>,
     pub body: Value,
+    /// How far it is from the root, which is 0.
+    pub depth: usize,
 }

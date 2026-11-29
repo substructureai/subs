@@ -74,19 +74,20 @@ impl<'a, E> Work<'a, E> {
         self.known.contains(&id.into())
     }
 
-    pub fn path(&self, tip: &NodeId) -> Result<Vec<Node>, Error<E>> {
-        let mut fresh = Vec::new();
-        let mut next = Some(tip);
-        while let Some(node) = next.and_then(|id| self.nodes.iter().find(|node| &node.id == id)) {
-            next = node.parent.as_ref();
-            fresh.push(node.clone());
+    /// The nodes on the path to `tip` at `depth` or deeper, read by
+    /// walking back from the tip, so the walk costs only that distance.
+    pub fn back_to(&self, tip: Option<&NodeId>, depth: usize) -> Result<HashSet<NodeId>, Error<E>> {
+        let mut back = HashSet::new();
+        let mut next = tip.cloned();
+        while let Some(id) = next {
+            let node = self.node(&id)?.expect("paths run through nodes that exist");
+            if node.depth < depth {
+                break;
+            }
+            next = node.parent;
+            back.insert(node.id);
         }
-        let mut path = match next {
-            Some(id) => self.store.path(id).map_err(Error::Store)?,
-            None => Vec::new(),
-        };
-        path.extend(fresh.into_iter().rev());
-        Ok(path)
+        Ok(back)
     }
 
     pub fn emit(&mut self, event: Event) -> Result<(), Error<E>> {

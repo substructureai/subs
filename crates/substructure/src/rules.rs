@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::slice;
 
 use serde_json::Value;
@@ -262,9 +261,18 @@ impl<E> Work<'_, E> {
         by: CallId,
     ) -> Result<(), Error<E>> {
         let parent = self.branch(branch)?.and_then(|branch| branch.tip.clone());
+        let depth = match &parent {
+            Some(parent) => self.node(parent)?.map_or(0, |parent| parent.depth + 1),
+            None => 0,
+        };
         self.emit(Event::NodeAppended {
             at: self.at(),
-            node: Node { id, parent, body },
+            node: Node {
+                id,
+                parent,
+                body,
+                depth,
+            },
             branch: branch.clone(),
             by,
         })
@@ -291,28 +299,32 @@ impl<E> Work<'_, E> {
     }
 
     /// Placement: the calls a branch holds that were made from nodes off
-    /// its new path are cancelled. The one rule that reads a path.
+    /// its new path are cancelled. It walks back only as far as the
+    /// shallowest of those nodes.
     fn placement(&mut self, name: &BranchName) -> Result<(), Error<E>> {
         let Some(branch) = self.branch(name)? else {
             return Ok(());
         };
-        let made_from: Vec<Call> = branch
+        let tip = branch.tip.clone();
+        let made_from: Vec<(Call, NodeId)> = branch
             .open
             .iter()
-            .filter(|call| call.from.is_some())
-            .cloned()
+            .filter_map(|call| Some((call.clone(), call.from.clone()?)))
             .collect();
         if made_from.is_empty() {
             return Ok(());
         }
-        let path = match branch.tip.clone() {
-            Some(tip) => self.path(&tip)?,
-            None => Vec::new(),
-        };
-        let path: HashSet<NodeId> = path.into_iter().map(|node| node.id).collect();
-        for call in made_from {
-            let stays = call.from.as_ref().is_some_and(|from| path.contains(from));
-            if !stays && let Some(call) = self.held(name, &call.id)? {
+        let mut shallowest = usize::MAX;
+        for (_, from) in &made_from {
+            if let Some(from) = self.node(from)? {
+                shallowest = shallowest.min(from.depth);
+            }
+        }
+        let path = self.back_to(tip.as_ref(), shallowest)?;
+        for (call, from) in made_from {
+            if !path.contains(&from)
+                && let Some(call) = self.held(name, &call.id)?
+            {
                 self.close(call, Outcome::Cancelled, None, None)?;
             }
         }
