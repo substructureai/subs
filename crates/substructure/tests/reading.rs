@@ -76,3 +76,8 @@ fn the_log_replays_to_the_same_session_and_to_any_past_one() {
     assert_eq!(outcome(&session, &tool), Some(Outcome::Ok));
     assert_eq!(serving(&past, "helper"), Some(helper.id));
 }
+
+#[test]
+fn the_memory_store_passes_the_store_kit() {
+    substructure::check_store(substructure::MemoryStore::default);
+}

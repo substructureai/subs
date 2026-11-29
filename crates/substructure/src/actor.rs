@@ -77,4 +77,8 @@ impl<S: Store> Actor<S> {
     pub fn store(&self) -> &S {
         &self.store
     }
+
+    pub fn into_store(self) -> S {
+        self.store
+    }
 }

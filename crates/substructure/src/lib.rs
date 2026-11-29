@@ -5,6 +5,7 @@ mod command;
 mod event;
 mod history;
 mod ids;
+mod kit;
 mod rules;
 mod store;
 mod work;
@@ -16,4 +17,5 @@ pub use command::{Action, Close, Command, Decision, Error, Move, NewCall, Refuse
 pub use event::Event;
 pub use history::Node;
 pub use ids::{BranchName, CallId, NodeId, Position, Time};
+pub use kit::check_store;
 pub use store::{Commit, Fenced, MemoryStore, Store};
