@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
-use crate::{Branch, BranchName, Event, Node, NodeId, Position};
+use crate::{Branch, BranchName, Event, Id, Node, NodeId, Position};
 
 /// Where an actor keeps its log, its branches and its nodes. The host
 /// implements it; `kit::check_store` says what it must do.
@@ -17,7 +17,7 @@ pub trait Store {
     fn node(&self, id: &NodeId) -> Result<Option<Node>, Self::Error>;
 
     /// Which of `ids` name a call or a node already.
-    fn existing(&self, ids: &[String]) -> Result<Vec<String>, Self::Error>;
+    fn existing(&self, ids: &[Id]) -> Result<Vec<Id>, Self::Error>;
 
     /// The nodes from the root to `tip`, root first.
     fn path(&self, tip: &NodeId) -> Result<Vec<Node>, Self::Error> {
@@ -63,7 +63,7 @@ pub struct MemoryStore {
     events: Vec<Event>,
     branches: HashMap<BranchName, Branch>,
     nodes: HashMap<NodeId, Node>,
-    ids: HashSet<String>,
+    ids: HashSet<Id>,
 }
 
 #[derive(Debug, Error)]
@@ -88,7 +88,7 @@ impl Store for MemoryStore {
         Ok(self.nodes.get(id).cloned())
     }
 
-    fn existing(&self, ids: &[String]) -> Result<Vec<String>, Fenced> {
+    fn existing(&self, ids: &[Id]) -> Result<Vec<Id>, Fenced> {
         Ok(ids
             .iter()
             .filter(|id| self.ids.contains(*id))
@@ -118,11 +118,11 @@ impl Store for MemoryStore {
         }
         for event in &commit.events {
             if let Event::CallOpened { call, .. } = event {
-                self.ids.insert(call.id.0.clone());
+                self.ids.insert(Id::from(&call.id));
             }
         }
         self.ids
-            .extend(commit.nodes.iter().map(|node| node.id.0.clone()));
+            .extend(commit.nodes.iter().map(|node| Id::from(&node.id)));
         self.events.extend(commit.events);
         let branches = commit.branches.into_iter();
         self.branches

@@ -4,8 +4,8 @@ use std::fmt::Debug;
 use serde_json::Value;
 
 use crate::{
-    Action, Actor, BranchName, CallId, Close, Command, Commit, Event, MemoryStore, Move, NewCall,
-    NodeId, Outcome, Store, Time,
+    Action, Actor, BranchName, CallId, Close, Command, Commit, Event, Id, MemoryStore, Move,
+    NewCall, NodeId, Outcome, Store, Time,
 };
 
 const BRANCHES: [&str; 3] = ["main", "fork", "missing"];
@@ -147,7 +147,7 @@ where
         }
         events(0, head, Some(&name));
     }
-    let ids = ["question", "grep", "unknown"].map(String::from);
-    let existing: HashSet<String> = actual.existing(&ids).unwrap().into_iter().collect();
-    assert_eq!(existing, ["question", "grep"].map(String::from).into());
+    let ids = ["question", "grep", "unknown"].map(Id::from);
+    let existing: HashSet<Id> = actual.existing(&ids).unwrap().into_iter().collect();
+    assert_eq!(existing, ["question", "grep"].map(Id::from).into());
 }

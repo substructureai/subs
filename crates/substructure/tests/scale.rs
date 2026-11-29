@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use substructure::{
-    Action, Actor, Branch, BranchName, Close, Commit, Event, Fenced, MemoryStore, NewCall, Node,
-    NodeId, Outcome, Position, Store,
+    Action, Actor, Branch, BranchName, Close, Commit, Event, Fenced, Id, MemoryStore, NewCall,
+    Node, NodeId, Outcome, Position, Store,
 };
 use support::{act, append, call, create, decide};
 
@@ -34,7 +34,7 @@ impl Store for Counting {
         self.store.node(id)
     }
 
-    fn existing(&self, ids: &[String]) -> Result<Vec<String>, Fenced> {
+    fn existing(&self, ids: &[Id]) -> Result<Vec<Id>, Fenced> {
         self.store.existing(ids)
     }
 

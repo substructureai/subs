@@ -7,8 +7,8 @@ use crate::call::{BRANCH, DECIDE};
 use crate::ids::decision_id;
 use crate::work::{Work, find, under};
 use crate::{
-    Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Move, NewCall, Node,
-    NodeId, Outcome, Refused, Time,
+    Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Id, Move, NewCall,
+    Node, NodeId, Outcome, Refused, Time,
 };
 
 enum Step {
@@ -86,7 +86,7 @@ impl<E> Work<'_, E> {
         match action {
             Action::Append { node, body } => {
                 let by = by.ok_or(Refused::Outside)?;
-                if self.exists(&node.0) {
+                if self.exists(&node) {
                     return Ok(());
                 }
                 self.append(branch, node, body, by)
@@ -120,7 +120,7 @@ impl<E> Work<'_, E> {
         maker: Option<&BranchName>,
         waits: bool,
     ) -> Result<(), Error<E>> {
-        if self.exists(&new.id.0) {
+        if self.exists(&new.id) {
             return Ok(());
         }
         let served = match maker {
@@ -391,10 +391,10 @@ fn clamp(deadline: Option<Time>, parent: Option<&Call>) -> Option<Time> {
 
 /// Ids: calls and nodes share one id space, and making one that exists
 /// does nothing. These are the ids `actions` would make.
-fn made(actions: &[Action]) -> Vec<String> {
+fn made(actions: &[Action]) -> Vec<Id> {
     let made = actions.iter().filter_map(|action| match action {
-        Action::Append { node, .. } => Some(node.0.clone()),
-        Action::Call(new) | Action::Send(new) => Some(new.id.0.clone()),
+        Action::Append { node, .. } => Some(Id::from(node)),
+        Action::Call(new) | Action::Send(new) => Some(Id::from(&new.id)),
         Action::Move(_) | Action::Close(_) => None,
     });
     made.collect()

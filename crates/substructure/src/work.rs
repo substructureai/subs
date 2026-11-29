@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::call::{BRANCH, DECIDE};
 use crate::{
-    Branch, BranchName, Call, CallId, Commit, Error, Event, Node, NodeId, Position, Store, Time,
+    Branch, BranchName, Call, CallId, Commit, Error, Event, Id, Node, NodeId, Position, Store, Time,
 };
 
 /// The branches and nodes one command touches, loaded from the store on
@@ -15,7 +15,7 @@ pub struct Work<'a, E> {
     changed: BTreeSet<BranchName>,
     nodes: Vec<Node>,
     events: Vec<Event>,
-    existing: HashSet<String>,
+    known: HashSet<Id>,
 }
 
 impl<'a, E> Work<'a, E> {
@@ -28,7 +28,7 @@ impl<'a, E> Work<'a, E> {
             changed: BTreeSet::new(),
             nodes: Vec::new(),
             events: Vec::new(),
-            existing: HashSet::new(),
+            known: HashSet::new(),
         }
     }
 
@@ -59,18 +59,19 @@ impl<'a, E> Work<'a, E> {
         }
     }
 
-    /// Learns, in one read, which of `ids` the store holds already.
-    pub fn look_up(&mut self, ids: Vec<String>) -> Result<(), Error<E>> {
+    /// Learns, in the command's one read, which of the ids it would make
+    /// the store holds already.
+    pub fn look_up(&mut self, ids: Vec<Id>) -> Result<(), Error<E>> {
         if !ids.is_empty() {
-            let existing = self.store.existing(&ids).map_err(Error::Store)?;
-            self.existing.extend(existing);
+            let known = self.store.existing(&ids).map_err(Error::Store)?;
+            self.known.extend(known);
         }
         Ok(())
     }
 
     /// Whether `id` names a call or node, in the store or made here.
-    pub fn exists(&self, id: &str) -> bool {
-        self.existing.contains(id)
+    pub fn exists(&self, id: impl Into<Id>) -> bool {
+        self.known.contains(&id.into())
     }
 
     pub fn path(&self, tip: &NodeId) -> Result<Vec<Node>, Error<E>> {
@@ -109,7 +110,7 @@ impl<'a, E> Work<'a, E> {
         let position = self.position();
         match event {
             Event::CallOpened { call, .. } => {
-                self.existing.insert(call.id.0.clone());
+                self.known.insert(Id::from(&call.id));
                 let target = self.folding(&call.branch)?;
                 match call.kind.as_str() {
                     BRANCH => {
@@ -137,7 +138,7 @@ impl<'a, E> Work<'a, E> {
             }
             Event::NodeAppended { node, branch, .. } => {
                 self.folding(branch)?.tip = Some(node.id.clone());
-                self.existing.insert(node.id.0.clone());
+                self.known.insert(Id::from(&node.id));
                 self.nodes.push(node.clone());
             }
             Event::BranchMoved {

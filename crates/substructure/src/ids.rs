@@ -27,6 +27,20 @@ macro_rules! id {
 id!(NodeId);
 id!(CallId);
 id!(BranchName);
+id!(Id);
+
+/// Calls and nodes share one id space.
+impl From<&CallId> for Id {
+    fn from(id: &CallId) -> Self {
+        Self(id.0.clone())
+    }
+}
+
+impl From<&NodeId> for Id {
+    fn from(id: &NodeId) -> Self {
+        Self(id.0.clone())
+    }
+}
 
 /// Milliseconds since the Unix epoch.
 #[derive(
