@@ -97,7 +97,7 @@ pub enum Refused {
     WorksElsewhere(CallId),
     #[error("only the actor opens decide calls")]
     OpensDecision,
-    #[error("{0} would wait on a branch serving a call it nests under")]
+    #[error("{0} would wait on a branch that waits on its maker")]
     Cycle(CallId),
     #[error("{0} would wait, but its maker serves nothing it could nest under")]
     NotServing(CallId),

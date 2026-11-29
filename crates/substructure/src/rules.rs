@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::slice;
 
 use serde_json::Value;
@@ -175,8 +176,9 @@ impl<E> Work<'_, E> {
             return Err(Refused::UnknownBranch(new.branch.clone()).into());
         }
         if new.kind == BRANCH
-            && let Some(parent) = parent
-            && self.waits_on_itself(&new.branch, parent)?
+            && parent.is_some()
+            && let Some(maker) = maker
+            && self.waits_on(&new.branch, maker)?
         {
             return Err(Refused::Cycle(new.id.clone()).into());
         }
@@ -199,21 +201,27 @@ impl<E> Work<'_, E> {
         Ok(self.back_to(tip.as_ref(), node.depth)?.contains(&node.id))
     }
 
-    /// Cycles: whether `target` serves `call` or a call above it, found by
-    /// walking up the calls each maker serves.
-    fn waits_on_itself(&mut self, target: &BranchName, call: &Call) -> Result<bool, Error<E>> {
-        let Some(blocking) = self.serving(target)? else {
-            return Ok(false);
-        };
-        let mut above = Some(call.clone());
-        while let Some(call) = above {
-            if call.id == blocking.id {
+    /// Cycles: whether `target` waits on `waiter`, directly or through
+    /// other branches. A branch waits on the branches its open branch calls
+    /// wait on.
+    fn waits_on(&mut self, target: &BranchName, waiter: &BranchName) -> Result<bool, Error<E>> {
+        let mut seen = HashSet::new();
+        let mut next = vec![target.clone()];
+        while let Some(branch) = next.pop() {
+            if &branch == waiter {
                 return Ok(true);
             }
-            above = match (&call.parent, &call.maker) {
-                (Some(_), Some(maker)) => self.serving(maker)?,
-                _ => None,
+            if !seen.insert(branch.clone()) {
+                continue;
+            }
+            let Some(branch) = self.branch(&branch)? else {
+                continue;
             };
+            let waiting = branch
+                .open
+                .iter()
+                .filter(|call| call.kind == BRANCH && call.parent.is_some());
+            next.extend(waiting.map(|call| call.branch.clone()));
         }
         Ok(false)
     }

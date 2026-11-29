@@ -441,16 +441,26 @@ proptest! {
     }
 
     #[test]
-    fn no_waiting_branch_call_targets_a_branch_serving_its_ancestor(steps in steps()) {
+    fn no_branch_waits_on_itself(steps in steps()) {
         for session in run(steps) {
             let calls = Calls::of(&session);
-            for call in calls.open().filter(|call| call.kind == "branch") {
-                let target = support::branch(&session, &call.branch.0);
-                let served = target.serving.as_ref().map(|served| &served.id);
-                let mut ancestor = call.parent.as_ref();
-                while let Some(id) = ancestor {
-                    prop_assert_ne!(Some(id), served, "{} waits on {}", call.id, call.branch);
-                    ancestor = calls.get(id).unwrap().parent.as_ref();
+            let waits = calls.open().filter(|call| call.kind == "branch" && call.parent.is_some());
+            let waits: Vec<(&BranchName, &BranchName)> = waits
+                .filter_map(|call| Some((call.maker.as_ref()?, &call.branch)))
+                .collect();
+            for (waiter, _) in &waits {
+                let mut next = vec![*waiter];
+                let mut seen = HashSet::new();
+                while let Some(branch) = next.pop() {
+                    if !seen.insert(branch) {
+                        continue;
+                    }
+                    for (from, to) in &waits {
+                        prop_assert!(*from != branch || to != waiter, "{} waits on itself", waiter);
+                        if *from == branch {
+                            next.push(to);
+                        }
+                    }
                 }
             }
         }

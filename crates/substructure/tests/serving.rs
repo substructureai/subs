@@ -252,45 +252,27 @@ fn a_decision_applies_once() {
 }
 
 #[test]
-fn a_branch_cannot_wait_on_itself_but_can_send_to_itself() {
+fn no_branch_waits_on_itself_however_indirectly() {
     let mut session = session();
+    act(&mut session, "helper", Action::Move(create("helper", None))).unwrap();
     turn(&mut session, "turn", "main");
+    turn(&mut session, "job", "helper");
+    let waits = |id: &str, on: &str| vec![Action::Call(call(id, "branch", on))];
 
-    let waits_on_itself = decide(
-        &mut session,
-        "main",
-        vec![Action::Call(call("self", "branch", "main"))],
-    );
-    decide(
+    let on_itself = decide(&mut session, "main", waits("self", "main"));
+    decide(&mut session, "helper", waits("asks main", "main")).unwrap();
+    let back = decide(&mut session, "main", waits("asks helper", "helper"));
+    let sent = decide(
         &mut session,
         "main",
         vec![Action::Send(call("later", "branch", "main"))],
-    )
-    .unwrap();
-
-    assert_eq!(waits_on_itself, Err(Refused::Cycle(CallId::from("self"))));
-    assert_eq!(mailbox(&session, "main"), vec![CallId::from("later")]);
-}
-
-#[test]
-fn a_branch_cannot_call_back_a_branch_that_waits_on_it() {
-    let mut session = session();
-    turn(&mut session, "turn", "main");
-    decide(
-        &mut session,
-        "main",
-        vec![
-            Action::Move(create("helper", None)),
-            Action::Call(call("subagent", "branch", "helper")),
-        ],
-    )
-    .unwrap();
-
-    let calls_back = decide(
-        &mut session,
-        "helper",
-        vec![Action::Call(call("back", "branch", "main"))],
     );
 
-    assert_eq!(calls_back, Err(Refused::Cycle(CallId::from("back"))));
+    assert_eq!(on_itself, Err(Refused::Cycle("self".into())));
+    assert_eq!(back, Err(Refused::Cycle("asks helper".into())));
+    assert!(sent.is_ok());
+    assert_eq!(
+        mailbox(&session, "main"),
+        ["asks main", "later"].map(CallId::from)
+    );
 }
