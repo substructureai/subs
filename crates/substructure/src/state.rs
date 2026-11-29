@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
-use std::mem;
+use std::collections::HashSet;
+use std::{mem, slice};
 
 use crate::branch::Lane;
 use crate::call::{BRANCH, Calls, DECIDE};
 use crate::history::History;
 use crate::{
-    Action, BranchName, Call, CallId, Close, Command, Event, Fact, Outcome, Position, Refused, Time,
+    Action, BranchName, Call, CallId, Close, Command, Event, Fact, NewCall, NodeId, Outcome,
+    Position, Refused, Time,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,8 +42,12 @@ impl State {
     }
 
     fn run(&mut self, command: Command) -> Result<(), Refused> {
+        let scope = format!("@{}", self.log.len());
         match command {
-            Command::Act(action) => self.act(action, None),
+            Command::Act(action) => {
+                check_labels(slice::from_ref(&action))?;
+                self.act(action, None, &scope)
+            }
             Command::Decide { call, actions } => self.decide(call, actions),
             Command::Dispatched {
                 call,
@@ -52,6 +58,7 @@ impl State {
     }
 
     fn decide(&mut self, id: CallId, actions: Vec<Action>) -> Result<(), Refused> {
+        check_labels(&actions)?;
         let decision = self.known(&id)?;
         if decision.kind != DECIDE {
             return Err(Refused::NotADecision(id));
@@ -63,34 +70,32 @@ impl State {
         let body = serde_json::to_value(&actions).expect("actions are plain data");
         self.close(Close {
             body: Some(body),
-            ..Close::new(id, Outcome::Ok)
+            ..Close::new(id.clone(), Outcome::Ok)
         });
         for action in actions {
-            self.act(action, Some(&decision))?;
+            self.act(action, Some(&decision), &id.0)?;
         }
         Ok(())
     }
 
     /// Applies `action` from `decision`, or from outside when it is `None`.
-    fn act(&mut self, action: Action, decision: Option<&Call>) -> Result<(), Refused> {
+    /// What it makes is named `{scope}/{label}`.
+    fn act(&mut self, action: Action, decision: Option<&Call>, scope: &str) -> Result<(), Refused> {
         let serving = decision.and_then(|decision| decision.parent.as_ref());
         let by = decision.map(|decision| decision.id.clone());
         match action {
-            Action::Append { node, body } => {
+            Action::Append { label, body } => {
                 let decision = decision.ok_or(Refused::Outside)?;
-                if self.history.get(&node).is_none() {
-                    self.claim(&node.0)?;
-                    let branch = decision.branch.clone();
-                    self.append(branch, node, body, decision.id.clone());
-                }
+                let node = NodeId(format!("{scope}/{label}"));
+                self.append(decision.branch.clone(), node, body, decision.id.clone());
                 Ok(())
             }
             Action::Move(to) => self.move_branch(to, by),
             Action::Call(call) => {
                 let serving = serving.ok_or(Refused::Outside)?;
-                self.open_call(call, Some(serving), None)
+                self.open_call(call, scope, Some(serving), None)
             }
-            Action::Send(call) => self.open_call(call, None, serving),
+            Action::Send(call) => self.open_call(call, scope, None, serving),
             Action::Close(close) => self.close_known(close),
         }
     }
@@ -194,4 +199,21 @@ impl State {
             .get_mut(name)
             .expect("facts name branches that exist")
     }
+}
+
+/// Ids: a label names one thing in its command, and `/` separates scopes.
+fn check_labels(actions: &[Action]) -> Result<(), Refused> {
+    let mut seen = HashSet::new();
+    for action in actions {
+        let (Action::Append { label, .. }
+        | Action::Call(NewCall { label, .. })
+        | Action::Send(NewCall { label, .. })) = action
+        else {
+            continue;
+        };
+        if label.is_empty() || label.contains('/') || !seen.insert(label) {
+            return Err(Refused::Label(label.clone()));
+        }
+    }
+    Ok(())
 }

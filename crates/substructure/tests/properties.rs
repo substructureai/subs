@@ -10,7 +10,7 @@ use substructure::{
     Action, Actor, BranchName, Call, CallId, Close, Command, DECIDE, Event, Move, NewCall, NodeId,
     Outcome, Refused, Time,
 };
-use support::{actor, create};
+use support::{create, session};
 
 const BRANCHES: [&str; 4] = ["main", "left", "right", "new"];
 const KINDS: [&str; 3] = ["branch", "model", "tool"];
@@ -130,7 +130,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let mut actor = actor();
+        let mut actor = session();
         for branch in ["left", "right"] {
             actor
                 .apply(Time(0), Command::Act(Action::Move(create(branch, None))))
@@ -169,7 +169,7 @@ impl World {
     fn action(&mut self, act: Act, deciding: Option<&BranchName>) -> Option<Action> {
         Some(match act {
             Act::Append => Action::Append {
-                node: NodeId(self.fresh("n")),
+                label: self.fresh("n"),
                 body: json!(null),
             },
             Act::Move {
@@ -195,9 +195,11 @@ impl World {
             Some(maker) => self.path(maker),
             None => self.nodes(),
         };
-        let repeated = make.repeat.and_then(|call| pick(&self.calls(), call));
         NewCall {
-            id: repeated.unwrap_or_else(|| CallId(self.fresh("c"))),
+            label: match make.repeat {
+                Some(_) => "repeated".into(),
+                None => self.fresh("c"),
+            },
             kind: KINDS[make.kind].into(),
             branch: BRANCHES[make.branch].into(),
             from: make.from.and_then(|node| pick(&nodes, node)),

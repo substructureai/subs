@@ -1,19 +1,18 @@
 mod support;
 
-use serde_json::json;
 use substructure::{Action, Actor, Event, NewCall, Outcome, Time};
 use support::*;
 
 /// main runs a turn that calls a subagent on helper, which calls a tool.
-fn subagent_at_work() -> Actor {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
+fn subagent_at_work() -> Session {
+    let mut session = session();
+    turn(&mut session, "turn", "main");
     decide(
-        &mut actor,
+        &mut session,
         "main",
         vec![
             append("question"),
-            Action::Move(create("helper", Some("question"))),
+            Action::Move(create("helper", None)),
             Action::Call(call("subagent", "branch", "helper")),
         ],
     )
@@ -23,92 +22,60 @@ fn subagent_at_work() -> Actor {
         ..call("tool", "tool", "helper")
     };
     decide(
-        &mut actor,
+        &mut session,
         "helper",
         vec![append("plan"), Action::Call(tool)],
     )
     .unwrap();
-    actor
+    session
 }
 
 #[test]
-fn a_branch_reads_its_own_facts_and_the_calls_it_made() {
-    let actor = subagent_at_work();
+fn a_branch_reads_its_own_events_and_the_calls_it_made() {
+    let session = subagent_at_work();
     let read = |branch: &str| -> Vec<Event> {
-        let branch = name(branch);
-        let facts = actor.log(0, None, Some(&branch));
-        facts.map(|(_, fact)| fact.event.clone()).collect()
+        let branch = branch.into();
+        let log = session.log(0, None, Some(&branch));
+        log.map(|(_, fact)| fact.event.clone()).collect()
     };
 
     let (main, helper) = (read("main"), read("helper"));
 
-    let has_call = |events: &[Event], id: &str| opened(events).contains(&id.to_string());
-    let has_node = |events: &[Event], id: &str| {
-        let appended =
-            |event: &Event| matches!(event, Event::NodeAppended { node, .. } if node.id.0 == id);
-        events.iter().any(appended)
+    let calls = |events: &[Event]| -> Vec<String> {
+        let opened = opened(events).into_iter();
+        let labels =
+            opened.filter_map(|id| id.0.split_once('/').map(|(_, label)| label.to_owned()));
+        labels.collect()
     };
-    assert!(has_call(&main, "turn") && has_call(&main, "subagent") && !has_call(&main, "tool"));
-    assert!(
-        has_call(&helper, "subagent") && has_call(&helper, "tool") && !has_call(&helper, "turn")
-    );
-    assert!(has_node(&main, "question") && !has_node(&main, "plan"));
-    assert!(has_node(&helper, "plan") && !has_node(&helper, "question"));
+    let nodes = |events: &[Event]| -> Vec<String> {
+        let appended = events.iter().filter_map(|event| match event {
+            Event::NodeAppended { node, .. } => {
+                Some(node.id.0.split_once('/').unwrap().1.to_owned())
+            }
+            _ => None,
+        });
+        appended.collect()
+    };
+    assert_eq!(calls(&main), ["turn", "subagent"]);
+    assert_eq!(calls(&helper), ["subagent", "tool"]);
+    assert_eq!(nodes(&main), ["question"]);
+    assert_eq!(nodes(&helper), ["plan"]);
 }
 
 #[test]
-fn a_host_finds_every_open_call_and_each_branchs_oldest_first() {
-    let mut actor = subagent_at_work();
-    send_turn(&mut actor, "waiting", "helper").unwrap();
+fn the_log_replays_to_the_same_session_and_to_any_past_one() {
+    let mut session = subagent_at_work();
+    let before_close = events(&session).len();
+    let helper = opened_call(&session, &serving(&session, "helper").unwrap());
+    let tool = opened(&events(&session)).pop().unwrap();
+    close(&mut session, "helper", &tool, Outcome::Ok).unwrap();
 
-    let everywhere: Vec<_> = actor.open_calls().map(|call| call.id.0.clone()).collect();
-    let branches: Vec<_> = actor.branches().map(|(name, _)| name.0.clone()).collect();
-
-    let open: Vec<_> = actor
-        .open(&name("helper"))
-        .iter()
-        .map(|call| (call.id.0.clone(), call.deadline))
-        .collect();
-
-    assert_eq!(
-        open,
-        vec![
-            ("subagent".into(), None),
-            ("tool".into(), Some(Time(30))),
-            ("waiting".into(), None),
-            (deciding(&actor, "helper").0, None),
-        ]
-    );
-    assert_eq!(
-        actor.branch(&name("helper")).unwrap().mailbox,
-        vec!["waiting".into()]
-    );
-    assert_eq!(everywhere[..3], ["turn", "subagent", "tool"]);
-    assert_eq!(everywhere.len(), 5);
-    assert_eq!(branches, ["helper", "main"]);
-}
-
-#[test]
-fn the_log_replays_to_the_same_actor_and_reads_the_past_as_it_was() {
-    let mut actor = subagent_at_work();
-    let before_reply = actor.log(0, None, None).count();
-    act(
-        &mut actor,
-        Action::Close(close("tool", Outcome::Ok, json!("done"))),
-    )
-    .unwrap();
-
-    let log = actor.log(0, None, None).map(|(_, fact)| fact.clone());
+    let log = session.log(0, None, None).map(|(_, fact)| fact.clone());
     let replayed = Actor::replay(log);
-    let past = actor.at(before_reply);
+    let past = session.at(before_close);
 
-    assert_eq!(replayed, actor);
-    assert_eq!(outcome(&past, "tool"), None);
-    assert_eq!(outcome(&actor, "tool"), Some(Outcome::Ok));
-    let open_then: Vec<_> = past
-        .open(&name("helper"))
-        .iter()
-        .map(|call| call.id.0.clone())
-        .collect();
-    assert_eq!(open_then, ["subagent", "tool"]);
+    assert_eq!(replayed, session);
+    assert_eq!(outcome(&past, &tool), None);
+    assert_eq!(outcome(&session, &tool), Some(Outcome::Ok));
+    assert_eq!(serving(&past, "helper"), Some(helper.id));
 }

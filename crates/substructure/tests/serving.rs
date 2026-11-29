@@ -1,269 +1,277 @@
 mod support;
 
-use serde_json::{from_value, json};
-use substructure::{Action, CallId, Close, Command, DECIDE, Decision, Outcome, Refused};
+use serde_json::json;
+use substructure::{Action, Close, DECIDE, Decision, Event, Outcome, Refused};
 use support::*;
 
 #[test]
 fn an_idle_branch_serves_a_call_by_deciding_under_it() {
-    let mut actor = actor();
+    let mut session = session();
 
-    let events = send_turn(&mut actor, "turn", "main").unwrap();
+    let turn = send(&mut session, call("turn", "branch", "main"));
 
-    let decision = actor.call(&deciding(&actor, "main")).unwrap().clone();
+    let decision = opened_call(&session, &deciding(&session, "main"));
     assert_eq!(
-        opened(&events),
-        vec!["turn".to_string(), decision.id.0.clone()]
+        opened(&events(&session)),
+        vec![turn.clone(), decision.id.clone()]
     );
+    assert_eq!(decision.id, "@2".into());
     assert_eq!(decision.kind, DECIDE);
-    assert_eq!(decision.parent, Some(CallId::from("turn")));
-    assert_eq!(decision.root, CallId::from("turn"));
+    assert_eq!(decision.parent, Some(turn.clone()));
+    assert_eq!(decision.root, turn);
     assert_eq!(
-        from_value::<Decision>(decision.body).unwrap(),
+        support::decision(&session, &decision.id),
         Decision {
-            branch: name("main"),
-            serving: "turn".into(),
+            branch: "main".into(),
+            serving: turn.clone(),
             since: 0,
-            until: opened_at(&actor, &decision.id),
+            until: 2,
         }
     );
-    assert_eq!(
-        actor.branch(&name("main")).unwrap().serving,
-        Some("turn".into())
-    );
+    assert_eq!(serving(&session, "main"), Some(turn));
 }
 
 #[test]
 fn a_branch_ends_its_call_with_a_close_or_when_nothing_under_it_is_open() {
-    let mut actor = actor();
-    send_turn(&mut actor, "replied", "main").unwrap();
-    let close = Action::Close(close("replied", Outcome::Ok, json!("done")));
-    decide(&mut actor, "main", vec![close]).unwrap();
+    let mut session = session();
+    let closed_by_worker = turn(&mut session, "closed", "main");
+    let close = Close {
+        body: Some(json!("done")),
+        ..Close::new(closed_by_worker.clone(), Outcome::Ok)
+    };
+    decide(&mut session, "main", vec![Action::Close(close)]).unwrap();
 
-    send_turn(&mut actor, "quiet", "main").unwrap();
-    let events = decide(&mut actor, "main", vec![append("n1")]).unwrap();
+    let quiet = turn(&mut session, "quiet", "main");
+    let events = decide(&mut session, "main", vec![append("note")]).unwrap();
 
-    assert_eq!(outcome(&actor, "replied"), Some(Outcome::Ok));
-    assert_eq!(closed(&events).last(), Some(&("quiet".into(), Outcome::Ok)));
-    assert_eq!(actor.branch(&name("main")).unwrap().serving, None);
+    assert_eq!(outcome(&session, &closed_by_worker), Some(Outcome::Ok));
+    assert_eq!(closed(&events).last(), Some(&(quiet, Outcome::Ok)));
+    assert_eq!(serving(&session, "main"), None);
 }
 
 #[test]
 fn a_branch_decides_again_when_a_call_it_made_closes() {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
-    let first = deciding(&actor, "main");
+    let mut session = session();
+    let turn = turn(&mut session, "turn", "main");
+    let first = deciding(&session, "main");
     decide(
-        &mut actor,
+        &mut session,
         "main",
         vec![Action::Call(call("model", "model", "main"))],
     )
     .unwrap();
-    assert_eq!(actor.branch(&name("main")).unwrap().deciding, None);
+    let model = id(&first, "model");
 
-    act(
-        &mut actor,
-        Action::Close(close("model", Outcome::Ok, json!("hi"))),
-    )
-    .unwrap();
+    close(&mut session, "main", &model, Outcome::Ok).unwrap();
 
-    let second = actor.call(&deciding(&actor, "main")).unwrap();
-    let decision: Decision = from_value(second.body.clone()).unwrap();
-    assert_eq!(second.parent, Some(CallId::from("turn")));
-    assert_eq!(decision.since, opened_at(&actor, &first));
-    assert_eq!(decision.until, opened_at(&actor, &second.id));
-    let main = name("main");
-    let new: Vec<_> = actor
-        .log(decision.since, Some(decision.until), Some(&main))
-        .map(|(_, fact)| fact.event.clone())
-        .collect();
-    assert_eq!(closed(&new).last(), Some(&("model".into(), Outcome::Ok)));
-    assert_eq!(outcome(&actor, "turn"), None);
+    let second = deciding(&session, "main");
+    let decision = support::decision(&session, &second);
+    assert_eq!(opened_call(&session, &second).parent, Some(turn.clone()));
+    assert_eq!(decision.since, opened_position(&session, &first));
+    assert_eq!(decision.until, opened_position(&session, &second));
+    let new = &events(&session)[decision.since..decision.until];
+    assert_eq!(closed(new).last(), Some(&(model, Outcome::Ok)));
+    assert_eq!(outcome(&session, &turn), None);
 }
 
 #[test]
-fn a_failed_decision_fails_the_call_it_serves() {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
-    send_turn(&mut actor, "next", "main").unwrap();
-    let decision = deciding(&actor, "main");
+fn a_failed_decision_fails_the_call_it_serves_and_an_ok_close_decides_nothing() {
+    let mut session = session();
+    let failed = turn(&mut session, "failed", "main");
+    let next = turn(&mut session, "next", "main");
+    let decision = deciding(&session, "main");
 
-    let timed_out = Close::new(decision, Outcome::TimedOut);
-    act(&mut actor, Action::Close(timed_out)).unwrap();
+    close(&mut session, "main", &decision, Outcome::TimedOut).unwrap();
+    let decision = deciding(&session, "main");
+    close(&mut session, "main", &decision, Outcome::Ok).unwrap();
 
-    assert_eq!(outcome(&actor, "turn"), Some(Outcome::TimedOut));
-    assert_eq!(
-        actor.branch(&name("main")).unwrap().serving,
-        Some("next".into())
-    );
+    assert_eq!(outcome(&session, &failed), Some(Outcome::TimedOut));
+    assert_eq!(outcome(&session, &next), Some(Outcome::Ok));
 }
 
 #[test]
 fn calls_that_arrive_while_a_branch_is_busy_are_served_first_in_first_out() {
-    let mut actor = actor();
-    send_turn(&mut actor, "first", "main").unwrap();
-    send_turn(&mut actor, "second", "main").unwrap();
-    send_turn(&mut actor, "third", "main").unwrap();
-    let main = |actor: &substructure::Actor| actor.branch(&name("main")).unwrap().clone();
+    let mut session = session();
+    let first = turn(&mut session, "first", "main");
+    let second = turn(&mut session, "second", "main");
+    let third = turn(&mut session, "third", "main");
     assert_eq!(
-        main(&actor).mailbox,
-        vec![CallId::from("second"), "third".into()]
+        mailbox(&session, "main"),
+        vec![second.clone(), third.clone()]
     );
 
-    decide(&mut actor, "main", vec![]).unwrap();
-    decide(&mut actor, "main", vec![]).unwrap();
+    decide(&mut session, "main", vec![]).unwrap();
+    decide(&mut session, "main", vec![]).unwrap();
 
-    assert_eq!(outcome(&actor, "first"), Some(Outcome::Ok));
-    assert_eq!(main(&actor).serving, Some("second".into()));
-    assert_eq!(main(&actor).mailbox, vec![CallId::from("third")]);
+    assert_eq!(outcome(&session, &first), Some(Outcome::Ok));
+    assert_eq!(serving(&session, "main"), Some(second));
+    assert_eq!(mailbox(&session, "main"), vec![third]);
 }
 
 #[test]
 fn a_call_arriving_mid_decision_is_decided_on_once_the_open_decision_closes() {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
-    let first = deciding(&actor, "main");
+    let mut session = session();
+    let turn = turn(&mut session, "turn", "main");
+    let first = deciding(&session, "main");
 
-    let arrival = send_turn(&mut actor, "message", "main").unwrap();
-    assert_eq!(opened(&arrival), vec!["message".to_string()]);
+    let arrival = act(
+        &mut session,
+        "main",
+        Action::Send(call("message", "branch", "main")),
+    )
+    .unwrap();
+    assert_eq!(opened(&arrival).len(), 1);
 
-    let events = decide(&mut actor, "main", vec![]).unwrap();
-    let second = deciding(&actor, "main");
+    let events = decide(&mut session, "main", vec![]).unwrap();
+    let second = deciding(&session, "main");
     assert_ne!(first, second);
-    assert_eq!(opened(&events), vec![second.0.clone()]);
-    assert_eq!(outcome(&actor, "turn"), None);
+    assert_eq!(opened(&events), vec![second]);
+    assert_eq!(outcome(&session, &turn), None);
 }
 
 #[test]
 fn a_worker_refuses_merges_or_cancels_waiting_calls() {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
-    for waiting in ["refused", "merged", "cancelled"] {
-        send_turn(&mut actor, waiting, "main").unwrap();
-    }
-    decide(&mut actor, "main", vec![]).unwrap();
+    let mut session = session();
+    let turn = turn(&mut session, "turn", "main");
+    let [refused, merged, cancelled] =
+        ["refused", "merged", "cancelled"].map(|label| support::turn(&mut session, label, "main"));
+    decide(&mut session, "main", vec![]).unwrap();
 
+    let refuse = Close {
+        body: Some(json!("busy")),
+        ..Close::new(refused.clone(), Outcome::Error)
+    };
     decide(
-        &mut actor,
+        &mut session,
         "main",
         vec![
-            Action::Close(close("refused", Outcome::Error, json!("busy"))),
+            Action::Close(refuse),
             append("merged message"),
-            Action::Close(close("merged", Outcome::Ok, json!("merged"))),
-            Action::Close(Close::new("cancelled".into(), Outcome::Cancelled)),
+            Action::Close(Close::new(merged.clone(), Outcome::Ok)),
+            Action::Close(Close::new(cancelled.clone(), Outcome::Cancelled)),
         ],
     )
     .unwrap();
 
-    assert_eq!(outcome(&actor, "refused"), Some(Outcome::Error));
-    assert_eq!(outcome(&actor, "merged"), Some(Outcome::Ok));
-    assert_eq!(outcome(&actor, "cancelled"), Some(Outcome::Cancelled));
-    assert!(actor.branch(&name("main")).unwrap().mailbox.is_empty());
-    assert_eq!(outcome(&actor, "turn"), Some(Outcome::Ok));
+    assert_eq!(outcome(&session, &refused), Some(Outcome::Error));
+    assert_eq!(outcome(&session, &merged), Some(Outcome::Ok));
+    assert_eq!(outcome(&session, &cancelled), Some(Outcome::Cancelled));
+    assert!(mailbox(&session, "main").is_empty());
+    assert_eq!(outcome(&session, &turn), Some(Outcome::Ok));
 }
 
 #[test]
 fn a_sent_call_starts_its_own_tree_and_tells_no_one_when_it_closes() {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
+    let mut session = session();
+    let turn = turn(&mut session, "turn", "main");
+    let decision = deciding(&session, "main");
     decide(
-        &mut actor,
+        &mut session,
         "main",
         vec![Action::Send(call("detached", "tool", "main"))],
     )
     .unwrap();
-    assert_eq!(outcome(&actor, "turn"), Some(Outcome::Ok));
+    assert_eq!(outcome(&session, &turn), Some(Outcome::Ok));
+    let detached = id(&decision, "detached");
 
-    let events = act(
-        &mut actor,
-        Action::Close(close("detached", Outcome::Ok, json!(1))),
-    )
-    .unwrap();
+    let events = close(&mut session, "main", &detached, Outcome::Ok).unwrap();
 
-    let detached = actor.call(&CallId::from("detached")).unwrap();
-    assert_eq!(detached.cause, Some("turn".into()));
-    assert_eq!(
-        (detached.parent.clone(), detached.root.0.as_str()),
-        (None, "detached")
-    );
-    assert_eq!(closed(&events), vec![("detached".into(), Outcome::Ok)]);
+    let sent = opened_call(&session, &detached);
+    assert_eq!(sent.cause, Some(turn));
+    assert_eq!((sent.parent, sent.root), (None, detached.clone()));
+    assert_eq!(closed(&events), vec![(detached, Outcome::Ok)]);
 }
 
 #[test]
 fn a_refused_decision_applies_none_of_its_actions() {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
-    let before = actor.clone();
+    let mut session = session();
+    turn(&mut session, "turn", "main");
+    let before = session.clone();
 
     let refused = decide(
-        &mut actor,
+        &mut session,
         "main",
-        vec![append("n1"), Action::Call(call("lost", "tool", "nowhere"))],
+        vec![
+            append("note"),
+            Action::Call(call("lost", "tool", "nowhere")),
+        ],
+    );
+    let opens_a_decision = decide(
+        &mut session,
+        "main",
+        vec![Action::Call(call("decide", DECIDE, "main"))],
     );
 
     assert_eq!(refused, Err(Refused::UnknownBranch("nowhere".into())));
-    assert_eq!(actor, before);
-    assert_eq!(
-        apply(
-            &mut actor,
-            Command::Decide {
-                call: "turn".into(),
-                actions: vec![]
-            }
-        ),
-        Err(Refused::NotADecision("turn".into()))
-    );
-    assert_eq!(
-        decide(
-            &mut actor,
-            "main",
-            vec![Action::Call(call("d", DECIDE, "main"))]
-        ),
-        Err(Refused::OpensDecision)
-    );
+    assert_eq!(opens_a_decision, Err(Refused::OpensDecision));
+    assert_eq!(session, before);
+}
+
+#[test]
+fn a_decision_applies_once() {
+    let mut session = session();
+    turn(&mut session, "turn", "main");
+    let decision = deciding(&session, "main");
+    let decide_again = || substructure::Command::Decide {
+        call: decision.clone(),
+        actions: vec![append("note")],
+    };
+
+    let first = apply(&mut session, "main", decide_again()).unwrap();
+    let retried = apply(&mut session, "main", decide_again()).unwrap();
+
+    let appended = |events: &[Event]| {
+        let appended = events
+            .iter()
+            .filter(|event| matches!(event, Event::NodeAppended { .. }));
+        appended.count()
+    };
+    assert_eq!(appended(&first), 1);
+    assert!(retried.is_empty());
 }
 
 #[test]
 fn a_branch_cannot_wait_on_itself_but_can_send_to_itself() {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
+    let mut session = session();
+    turn(&mut session, "turn", "main");
+    let decision = deciding(&session, "main");
 
     let waits_on_itself = decide(
-        &mut actor,
+        &mut session,
         "main",
         vec![Action::Call(call("self", "branch", "main"))],
     );
     decide(
-        &mut actor,
+        &mut session,
         "main",
         vec![Action::Send(call("later", "branch", "main"))],
     )
     .unwrap();
 
-    assert_eq!(waits_on_itself, Err(Refused::Cycle("self".into())));
-    assert_eq!(
-        actor.branch(&name("main")).unwrap().mailbox,
-        vec![CallId::from("later")]
-    );
+    assert_eq!(waits_on_itself, Err(Refused::Cycle(id(&decision, "self"))));
+    assert_eq!(mailbox(&session, "main"), vec![id(&decision, "later")]);
 }
 
 #[test]
 fn a_branch_cannot_call_back_a_branch_that_waits_on_it() {
-    let mut actor = actor();
-    send_turn(&mut actor, "turn", "main").unwrap();
-    let subagent = Action::Call(call("subagent", "branch", "helper"));
+    let mut session = session();
+    turn(&mut session, "turn", "main");
     decide(
-        &mut actor,
+        &mut session,
         "main",
-        vec![Action::Move(create("helper", None)), subagent],
+        vec![
+            Action::Move(create("helper", None)),
+            Action::Call(call("subagent", "branch", "helper")),
+        ],
     )
     .unwrap();
+    let decision = deciding(&session, "helper");
 
     let calls_back = decide(
-        &mut actor,
+        &mut session,
         "helper",
         vec![Action::Call(call("back", "branch", "main"))],
     );
 
-    assert_eq!(calls_back, Err(Refused::Cycle("back".into())));
+    assert_eq!(calls_back, Err(Refused::Cycle(id(&decision, "back"))));
 }

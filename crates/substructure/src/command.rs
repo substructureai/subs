@@ -24,7 +24,7 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    Append { node: NodeId, body: Value },
+    Append { label: String, body: Value },
     Move(Move),
     Call(NewCall),
     Send(NewCall),
@@ -33,7 +33,7 @@ pub enum Action {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewCall {
-    pub id: CallId,
+    pub label: String,
     pub kind: String,
     pub branch: BranchName,
     pub from: Option<NodeId>,
@@ -82,10 +82,8 @@ pub struct Decision {
 
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum Refused {
-    #[error("{0} contains /, which only derived ids use")]
-    Reserved(String),
-    #[error("{0} names a call or a node already")]
-    Taken(String),
+    #[error("the label {0:?} is empty, repeated in its command, or has a /")]
+    Label(String),
     #[error("no call {0}")]
     UnknownCall(CallId),
     #[error("no branch {0}")]

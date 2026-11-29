@@ -17,13 +17,11 @@ impl State {
     pub fn open_call(
         &mut self,
         new: NewCall,
+        scope: &str,
         parent: Option<&CallId>,
         cause: Option<&CallId>,
     ) -> Result<(), Refused> {
-        if self.calls.get(&new.id).is_some() {
-            return Ok(());
-        }
-        self.claim(&new.id.0)?;
+        let id = CallId(format!("{scope}/{}", new.label));
         let parent = match parent {
             Some(id) if self.calls.is_open(id) => self.calls.get(id),
             Some(id) => return Err(Refused::Closed(id.clone())),
@@ -32,13 +30,13 @@ impl State {
         let maker = parent
             .or_else(|| cause.and_then(|cause| self.calls.get(cause)))
             .map(|call| call.branch.clone());
-        self.check(&new, parent, maker.as_ref())?;
+        self.check(&id, &new, parent, maker.as_ref())?;
         let call = Call {
             deadline: clamp(new.deadline, parent),
-            root: parent.map_or(&new.id, |parent| &parent.root).clone(),
+            root: parent.map_or(&id, |parent| &parent.root).clone(),
             parent: parent.map(|parent| parent.id.clone()),
             cause: cause.cloned(),
-            id: new.id,
+            id,
             kind: new.kind,
             branch: new.branch,
             from: new.from,
@@ -49,22 +47,9 @@ impl State {
         Ok(())
     }
 
-    /// Ids: calls and nodes share one id space, and `/` is left to the ids
-    /// the actor derives.
-    pub fn claim(&self, id: &str) -> Result<(), Refused> {
-        if id.contains('/') {
-            return Err(Refused::Reserved(id.into()));
-        }
-        let taken = self.calls.get(&CallId(id.into())).is_some()
-            || self.history.get(&NodeId(id.into())).is_some();
-        if taken {
-            return Err(Refused::Taken(id.into()));
-        }
-        Ok(())
-    }
-
     fn check(
         &self,
+        id: &CallId,
         new: &NewCall,
         parent: Option<&Call>,
         maker: Option<&BranchName>,
@@ -82,7 +67,7 @@ impl State {
                 .lineage(&parent.id)
                 .any(|call| &call.id == served)
         {
-            return Err(Refused::Cycle(new.id.clone()));
+            return Err(Refused::Cycle(id.clone()));
         }
         if let Some(from) = &new.from {
             let Some(maker) = maker else {
@@ -226,7 +211,7 @@ impl State {
             until,
         };
         let call = Call {
-            id: CallId(format!("{served}/decide@{until}")),
+            id: CallId(format!("@{until}")),
             kind: DECIDE.into(),
             branch: call.branch.clone(),
             parent: Some(served),
