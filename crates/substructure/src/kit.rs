@@ -34,7 +34,7 @@ where
             branches: Vec::new(),
             nodes: Vec::new(),
         };
-        assert!(store.commit(commit).is_err(), "a commit at {at} went in");
+        assert!(store.commit(&commit).is_err(), "a commit at {at} went in");
     }
     reads_match(&store, &expected);
 

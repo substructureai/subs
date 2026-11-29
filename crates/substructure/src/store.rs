@@ -45,7 +45,7 @@ pub trait Store {
 
     /// Writes `commit` atomically, or refuses it, changing nothing, when
     /// `commit.at` is not the head.
-    fn commit(&mut self, commit: Commit) -> Result<(), Self::Error>;
+    fn commit(&mut self, commit: &Commit) -> Result<(), Self::Error>;
 }
 
 /// What one command wrote: its events, from position `at`, and the
@@ -108,7 +108,7 @@ impl Store for MemoryStore {
         Ok(range.filter(concern).cloned().collect())
     }
 
-    fn commit(&mut self, commit: Commit) -> Result<(), Fenced> {
+    fn commit(&mut self, commit: &Commit) -> Result<(), Fenced> {
         let head = self.events.len();
         if commit.at != head {
             return Err(Fenced {
@@ -123,12 +123,13 @@ impl Store for MemoryStore {
         }
         self.ids
             .extend(commit.nodes.iter().map(|node| Id::from(&node.id)));
-        self.events.extend(commit.events);
-        let branches = commit.branches.into_iter();
+        self.events.extend(commit.events.iter().cloned());
+        let branches = commit.branches.iter();
         self.branches
-            .extend(branches.map(|branch| (branch.name.clone(), branch)));
-        let nodes = commit.nodes.into_iter();
-        self.nodes.extend(nodes.map(|node| (node.id.clone(), node)));
+            .extend(branches.map(|branch| (branch.name.clone(), branch.clone())));
+        let nodes = commit.nodes.iter();
+        self.nodes
+            .extend(nodes.map(|node| (node.id.clone(), node.clone())));
         Ok(())
     }
 }

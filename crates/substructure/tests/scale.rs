@@ -47,7 +47,7 @@ impl Store for Counting {
         self.store.events(since, until, branch)
     }
 
-    fn commit(&mut self, commit: Commit) -> Result<(), Fenced> {
+    fn commit(&mut self, commit: &Commit) -> Result<(), Fenced> {
         self.store.commit(commit)
     }
 }
@@ -118,7 +118,7 @@ fn a_move_reads_back_only_as_far_as_the_calls_it_made() {
 }
 
 #[test]
-fn a_long_session_costs_the_same_per_command_however_long_it_grows() {
+fn a_long_session_costs_the_same_per_command_and_replays_in_chunks() {
     let mut actor = Actor::open(Counting::default()).unwrap();
     act(&mut actor, "main", Action::Move(create("main", None))).unwrap();
     let started = Instant::now();
@@ -153,5 +153,8 @@ fn a_long_session_costs_the_same_per_command_however_long_it_grows() {
         "{} node reads",
         store.nodes.get()
     );
+    let mut replayed = Actor::open(MemoryStore::default()).unwrap();
+    replayed.replay(support::events(&actor)).unwrap();
+    assert!(replayed.store() == &store.store, "replay commits in chunks");
     assert!(started.elapsed() < Duration::from_secs(60));
 }

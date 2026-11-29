@@ -30,23 +30,30 @@ impl<S: Store> Actor<S> {
         self.commit(commit)
     }
 
-    /// Folds `events` into the store as if they had been applied here.
-    pub fn replay(&mut self, events: Vec<Event>) -> Result<(), Error<S::Error>> {
-        let mut work = Work::new(&self.store, self.head, Time::default());
-        for event in events {
-            work.emit(event)?;
+    /// Folds `events` into the store as if they had been applied here, a
+    /// thousand to a commit.
+    pub fn replay(
+        &mut self,
+        events: impl IntoIterator<Item = Event>,
+    ) -> Result<(), Error<S::Error>> {
+        let mut events = events.into_iter().peekable();
+        while events.peek().is_some() {
+            let mut work = Work::new(&self.store, self.head, Time::default());
+            for event in events.by_ref().take(1000) {
+                work.emit(event)?;
+            }
+            let commit = work.into_commit();
+            self.commit(commit)?;
         }
-        let commit = work.into_commit();
-        self.commit(commit).map(drop)
+        Ok(())
     }
 
     fn commit(&mut self, commit: Commit) -> Result<Vec<Event>, Error<S::Error>> {
-        let events = commit.events.clone();
-        if !events.is_empty() {
-            self.store.commit(commit).map_err(Error::Store)?;
-            self.head += events.len();
+        if !commit.events.is_empty() {
+            self.store.commit(&commit).map_err(Error::Store)?;
+            self.head += commit.events.len();
         }
-        Ok(events)
+        Ok(commit.events)
     }
 
     pub fn head(&self) -> Position {
