@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::call::{BRANCH, DECIDE};
-use crate::ids::decision_id;
 use crate::{
     Branch, BranchName, Call, CallId, Commit, Error, Event, Id, Node, NodeId, Position, Store, Time,
 };
@@ -136,7 +135,8 @@ impl<'a, E> Work<'a, E> {
                         .parent
                         .as_ref()
                         .is_some_and(|parent| serves(maker, parent));
-                    maker.due |= news && !decided(maker, by.as_ref());
+                    let own = by.is_some() && by == &maker.decided;
+                    maker.due |= news && !own;
                 }
             }
             Event::NodeAppended { node, branch, .. } => {
@@ -186,6 +186,7 @@ fn serve(branch: &mut Branch, decision: &Call, at: Position) {
         branch.serving = Some(branch.mailbox.remove(waiting));
     }
     branch.deciding = Some(decision.clone());
+    branch.decided = Some(decision.id.clone());
     branch.due = false;
     branch.since = at;
 }
@@ -217,12 +218,6 @@ pub fn find<'a>(branch: &'a Branch, id: &CallId) -> Option<&'a Call> {
 pub fn under<'a>(branch: &'a Branch, id: &'a CallId) -> impl Iterator<Item = &'a Call> {
     let made = branch.open.iter().chain(&branch.deciding);
     made.filter(move |call| call.parent.as_ref() == Some(id))
-}
-
-/// Whether `by` is the branch's own latest decision, whose id is its
-/// position.
-fn decided(branch: &Branch, by: Option<&CallId>) -> bool {
-    by == Some(&decision_id(branch.since))
 }
 
 fn serves(branch: &Branch, id: &CallId) -> bool {

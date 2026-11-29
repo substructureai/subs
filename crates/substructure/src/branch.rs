@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{BranchName, Call, NodeId, Position};
+use crate::{BranchName, Call, CallId, NodeId, Position};
 
 /// A branch keeps its whole present: where it points, who decides for it,
 /// and the open calls it holds.
@@ -18,6 +18,7 @@ pub struct Branch {
     pub open: Vec<Call>,
     /// A decision is needed.
     pub due: bool,
-    /// Where its last decision started.
+    /// Its last decision, and where it started.
+    pub decided: Option<CallId>,
     pub since: Position,
 }
