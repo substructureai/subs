@@ -1,6 +1,6 @@
 mod support;
 
-use substructure::{Action, CallId, Event, Move, NewCall, NodeId, Outcome};
+use substructure::{Action, CallId, Event, Move, NewCall, NodeId, Outcome, Refused};
 use support::*;
 
 #[test]
@@ -92,5 +92,53 @@ fn a_close_appends_nothing_and_the_maker_appends_what_it_wants() {
     assert_eq!(
         path(&session, "main"),
         vec![NodeId::from("question"), NodeId::from("answer")]
+    );
+}
+
+#[test]
+fn a_call_is_made_only_from_a_node_on_its_makers_path() {
+    let mut session = session();
+    turn(&mut session, "turn", "main");
+    decide(
+        &mut session,
+        "main",
+        vec![
+            append("kept"),
+            Action::Move(create("other", Some(&"kept".into()))),
+            append("question"),
+            Action::Call(call("other's", "branch", "other")),
+        ],
+    )
+    .unwrap();
+    decide(&mut session, "other", vec![append("elsewhere")]).unwrap();
+    let made_from = |id: &str, node: &str| NewCall {
+        from: Some(node.into()),
+        ..call(id, "tool", "main")
+    };
+
+    let refusals = ["elsewhere", "ghost"].map(|node| {
+        let call = Action::Call(made_from("tool", node));
+        decide(&mut session, "main", vec![call])
+    });
+    let from_outside = act(
+        &mut session,
+        "main",
+        Action::Send(made_from("sent", "question")),
+    );
+    let on_path =
+        ["kept", "question"].map(|node| Action::Call(made_from(&format!("from {node}"), node)));
+
+    assert_eq!(
+        refusals.map(Result::unwrap_err),
+        [
+            Refused::OffPath("elsewhere".into()),
+            Refused::OffPath("ghost".into())
+        ]
+    );
+    assert_eq!(from_outside, Err(Refused::OffPath("question".into())));
+    let made = decide(&mut session, "main", Vec::from(on_path)).unwrap();
+    assert_eq!(
+        opened(&made),
+        ["from kept", "from question"].map(CallId::from)
     );
 }

@@ -99,6 +99,8 @@ pub enum Refused {
     OpensDecision,
     #[error("{0} would wait on a branch serving a call it nests under")]
     Cycle(CallId),
+    #[error("{0} is not on the path of the branch that makes the call")]
+    OffPath(NodeId),
 }
 
 /// Why a command wrote nothing: it was refused, or the store failed.

@@ -165,8 +165,10 @@ impl<E> Work<'_, E> {
         if new.kind != BRANCH && maker.is_some_and(|maker| maker != &new.branch) {
             return Err(Refused::WorksElsewhere(new.id.clone()).into());
         }
-        if new.from.is_some() && maker.is_none() {
-            return Err(Refused::Outside.into());
+        if let Some(from) = &new.from
+            && !self.on_path(from, maker)?
+        {
+            return Err(Refused::OffPath(from.clone()).into());
         }
         if self.branch(&new.branch)?.is_none() {
             return Err(Refused::UnknownBranch(new.branch.clone()).into());
@@ -178,6 +180,22 @@ impl<E> Work<'_, E> {
             return Err(Refused::Cycle(new.id.clone()).into());
         }
         Ok(())
+    }
+
+    /// Whether `node` is on the path of `branch`, walking back from its tip
+    /// to the node's depth.
+    fn on_path(&mut self, node: &NodeId, branch: Option<&BranchName>) -> Result<bool, Error<E>> {
+        let Some(branch) = branch else {
+            return Ok(false);
+        };
+        let tip = self.branch(branch)?.and_then(|branch| branch.tip.clone());
+        if tip.as_ref() == Some(node) {
+            return Ok(true);
+        }
+        let Some(node) = self.node(node)? else {
+            return Ok(false);
+        };
+        Ok(self.back_to(tip.as_ref(), node.depth)?.contains(&node.id))
     }
 
     /// Cycles: whether `target` serves `call` or a call above it, found by

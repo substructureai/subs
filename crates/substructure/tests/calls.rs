@@ -136,7 +136,7 @@ fn a_refused_command_writes_nothing() {
             Refused::Outside,
             Refused::Outside,
             Refused::Misaddressed("main".into()),
-            Refused::Outside,
+            Refused::OffPath("ghost".into()),
         ]
     );
     assert_eq!(session.store(), &before);
