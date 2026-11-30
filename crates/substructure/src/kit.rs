@@ -4,16 +4,17 @@ use std::fmt::Debug;
 use serde_json::Value;
 
 use crate::{
-    Action, Actor, BranchName, CallId, Close, Command, Commit, Event, Fork, Id, MemoryStore,
-    NewCall, NodeId, Outcome, Store, Time,
+    Action, Actor, BranchName, Close, Command, Commit, Event, Fork, Id, MemoryStore, NewCall,
+    NodeId, Outcome, Store, Time,
 };
 
 const BRANCHES: [&str; 3] = ["main", "fork", "missing"];
 
 /// Checks that a store does what an actor relies on: commits read back,
-/// a branch reads the events that concern it, paths run root first, a commit at the wrong head changes nothing, and events replayed
-/// into an empty store give the same branches and nodes. `empty` makes an
-/// empty store. Panics on the first failure.
+/// a branch reads the events that concern it, paths run root first, a
+/// commit at the wrong head changes nothing, and events replayed into an
+/// empty store give the same branches and nodes. `empty` makes an empty
+/// store. Panics on the first failure.
 pub fn check_store<S: Store>(empty: impl Fn() -> S)
 where
     S::Error: Debug,
@@ -120,7 +121,7 @@ where
         .unwrap()
         .unwrap()
         .deciding;
-    let call: CallId = deciding.expect("an open decision").id;
+    let call = deciding.expect("an open decision").id;
     let decide = Command::Decide { call, actions };
     actor.apply(Time(1), &branch.into(), decide).unwrap();
 }

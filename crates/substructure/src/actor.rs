@@ -26,8 +26,7 @@ impl<S: Store> Actor<S> {
         let mut work = Work::new(&self.store, self.head, at);
         work.run(branch, command)?;
         work.settle()?;
-        let commit = work.into_commit();
-        self.commit(commit)
+        self.commit(work.into_commit())
     }
 
     /// Folds `events` into the store as if they had been applied here, a
@@ -42,8 +41,7 @@ impl<S: Store> Actor<S> {
             for event in events.by_ref().take(1000) {
                 work.emit(event)?;
             }
-            let commit = work.into_commit();
-            self.commit(commit)?;
+            self.commit(work.into_commit())?;
         }
         Ok(())
     }

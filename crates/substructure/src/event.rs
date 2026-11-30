@@ -16,9 +16,9 @@ pub enum Event {
         attempt: u32,
         executor: String,
     },
-    #[serde(rename = "call.closed")]
     /// `by` is the decision that closed it, directly, by cascade or by
     /// placement.
+    #[serde(rename = "call.closed")]
     CallClosed {
         at: Time,
         call: Call,
@@ -64,9 +64,7 @@ impl Event {
             },
             Event::NodeAppended { branch, .. }
             | Event::BranchForked { branch, .. }
-            | Event::BranchReset { branch, .. } => {
-                vec![branch]
-            }
+            | Event::BranchReset { branch, .. } => vec![branch],
         }
     }
 
