@@ -117,12 +117,12 @@ impl<'a, E> Work<'a, E> {
                     BRANCH => {
                         target.due |= target.serving.is_some();
                         target.mailbox.push(call.clone());
+                        if let Some(maker) = &call.maker {
+                            self.folding(maker)?.open.push(call.clone());
+                        }
                     }
                     DECIDE => serve(target, call, position),
                     _ => target.open.push(call.clone()),
-                }
-                if let (BRANCH, Some(maker)) = (call.kind.as_str(), &call.maker) {
-                    self.folding(maker)?.open.push(call.clone());
                 }
             }
             Event::CallDispatched { .. } => {}
@@ -196,13 +196,7 @@ fn remove(branch: &mut Branch, id: &CallId) {
         branch.serving = None;
         branch.due = false;
     }
-    if branch
-        .deciding
-        .as_ref()
-        .is_some_and(|decision| &decision.id == id)
-    {
-        branch.deciding = None;
-    }
+    branch.deciding.take_if(|decision| &decision.id == id);
     branch.mailbox.retain(|call| &call.id != id);
     branch.open.retain(|call| &call.id != id);
 }
