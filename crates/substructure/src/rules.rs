@@ -402,26 +402,42 @@ fn next_decision(branch: &Branch) -> Option<Call> {
     }
 }
 
-/// Who may do what. Only a branch's own decision appends or calls, and
-/// its calls of other kinds work on its branch. An action from outside
-/// works on the branch it addresses. Only the actor opens decisions.
+/// Who may do what.
 fn allowed(branch: &BranchName, action: &Action, decided: bool) -> Result<(), Refused> {
-    let works_on = match action {
-        Action::Append { .. } | Action::Call(_) if !decided => return Err(Refused::Outside),
-        Action::Call(new) | Action::Send(new) if new.kind == DECIDE => {
-            return Err(Refused::OpensDecision);
-        }
-        Action::Call(new) | Action::Send(new) if new.kind == BRANCH || !decided => &new.branch,
-        Action::Call(new) | Action::Send(new) if &new.branch != branch => {
-            return Err(Refused::WorksElsewhere(new.id.clone()));
-        }
-        Action::Fork(Fork { branch, .. }) | Action::Reset(Reset { branch, .. }) => branch,
-        Action::Append { .. } | Action::Call(_) | Action::Send(_) | Action::Close(_) => branch,
-    };
-    match decided || works_on == branch {
-        true => Ok(()),
-        false => Err(Refused::Misaddressed(branch.clone())),
+    if decided {
+        from_decision(branch, action)
+    } else {
+        from_outside(branch, action)
     }
+}
+
+/// Only the actor opens decisions, and a decision's calls other than branch
+/// calls work on its branch.
+fn from_decision(branch: &BranchName, action: &Action) -> Result<(), Refused> {
+    match action {
+        Action::Call(new) | Action::Send(new) if new.kind == DECIDE => Err(Refused::OpensDecision),
+        Action::Call(new) | Action::Send(new) if new.kind != BRANCH && &new.branch != branch => {
+            Err(Refused::WorksElsewhere(new.id.clone()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Only a branch's own decision appends or calls, only the actor opens
+/// decisions, and an action from outside works on the branch it addresses.
+fn from_outside(branch: &BranchName, action: &Action) -> Result<(), Refused> {
+    let addressed = match action {
+        Action::Append { .. } | Action::Call(_) => return Err(Refused::Outside),
+        Action::Send(new) if new.kind == DECIDE => return Err(Refused::OpensDecision),
+        Action::Send(new) => &new.branch,
+        Action::Fork(fork) => &fork.branch,
+        Action::Reset(reset) => &reset.branch,
+        Action::Close(_) => branch,
+    };
+    if addressed != branch {
+        return Err(Refused::Misaddressed(branch.clone()));
+    }
+    Ok(())
 }
 
 /// The id an action makes, in the one space calls and nodes share.
