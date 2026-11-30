@@ -143,7 +143,7 @@ fn a_refused_command_writes_nothing() {
         [
             Refused::UnknownBranch("nowhere".into()),
             Refused::OpensDecision,
-            Refused::NotServing("orphan".into()),
+            Refused::Idle("orphan".into()),
             Refused::WorksElsewhere("tool".into()),
         ]
     );
@@ -152,10 +152,10 @@ fn a_refused_command_writes_nothing() {
         [
             Refused::UnknownBranch("nowhere".into()),
             Refused::UnknownNode("ghost".into()),
-            Refused::Exists("main".into()),
+            Refused::BranchExists("main".into()),
             Refused::UnknownBranch("fork".into()),
-            Refused::Outside,
-            Refused::Outside,
+            Refused::DecisionOnly,
+            Refused::DecisionOnly,
             Refused::Misaddressed("main".into()),
             Refused::OffPath("ghost".into()),
         ]

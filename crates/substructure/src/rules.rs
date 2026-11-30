@@ -134,7 +134,7 @@ impl<E> Work<'_, E> {
             None => None,
         };
         if waits && current.is_none() {
-            return Err(Refused::NotServing(new.id).into());
+            return Err(Refused::Idle(new.id).into());
         }
         let (parent, cause) = if waits {
             (current, None)
@@ -297,7 +297,7 @@ impl<E> Work<'_, E> {
     fn fork(&mut self, fork: Fork, by: Option<CallId>) -> Result<(), Error<E>> {
         self.known_node(fork.tip.as_ref())?;
         if self.branch(&fork.branch)?.is_some() {
-            return Err(Refused::Exists(fork.branch).into());
+            return Err(Refused::BranchExists(fork.branch).into());
         }
         self.emit(Event::BranchForked {
             at: self.at(),
@@ -427,7 +427,7 @@ fn from_decision(branch: &BranchName, action: &Action) -> Result<(), Refused> {
 /// decisions, and an action from outside works on the branch it addresses.
 fn from_outside(branch: &BranchName, action: &Action) -> Result<(), Refused> {
     let addressed = match action {
-        Action::Append { .. } | Action::Call(_) => return Err(Refused::Outside),
+        Action::Append { .. } | Action::Call(_) => return Err(Refused::DecisionOnly),
         Action::Send(new) if new.kind == DECIDE => return Err(Refused::OpensDecision),
         Action::Send(new) => &new.branch,
         Action::Fork(fork) => &fork.branch,

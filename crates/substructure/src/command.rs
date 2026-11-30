@@ -90,26 +90,40 @@ pub struct Decision {
     pub until: Position,
 }
 
+/// Why a command was refused.
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum Refused {
+    /// The branch does not exist.
     #[error("no branch {0}")]
     UnknownBranch(BranchName),
+    /// The node does not exist.
     #[error("no node {0}")]
     UnknownNode(NodeId),
+    /// A fork names a branch that exists already.
     #[error("the branch {0} exists already")]
-    Exists(BranchName),
+    BranchExists(BranchName),
+    /// A call or an append came from outside. Only a decision can make one.
     #[error("only a decision can call or append")]
-    Outside,
+    DecisionOnly,
+    /// The command was sent to one branch, but its action is for another.
     #[error("the command addresses {0}, but its action is for another branch")]
     Misaddressed(BranchName),
+    /// A decision made a call for another branch. Only branch calls can
+    /// work on another branch.
     #[error("{0} is not a branch call, so it works on the branch that makes it")]
     WorksElsewhere(CallId),
+    /// Something other than the actor tried to open a decide call.
     #[error("only the actor opens decide calls")]
     OpensDecision,
+    /// A branch call would make a branch wait on itself, directly or
+    /// through other branches.
     #[error("{0} would wait on a branch that waits on its maker")]
     Cycle(CallId),
-    #[error("{0} would wait, but its maker serves nothing it could nest under")]
-    NotServing(CallId),
+    /// A call waits under the request its maker is working on, and the
+    /// maker is working on none.
+    #[error("{0} would wait, but its maker is not working on a request")]
+    Idle(CallId),
+    /// A call was made from a node that is not in its maker's history.
     #[error("{0} is not on the path of the branch that makes the call")]
     OffPath(NodeId),
 }
