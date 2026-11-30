@@ -1,8 +1,8 @@
 use crate::work::Work;
 use crate::{BranchName, Command, Commit, Error, Event, Position, Store, Time};
 
-/// A handle on one actor's store. It holds nothing else but the head, so a
-/// command costs what it touches.
+/// A handle on one actor's store. It keeps only the head in memory, so a
+/// command loads only what it touches.
 #[derive(Debug)]
 pub struct Actor<S> {
     store: S,
@@ -15,8 +15,8 @@ impl<S: Store> Actor<S> {
         Ok(Self { store, head })
     }
 
-    /// Checks `command`, addressed to `branch`, commits what it wrote and
-    /// returns its events. A refused command writes nothing.
+    /// Checks `command`, sent to `branch`, writes its events to the store
+    /// and returns them. A refused command writes nothing.
     pub fn apply(
         &mut self,
         at: Time,
@@ -29,8 +29,8 @@ impl<S: Store> Actor<S> {
         self.commit(work.into_commit())
     }
 
-    /// Folds `events` into the store as if they had been applied here, a
-    /// thousand to a commit.
+    /// Writes `events` into the store as if they had been applied here, a
+    /// thousand per commit.
     pub fn replay(
         &mut self,
         events: impl IntoIterator<Item = Event>,

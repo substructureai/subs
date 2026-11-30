@@ -52,8 +52,8 @@ pub struct Time(pub u64);
 /// An index into an actor's log.
 pub type Position = usize;
 
-/// A decision's id: its position through the splitmix64 mix, which is a
-/// bijection, so no two positions share one. Nothing checks it against
+/// A decision's id: its log position, scrambled with splitmix64. The mix is
+/// one-to-one, so no two positions share an id. Nothing checks it against
 /// caller ids, so a caller must not reuse one.
 pub fn decision_id(position: Position) -> CallId {
     let mut mixed = (position as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);

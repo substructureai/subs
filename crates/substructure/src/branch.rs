@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BranchName, Call, CallId, NodeId, Position};
 
-/// A branch keeps its whole present: where it points, who decides for it,
-/// and the open calls it holds.
+/// A branch as it is now: its tip, the worker that decides for it, and its
+/// open calls.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Branch {
     pub name: BranchName,
@@ -15,12 +15,14 @@ pub struct Branch {
     pub queue: Vec<Call>,
     /// Its open decision.
     pub decision: Option<Call>,
-    /// The other open calls it holds: those it made, and those of other
-    /// kinds that work on it.
+    /// Its other open calls: the branch calls it made, and the non-branch
+    /// calls that work on it.
     pub open: Vec<Call>,
-    /// A decision is needed.
+    /// Something happened that its worker has not seen, so it needs a new
+    /// decision.
     pub due: bool,
-    /// Its last decision, and where it started.
     pub last_decision: Option<CallId>,
+    /// Where its last decision opened, or where it was forked. The next
+    /// decision is told what happened from here on.
     pub since: Position,
 }

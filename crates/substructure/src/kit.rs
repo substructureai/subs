@@ -44,7 +44,7 @@ where
     reads_match(replayed.store(), &expected);
 }
 
-/// main serves a turn that forks a subagent, which calls a tool.
+/// main works on a turn that forks a subagent, which calls a tool.
 fn session<S: Store>(store: S) -> Actor<S>
 where
     S::Error: Debug,

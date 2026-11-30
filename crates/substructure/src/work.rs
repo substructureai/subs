@@ -6,7 +6,8 @@ use crate::{
 };
 
 /// The branches and nodes one command touches, loaded from the store on
-/// first touch, and the events it writes. Each event folds in at once.
+/// first touch, and the events it writes. Each event updates them as it is
+/// written.
 pub struct Work<'a, E> {
     store: &'a dyn Store<Error = E>,
     at: Time,
@@ -59,8 +60,8 @@ impl<'a, E> Work<'a, E> {
         }
     }
 
-    /// Learns, in the command's one read, which of the ids it would make
-    /// the store holds already.
+    /// Finds out, in one store read, which of the ids this command would
+    /// make exist already.
     pub fn look_up(&mut self, ids: Vec<Id>) -> Result<(), Error<E>> {
         if !ids.is_empty() {
             let known = self.store.existing(&ids).map_err(Error::Store)?;
@@ -175,8 +176,8 @@ impl<'a, E> Work<'a, E> {
     }
 }
 
-/// A decision works on its parent. If the parent is waiting in the queue,
-/// it becomes the current request.
+/// A decision opens under the request it decides about. If that request is
+/// waiting in the queue, it becomes the current one.
 fn start_decision(branch: &mut Branch, decision: &Call, at: Position) {
     let request = decision.parent.as_ref();
     if let Some(waiting) = branch
@@ -202,14 +203,14 @@ fn remove(branch: &mut Branch, id: &CallId) {
     branch.open.retain(|call| &call.id != id);
 }
 
-/// The open call `id`, if `branch` holds it.
+/// The open call `id` on `branch`, if any.
 pub fn find<'a>(branch: &'a Branch, id: &CallId) -> Option<&'a Call> {
     let held = branch.current.iter().chain(&branch.queue);
     let mut held = held.chain(&branch.decision).chain(&branch.open);
     held.find(|call| &call.id == id)
 }
 
-/// The open calls `branch` made while working on `id`, oldest first.
+/// The open calls on `branch` whose parent is `id`, oldest first.
 pub fn children<'a>(branch: &'a Branch, id: &'a CallId) -> impl Iterator<Item = &'a Call> {
     let made = branch.open.iter().chain(&branch.decision);
     made.filter(move |call| call.parent.as_ref() == Some(id))

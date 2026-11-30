@@ -94,19 +94,19 @@ impl<E> Work<'_, E> {
         }
     }
 
-    /// Repeats: making a node or call whose id exists, in the store or
-    /// earlier in the command, does nothing.
+    /// Making a node or call whose id exists already, in the store or
+    /// earlier in this command, does nothing, so retries are safe.
     fn repeats(&self, action: &Action) -> bool {
         makes(action).is_some_and(|id| self.exists(id))
     }
 
-    /// The open call `id` held by `branch`. Unknown and closed are the same.
+    /// The open call `id` on `branch`, or `None` if it is closed or unknown.
     fn held(&mut self, branch: &BranchName, id: &CallId) -> Result<Option<Call>, Error<E>> {
         let branch = self.branch(branch)?;
         Ok(branch.and_then(|branch| find(branch, id)).cloned())
     }
 
-    /// Branches exist once forked.
+    /// The branch `name`, refused if it was never forked.
     fn existing_branch(&mut self, name: &BranchName) -> Result<&Branch, Error<E>> {
         let branch = self.branch(name)?;
         branch.ok_or_else(|| Refused::UnknownBranch(name.clone()).into())
@@ -121,8 +121,8 @@ impl<E> Work<'_, E> {
         Ok(())
     }
 
-    /// A call waits under what its maker serves; a send starts its own
-    /// tree, with that as its cause.
+    /// A call waits under the request its maker is working on. A send
+    /// starts its own tree, with that request as its cause.
     fn open(
         &mut self,
         new: NewCall,
@@ -193,9 +193,9 @@ impl<E> Work<'_, E> {
         Ok(self.back_to(tip.as_ref(), node.depth)?.contains(&node.id))
     }
 
-    /// No waiting on yourself: whether `target` waits on `waiter`,
-    /// directly or through other branches. A branch waits on the targets
-    /// of the branch calls it holds open.
+    /// Whether `target` waits on `waiter`, directly or through other
+    /// branches. A branch waits on the branches of its open branch calls,
+    /// not counting sends.
     fn waits_on(&mut self, target: &BranchName, waiter: &BranchName) -> Result<bool, Error<E>> {
         let mut seen = HashSet::new();
         let mut next = vec![target.clone()];
@@ -218,8 +218,9 @@ impl<E> Work<'_, E> {
         Ok(false)
     }
 
-    /// One close: a call closes once, after its cascade. A failed decision
-    /// fails what it serves.
+    /// Closes `call` after cancelling every open call under it. A call
+    /// closes only once. If the worker can't decide, the branch's current
+    /// request fails too.
     fn close(
         &mut self,
         call: Call,
@@ -247,8 +248,8 @@ impl<E> Work<'_, E> {
         Ok(())
     }
 
-    /// Cascade: the calls open under `call` are cancelled, innermost first,
-    /// across branches.
+    /// Cancels every open call under `call`, innermost first, on any
+    /// branch.
     fn cancel_children(&mut self, call: &Call, by: Option<&CallId>) -> Result<(), Error<E>> {
         let branch = self.branch(&call.branch)?;
         let made: Vec<Call> = branch.map_or(Vec::new(), |branch| {
@@ -320,9 +321,9 @@ impl<E> Work<'_, E> {
         self.cancel_off_path(&reset.branch, by.as_ref())
     }
 
-    /// Placement: the calls a branch holds that were made from nodes off
-    /// its new path are cancelled. It walks back only as far as the
-    /// shallowest of those nodes.
+    /// Cancels the open calls on branch `name` that were made from nodes no
+    /// longer on its path. It walks back only as far as the shallowest of
+    /// those nodes.
     fn cancel_off_path(&mut self, name: &BranchName, by: Option<&CallId>) -> Result<(), Error<E>> {
         let branch = self.existing_branch(name)?;
         let tip = branch.tip.clone();
@@ -351,8 +352,8 @@ impl<E> Work<'_, E> {
         Ok(())
     }
 
-    /// Opens a decision on every branch in the working set that needs one;
-    /// no other branch changed.
+    /// Opens a decision on each branch this command touched that needs one.
+    /// No other branch changed, so no other can need one.
     pub fn open_decisions(&mut self) -> Result<(), Error<E>> {
         loop {
             let Some(request) = self.loaded().find_map(next_decision) else {
@@ -391,9 +392,10 @@ impl<E> Work<'_, E> {
     }
 }
 
-/// The call a branch decides about next. Lanes: none while a decision is
-/// open. Serving: an idle branch serves its oldest waiting call. Due: a
-/// serving branch decides again when there is news for it.
+/// The request a branch should open a decision for next, if any. A branch
+/// has at most one open decision. An idle branch starts on its oldest
+/// waiting request. A busy branch decides again when something new
+/// happened for it.
 fn next_decision(branch: &Branch) -> Option<Call> {
     match (&branch.decision, &branch.current) {
         (Some(_), _) => None,
@@ -411,8 +413,8 @@ fn allowed(branch: &BranchName, action: &Action, by_decision: bool) -> Result<()
     }
 }
 
-/// Only the actor opens decisions, and a decision's calls other than branch
-/// calls work on its branch.
+/// A decision cannot open a decide call, and only its branch calls can
+/// work on another branch.
 fn from_decision(branch: &BranchName, action: &Action) -> Result<(), Refused> {
     match action {
         Action::Call(new) | Action::Send(new) if new.kind == DECIDE => Err(Refused::OpensDecision),
@@ -423,8 +425,8 @@ fn from_decision(branch: &BranchName, action: &Action) -> Result<(), Refused> {
     }
 }
 
-/// Only a branch's own decision appends or calls, only the actor opens
-/// decisions, and an action from outside works on the branch it addresses.
+/// From outside, nothing can append, call or open a decide call, and an
+/// action must be for the branch the command was sent to.
 fn from_outside(branch: &BranchName, action: &Action) -> Result<(), Refused> {
     let addressed = match action {
         Action::Append { .. } | Action::Call(_) => return Err(Refused::DecisionOnly),

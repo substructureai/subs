@@ -10,10 +10,9 @@ pub enum Command {
     /// An action from outside, such as a person's send, an executor's
     /// close or the host's fork. Only a decision can call or append.
     Act(Action),
-    Decide {
-        call: CallId,
-        actions: Vec<Action>,
-    },
+    /// The worker's answer to an open decision: the actions to take.
+    Decide { call: CallId, actions: Vec<Action> },
+    /// The host handed `call` to an executor.
     Dispatched {
         call: CallId,
         attempt: u32,
@@ -21,14 +20,22 @@ pub enum Command {
     },
 }
 
-/// What a decision does. Appends go to the branch being decided.
+/// Something a command does. An append adds a node to the decision's
+/// branch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    Append { node: NodeId, body: Value },
+    Append {
+        node: NodeId,
+        body: Value,
+    },
     Fork(Fork),
     Reset(Reset),
+    /// Opens a call under the current request. Its maker hears when it
+    /// closes, and closing the request cancels it.
     Call(NewCall),
+    /// Opens a call that starts its own tree, with the current request as
+    /// its cause. Its maker does not hear when it closes.
     Send(NewCall),
     Close(Close),
 }
@@ -80,11 +87,12 @@ impl Close {
     }
 }
 
-/// The body of a decide call: the events from `since` up to `until` that
-/// concern `branch` are what is new.
+/// The body of a decide call. What is new for the worker is the events
+/// from `since` up to `until` that concern `branch`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
     pub branch: BranchName,
+    /// The request to decide about.
     pub current: CallId,
     pub since: Position,
     pub until: Position,

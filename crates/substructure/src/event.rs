@@ -16,8 +16,8 @@ pub enum Event {
         attempt: u32,
         executor: String,
     },
-    /// `by` is the decision that closed it, directly, by cascade or by
-    /// placement.
+    /// `by` is the decision that caused the close, directly or as a side
+    /// effect, or `None` for a close from outside.
     #[serde(rename = "call.closed")]
     CallClosed {
         at: Time,
