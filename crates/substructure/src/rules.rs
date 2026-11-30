@@ -289,27 +289,27 @@ impl<E> Work<'_, E> {
     }
 
     fn fork(&mut self, fork: Fork, by: Option<CallId>) -> Result<(), Error<E>> {
-        self.known_node(fork.at.as_ref())?;
+        self.known_node(fork.tip.as_ref())?;
         if self.branch(&fork.branch)?.is_some() {
             return Err(Refused::Exists(fork.branch).into());
         }
         self.emit(Event::BranchForked {
             at: self.at(),
             branch: fork.branch,
-            tip: fork.at,
+            tip: fork.tip,
             worker: fork.worker,
             by,
         })
     }
 
     fn reset(&mut self, reset: Reset, by: Option<CallId>) -> Result<(), Error<E>> {
-        self.known_node(reset.to.as_ref())?;
+        self.known_node(reset.tip.as_ref())?;
         self.forked(&reset.branch)?;
         let branch = reset.branch.clone();
         self.emit(Event::BranchReset {
             at: self.at(),
             branch: reset.branch,
-            tip: reset.to,
+            tip: reset.tip,
             by: by.clone(),
         })?;
         self.placement(&branch, by.as_ref())

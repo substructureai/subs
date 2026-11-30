@@ -102,18 +102,18 @@ pub fn append(node: &str) -> Action {
     }
 }
 
-pub fn fork(branch: &str, at: Option<&NodeId>) -> Action {
+pub fn fork(branch: &str, tip: Option<&NodeId>) -> Action {
     Action::Fork(Fork {
         branch: branch.into(),
-        at: at.cloned(),
+        tip: tip.cloned(),
         worker: "default".into(),
     })
 }
 
-pub fn reset(branch: &str, to: Option<&NodeId>) -> Action {
+pub fn reset(branch: &str, tip: Option<&NodeId>) -> Action {
     Action::Reset(Reset {
         branch: branch.into(),
-        to: to.cloned(),
+        tip: tip.cloned(),
     })
 }
 

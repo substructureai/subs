@@ -61,10 +61,10 @@ where
         node: node.into(),
         body: node.into(),
     };
-    let create = |branch: &str, at: Option<&str>| {
+    let create = |branch: &str, tip: Option<&str>| {
         Action::Fork(Fork {
             branch: branch.into(),
-            at: at.map(NodeId::from),
+            tip: tip.map(NodeId::from),
             worker: "default".into(),
         })
     };

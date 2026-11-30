@@ -44,20 +44,20 @@ pub struct NewCall {
     pub deadline: Option<Time>,
 }
 
-/// Starts a new branch at node `at`, or as an empty root, with the worker
+/// Starts a new branch at node `tip`, or as an empty root, with the worker
 /// that decides for it from then on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fork {
     pub branch: BranchName,
-    pub at: Option<NodeId>,
+    pub tip: Option<NodeId>,
     pub worker: String,
 }
 
-/// Points an existing branch at another node, or at none.
+/// Points an existing branch at node `tip`, or at none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reset {
     pub branch: BranchName,
-    pub to: Option<NodeId>,
+    pub tip: Option<NodeId>,
 }
 
 /// Closes an open call. `attributes` are opaque, such as token counts.
