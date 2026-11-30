@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::call::{BRANCH, DECIDE};
 use crate::ids::decision_id;
-use crate::work::{Work, find, under};
+use crate::work::{Work, children, find};
 use crate::{
     Action, Branch, BranchName, Call, CallId, Close, Command, Decision, Error, Event, Fork, Id,
     NewCall, Node, NodeId, Outcome, Refused, Reset,
@@ -107,7 +107,7 @@ impl<E> Work<'_, E> {
     }
 
     /// Branches exist once forked.
-    fn forked(&mut self, name: &BranchName) -> Result<&Branch, Error<E>> {
+    fn existing_branch(&mut self, name: &BranchName) -> Result<&Branch, Error<E>> {
         let branch = self.branch(name)?;
         branch.ok_or_else(|| Refused::UnknownBranch(name.clone()).into())
     }
@@ -130,7 +130,7 @@ impl<E> Work<'_, E> {
         waits: bool,
     ) -> Result<(), Error<E>> {
         let current = match maker {
-            Some(maker) => self.forked(maker)?.current.clone(),
+            Some(maker) => self.existing_branch(maker)?.current.clone(),
             None => None,
         };
         if waits && current.is_none() {
@@ -141,7 +141,7 @@ impl<E> Work<'_, E> {
         } else {
             (None, current.map(|current| current.id))
         };
-        self.forked(&new.branch)?;
+        self.existing_branch(&new.branch)?;
         if let Some(from) = &new.from {
             let on_path = match maker {
                 Some(maker) => self.on_path(from, maker)?,
@@ -183,7 +183,7 @@ impl<E> Work<'_, E> {
     /// Whether `node` is on the path of `branch`, walking back from its tip
     /// to the node's depth.
     fn on_path(&mut self, node: &NodeId, branch: &BranchName) -> Result<bool, Error<E>> {
-        let tip = self.forked(branch)?.tip.clone();
+        let tip = self.existing_branch(branch)?.tip.clone();
         if tip.as_ref() == Some(node) {
             return Ok(true);
         }
@@ -228,7 +228,7 @@ impl<E> Work<'_, E> {
         attributes: Option<Value>,
         by: Option<&CallId>,
     ) -> Result<(), Error<E>> {
-        self.cascade(&call, by)?;
+        self.cancel_children(&call, by)?;
         self.emit(Event::CallClosed {
             at: self.at(),
             call: call.clone(),
@@ -249,13 +249,13 @@ impl<E> Work<'_, E> {
 
     /// Cascade: the calls open under `call` are cancelled, innermost first,
     /// across branches.
-    fn cascade(&mut self, call: &Call, by: Option<&CallId>) -> Result<(), Error<E>> {
+    fn cancel_children(&mut self, call: &Call, by: Option<&CallId>) -> Result<(), Error<E>> {
         let branch = self.branch(&call.branch)?;
         let made: Vec<Call> = branch.map_or(Vec::new(), |branch| {
-            under(branch, &call.id).cloned().collect()
+            children(branch, &call.id).cloned().collect()
         });
         for child in made {
-            self.cascade(&child, by)?;
+            self.cancel_children(&child, by)?;
             self.emit(Event::CallClosed {
                 at: self.at(),
                 call: child,
@@ -275,7 +275,7 @@ impl<E> Work<'_, E> {
         body: Value,
         by: CallId,
     ) -> Result<(), Error<E>> {
-        let parent = self.forked(branch)?.tip.clone();
+        let parent = self.existing_branch(branch)?.tip.clone();
         let depth = match &parent {
             Some(parent) => self.node(parent)?.map_or(0, |parent| parent.depth + 1),
             None => 0,
@@ -310,21 +310,21 @@ impl<E> Work<'_, E> {
 
     fn reset(&mut self, reset: Reset, by: Option<CallId>) -> Result<(), Error<E>> {
         self.known_node(reset.tip.as_ref())?;
-        self.forked(&reset.branch)?;
+        self.existing_branch(&reset.branch)?;
         self.emit(Event::BranchReset {
             at: self.at(),
             branch: reset.branch.clone(),
             tip: reset.tip,
             by: by.clone(),
         })?;
-        self.placement(&reset.branch, by.as_ref())
+        self.cancel_off_path(&reset.branch, by.as_ref())
     }
 
     /// Placement: the calls a branch holds that were made from nodes off
     /// its new path are cancelled. It walks back only as far as the
     /// shallowest of those nodes.
-    fn placement(&mut self, name: &BranchName, by: Option<&CallId>) -> Result<(), Error<E>> {
-        let branch = self.forked(name)?;
+    fn cancel_off_path(&mut self, name: &BranchName, by: Option<&CallId>) -> Result<(), Error<E>> {
+        let branch = self.existing_branch(name)?;
         let tip = branch.tip.clone();
         let made_from: Vec<(Call, NodeId)> = branch
             .open
@@ -353,7 +353,7 @@ impl<E> Work<'_, E> {
 
     /// Opens a decision on every branch in the working set that needs one;
     /// no other branch changed.
-    pub fn settle(&mut self) -> Result<(), Error<E>> {
+    pub fn open_decisions(&mut self) -> Result<(), Error<E>> {
         loop {
             let Some(request) = self.loaded().find_map(next_decision) else {
                 return Ok(());
@@ -367,7 +367,7 @@ impl<E> Work<'_, E> {
         let decision = Decision {
             branch: request.branch.clone(),
             current: request.id.clone(),
-            since: self.forked(&request.branch)?.since,
+            since: self.existing_branch(&request.branch)?.since,
             until,
         };
         let call = Call {
@@ -403,8 +403,8 @@ fn next_decision(branch: &Branch) -> Option<Call> {
 }
 
 /// Who may do what.
-fn allowed(branch: &BranchName, action: &Action, decided: bool) -> Result<(), Refused> {
-    if decided {
+fn allowed(branch: &BranchName, action: &Action, by_decision: bool) -> Result<(), Refused> {
+    if by_decision {
         from_decision(branch, action)
     } else {
         from_outside(branch, action)

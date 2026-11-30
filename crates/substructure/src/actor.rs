@@ -25,7 +25,7 @@ impl<S: Store> Actor<S> {
     ) -> Result<Vec<Event>, Error<S::Error>> {
         let mut work = Work::new(&self.store, self.head, at);
         work.run(branch, command)?;
-        work.settle()?;
+        work.open_decisions()?;
         self.commit(work.into_commit())
     }
 

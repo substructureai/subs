@@ -112,13 +112,13 @@ impl<'a, E> Work<'a, E> {
         match event {
             Event::CallOpened { call, .. } => {
                 self.known.insert(Id::from(&call.id));
-                let target = self.folding(&call.branch)?;
+                let target = self.branch_mut(&call.branch)?;
                 match call.kind.as_str() {
                     BRANCH => {
                         target.due |= target.current.is_some();
                         target.queue.push(call.clone());
                         if let Some(maker) = &call.maker {
-                            self.folding(maker)?.open.push(call.clone());
+                            self.branch_mut(maker)?.open.push(call.clone());
                         }
                     }
                     DECIDE => start_decision(target, call, position),
@@ -127,9 +127,9 @@ impl<'a, E> Work<'a, E> {
             }
             Event::CallDispatched { .. } => {}
             Event::CallClosed { call, by, .. } => {
-                remove(self.folding(&call.branch)?, &call.id);
+                remove(self.branch_mut(&call.branch)?, &call.id);
                 if let Some(maker) = &call.maker {
-                    let maker = self.folding(maker)?;
+                    let maker = self.branch_mut(maker)?;
                     maker.open.retain(|open| open.id != call.id);
                     let news = call
                         .parent
@@ -140,7 +140,7 @@ impl<'a, E> Work<'a, E> {
                 }
             }
             Event::NodeAppended { node, branch, .. } => {
-                self.folding(branch)?.tip = Some(node.id.clone());
+                self.branch_mut(branch)?.tip = Some(node.id.clone());
                 self.known.insert(Id::from(&node.id));
                 self.nodes.push(node.clone());
             }
@@ -161,13 +161,13 @@ impl<'a, E> Work<'a, E> {
                 self.changed.insert(branch.clone());
             }
             Event::BranchReset { branch, tip, .. } => {
-                self.folding(branch)?.tip = tip.clone();
+                self.branch_mut(branch)?.tip = tip.clone();
             }
         }
         Ok(())
     }
 
-    fn folding(&mut self, name: &BranchName) -> Result<&mut Branch, Error<E>> {
+    fn branch_mut(&mut self, name: &BranchName) -> Result<&mut Branch, Error<E>> {
         self.branch(name)?;
         self.changed.insert(name.clone());
         let branch = self.branches.get_mut(name).and_then(Option::as_mut);
@@ -210,7 +210,7 @@ pub fn find<'a>(branch: &'a Branch, id: &CallId) -> Option<&'a Call> {
 }
 
 /// The open calls `branch` made while working on `id`, oldest first.
-pub fn under<'a>(branch: &'a Branch, id: &'a CallId) -> impl Iterator<Item = &'a Call> {
+pub fn children<'a>(branch: &'a Branch, id: &'a CallId) -> impl Iterator<Item = &'a Call> {
     let made = branch.open.iter().chain(&branch.decision);
     made.filter(move |call| call.parent.as_ref() == Some(id))
 }
