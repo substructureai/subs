@@ -396,7 +396,7 @@ proptest! {
     }
 
     #[test]
-    fn a_branch_serves_one_call_and_has_at_most_one_decision(steps in steps()) {
+    fn a_branch_works_on_one_request_and_has_at_most_one_decision(steps in steps()) {
         for session in run(steps) {
             let calls = Calls::of(&session);
             let current = count_by(calls.current().map(|call| call.branch.clone()));

@@ -5,7 +5,7 @@ use substructure::{Action, CallId, Close, DECIDE, Decision, NewCall, Outcome, Re
 use support::*;
 
 #[test]
-fn an_idle_branch_serves_a_call_by_deciding_under_it() {
+fn an_idle_branch_starts_a_request_by_opening_a_decision_under_it() {
     let mut session = session();
 
     let turn = send(&mut session, call("turn", "branch", "main"));
@@ -32,7 +32,7 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
 }
 
 #[test]
-fn a_served_call_stays_open_until_the_worker_closes_it() {
+fn the_current_request_stays_open_until_the_worker_closes_it() {
     let mut session = session();
     let turn = turn(&mut session, "turn", "main");
     decide(&mut session, "main", vec![append("note")]).unwrap();
@@ -77,7 +77,7 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
 }
 
 #[test]
-fn a_failed_decision_fails_the_call_it_serves_and_an_ok_close_decides_nothing() {
+fn a_failed_decision_fails_the_current_request_and_an_ok_close_decides_nothing() {
     let mut session = session();
     let failed = turn(&mut session, "failed", "main");
     let next = turn(&mut session, "next", "main");
@@ -93,7 +93,7 @@ fn a_failed_decision_fails_the_call_it_serves_and_an_ok_close_decides_nothing() 
 }
 
 #[test]
-fn calls_that_arrive_while_a_branch_is_busy_are_served_first_in_first_out() {
+fn requests_that_arrive_while_a_branch_is_busy_are_taken_oldest_first() {
     let mut session = session();
     let first = turn(&mut session, "first", "main");
     let second = turn(&mut session, "second", "main");
