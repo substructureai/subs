@@ -88,6 +88,8 @@ impl SessionStore<'_> {
 
     fn write_event(&self, position: Position, event: &Event) -> Result<(), StoreError> {
         let json = serde_json::to_string(event)?;
+        // serde_json can write JSON that is too deep for it to read back.
+        serde_json::from_str::<Event>(&json)?;
         self.db.execute(
             "INSERT INTO events (session, position, event) VALUES (?1, ?2, ?3)",
             params![self.id, position, json],

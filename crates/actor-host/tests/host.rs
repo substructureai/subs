@@ -4,9 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor_host::{Executors, Run, TIMER, Update};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, Close, Command, DECIDE, Decision, Event, NodeId, Outcome, Position,
+    Action, BRANCH, Close, Command, DECIDE, Decision, Event, NewCall, NodeId, Outcome, Position,
+    Time,
 };
 use support::*;
 use tempfile::tempdir;
@@ -118,6 +120,54 @@ async fn a_decision_whose_answer_is_refused_closes_with_error() {
     assert_eq!(request, (Outcome::Error, None));
 }
 
+#[tokio::test]
+async fn an_answer_too_deep_to_read_back_is_not_stored_and_its_call_closes_with_error() {
+    let dir = tempdir().unwrap();
+    let tool = Answer(|_| {
+        let deep = (0..200).fold(Value::Null, |inner, _| json!([inner]));
+        Command::Act(close("tool", deep))
+    });
+    let host = start(dir.path(), only("tool", tool), Executors::new());
+    act(&host, "main", fork("main"));
+    let mut updates = host.subscribe(SESSION, 0).unwrap();
+
+    act(&host, "main", Action::Send(call("tool")));
+
+    let reason = json!("the answer could not be stored");
+    let tool = closed(&mut updates, "tool").await;
+    assert_eq!(tool, (Outcome::Error, Some(reason)));
+    assert!(host.events(SESSION, 0, Position::MAX, None).is_ok());
+}
+
+#[tokio::test]
+async fn a_call_its_answer_leaves_open_closes_with_error() {
+    let dir = tempdir().unwrap();
+    let tool = Answer(|_| Command::Act(close("another call", Value::Null)));
+    let host = start(dir.path(), only("tool", tool), Executors::new());
+    act(&host, "main", fork("main"));
+    let mut updates = host.subscribe(SESSION, 0).unwrap();
+
+    act(&host, "main", Action::Send(call("tool")));
+
+    let reason = json!("the answer did not close the call");
+    let tool = closed(&mut updates, "tool").await;
+    assert_eq!(tool, (Outcome::Error, Some(reason)));
+}
+
+#[tokio::test]
+async fn a_command_applied_outside_the_runtime_runs_its_calls() {
+    let dir = tempdir().unwrap();
+    let tool = Answer(|_| Command::Act(close("tool", Value::Null)));
+    let host = start(dir.path(), only("tool", tool), Executors::new());
+    act(&host, "main", fork("main"));
+    let mut updates = host.subscribe(SESSION, 0).unwrap();
+
+    let thread = std::thread::spawn(move || act(&host, "main", Action::Send(call("tool"))));
+
+    thread.join().unwrap();
+    assert_eq!(closed(&mut updates, "tool").await.0, Outcome::Ok);
+}
+
 #[test]
 fn a_restart_runs_an_open_call_again() {
     let dir = tempdir().unwrap();
@@ -157,6 +207,29 @@ async fn at_its_deadline_a_timer_closes_ok_and_another_call_times_out() {
     assert_eq!(timer, (Outcome::Ok, None));
     let approval = closed(&mut approvals, "approval").await;
     assert_eq!(approval, (Outcome::TimedOut, None));
+}
+
+#[tokio::test]
+async fn an_overdue_call_that_fails_to_close_does_not_block_the_next() {
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), Executors::new(), Executors::new());
+    for (session, deadline) in [("broken", 1), (SESSION, 2)] {
+        let timer = NewCall {
+            deadline: Some(Time(deadline)),
+            ..call(TIMER)
+        };
+        for action in [fork("main"), Action::Send(timer)] {
+            let command = Command::Act(action);
+            host.apply(session, &"main".into(), command).unwrap();
+        }
+    }
+    let db = Connection::open(dir.path().join("sessions.db")).unwrap();
+    let broken = "UPDATE branches SET branch = '' WHERE session = 'broken'";
+    db.execute(broken, []).unwrap();
+
+    let mut updates = host.subscribe(SESSION, 0).unwrap();
+
+    assert_eq!(closed(&mut updates, TIMER).await.0, Outcome::Ok);
 }
 
 #[tokio::test]

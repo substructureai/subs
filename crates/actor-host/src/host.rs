@@ -10,6 +10,7 @@ use substructure::{
     Action, Actor, BRANCH, Branch, BranchName, Call, CallId, Close, Command, DECIDE, Event, Node,
     NodeId, Outcome, Position, Store, Time,
 };
+use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
 
 use crate::stream::Subscribers;
@@ -24,6 +25,7 @@ pub type Error = substructure::Error<StoreError>;
 pub struct Host {
     executors: Executors,
     workers: Executors,
+    runtime: Handle,
     state: Mutex<State>,
 }
 
@@ -35,8 +37,8 @@ struct State {
 
 impl Host {
     /// Runs the open calls in `db`, and every call that opens from now on.
-    /// `executors` are by kind of call, and `workers` by name. Needs a
-    /// tokio runtime.
+    /// `executors` are by kind of call, and `workers` by name. Must be
+    /// called in a tokio runtime, which every call then runs on.
     pub fn start(
         db: Database,
         executors: Executors,
@@ -46,6 +48,7 @@ impl Host {
         let host = Arc::new(Self {
             executors,
             workers,
+            runtime: Handle::current(),
             state: Mutex::new(State {
                 db,
                 subscribers: Subscribers::default(),
@@ -141,7 +144,7 @@ impl Host {
                 let session = session.to_owned();
                 let call = call.clone();
                 let body = body.clone();
-                let task = tokio::spawn(async move {
+                let task = self.runtime.spawn(async move {
                     if let Err(error) = host.run_call(&session, &call, body).await {
                         tracing::error!(%error, session, call = %call.id, "a call's task failed");
                     }
@@ -199,11 +202,16 @@ impl Host {
         });
         let reason = match AssertUnwindSafe(answer).catch_unwind().await {
             Ok(answer) => match self.apply(session, &call.branch, answer) {
+                Ok(_) => "the answer did not close the call".to_owned(),
                 Err(Error::Refused(refused)) => refused.to_string(),
-                applied => return applied.map(drop),
+                Err(Error::Store(error)) => {
+                    tracing::error!(%error, session, call = %call.id, "could not store an answer");
+                    "the answer could not be stored".to_owned()
+                }
             },
             Err(panic) => panic_message(panic),
         };
+        // Does nothing if the answer closed the call.
         self.close(session, call, Outcome::Error, Some(reason.into()))
     }
 
@@ -243,7 +251,9 @@ impl Host {
             } else {
                 Outcome::TimedOut
             };
-            self.close(&session, &call, outcome, None)?;
+            if let Err(error) = self.close(&session, &call, outcome, None) {
+                tracing::error!(%error, session, call = %call.id, "could not close an overdue call");
+            }
         }
         Ok(())
     }
