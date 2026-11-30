@@ -6,12 +6,17 @@ version = 4
 name = "actor-host"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "futures-util",
  "rusqlite",
  "serde",
  "serde_json",
  "substructure",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
+ "tokio-stream",
+ "tracing",
 ]
 
 [[package]]

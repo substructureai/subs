@@ -1,0 +1,54 @@
+use futures_util::StreamExt;
+use futures_util::stream::{self, BoxStream};
+use serde_json::Value;
+use substructure::{CallId, Event, Position};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Event {
+        position: Position,
+        event: Box<Event>,
+    },
+    Progress {
+        call: CallId,
+        body: Value,
+    },
+}
+
+pub type Updates = BoxStream<'static, Update>;
+
+/// How many updates a subscriber can fall behind.
+const BEHIND: usize = 1000;
+
+#[derive(Default)]
+pub struct Subscribers(Vec<Subscriber>);
+
+struct Subscriber {
+    session: String,
+    updates: mpsc::Sender<Update>,
+}
+
+impl Subscribers {
+    /// A stream of `stored`, then of what is published to `session`.
+    pub fn add(&mut self, session: &str, stored: Vec<Update>) -> Updates {
+        let (updates, live) = mpsc::channel(BEHIND);
+        self.0.retain(|subscriber| !subscriber.updates.is_closed());
+        self.0.push(Subscriber {
+            session: session.to_owned(),
+            updates,
+        });
+        stream::iter(stored)
+            .chain(ReceiverStream::new(live))
+            .boxed()
+    }
+
+    /// Drops a subscriber that is gone or too far behind, which ends its
+    /// stream.
+    pub fn publish(&mut self, session: &str, update: Update) {
+        self.0.retain(|subscriber| {
+            subscriber.session != session || subscriber.updates.try_send(update.clone()).is_ok()
+        });
+    }
+}
