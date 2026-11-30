@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::slice;
 
 use serde_json::Value;
 
@@ -7,15 +6,15 @@ use crate::call::{BRANCH, DECIDE};
 use crate::ids::decision_id;
 use crate::work::{Work, find, under};
 use crate::{
-    Action, Branch, BranchName, Call, CallId, Command, Decision, Error, Event, Fork, Id, NewCall,
-    Node, NodeId, Outcome, Refused, Reset,
+    Action, Branch, BranchName, Call, CallId, Close, Command, Decision, Error, Event, Fork, Id,
+    NewCall, Node, NodeId, Outcome, Refused, Reset,
 };
 
 impl<E> Work<'_, E> {
     pub fn run(&mut self, branch: &BranchName, command: Command) -> Result<(), Error<E>> {
         match command {
             Command::Act(action) => {
-                self.look_up(slice::from_ref(&action).iter().filter_map(makes).collect())?;
+                self.look_up(makes(&action).into_iter().collect())?;
                 self.action(branch, action, None)
             }
             Command::Decide { call, actions } => self.decide(branch, &call, actions),
@@ -23,15 +22,17 @@ impl<E> Work<'_, E> {
                 call,
                 attempt,
                 executor,
-            } => match self.held(branch, &call)? {
-                Some(call) => self.emit(Event::CallDispatched {
-                    at: self.at(),
-                    call,
-                    attempt,
-                    executor,
-                }),
-                None => Ok(()),
-            },
+            } => {
+                if let Some(call) = self.held(branch, &call)? {
+                    self.emit(Event::CallDispatched {
+                        at: self.at(),
+                        call,
+                        attempt,
+                        executor,
+                    })?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -79,13 +80,17 @@ impl<E> Work<'_, E> {
             Action::Reset(reset) => self.reset(reset, by),
             Action::Call(new) => self.open(new, maker, true),
             Action::Send(new) => self.open(new, maker, false),
-            Action::Close(close) => match self.held(branch, &close.call)? {
-                Some(call) => {
-                    let (body, attributes) = (close.body, close.attributes);
-                    self.close(call, close.outcome, body, attributes, by.as_ref())
+            Action::Close(Close {
+                call,
+                outcome,
+                body,
+                attributes,
+            }) => {
+                if let Some(call) = self.held(branch, &call)? {
+                    self.close(call, outcome, body, attributes, by.as_ref())?;
                 }
-                None => Ok(()),
-            },
+                Ok(())
+            }
         }
     }
 
@@ -108,12 +113,12 @@ impl<E> Work<'_, E> {
     }
 
     fn known_node(&mut self, node: Option<&NodeId>) -> Result<(), Error<E>> {
-        match node {
-            Some(node) if self.node(node)?.is_none() => {
-                Err(Refused::UnknownNode(node.clone()).into())
-            }
-            _ => Ok(()),
+        if let Some(node) = node
+            && self.node(node)?.is_none()
+        {
+            return Err(Refused::UnknownNode(node.clone()).into());
         }
+        Ok(())
     }
 
     /// A call waits under what its maker serves; a send starts its own
@@ -128,18 +133,27 @@ impl<E> Work<'_, E> {
             Some(maker) => self.forked(maker)?.serving.clone(),
             None => None,
         };
-        let (parent, cause) = match waits {
-            true if served.is_none() => return Err(Refused::NotServing(new.id).into()),
-            true => (served, None),
-            false => (None, served.map(|served| served.id)),
+        if waits && served.is_none() {
+            return Err(Refused::NotServing(new.id).into());
+        }
+        let (parent, cause) = if waits {
+            (served, None)
+        } else {
+            (None, served.map(|served| served.id))
         };
         self.forked(&new.branch)?;
-        if let Some(from) = &new.from
-            && !self.on_path(from, maker)?
-        {
-            return Err(Refused::OffPath(from.clone()).into());
+        if let Some(from) = &new.from {
+            let on_path = match maker {
+                Some(maker) => self.on_path(from, maker)?,
+                None => false,
+            };
+            if !on_path {
+                return Err(Refused::OffPath(from.clone()).into());
+            }
         }
-        if let (true, Some(maker)) = (waits && new.kind == BRANCH, maker)
+        if waits
+            && new.kind == BRANCH
+            && let Some(maker) = maker
             && self.waits_on(&new.branch, maker)?
         {
             return Err(Refused::Cycle(new.id).into());
@@ -159,20 +173,16 @@ impl<E> Work<'_, E> {
             trace: new.trace,
             deadline: new.deadline,
         };
-        let body = new.body;
         self.emit(Event::CallOpened {
             at: self.at(),
             call,
-            body,
+            body: new.body,
         })
     }
 
     /// Whether `node` is on the path of `branch`, walking back from its tip
     /// to the node's depth.
-    fn on_path(&mut self, node: &NodeId, branch: Option<&BranchName>) -> Result<bool, Error<E>> {
-        let Some(branch) = branch else {
-            return Ok(false);
-        };
+    fn on_path(&mut self, node: &NodeId, branch: &BranchName) -> Result<bool, Error<E>> {
         let tip = self.forked(branch)?.tip.clone();
         if tip.as_ref() == Some(node) {
             return Ok(true);
@@ -219,26 +229,22 @@ impl<E> Work<'_, E> {
         by: Option<&CallId>,
     ) -> Result<(), Error<E>> {
         self.cascade(&call, by)?;
-        let served = call
-            .parent
-            .clone()
-            .filter(|_| call.kind == DECIDE && outcome != Outcome::Ok);
-        let branch = call.branch.clone();
         self.emit(Event::CallClosed {
             at: self.at(),
-            call,
+            call: call.clone(),
             outcome,
             body,
             attributes,
             by: by.cloned(),
         })?;
-        match served {
-            Some(served) => match self.held(&branch, &served)? {
-                Some(served) => self.close(served, outcome, None, None, by),
-                None => Ok(()),
-            },
-            None => Ok(()),
+        if call.kind == DECIDE
+            && outcome != Outcome::Ok
+            && let Some(served) = &call.parent
+            && let Some(served) = self.held(&call.branch, served)?
+        {
+            self.close(served, outcome, None, None, by)?;
         }
+        Ok(())
     }
 
     /// Cascade: the calls open under `call` are cancelled, innermost first,
@@ -305,14 +311,13 @@ impl<E> Work<'_, E> {
     fn reset(&mut self, reset: Reset, by: Option<CallId>) -> Result<(), Error<E>> {
         self.known_node(reset.tip.as_ref())?;
         self.forked(&reset.branch)?;
-        let branch = reset.branch.clone();
         self.emit(Event::BranchReset {
             at: self.at(),
-            branch: reset.branch,
+            branch: reset.branch.clone(),
             tip: reset.tip,
             by: by.clone(),
         })?;
-        self.placement(&branch, by.as_ref())
+        self.placement(&reset.branch, by.as_ref())
     }
 
     /// Placement: the calls a branch holds that were made from nodes off
