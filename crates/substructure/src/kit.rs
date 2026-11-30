@@ -115,13 +115,13 @@ fn decide<S: Store>(actor: &mut Actor<S>, branch: &str, actions: Vec<Action>)
 where
     S::Error: Debug,
 {
-    let deciding = actor
+    let decision = actor
         .store()
         .branch(&branch.into())
         .unwrap()
         .unwrap()
-        .deciding;
-    let call = deciding.expect("an open decision").id;
+        .decision;
+    let call = decision.expect("an open decision").id;
     let decide = Command::Decide { call, actions };
     actor.apply(Time(1), &branch.into(), decide).unwrap();
 }

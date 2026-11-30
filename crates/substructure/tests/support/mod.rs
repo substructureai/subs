@@ -59,9 +59,9 @@ pub fn branch<S: Store<Error: Debug>>(session: &Actor<S>, name: &str) -> Branch 
     branch.expect("the branch exists")
 }
 
-pub fn deciding<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> CallId {
-    let deciding = self::branch(session, branch).deciding;
-    deciding.expect("an open decision").id
+pub fn open_decision<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> CallId {
+    let decision = self::branch(session, branch).decision;
+    decision.expect("an open decision").id
 }
 
 pub fn decide<S: Store<Error: Debug>>(
@@ -69,7 +69,7 @@ pub fn decide<S: Store<Error: Debug>>(
     branch: &str,
     actions: Vec<Action>,
 ) -> Result<Vec<Event>, Refused> {
-    let call = deciding(session, branch);
+    let call = open_decision(session, branch);
     apply(session, branch, Command::Decide { call, actions })
 }
 
@@ -117,13 +117,13 @@ pub fn reset(branch: &str, tip: Option<&NodeId>) -> Action {
     })
 }
 
-pub fn serving<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Option<CallId> {
-    self::branch(session, branch).serving.map(|call| call.id)
+pub fn current<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Option<CallId> {
+    self::branch(session, branch).current.map(|call| call.id)
 }
 
-pub fn mailbox<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Vec<CallId> {
-    let mailbox = self::branch(session, branch).mailbox;
-    mailbox.into_iter().map(|call| call.id).collect()
+pub fn queue<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Vec<CallId> {
+    let queue = self::branch(session, branch).queue;
+    queue.into_iter().map(|call| call.id).collect()
 }
 
 pub fn path<S: Store<Error: Debug>>(session: &Actor<S>, branch: &str) -> Vec<NodeId> {

@@ -43,10 +43,10 @@ impl<E> Work<'_, E> {
         id: &CallId,
         actions: Vec<Action>,
     ) -> Result<(), Error<E>> {
-        let deciding = self
+        let decision = self
             .branch(branch)?
-            .and_then(|branch| branch.deciding.clone());
-        let Some(decision) = deciding.filter(|decision| &decision.id == id) else {
+            .and_then(|branch| branch.decision.clone());
+        let Some(decision) = decision.filter(|decision| &decision.id == id) else {
             return Ok(());
         };
         self.look_up(actions.iter().filter_map(makes).collect())?;
@@ -129,17 +129,17 @@ impl<E> Work<'_, E> {
         maker: Option<&BranchName>,
         waits: bool,
     ) -> Result<(), Error<E>> {
-        let served = match maker {
-            Some(maker) => self.forked(maker)?.serving.clone(),
+        let current = match maker {
+            Some(maker) => self.forked(maker)?.current.clone(),
             None => None,
         };
-        if waits && served.is_none() {
+        if waits && current.is_none() {
             return Err(Refused::NotServing(new.id).into());
         }
         let (parent, cause) = if waits {
-            (served, None)
+            (current, None)
         } else {
-            (None, served.map(|served| served.id))
+            (None, current.map(|current| current.id))
         };
         self.forked(&new.branch)?;
         if let Some(from) = &new.from {
@@ -239,10 +239,10 @@ impl<E> Work<'_, E> {
         })?;
         if call.kind == DECIDE
             && outcome != Outcome::Ok
-            && let Some(served) = &call.parent
-            && let Some(served) = self.held(&call.branch, served)?
+            && let Some(request) = &call.parent
+            && let Some(request) = self.held(&call.branch, request)?
         {
-            self.close(served, outcome, None, None, by)?;
+            self.close(request, outcome, None, None, by)?;
         }
         Ok(())
     }
@@ -355,28 +355,28 @@ impl<E> Work<'_, E> {
     /// no other branch changed.
     pub fn settle(&mut self) -> Result<(), Error<E>> {
         loop {
-            let Some(served) = self.loaded().find_map(next_decision) else {
+            let Some(request) = self.loaded().find_map(next_decision) else {
                 return Ok(());
             };
-            self.open_decision(served)?;
+            self.open_decision(request)?;
         }
     }
 
-    fn open_decision(&mut self, served: Call) -> Result<(), Error<E>> {
+    fn open_decision(&mut self, request: Call) -> Result<(), Error<E>> {
         let until = self.position();
         let decision = Decision {
-            branch: served.branch.clone(),
-            serving: served.id.clone(),
-            since: self.forked(&served.branch)?.since,
+            branch: request.branch.clone(),
+            current: request.id.clone(),
+            since: self.forked(&request.branch)?.since,
             until,
         };
         let call = Call {
             id: decision_id(until),
             kind: DECIDE.into(),
-            branch: served.branch,
+            branch: request.branch,
             maker: None,
-            parent: Some(served.id),
-            root: served.root,
+            parent: Some(request.id),
+            root: request.root,
             cause: None,
             from: None,
             trace: None,
@@ -395,10 +395,10 @@ impl<E> Work<'_, E> {
 /// open. Serving: an idle branch serves its oldest waiting call. Due: a
 /// serving branch decides again when there is news for it.
 fn next_decision(branch: &Branch) -> Option<Call> {
-    match (&branch.deciding, &branch.serving) {
+    match (&branch.decision, &branch.current) {
         (Some(_), _) => None,
-        (None, None) => branch.mailbox.first().cloned(),
-        (None, Some(served)) => branch.due.then(|| served.clone()),
+        (None, None) => branch.queue.first().cloned(),
+        (None, Some(current)) => branch.due.then(|| current.clone()),
     }
 }
 

@@ -133,11 +133,11 @@ impl Calls {
         self.opened.iter().filter(|call| self.is_open(&call.id))
     }
 
-    /// The open calls that an open decision serves.
-    fn served(&self) -> impl Iterator<Item = &Call> {
+    /// The open calls that an open decision works on.
+    fn current(&self) -> impl Iterator<Item = &Call> {
         let decisions = self.open().filter(|call| call.kind == DECIDE);
-        let served: HashSet<&CallId> = decisions.filter_map(|call| call.parent.as_ref()).collect();
-        self.open().filter(move |call| served.contains(&call.id))
+        let current: HashSet<&CallId> = decisions.filter_map(|call| call.parent.as_ref()).collect();
+        self.open().filter(move |call| current.contains(&call.id))
     }
 }
 
@@ -220,7 +220,7 @@ impl World {
     fn action(
         &mut self,
         act: Act,
-        deciding: Option<&BranchName>,
+        decider: Option<&BranchName>,
         held: &[CallId],
     ) -> Option<Action> {
         Some(match act {
@@ -236,8 +236,8 @@ impl World {
                     false => support::reset(branch, tip.as_ref()),
                 }
             }
-            Act::Call(make) => Action::Call(self.new_call(make, deciding)),
-            Act::Send(make) => Action::Send(self.new_call(make, deciding)),
+            Act::Call(make) => Action::Call(self.new_call(make, decider)),
+            Act::Send(make) => Action::Send(self.new_call(make, decider)),
             Act::Close { call, outcome } => close(pick(held, call)?, outcome),
         })
     }
@@ -273,9 +273,9 @@ impl World {
             return Vec::new();
         };
         let held = branch
-            .serving
+            .current
             .iter()
-            .chain(&branch.mailbox)
+            .chain(&branch.queue)
             .chain(&branch.open);
         held.map(|call| call.id.clone()).collect()
     }
@@ -388,7 +388,7 @@ proptest! {
             let open: HashSet<CallId> = Calls::of(&session).open().map(|call| call.id.clone()).collect();
             let mut held = HashSet::new();
             for branch in branches(&session) {
-                let holds = branch.serving.iter().chain(&branch.mailbox).chain(&branch.deciding);
+                let holds = branch.current.iter().chain(&branch.queue).chain(&branch.decision);
                 held.extend(holds.chain(&branch.open).map(|call| call.id.clone()));
             }
             prop_assert_eq!(held, open);
@@ -399,11 +399,11 @@ proptest! {
     fn a_branch_serves_one_call_and_has_at_most_one_decision(steps in steps()) {
         for session in run(steps) {
             let calls = Calls::of(&session);
-            let serving = count_by(calls.served().map(|call| call.branch.clone()));
-            let deciding = calls.open().filter(|call| call.kind == DECIDE);
-            let deciding = count_by(deciding.map(|call| call.branch.clone()));
-            prop_assert!(serving.values().all(|&count| count == 1), "{:?}", serving);
-            prop_assert!(deciding.values().all(|&count| count == 1), "{:?}", deciding);
+            let current = count_by(calls.current().map(|call| call.branch.clone()));
+            let decisions = calls.open().filter(|call| call.kind == DECIDE);
+            let decisions = count_by(decisions.map(|call| call.branch.clone()));
+            prop_assert!(current.values().all(|&count| count == 1), "{:?}", current);
+            prop_assert!(decisions.values().all(|&count| count == 1), "{:?}", decisions);
         }
     }
 

@@ -115,13 +115,13 @@ impl<'a, E> Work<'a, E> {
                 let target = self.folding(&call.branch)?;
                 match call.kind.as_str() {
                     BRANCH => {
-                        target.due |= target.serving.is_some();
-                        target.mailbox.push(call.clone());
+                        target.due |= target.current.is_some();
+                        target.queue.push(call.clone());
                         if let Some(maker) = &call.maker {
                             self.folding(maker)?.open.push(call.clone());
                         }
                     }
-                    DECIDE => serve(target, call, position),
+                    DECIDE => start_decision(target, call, position),
                     _ => target.open.push(call.clone()),
                 }
             }
@@ -134,8 +134,8 @@ impl<'a, E> Work<'a, E> {
                     let news = call
                         .parent
                         .as_ref()
-                        .is_some_and(|parent| serves(maker, parent));
-                    let own = by.is_some() && by == &maker.decided;
+                        .is_some_and(|parent| is_current(maker, parent));
+                    let own = by.is_some() && by == &maker.last_decision;
                     maker.due |= news && !own;
                 }
             }
@@ -175,48 +175,49 @@ impl<'a, E> Work<'a, E> {
     }
 }
 
-/// A decision serves its parent, taking it from the mailbox if it waits there.
-fn serve(branch: &mut Branch, decision: &Call, at: Position) {
-    let served = decision.parent.as_ref();
+/// A decision works on its parent. If the parent is waiting in the queue,
+/// it becomes the current request.
+fn start_decision(branch: &mut Branch, decision: &Call, at: Position) {
+    let request = decision.parent.as_ref();
     if let Some(waiting) = branch
-        .mailbox
+        .queue
         .iter()
-        .position(|call| Some(&call.id) == served)
+        .position(|call| Some(&call.id) == request)
     {
-        branch.serving = Some(branch.mailbox.remove(waiting));
+        branch.current = Some(branch.queue.remove(waiting));
     }
-    branch.deciding = Some(decision.clone());
-    branch.decided = Some(decision.id.clone());
+    branch.decision = Some(decision.clone());
+    branch.last_decision = Some(decision.id.clone());
     branch.due = false;
     branch.since = at;
 }
 
 fn remove(branch: &mut Branch, id: &CallId) {
-    if serves(branch, id) {
-        branch.serving = None;
+    if is_current(branch, id) {
+        branch.current = None;
         branch.due = false;
     }
-    branch.deciding.take_if(|decision| &decision.id == id);
-    branch.mailbox.retain(|call| &call.id != id);
+    branch.decision.take_if(|decision| &decision.id == id);
+    branch.queue.retain(|call| &call.id != id);
     branch.open.retain(|call| &call.id != id);
 }
 
 /// The open call `id`, if `branch` holds it.
 pub fn find<'a>(branch: &'a Branch, id: &CallId) -> Option<&'a Call> {
-    let held = branch.serving.iter().chain(&branch.mailbox);
-    let mut held = held.chain(&branch.deciding).chain(&branch.open);
+    let held = branch.current.iter().chain(&branch.queue);
+    let mut held = held.chain(&branch.decision).chain(&branch.open);
     held.find(|call| &call.id == id)
 }
 
-/// The open calls `branch` made while serving `id`, oldest first.
+/// The open calls `branch` made while working on `id`, oldest first.
 pub fn under<'a>(branch: &'a Branch, id: &'a CallId) -> impl Iterator<Item = &'a Call> {
-    let made = branch.open.iter().chain(&branch.deciding);
+    let made = branch.open.iter().chain(&branch.decision);
     made.filter(move |call| call.parent.as_ref() == Some(id))
 }
 
-fn serves(branch: &Branch, id: &CallId) -> bool {
+fn is_current(branch: &Branch, id: &CallId) -> bool {
     branch
-        .serving
+        .current
         .as_ref()
-        .is_some_and(|served| &served.id == id)
+        .is_some_and(|current| &current.id == id)
 }

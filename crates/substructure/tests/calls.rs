@@ -67,7 +67,7 @@ fn making_what_exists_does_nothing_so_retries_are_safe() {
     let retry = act(&mut session, "main", Action::Send(retried)).unwrap();
     turn(&mut session, "turn", "main");
     let decision = Command::Decide {
-        call: deciding(&session, "main"),
+        call: open_decision(&session, "main"),
         actions: vec![
             append("question"),
             append("question"),
@@ -210,7 +210,7 @@ fn timing_out_a_call_cancels_what_it_started_innermost_first_across_branches() {
     )
     .unwrap();
     let later = support::turn(&mut session, "later", "helper");
-    let told_of_later = deciding(&session, "helper");
+    let told_of_later = open_decision(&session, "helper");
 
     let events = close(&mut session, "main", &turn, Outcome::TimedOut).unwrap();
 
@@ -223,6 +223,6 @@ fn timing_out_a_call_cancels_what_it_started_innermost_first_across_branches() {
             (turn, Outcome::TimedOut),
         ]
     );
-    assert_eq!(serving(&session, "main"), None);
-    assert_eq!(serving(&session, "helper"), Some(later));
+    assert_eq!(current(&session, "main"), None);
+    assert_eq!(current(&session, "helper"), Some(later));
 }

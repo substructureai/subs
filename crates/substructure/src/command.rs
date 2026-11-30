@@ -85,7 +85,7 @@ impl Close {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
     pub branch: BranchName,
-    pub serving: CallId,
+    pub current: CallId,
     pub since: Position,
     pub until: Position,
 }

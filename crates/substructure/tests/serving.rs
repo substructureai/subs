@@ -10,7 +10,7 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
 
     let turn = send(&mut session, call("turn", "branch", "main"));
 
-    let decision = opened_call(&session, &deciding(&session, "main"));
+    let decision = opened_call(&session, &open_decision(&session, "main"));
     assert_eq!(
         opened(&events(&session)),
         vec![turn.clone(), decision.id.clone()]
@@ -23,12 +23,12 @@ fn an_idle_branch_serves_a_call_by_deciding_under_it() {
         support::decision(&session, &decision.id),
         Decision {
             branch: "main".into(),
-            serving: turn.clone(),
+            current: turn.clone(),
             since: 0,
             until: 2,
         }
     );
-    assert_eq!(serving(&session, "main"), Some(turn));
+    assert_eq!(current(&session, "main"), Some(turn));
 }
 
 #[test]
@@ -45,17 +45,17 @@ fn a_served_call_stays_open_until_the_worker_closes_it() {
     };
     decide(&mut session, "main", vec![Action::Close(close)]).unwrap();
 
-    assert_eq!(waiting.serving.map(|call| call.id), Some(turn.clone()));
-    assert_eq!(waiting.deciding, None);
+    assert_eq!(waiting.current.map(|call| call.id), Some(turn.clone()));
+    assert_eq!(waiting.decision, None);
     assert_eq!(outcome(&session, &turn), Some(Outcome::Ok));
-    assert_eq!(serving(&session, "main"), Some(message));
+    assert_eq!(current(&session, "main"), Some(message));
 }
 
 #[test]
 fn a_branch_decides_again_when_a_call_it_made_closes() {
     let mut session = session();
     let turn = turn(&mut session, "turn", "main");
-    let first = deciding(&session, "main");
+    let first = open_decision(&session, "main");
     decide(
         &mut session,
         "main",
@@ -66,7 +66,7 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
 
     close(&mut session, "main", &model, Outcome::Ok).unwrap();
 
-    let second = deciding(&session, "main");
+    let second = open_decision(&session, "main");
     let decision = support::decision(&session, &second);
     assert_eq!(opened_call(&session, &second).parent, Some(turn.clone()));
     assert_eq!(decision.since, opened_position(&session, &first));
@@ -81,15 +81,15 @@ fn a_failed_decision_fails_the_call_it_serves_and_an_ok_close_decides_nothing() 
     let mut session = session();
     let failed = turn(&mut session, "failed", "main");
     let next = turn(&mut session, "next", "main");
-    let decision = deciding(&session, "main");
+    let decision = open_decision(&session, "main");
 
     close(&mut session, "main", &decision, Outcome::TimedOut).unwrap();
-    let decision = deciding(&session, "main");
+    let decision = open_decision(&session, "main");
     close(&mut session, "main", &decision, Outcome::Ok).unwrap();
 
     assert_eq!(outcome(&session, &failed), Some(Outcome::TimedOut));
     assert_eq!(outcome(&session, &next), None);
-    assert_eq!(branch(&session, "main").deciding, None);
+    assert_eq!(branch(&session, "main").decision, None);
 }
 
 #[test]
@@ -98,24 +98,21 @@ fn calls_that_arrive_while_a_branch_is_busy_are_served_first_in_first_out() {
     let first = turn(&mut session, "first", "main");
     let second = turn(&mut session, "second", "main");
     let third = turn(&mut session, "third", "main");
-    assert_eq!(
-        mailbox(&session, "main"),
-        vec![second.clone(), third.clone()]
-    );
+    assert_eq!(queue(&session, "main"), vec![second.clone(), third.clone()]);
 
     let done = Close::new(first.clone(), Outcome::Ok);
     decide(&mut session, "main", vec![Action::Close(done)]).unwrap();
 
     assert_eq!(outcome(&session, &first), Some(Outcome::Ok));
-    assert_eq!(serving(&session, "main"), Some(second));
-    assert_eq!(mailbox(&session, "main"), vec![third]);
+    assert_eq!(current(&session, "main"), Some(second));
+    assert_eq!(queue(&session, "main"), vec![third]);
 }
 
 #[test]
 fn a_call_arriving_mid_decision_is_decided_on_once_the_open_decision_closes() {
     let mut session = session();
     let turn = turn(&mut session, "turn", "main");
-    let first = deciding(&session, "main");
+    let first = open_decision(&session, "main");
 
     let arrival = act(
         &mut session,
@@ -126,7 +123,7 @@ fn a_call_arriving_mid_decision_is_decided_on_once_the_open_decision_closes() {
     assert_eq!(opened(&arrival).len(), 1);
 
     let events = decide(&mut session, "main", vec![]).unwrap();
-    let second = deciding(&session, "main");
+    let second = open_decision(&session, "main");
     assert_ne!(first, second);
     assert_eq!(opened(&events), vec![second]);
     assert_eq!(outcome(&session, &turn), None);
@@ -159,8 +156,8 @@ fn a_worker_refuses_merges_or_cancels_waiting_calls() {
     assert_eq!(outcome(&session, &refused), Some(Outcome::Error));
     assert_eq!(outcome(&session, &merged), Some(Outcome::Ok));
     assert_eq!(outcome(&session, &cancelled), Some(Outcome::Cancelled));
-    assert!(mailbox(&session, "main").is_empty());
-    assert_eq!(serving(&session, "main"), Some(turn));
+    assert!(queue(&session, "main").is_empty());
+    assert_eq!(current(&session, "main"), Some(turn));
 }
 
 #[test]
@@ -200,7 +197,7 @@ fn a_worker_is_not_asked_again_about_what_it_closed_itself() {
             ("c".into(), Outcome::Cancelled),
         ]
     );
-    assert_eq!(serving(&session, "main"), Some(turn));
+    assert_eq!(current(&session, "main"), Some(turn));
 }
 
 #[test]
@@ -248,7 +245,7 @@ fn no_branch_waits_on_itself_however_indirectly() {
     assert_eq!(back, Err(Refused::Cycle("asks helper".into())));
     assert!(sent.is_ok());
     assert_eq!(
-        mailbox(&session, "main"),
+        queue(&session, "main"),
         ["asks main", "later"].map(CallId::from)
     );
 }
