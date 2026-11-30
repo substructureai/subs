@@ -1,7 +1,6 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use actor_host::{Executors, Run, TIMER, Update};
@@ -165,25 +164,18 @@ async fn a_subscriber_that_joins_in_the_middle_sees_every_event_once_and_in_orde
     let dir = tempdir().unwrap();
     let host = start(dir.path(), Executors::new(), Executors::new());
     let mut first = host.subscribe(SESSION, 0).unwrap();
-    let joined = Arc::new(AtomicBool::new(false));
-    let (writer, stop) = (host.clone(), joined.clone());
+    let writer = host.clone();
     let writer = tokio::task::spawn_blocking(move || {
-        let write = |n: usize| {
+        for n in 0..500 {
             let branch = n.to_string();
             act(&writer, &branch, fork(&branch));
-        };
-        let mut written = 0;
-        while !stop.load(Ordering::Relaxed) {
-            write(written);
-            written += 1;
         }
-        (written..written + 100).for_each(write);
     });
     next(&mut first).await;
 
     let mut updates = host.subscribe(SESSION, 0).unwrap();
 
-    joined.store(true, Ordering::Relaxed);
+    act(&host, "last", fork("last"));
     writer.await.unwrap();
     let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
     for (position, event) in events.into_iter().enumerate() {

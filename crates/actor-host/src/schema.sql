@@ -32,7 +32,6 @@ CREATE TABLE IF NOT EXISTS nodes (
 CREATE TABLE IF NOT EXISTS calls (
     session TEXT NOT NULL,
     id TEXT NOT NULL,
-    kind TEXT NOT NULL,
     position INTEGER NOT NULL,
     deadline INTEGER,
     attempts INTEGER NOT NULL,

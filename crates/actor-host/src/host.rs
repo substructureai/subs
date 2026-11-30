@@ -54,7 +54,7 @@ impl Host {
         });
         let mut state = host.lock();
         for (session, opened) in &open {
-            host.react(&mut state, session, opened);
+            host.start_or_stop_task(&mut state, session, opened);
         }
         drop(state);
         tokio::spawn(host.clone().watch_deadlines());
@@ -80,7 +80,7 @@ impl Host {
             state.subscribers.publish(session, update);
         }
         for event in &events {
-            self.react(&mut state, session, event);
+            self.start_or_stop_task(&mut state, session, event);
         }
         Ok(events)
     }
@@ -133,15 +133,17 @@ impl Host {
     }
 
     /// Starts a task for a call that opened, and stops a closed call's.
-    fn react(self: &Arc<Self>, state: &mut State, session: &str, event: &Event) {
+    fn start_or_stop_task(self: &Arc<Self>, state: &mut State, session: &str, event: &Event) {
         match event {
             Event::CallOpened { call, body, .. } if call.kind != BRANCH => {
                 let key = (session.to_owned(), call.id.clone());
-                let (host, session) = (self.clone(), session.to_owned());
-                let (call, body) = (call.clone(), body.clone());
+                let host = self.clone();
+                let session = session.to_owned();
+                let call = call.clone();
+                let body = body.clone();
                 let task = tokio::spawn(async move {
-                    if let Err(error) = host.run(&session, &call, body).await {
-                        tracing::error!(%error, session, call = %call.id, "a call did not run");
+                    if let Err(error) = host.run_call(&session, &call, body).await {
+                        tracing::error!(%error, session, call = %call.id, "a call's task failed");
                     }
                 });
                 state.tasks.insert(key, task.abort_handle());
@@ -157,12 +159,17 @@ impl Host {
     }
 
     /// Runs `call`, if it has an executor, and applies the answer.
-    async fn run(self: &Arc<Self>, session: &str, call: &Call, body: Value) -> Result<(), Error> {
-        let branch = self.branch(session, &call.branch).map_err(Error::Store)?;
-        let Some(branch) = branch else {
-            return Ok(());
-        };
+    async fn run_call(
+        self: &Arc<Self>,
+        session: &str,
+        call: &Call,
+        body: Value,
+    ) -> Result<(), Error> {
         let (executors, name) = if call.kind == DECIDE {
+            let branch = self.branch(session, &call.branch).map_err(Error::Store)?;
+            let Some(branch) = branch else {
+                return Ok(());
+            };
             (&self.workers, branch.worker)
         } else {
             (&self.executors, call.kind.clone())
@@ -183,21 +190,21 @@ impl Host {
             return Ok(());
         }
 
-        let run = executor.run(Run {
+        let answer = executor.run(Run {
             host: self.clone(),
             session: session.to_owned(),
             call: call.clone(),
             body,
             attempt,
         });
-        let failure = match AssertUnwindSafe(run).catch_unwind().await {
+        let reason = match AssertUnwindSafe(answer).catch_unwind().await {
             Ok(answer) => match self.apply(session, &call.branch, answer) {
                 Err(Error::Refused(refused)) => refused.to_string(),
                 applied => return applied.map(drop),
             },
-            Err(panic) => message(panic),
+            Err(panic) => panic_message(panic),
         };
-        self.close(session, call, Outcome::Error, Some(failure.into()))
+        self.close(session, call, Outcome::Error, Some(reason.into()))
     }
 
     fn close(
@@ -247,8 +254,7 @@ fn now() -> Time {
     Time(since_epoch.expect("the clock is past 1970").as_millis() as u64)
 }
 
-/// What a panic said.
-fn message(panic: Box<dyn Any + Send>) -> String {
+fn panic_message(panic: Box<dyn Any + Send>) -> String {
     let text = panic.downcast_ref::<&str>().map(|text| text.to_string());
     let text = text.or_else(|| panic.downcast_ref::<String>().cloned());
     text.unwrap_or_else(|| "the executor panicked".to_owned())

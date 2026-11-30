@@ -42,7 +42,7 @@ impl Database {
 
     /// The open calls whose deadline has passed at `now`.
     pub fn overdue_calls(&self, now: Time) -> Result<Vec<(String, Event)>, StoreError> {
-        self.calls("open AND deadline <= ?1", [integer(now.0)])
+        self.calls("open AND deadline <= ?1", [sql_integer(now.0)])
     }
 
     fn calls(&self, which: &str, params: impl Params) -> Result<Vec<(String, Event)>, StoreError> {
@@ -87,9 +87,10 @@ impl SessionStore<'_> {
     }
 
     fn write_event(&self, position: Position, event: &Event) -> Result<(), StoreError> {
+        let json = serde_json::to_string(event)?;
         self.db.execute(
             "INSERT INTO events (session, position, event) VALUES (?1, ?2, ?3)",
-            params![self.id, position, serde_json::to_string(event)?],
+            params![self.id, position, json],
         )?;
         for branch in event.branches() {
             self.db.execute(
@@ -99,11 +100,11 @@ impl SessionStore<'_> {
         }
         match event {
             Event::CallOpened { call, .. } => {
-                let deadline = call.deadline.map(|deadline| integer(deadline.0));
+                let deadline = call.deadline.map(|deadline| sql_integer(deadline.0));
                 self.db.execute(
-                    "INSERT INTO calls (session, id, kind, position, deadline, attempts, open)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, TRUE)",
-                    params![self.id, call.id.0, call.kind, position, deadline],
+                    "INSERT INTO calls (session, id, position, deadline, attempts, open)
+                     VALUES (?1, ?2, ?3, ?4, 0, TRUE)",
+                    params![self.id, call.id.0, position, deadline],
                 )?;
             }
             Event::CallDispatched { call, attempt, .. } => {
@@ -173,7 +174,8 @@ impl Store for SessionStore<'_> {
         until: Position,
         branch: Option<&BranchName>,
     ) -> Result<Vec<Event>, StoreError> {
-        let (since, until) = (integer(since), integer(until));
+        let since = sql_integer(since);
+        let until = sql_integer(until);
         match branch {
             None => self.read(
                 "SELECT event FROM events
@@ -193,7 +195,8 @@ impl Store for SessionStore<'_> {
     fn commit(&mut self, commit: &Commit) -> Result<(), StoreError> {
         // Rolls back if dropped before its commit.
         let transaction = self.db.unchecked_transaction()?;
-        let (at, head) = (commit.at, self.head()?);
+        let at = commit.at;
+        let head = self.head()?;
         if at != head {
             return Err(Fenced { at, head }.into());
         }
@@ -218,6 +221,6 @@ impl Store for SessionStore<'_> {
 }
 
 /// SQLite's integers are signed, so a larger number becomes the largest.
-fn integer(number: impl TryInto<i64>) -> i64 {
+fn sql_integer(number: impl TryInto<i64>) -> i64 {
     number.try_into().unwrap_or(i64::MAX)
 }

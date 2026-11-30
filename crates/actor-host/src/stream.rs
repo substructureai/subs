@@ -20,7 +20,7 @@ pub enum Update {
 pub type Updates = BoxStream<'static, Update>;
 
 /// How many updates a subscriber can fall behind.
-const BEHIND: usize = 1000;
+const MAX_BEHIND: usize = 1000;
 
 #[derive(Default)]
 pub struct Subscribers(Vec<Subscriber>);
@@ -33,7 +33,7 @@ struct Subscriber {
 impl Subscribers {
     /// A stream of `stored`, then of what is published to `session`.
     pub fn add(&mut self, session: &str, stored: Vec<Update>) -> Updates {
-        let (updates, live) = mpsc::channel(BEHIND);
+        let (updates, live) = mpsc::channel(MAX_BEHIND);
         self.0.retain(|subscriber| !subscriber.updates.is_closed());
         self.0.push(Subscriber {
             session: session.to_owned(),
