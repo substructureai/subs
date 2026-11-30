@@ -1,3 +1,3 @@
 [workspace]
-members = ["crates/host", "crates/session", "crates/subs", "crates/substructure"]
+members = ["crates/actor-host", "crates/host", "crates/session", "crates/subs", "crates/substructure"]
 resolver = "2"

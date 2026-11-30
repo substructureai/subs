@@ -1,0 +1,223 @@
+use std::path::Path;
+
+use rusqlite::{Connection, Params, params};
+use serde::de::DeserializeOwned;
+use substructure::{
+    Branch, BranchName, CallId, Commit, Event, Fenced, Id, Node, NodeId, Position, Store, Time,
+};
+use thiserror::Error;
+
+/// One SQLite file that holds every session.
+pub struct Database(Connection);
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Fenced(#[from] Fenced),
+}
+
+impl Database {
+    /// Opens the file at `path`, or creates it.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let db = Connection::open(path)?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        Ok(Self(db))
+    }
+
+    pub fn session(&self, id: &str) -> SessionStore<'_> {
+        SessionStore {
+            db: &self.0,
+            id: id.to_owned(),
+        }
+    }
+
+    /// Every open call, as its session and the event that opened it.
+    pub fn open_calls(&self) -> Result<Vec<(String, Event)>, StoreError> {
+        self.calls("open", [])
+    }
+
+    /// The open calls whose deadline has passed at `now`.
+    pub fn overdue_calls(&self, now: Time) -> Result<Vec<(String, Event)>, StoreError> {
+        self.calls("open AND deadline <= ?1", [integer(now.0)])
+    }
+
+    fn calls(&self, which: &str, params: impl Params) -> Result<Vec<(String, Event)>, StoreError> {
+        let mut query = self.0.prepare(&format!(
+            "SELECT session, event FROM calls JOIN events USING (session, position) WHERE {which}"
+        ))?;
+        let rows = query.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (session, event): (String, String) = row?;
+            Ok((session, serde_json::from_str(&event)?))
+        })
+        .collect()
+    }
+}
+
+/// One session's store.
+pub struct SessionStore<'a> {
+    db: &'a Connection,
+    id: String,
+}
+
+impl SessionStore<'_> {
+    /// How many times `call` has been dispatched.
+    pub fn attempts(&self, call: &CallId) -> Result<u32, StoreError> {
+        let attempts = self.db.query_row(
+            "SELECT attempts FROM calls WHERE session = ?1 AND id = ?2",
+            params![self.id, call.0],
+            |row| row.get(0),
+        )?;
+        Ok(attempts)
+    }
+
+    /// Reads a query's one column of JSON.
+    fn read<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: impl Params,
+    ) -> Result<Vec<T>, StoreError> {
+        let mut query = self.db.prepare(sql)?;
+        let rows = query.query_map(params, |row| row.get::<_, String>(0))?;
+        rows.map(|json| Ok(serde_json::from_str(&json?)?)).collect()
+    }
+
+    fn write_event(&self, position: Position, event: &Event) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT INTO events (session, position, event) VALUES (?1, ?2, ?3)",
+            params![self.id, position, serde_json::to_string(event)?],
+        )?;
+        for branch in event.branches() {
+            self.db.execute(
+                "INSERT INTO event_branches (session, branch, position) VALUES (?1, ?2, ?3)",
+                params![self.id, branch.0, position],
+            )?;
+        }
+        match event {
+            Event::CallOpened { call, .. } => {
+                let deadline = call.deadline.map(|deadline| integer(deadline.0));
+                self.db.execute(
+                    "INSERT INTO calls (session, id, kind, position, deadline, attempts, open)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, TRUE)",
+                    params![self.id, call.id.0, call.kind, position, deadline],
+                )?;
+            }
+            Event::CallDispatched { call, attempt, .. } => {
+                self.db.execute(
+                    "UPDATE calls SET attempts = ?3 WHERE session = ?1 AND id = ?2",
+                    params![self.id, call.id.0, attempt],
+                )?;
+            }
+            Event::CallClosed { call, .. } => {
+                self.db.execute(
+                    "UPDATE calls SET open = FALSE WHERE session = ?1 AND id = ?2",
+                    params![self.id, call.id.0],
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Store for SessionStore<'_> {
+    type Error = StoreError;
+
+    fn head(&self) -> Result<Position, StoreError> {
+        let head = self.db.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM events WHERE session = ?1",
+            [&self.id],
+            |row| row.get(0),
+        )?;
+        Ok(head)
+    }
+
+    fn branch(&self, name: &BranchName) -> Result<Option<Branch>, StoreError> {
+        let mut found = self.read(
+            "SELECT branch FROM branches WHERE session = ?1 AND name = ?2",
+            params![self.id, name.0],
+        )?;
+        Ok(found.pop())
+    }
+
+    fn node(&self, id: &NodeId) -> Result<Option<Node>, StoreError> {
+        let mut found = self.read(
+            "SELECT node FROM nodes WHERE session = ?1 AND id = ?2",
+            params![self.id, id.0],
+        )?;
+        Ok(found.pop())
+    }
+
+    fn existing(&self, ids: &[Id]) -> Result<Vec<Id>, StoreError> {
+        let mut query = self.db.prepare(
+            "SELECT 1 FROM calls WHERE session = ?1 AND id = ?2
+             UNION ALL
+             SELECT 1 FROM nodes WHERE session = ?1 AND id = ?2",
+        )?;
+        let mut existing = Vec::new();
+        for id in ids {
+            if query.exists(params![self.id, id.0])? {
+                existing.push(id.clone());
+            }
+        }
+        Ok(existing)
+    }
+
+    fn events(
+        &self,
+        since: Position,
+        until: Position,
+        branch: Option<&BranchName>,
+    ) -> Result<Vec<Event>, StoreError> {
+        let (since, until) = (integer(since), integer(until));
+        match branch {
+            None => self.read(
+                "SELECT event FROM events
+                 WHERE session = ?1 AND position >= ?2 AND position < ?3
+                 ORDER BY position",
+                params![self.id, since, until],
+            ),
+            Some(branch) => self.read(
+                "SELECT event FROM event_branches JOIN events USING (session, position)
+                 WHERE session = ?1 AND position >= ?2 AND position < ?3 AND branch = ?4
+                 ORDER BY position",
+                params![self.id, since, until, branch.0],
+            ),
+        }
+    }
+
+    fn commit(&mut self, commit: &Commit) -> Result<(), StoreError> {
+        // Rolls back if dropped before its commit.
+        let transaction = self.db.unchecked_transaction()?;
+        let (at, head) = (commit.at, self.head()?);
+        if at != head {
+            return Err(Fenced { at, head }.into());
+        }
+        for (position, event) in (at..).zip(&commit.events) {
+            self.write_event(position, event)?;
+        }
+        for branch in &commit.branches {
+            self.db.execute(
+                "INSERT OR REPLACE INTO branches (session, name, branch) VALUES (?1, ?2, ?3)",
+                params![self.id, branch.name.0, serde_json::to_string(branch)?],
+            )?;
+        }
+        for node in &commit.nodes {
+            self.db.execute(
+                "INSERT INTO nodes (session, id, node) VALUES (?1, ?2, ?3)",
+                params![self.id, node.id.0, serde_json::to_string(node)?],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+/// SQLite's integers are signed, so a larger number becomes the largest.
+fn integer(number: impl TryInto<i64>) -> i64 {
+    number.try_into().unwrap_or(i64::MAX)
+}
