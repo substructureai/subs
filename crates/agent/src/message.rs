@@ -1,3 +1,4 @@
+use actor_host::Blob;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -67,5 +68,11 @@ pub enum Part {
     Reasoning {
         provider: Provider,
         block: Value,
+    },
+    /// Stored content, such as an attached file.
+    Blob {
+        blob: Blob,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
 }

@@ -1,12 +1,18 @@
-use crate::{Error, Message, ModelCall, Part, Provider, Role, anthropic, openai};
+use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role, anthropic, openai};
 
-/// `provider`'s request body for `call` from `path`, streaming.
-pub fn render(path: &[Message], call: &ModelCall, provider: Provider) -> Result<Vec<u8>, Error> {
+/// `provider`'s request body for `call` from `path`, streaming. `contents`
+/// holds the bytes of the path's blobs, by hash.
+pub fn render(
+    path: &[Message],
+    call: &ModelCall,
+    provider: Provider,
+    contents: &Contents,
+) -> Result<Vec<u8>, Error> {
     check(path)?;
-    Ok(match provider {
-        Provider::Anthropic => anthropic::render(path, call),
-        Provider::Openai => openai::render(path, call),
-    })
+    match provider {
+        Provider::Anthropic => anthropic::render(path, call, contents),
+        Provider::Openai => openai::render(path, call, contents),
+    }
 }
 
 /// Every tool call is answered before any other message follows it.

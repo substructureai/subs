@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Executor, Run};
+use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use reqwest::{Response, StatusCode};
@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 
 use crate::error::say;
-use crate::{Catalog, Error, Llm, Message, ModelCall, Parser, Provider, Reply, render};
+use crate::{
+    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Provider, Reply, render,
+};
 
 /// Tries per call, when the provider is busy, unreachable or cut off.
 const TRIES: u32 = 4;
@@ -19,10 +21,12 @@ const MOST_WAIT: Duration = Duration::from_secs(60);
 const SILENCE: Duration = Duration::from_secs(300);
 
 /// Runs `model` calls on the model blocks they name, as the catalog has
-/// them. OpenAI's API also serves OpenRouter.
+/// them, with the blobs on their paths. OpenAI's API also serves
+/// OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
     catalog: Arc<dyn Catalog>,
+    blobs: Arc<dyn Blobs>,
 }
 
 /// Why a try failed, and how long to wait before the next, if one could
@@ -33,11 +37,12 @@ struct Failed {
 }
 
 impl ModelExecutor {
-    pub fn new(catalog: Arc<dyn Catalog>) -> Self {
+    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>) -> Self {
         let http = reqwest::Client::builder().read_timeout(SILENCE).build();
         Self {
             http: http.expect("an HTTP client"),
             catalog,
+            blobs,
         }
     }
 
@@ -47,7 +52,9 @@ impl ModelExecutor {
         let llm = self.catalog.llm(&call.llm).await.map_err(say)?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
         call.cache_key.get_or_insert_with(|| run.session.clone());
-        let body = render(&path(run)?, &call, llm.provider).map_err(say)?;
+        let path = path(run)?;
+        let contents = self.contents(&path).await?;
+        let body = render(&path, &call, llm.provider, &contents).map_err(say)?;
         let mut tried = 0;
         loop {
             tried += 1;
@@ -60,6 +67,22 @@ impl ModelExecutor {
                 Err(failed) => return Err(failed.reason),
             }
         }
+    }
+
+    /// The bytes of the blobs on `path`, by hash.
+    async fn contents(&self, path: &[Message]) -> Result<Contents, String> {
+        let mut contents = Contents::new();
+        let parts = path.iter().flat_map(|message| &message.content);
+        for part in parts {
+            if let Part::Blob { blob, .. } = part
+                && !contents.contains_key(&blob.hash)
+            {
+                let found = self.blobs.get(&blob.hash).await.map_err(say)?;
+                let (bytes, _) = found.ok_or_else(|| say(Error::Unstored(blob.hash.clone())))?;
+                contents.insert(blob.hash.clone(), bytes);
+            }
+        }
+        Ok(contents)
     }
 
     async fn try_once(

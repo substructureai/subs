@@ -1,4 +1,5 @@
 mod anthropic;
+mod blob;
 mod call;
 mod catalog;
 mod config;
@@ -12,6 +13,7 @@ mod render;
 mod reply;
 mod worker;
 
+pub use blob::Contents;
 pub use call::{ModelCall, Provider, Tool};
 pub use catalog::{Agent, Catalog, CatalogError, Llm, Manifest, McpServer};
 pub use decide::{MODEL, TOOL, decide};

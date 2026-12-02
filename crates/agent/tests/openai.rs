@@ -1,5 +1,7 @@
 mod support;
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 use substructure_agent::{
     Delta, Error, Message, ModelCall, Parser, Part, Provider, Stop, Usage, render,
@@ -7,7 +9,7 @@ use substructure_agent::{
 use support::*;
 
 fn request(path: &[Message], call: &ModelCall) -> Value {
-    serde_json::from_slice(&render(path, call, Provider::Openai).unwrap()).unwrap()
+    serde_json::from_slice(&render(path, call, Provider::Openai, &HashMap::new()).unwrap()).unwrap()
 }
 
 #[test]
@@ -105,4 +107,27 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
     let cut = &stream[..stream.find(r#""choices":[],"usage""#).unwrap()];
     let cut = &cut[..cut.rfind('\n').unwrap()];
     assert_eq!(parse(Provider::Openai, cut).unwrap_err(), Error::Unfinished);
+}
+
+#[test]
+fn a_tool_results_images_follow_the_tool_results_as_a_user_message() {
+    let (path, contents) = attached(Provider::Openai);
+    let call = model_call(Provider::Openai);
+    let bytes = render(&path[..4], &call, Provider::Openai, &contents).unwrap();
+    let request: Value = serde_json::from_slice(&bytes).unwrap();
+
+    let messages = request["messages"].as_array().unwrap();
+    let roles: Vec<&Value> = messages.iter().map(|m| &m["role"]).collect();
+    assert_eq!(
+        roles,
+        ["system", "user", "assistant", "tool", "tool", "user"]
+    );
+    assert_eq!(
+        messages[3]["content"],
+        json!([{"type": "text", "text": "lib.rs main.rs"}])
+    );
+    let image =
+        json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw=="}});
+    assert_eq!(messages[5]["content"], json!([image]));
+    assert_eq!(messages[1]["content"][1], image);
 }

@@ -3,9 +3,12 @@
 pub mod mcp;
 pub mod provider;
 
+use std::collections::HashMap;
+
+use actor_host::Blob;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool, render,
+    Contents, Delta, Error, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool, render,
 };
 
 /// A current model with an effort, so thinking settings are in the bytes.
@@ -84,12 +87,41 @@ pub fn conversation(provider: Provider) -> Vec<Message> {
     ]
 }
 
+/// A blob part of `bytes`, and its bytes by hash.
+pub fn blob(bytes: &[u8], mime: &str, name: &str) -> (Part, (String, Vec<u8>)) {
+    let blob = Blob::new(bytes, mime).unwrap();
+    let contents = (blob.hash.clone(), bytes.to_vec());
+    let name = Some(name.into());
+    (Part::Blob { blob, name }, contents)
+}
+
+/// The conversation with an image and a text file attached to its first
+/// message, and an image in its first tool result.
+pub fn attached(provider: Provider) -> (Vec<Message>, Contents) {
+    let (image, png) = blob(b"\x89PNG", "image/png", "shot.png");
+    let (notes, md) = blob(b"# Notes\nRead src first.\n", "text/markdown", "notes.md");
+    let mut path = conversation(provider);
+    path[0].content.extend([image.clone(), notes]);
+    path[2].content.push(image);
+    (path, HashMap::from([png, md]))
+}
+
+/// The conversation, and the conversation with attachments.
+pub fn cases(provider: Provider) -> [(Vec<Message>, Contents); 2] {
+    [(conversation(provider), HashMap::new()), attached(provider)]
+}
+
 /// Each request the path makes: every prefix that ends on a user message or
 /// the last result of a turn's tool calls.
-pub fn requests(path: &[Message], call: &ModelCall, provider: Provider) -> Vec<Vec<u8>> {
+pub fn requests(
+    path: &[Message],
+    call: &ModelCall,
+    provider: Provider,
+    contents: &Contents,
+) -> Vec<Vec<u8>> {
     (1..=path.len())
         .filter(|&end| path[end - 1].role != Role::Assistant)
-        .filter_map(|end| render(&path[..end], call, provider).ok())
+        .filter_map(|end| render(&path[..end], call, provider, contents).ok())
         .collect()
 }
 

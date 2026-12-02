@@ -1,7 +1,8 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{Message, ModelCall, Part, Provider, Role};
+use crate::blob::{Inline, inline};
+use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role};
 
 const MAX_TOKENS: u64 = 64_000;
 
@@ -28,7 +29,7 @@ struct Turn {
     content: Vec<Value>,
 }
 
-pub fn render(path: &[Message], call: &ModelCall) -> Vec<u8> {
+pub fn render(path: &[Message], call: &ModelCall, contents: &Contents) -> Result<Vec<u8>, Error> {
     let mut system: Vec<Value> = match call.system.as_str() {
         "" => Vec::new(),
         text => vec![json!({"type": "text", "text": text})],
@@ -38,7 +39,7 @@ pub fn render(path: &[Message], call: &ModelCall) -> Vec<u8> {
         .iter()
         .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.input_schema}))
         .collect();
-    let mut messages = turns(path);
+    let mut messages = turns(path, contents)?;
 
     let cache = match &call.cache_ttl {
         Some(ttl) => json!({"type": "ephemeral", "ttl": ttl}),
@@ -66,7 +67,7 @@ pub fn render(path: &[Message], call: &ModelCall) -> Vec<u8> {
         tools,
         messages,
     };
-    serde_json::to_vec(&request).expect("a request serializes")
+    Ok(serde_json::to_vec(&request).expect("a request serializes"))
 }
 
 fn breakpoint(block: Option<&mut Value>, cache: &Value) {
@@ -76,17 +77,18 @@ fn breakpoint(block: Option<&mut Value>, cache: &Value) {
 }
 
 /// Tool results are user turns, and turns of one role merge.
-fn turns(path: &[Message]) -> Vec<Turn> {
+fn turns(path: &[Message], contents: &Contents) -> Result<Vec<Turn>, Error> {
     let mut turns: Vec<Turn> = Vec::new();
     for message in path {
+        let blocks = blocks(&message.content, contents)?;
         let (role, content) = match message.role {
-            Role::User => ("user", blocks(&message.content)),
-            Role::Assistant => ("assistant", blocks(&message.content)),
+            Role::User => ("user", blocks),
+            Role::Assistant => ("assistant", blocks),
             Role::Tool => {
                 let mut result = json!({
                     "type": "tool_result",
                     "tool_use_id": message.tool_call_id,
-                    "content": blocks(&message.content),
+                    "content": blocks,
                 });
                 if message.error {
                     result["is_error"] = json!(true);
@@ -100,16 +102,16 @@ fn turns(path: &[Message]) -> Vec<Turn> {
             _ => turns.push(Turn { role, content }),
         }
     }
-    turns
+    Ok(turns)
 }
 
 /// Empty text is refused, and a tool's input must be an object.
-fn blocks(content: &[Part]) -> Vec<Value> {
+fn blocks(content: &[Part], contents: &Contents) -> Result<Vec<Value>, Error> {
     content
         .iter()
         .filter_map(|part| match part {
             Part::Text { text } if text.is_empty() => None,
-            Part::Text { text } => Some(json!({"type": "text", "text": text})),
+            Part::Text { text } => Some(Ok(json!({"type": "text", "text": text}))),
             Part::ToolCall {
                 id,
                 name,
@@ -119,13 +121,30 @@ fn blocks(content: &[Part]) -> Vec<Value> {
                     Value::Object(_) => arguments.clone(),
                     _ => json!({}),
                 };
-                Some(json!({"type": "tool_use", "id": id, "name": name, "input": input}))
+                Some(Ok(
+                    json!({"type": "tool_use", "id": id, "name": name, "input": input}),
+                ))
             }
             Part::Reasoning {
                 provider: Provider::Anthropic,
                 block,
-            } => Some(block.clone()),
+            } => Some(Ok(block.clone())),
             Part::Reasoning { .. } => None,
+            Part::Blob { blob, name } => Some(inline(blob, name.as_deref(), contents).map(block)),
         })
         .collect()
+}
+
+fn block(inline: Inline) -> Value {
+    let base64 =
+        |mime: &str, data: String| json!({"type": "base64", "media_type": mime, "data": data});
+    match inline {
+        Inline::Image { mime, base64: data } => {
+            json!({"type": "image", "source": base64(&mime, data)})
+        }
+        Inline::Pdf { base64: data, .. } => {
+            json!({"type": "document", "source": base64("application/pdf", data)})
+        }
+        Inline::Text(text) => json!({"type": "text", "text": text}),
+    }
 }

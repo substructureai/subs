@@ -1,5 +1,7 @@
 mod support;
 
+use std::collections::HashMap;
+
 use substructure_agent::{Error, Message, Provider, render};
 use support::*;
 
@@ -12,14 +14,15 @@ fn a_tool_call_must_be_answered_before_anything_else() {
     ];
     let unanswered = Err(Error::Unanswered("c2".into()));
     assert_eq!(
-        render(&asked, &model, Provider::Anthropic),
+        render(&asked, &model, Provider::Anthropic, &HashMap::new()),
         Err(Error::Unanswered("c1".into()))
     );
     assert_eq!(
         render(
             &[&asked[..], &[Message::tool("c1", "a")]].concat(),
             &model,
-            Provider::Anthropic
+            Provider::Anthropic,
+            &HashMap::new()
         ),
         unanswered
     );
@@ -29,7 +32,7 @@ fn a_tool_call_must_be_answered_before_anything_else() {
     ]
     .concat();
     assert_eq!(
-        render(&interrupted, &model, Provider::Anthropic),
+        render(&interrupted, &model, Provider::Anthropic, &HashMap::new()),
         unanswered
     );
 }
@@ -39,7 +42,7 @@ fn a_tool_result_must_answer_an_open_call() {
     let model = model_call(Provider::Openai);
     let stray = [Message::user("Hi."), Message::tool("c1", "a")];
     assert_eq!(
-        render(&stray, &model, Provider::Anthropic),
+        render(&stray, &model, Provider::Anthropic, &HashMap::new()),
         Err(Error::Unasked("c1".into()))
     );
     let twice = [
@@ -49,7 +52,7 @@ fn a_tool_result_must_answer_an_open_call() {
         Message::tool("c1", "a"),
     ];
     assert_eq!(
-        render(&twice, &model, Provider::Anthropic),
+        render(&twice, &model, Provider::Anthropic, &HashMap::new()),
         Err(Error::Unasked("c1".into()))
     );
 }

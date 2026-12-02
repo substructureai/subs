@@ -1,11 +1,14 @@
 mod support;
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 use substructure_agent::{Delta, Error, Message, ModelCall, Part, Provider, Stop, Usage, render};
 use support::*;
 
 fn request(path: &[Message], call: &ModelCall) -> Value {
-    serde_json::from_slice(&render(path, call, Provider::Anthropic).unwrap()).unwrap()
+    serde_json::from_slice(&render(path, call, Provider::Anthropic, &HashMap::new()).unwrap())
+        .unwrap()
 }
 
 fn kinds(turn: &Value) -> Vec<&str> {
@@ -30,6 +33,7 @@ fn breakpoints_sit_on_the_system_the_last_tool_and_the_last_two_user_turns() {
         &conversation(Provider::Anthropic),
         &call,
         Provider::Anthropic,
+        &HashMap::new(),
     ) {
         let request: Value = serde_json::from_slice(&bytes).unwrap();
         let turns = request["messages"].as_array().unwrap();
@@ -81,6 +85,7 @@ fn the_next_request_reads_back_what_the_last_one_wrote() {
         &conversation(Provider::Anthropic),
         &model_call(Provider::Anthropic),
         Provider::Anthropic,
+        &HashMap::new(),
     );
     for pair in requests.windows(2) {
         let [earlier, later] =

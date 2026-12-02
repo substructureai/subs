@@ -15,15 +15,15 @@ pub async fn serve(
     catalog: Arc<dyn Catalog>,
     listener: TcpListener,
 ) -> Result<()> {
+    let blobs = Arc::new(SqliteBlobs::open(database)?);
     let mcp = Arc::new(McpExecutor::new(catalog.clone()));
-    let model = Arc::new(ModelExecutor::new(catalog.clone()));
+    let model = Arc::new(ModelExecutor::new(catalog.clone(), blobs.clone()));
     let executors = HashMap::from([
         (MODEL.to_owned(), model as Arc<dyn Executor>),
         (TOOL.to_owned(), mcp.clone()),
         (DECIDE.to_owned(), Arc::new(Worker::new(catalog, mcp))),
     ]);
     let host = Host::start(database, executors)?;
-    let blobs = Arc::new(SqliteBlobs::open(database)?);
     tracing::info!(address = %listener.local_addr()?, "serving");
     axum::serve(listener, router(host, blobs)).await?;
     Ok(())

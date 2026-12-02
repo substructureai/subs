@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actor_host::{Executor, Host, Run, Update, Updates};
+use actor_host::{Blobs, Executor, Host, Run, SqliteBlobs, Update, Updates};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use futures_util::StreamExt;
@@ -115,13 +115,18 @@ fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
 /// servers.
 fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>) -> Arc<Host> {
     let mcp = Arc::new(McpExecutor::new(catalog.clone()));
-    let model = Arc::new(ModelExecutor::new(catalog.clone()));
+    let model = Arc::new(ModelExecutor::new(catalog.clone(), blobs(dir)));
     let executors = HashMap::from([
         (MODEL.to_owned(), model as Arc<dyn Executor>),
         (TOOL.to_owned(), tools.unwrap_or_else(|| mcp.clone())),
         (DECIDE.to_owned(), Arc::new(Worker::new(catalog, mcp))),
     ]);
     Host::start(dir.join("sessions.db"), executors).unwrap()
+}
+
+/// The blobs in the database in `dir`.
+fn blobs(dir: &Path) -> Arc<dyn Blobs> {
+    Arc::new(SqliteBlobs::open(dir.join("sessions.db")).unwrap())
 }
 
 /// Starts `main` and sends it a turn.
