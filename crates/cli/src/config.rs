@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use substructure_agent::{Agent, Llm, Manifest, McpServer, Profile, Provider, size};
+use substructure_agent::{
+    Agent, Llm, Manifest, McpServer, Profile, Provider, RemoteExecutor, RemoteWorker, size,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +27,11 @@ pub struct Config {
     /// Models' profiles over what is found, by model id.
     #[serde(default)]
     pub model: BTreeMap<String, Profile>,
+    #[serde(default)]
+    pub worker: BTreeMap<String, RemoteWorker>,
+    /// Remote executors, by the kind of call they run.
+    #[serde(default)]
+    pub executor: BTreeMap<String, RemoteExecutor>,
     /// Where `system_file`s are read from: beside the config file.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -57,7 +64,7 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if it names an llm or mcp server it does not define, or
+    /// Refused if it names an llm, mcp server or worker it does not define, or
     /// gives an agent both `system` and `system_file`, or a field that is
     /// not a table of a worker's settings.
     pub fn parse(text: &str) -> Result<Self> {
@@ -73,6 +80,12 @@ impl Config {
             if let Some(mcp) = agent.mcp.iter().find(|mcp| !config.mcp.contains_key(*mcp)) {
                 bail!("agent {name} uses mcp {mcp}, which is not defined");
             }
+            if agent.worker != "default" && !config.worker.contains_key(&agent.worker) {
+                bail!(
+                    "agent {name} uses worker {}, which is not defined",
+                    agent.worker
+                );
+            }
             if system_file.is_some() && !agent.system.is_empty() {
                 bail!("agent {name} has both system and system_file");
             }
@@ -86,6 +99,8 @@ impl Config {
         let mut manifest = Manifest {
             mcp: self.mcp.clone().into_iter().collect(),
             models: self.model.clone().into_iter().collect(),
+            workers: self.worker.clone().into_iter().collect(),
+            executors: self.executor.clone().into_iter().collect(),
             ..Manifest::default()
         };
         for (name, llm) in &self.llm {

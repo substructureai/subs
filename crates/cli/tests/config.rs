@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use subs_v2::Config;
-use substructure_agent::{Catalog, Input, Profile, Provider};
+use substructure_agent::{Base, Catalog, Input, Profile, Provider};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
@@ -30,6 +30,21 @@ mcp = ["files"]
 
 [agent.default.default]
 max_inline = 4096
+
+[agent.researcher]
+llm = "claude"
+model = "claude-opus-5-5"
+worker = "files"
+
+[worker.files]
+url = "https://my-app.example/worker"
+base = "default"
+headers = { authorization = "Bearer worker" }
+timeout = "20s"
+
+[executor.read_file]
+url = "https://my-app.example/read-file"
+headers = { authorization = "Bearer executor" }
 
 [mcp.files]
 url = "http://localhost:8931/mcp"
@@ -77,6 +92,16 @@ fn the_example_parses() {
         agent.workers["default"],
         serde_json::json!({"max_inline": 4096})
     );
+    assert_eq!(agent.worker, "default");
+    assert_eq!(config.agent["researcher"].agent.worker, "files");
+    let worker = &config.worker["files"];
+    assert_eq!(worker.url, "https://my-app.example/worker");
+    assert_eq!(worker.base, Some(Base::Default));
+    assert_eq!(worker.headers["authorization"], "Bearer worker");
+    assert_eq!(worker.timeout, Duration::from_secs(20));
+    let read_file = &config.executor["read_file"];
+    assert_eq!(read_file.url, "https://my-app.example/read-file");
+    assert_eq!(read_file.headers["authorization"], "Bearer executor");
     let files = &config.mcp["files"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
     assert_eq!(files.headers["authorization"], "Bearer token");
@@ -100,7 +125,8 @@ fn unwritten_settings_are_the_usual_ones() {
         "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
          [llm.gpt]\nprovider = \"openai\"\n\
          [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n\
-         [mcp.files]\nurl = \"http://localhost:8931/mcp\"\n",
+         [mcp.files]\nurl = \"http://localhost:8931/mcp\"\n\
+         [worker.files]\nurl = \"http://localhost:8932/worker\"\n",
     )
     .unwrap();
 
@@ -109,6 +135,9 @@ fn unwritten_settings_are_the_usual_ones() {
     let usual = (3, Duration::from_secs(60), Duration::from_secs(300));
     assert_eq!((gpt.retries, gpt.max_retry_wait, gpt.stream_timeout), usual);
     assert_eq!(plain.mcp["files"].timeout, Duration::from_secs(10));
+    assert_eq!(plain.agent["default"].agent.worker, "default");
+    let files = &plain.worker["files"];
+    assert_eq!((files.base, files.timeout), (None, Duration::from_secs(60)));
 }
 
 #[test]
@@ -132,6 +161,8 @@ fn a_size_or_duration_must_say_its_unit() {
     assert!(field.contains("unknown field `caches`"), "{field}");
     let field = refused("retries", "retry");
     assert!(field.contains("unknown field `retry`"), "{field}");
+    let base = refused("base = \"default\"", "base = \"plain\"");
+    assert!(base.contains("unknown variant `plain`"), "{base}");
 }
 
 #[test]
@@ -148,6 +179,10 @@ fn a_name_that_is_not_defined_is_refused() {
     assert_eq!(
         refused("mcp = [\"files\"]", "mcp = [\"files\", \"web\"]"),
         "agent default uses mcp web, which is not defined"
+    );
+    assert_eq!(
+        refused("worker = \"files\"", "worker = \"web\""),
+        "agent researcher uses worker web, which is not defined"
     );
     assert_eq!(
         refused("effort", "system = \"You help.\"\neffort"),
@@ -172,6 +207,11 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
         .unwrap();
 
     assert_eq!(manifest.agents["default"].system, "You help.");
+    let files = manifest.worker("files").await.unwrap().unwrap();
+    assert_eq!(files.url, "https://my-app.example/worker");
+    let read_file = manifest.executor("read_file").await.unwrap().unwrap();
+    assert_eq!(read_file.url, "https://my-app.example/read-file");
+    assert_eq!(manifest.executor("model").await.unwrap(), None);
     let claude = manifest.llm("claude").await.unwrap().unwrap();
     assert_eq!(
         (claude.key.as_str(), claude.base_url.as_deref()),
