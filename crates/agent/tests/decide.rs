@@ -96,6 +96,7 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         std::slice::from_ref(&second),
         Some(&"asked".into()),
         &turn,
+        None,
         &template,
         &HashMap::new(),
     )
@@ -125,6 +126,7 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         &[first],
         Some(node),
         &turn,
+        None,
         &template,
         &HashMap::new(),
     )
@@ -162,6 +164,7 @@ fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
         &[reset.clone(), cancelled("c1")],
         Some(&question),
         &"turn".into(),
+        None,
         &template,
         &HashMap::new(),
     )
@@ -174,6 +177,7 @@ fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
         &new,
         Some(&question),
         &"turn".into(),
+        None,
         &template,
         &HashMap::new(),
     )
@@ -197,6 +201,7 @@ fn a_request_that_waited_starts_when_its_turn_comes() {
         &[],
         Some(&"before".into()),
         &"turn".into(),
+        None,
         &template,
         &HashMap::new(),
     )

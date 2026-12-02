@@ -4,9 +4,9 @@ use std::sync::Arc;
 use actor_host::{Executor, Run};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use substructure::{Action, Close, Command, Decision, Outcome};
+use substructure::{Action, Close, Command, Decision, Event, Outcome};
 
-use crate::{Catalog, McpExecutor, ModelCall, decide};
+use crate::{Catalog, McpExecutor, ModelCall, config, decide};
 
 /// Runs decisions. Each runs the agent its branch names, as the catalog has
 /// it now, with the tools of its servers.
@@ -27,23 +27,39 @@ impl Worker {
         let (host, session, branch) = (&run.host, &run.session, &decision.branch);
         let branch = host.branch(session, branch).map_err(say)?;
         let branch = branch.ok_or("the branch is gone")?;
-        let (template, servers) = self.agent(&branch.worker).await?;
         let opened = host.opened(session, &decision.current).map_err(say)?;
-        let start = opened.map_or(decision.since, |(position, _)| position);
+        let (start, request) = match opened {
+            Some((position, Event::CallOpened { body, .. })) => (position, body),
+            _ => (decision.since, Value::Null),
+        };
+        // A request that changes the config may change the model block.
+        let mut config = config::of(branch.state.as_ref());
+        config.extend(request["config"].as_object().cloned().unwrap_or_default());
+        let llm = config.get("llm").and_then(Value::as_str);
+        let (template, servers) = self.agent(&branch.worker, llm).await?;
         let events = |since, until| host.events(session, since, until, Some(&branch.name));
         let context = events(start, decision.since).map_err(say)?;
         let new = events(decision.since, decision.until).map_err(say)?;
-        let (tip, current) = (branch.tip.as_ref(), &decision.current);
-        Ok(decide(&context, &new, tip, current, &template, &servers))
+        let (tip, state) = (branch.tip.as_ref(), branch.state.as_ref());
+        let current = &decision.current;
+        Ok(decide(
+            &context, &new, tip, current, state, &template, &servers,
+        ))
     }
 
-    /// Agent `name`'s model call, and the server that offers each of its
-    /// tools. Its tools are in the same order every time, by server.
-    async fn agent(&self, name: &str) -> Result<(ModelCall, HashMap<String, String>), String> {
+    /// Agent `name`'s model call, on model block `llm` if given, and the
+    /// server that offers each of its tools. The call's provider is its
+    /// block's, and its tools are in the same order every time, by server.
+    async fn agent(
+        &self,
+        name: &str,
+        llm: Option<&str>,
+    ) -> Result<(ModelCall, HashMap<String, String>), String> {
         let agent = self.catalog.agent(name).await.map_err(say)?;
         let agent = agent.ok_or_else(|| format!("no agent is named {name}"))?;
-        let llm = self.catalog.llm(&agent.llm).await.map_err(say)?;
-        let llm = llm.ok_or_else(|| format!("no llm is named {}", agent.llm))?;
+        let block = llm.unwrap_or(&agent.llm).to_owned();
+        let llm = self.catalog.llm(&block).await.map_err(say)?;
+        let llm = llm.ok_or_else(|| format!("no llm is named {block}"))?;
         let mut names = agent.mcp.clone();
         names.sort();
         let (mut tools, mut servers) = (Vec::new(), HashMap::new());
@@ -59,7 +75,7 @@ impl Worker {
             }
         }
         let template = ModelCall {
-            llm: agent.llm,
+            llm: block,
             provider: llm.provider,
             model: agent.model,
             system: agent.system,

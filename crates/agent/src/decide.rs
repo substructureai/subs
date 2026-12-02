@@ -13,7 +13,8 @@ pub const MODEL: &str = "model";
 pub const TOOL: &str = "tool";
 
 /// What an agent with model call `template`, whose tools are offered by
-/// `servers`, does for request `current`, and the state it passes on.
+/// `servers`, does for request `current`, and the state it passes on from
+/// the branch's `state`.
 /// `new` is the decision's range, and each close in it is acted on here
 /// and never again; `context` is the turn before it. The model is asked
 /// only when nothing is in flight, so one round of tool calls is open at
@@ -23,10 +24,11 @@ pub fn decide(
     new: &[Event],
     tip: Option<&NodeId>,
     current: &CallId,
+    state: Option<&Value>,
     template: &ModelCall,
     servers: &HashMap<String, String>,
 ) -> (Vec<Action>, Value) {
-    let mut config = config::passed_on(new);
+    let mut config = config::of(state);
     let actions = actions(context, new, tip, current, template, servers, &mut config);
     (actions, json!({ "config": config }))
 }

@@ -45,9 +45,6 @@ impl ModelExecutor {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await.map_err(say)?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
-        if llm.provider != call.provider {
-            return Err(format!("llm {} is not {:?}", call.llm, call.provider));
-        }
         let body = render(&path(run)?, &call).map_err(say)?;
         let mut tried = 0;
         loop {

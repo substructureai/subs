@@ -1,20 +1,15 @@
 use serde_json::{Map, Value};
-use substructure::{DECIDE, Event};
 
 use crate::ModelCall;
 
 /// The settings a session may change.
-const SETTINGS: [&str; 5] = ["llm", "provider", "model", "effort", "system"];
+const SETTINGS: [&str; 4] = ["llm", "model", "effort", "system"];
 
 /// A session's changes to its agent's settings.
 pub type Config = Map<String, Value>;
 
-/// The config the last decision in `new` passed on.
-pub fn passed_on(new: &[Event]) -> Config {
-    let state = new.iter().rev().find_map(|event| match event {
-        Event::CallClosed { call, body, .. } if call.kind == DECIDE => body.as_ref(),
-        _ => None,
-    });
+/// The config in a worker's state.
+pub fn of(state: Option<&Value>) -> Config {
     let config = state.and_then(|state| state["config"].as_object());
     config.cloned().unwrap_or_default()
 }
