@@ -14,6 +14,9 @@ pub struct Actions {
     pub list: Vec<Action>,
     /// The branch's state from now on; none keeps it as it is.
     pub state: Option<Value>,
+    /// The base64 bytes of the images and PDFs shown on the branch, which a
+    /// forked subagent's path holds too.
+    pub shown: u64,
     branch: BranchName,
     request: CallId,
     tip: Option<NodeId>,
@@ -27,6 +30,7 @@ impl Actions {
         Self {
             list: Vec::new(),
             state: None,
+            shown: 0,
             branch: turn.branch.name.clone(),
             request: turn.id.clone(),
             tip: turn.branch.tip.clone(),
@@ -93,11 +97,13 @@ impl Actions {
 
     /// Calls subagent `tool`, the agent it is named after, for the model's
     /// tool call `id`, on a new branch: an empty root, or for a forked one,
-    /// at node `at`. It is called with the tool call and its depth, one
-    /// below this branch's.
+    /// at node `at`. It is called with the tool call, its depth, one below
+    /// this branch's, and what its path has shown: `shown` for a forked
+    /// one, else 0.
     pub fn call_subagent(&mut self, tool: &Tool, id: &str, arguments: &Value, at: Option<NodeId>) {
         let branch = BranchName(Uuid::new_v4().to_string());
-        let tip = at.filter(|_| tool.context == Some(Context::Fork));
+        let forked = tool.context == Some(Context::Fork);
+        let tip = at.filter(|_| forked);
         self.list.push(Action::Fork(Fork {
             branch: branch.clone(),
             tip,
@@ -108,6 +114,7 @@ impl Actions {
             "arguments": arguments,
             "tool_call_id": id,
             "depth": self.depth + 1,
+            "shown": if forked { self.shown } else { 0 },
         });
         self.call_on(branch, BRANCH, body);
     }

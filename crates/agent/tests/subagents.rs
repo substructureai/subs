@@ -5,16 +5,17 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Host, Update, Updates};
+use actor_host::{Executor, Host, Run, Update, Updates};
+use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Agent, Context, Llm, MODEL, Manifest, Message, Provider, Subagent, Worker,
+    Agent, Context, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Provider, Subagent, Worker,
 };
 use support::host::*;
 use support::provider::{Answer, serve};
-use support::{assert_extends, sse};
+use support::{assert_extends, mcp, sse};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -54,18 +55,36 @@ fn lead_and_researcher() -> HashMap<String, Agent> {
     HashMap::from([("lead".into(), lead), ("researcher".into(), researcher)])
 }
 
-fn host(dir: &Path, url: &str, agents: HashMap<String, Agent>) -> Arc<Host> {
+/// `agents` on an Anthropic model block at `url`.
+fn manifest(url: &str, agents: HashMap<String, Agent>) -> Manifest {
     let llm = Llm {
         base_url: Some(url.into()),
         key: "key".into(),
         ..Llm::new(Provider::Anthropic)
     };
-    let manifest = Manifest {
+    Manifest {
         agents,
         llms: HashMap::from([("claude".into(), llm)]),
         ..Manifest::default()
-    };
-    host_with(dir, Arc::new(manifest), |t| Arc::new(Worker(t)), vec![])
+    }
+}
+
+fn host(dir: &Path, url: &str, agents: HashMap<String, Agent>) -> Arc<Host> {
+    let manifest = Arc::new(manifest(url, agents));
+    host_with(dir, manifest, |t| Arc::new(Worker(t)), vec![])
+}
+
+/// Answers every MCP call with `file`.
+struct Gives(Part);
+
+#[async_trait]
+impl Executor for Gives {
+    async fn run(&self, run: Run) -> Command {
+        Command::Act(Action::Close(Close {
+            body: Some(json!([self.0])),
+            ..Close::new(run.call.id, Outcome::Ok)
+        }))
+    }
 }
 
 /// The model calling subagent `agent` as `t1`.
@@ -247,4 +266,45 @@ async fn a_failed_subagent_gives_an_error_result_and_the_turn_goes_on() {
     let sent = sent(&provider);
     let result = &sent[2]["messages"][2]["content"][0];
     assert_eq!(result["is_error"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forked_subagent_counts_what_its_parents_path_has_shown() {
+    let provider = serve(vec![
+        delegates("lead", "Read two.pdf too."),
+        asks(&[tool_use(0, "r1", "read", json!({"path": "two.pdf"}))]),
+        answer("Two is too big."),
+        answer("Done."),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let pdf = [b"%PDF-".to_vec(), vec![b'.'; 20_000_000 - 5]].concat();
+    let one = attach(dir.path(), &pdf, "application/pdf", "one.pdf").await;
+    let two = attach(dir.path(), &pdf, "application/pdf", "two.pdf").await;
+    let lead = Agent {
+        mcp: vec!["files".into()],
+        ..agent("claude-opus-5-5", "You lead.", &[("lead", Context::Fork)])
+    };
+    let server = McpServer {
+        url: mcp::serve().await,
+        headers: Default::default(),
+        timeout: Duration::from_secs(10),
+    };
+    let manifest = Manifest {
+        mcp: HashMap::from([("files".into(), server)]),
+        ..manifest(&provider.url, HashMap::from([("lead".into(), lead)]))
+    };
+    let gives: Arc<dyn Executor> = Arc::new(Gives(two));
+    let worker = |t| Arc::new(Worker(t)) as Arc<dyn Executor>;
+    let host = host_with(dir.path(), Arc::new(manifest), worker, vec![(MCP, gives)]);
+
+    let asked = asking("Read one.pdf.", vec![one]);
+    let mut updates = turn_in(&host, SESSION, "lead", asked).await;
+
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    let sent = sent(&provider);
+    assert_eq!(sent[1]["messages"][0]["content"][1]["type"], "document");
+    let result = &sent[2]["messages"][2]["content"][0]["content"];
+    let named = "File two.pdf (application/pdf, 20000000 bytes) is not shown.";
+    assert_eq!(result[0]["text"], named);
 }

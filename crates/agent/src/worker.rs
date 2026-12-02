@@ -31,11 +31,17 @@ struct State {
 
 impl Worker {
     /// A request with a `config` body changes the settings; any other is a
-    /// turn.
+    /// turn. A new branch counts as shown what its request says, as a forked
+    /// subagent's does.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run)?;
         let state = turn.branch.state.clone().unwrap_or_default();
         let mut state: State = serde_json::from_value(state).unwrap_or_default();
+        if turn.branch.state.is_none() {
+            let request = turn.request.as_ref();
+            let shown = request.and_then(|request| request["shown"].as_u64());
+            state.shown = shown.unwrap_or(0);
+        }
         let mut actions = Actions::new(&turn);
         let change = turn
             .request
@@ -83,6 +89,7 @@ impl Worker {
         rules: &mut Rules,
     ) -> Result<Actions, String> {
         let mut actions = Actions::new(turn);
+        actions.shown = rules.shown;
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
