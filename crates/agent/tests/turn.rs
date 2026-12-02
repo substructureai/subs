@@ -560,6 +560,7 @@ async fn an_mcp_result_is_kept_whole_and_the_worker_names_what_it_does_not_show(
         blob(&result[4]),
         ("text/plain".into(), 8, Some("notes.txt".into()))
     );
+    assert_eq!(blob(&result[6]), ("text/plain".into(), 6, None));
     let link = json!({"type": "resource_link", "uri": "file:///big.log", "name": "big.log"});
     let Part::Text { text, .. } = &result[5] else {
         panic!("text: {:?}", result[5]);
@@ -572,7 +573,10 @@ async fn an_mcp_result_is_kept_whole_and_the_worker_names_what_it_does_not_show(
         .iter()
         .map(|b| b["type"].as_str().unwrap())
         .collect();
-    assert_eq!(types, ["text", "image", "text", "document", "text"]);
+    assert_eq!(
+        types,
+        ["text", "image", "text", "document", "text", "document"]
+    );
     let named = sent[2]["text"].as_str().unwrap();
     assert!(
         named.ends_with(" (audio/mpeg, 3 bytes) is not shown."),
@@ -788,6 +792,31 @@ async fn a_request_over_what_the_model_takes_is_refused_unsent() {
     assert!(provider.requests.lock().unwrap().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn files_shown_on_a_branch_leave_room_in_what_the_model_takes() {
+    let provider = serve(vec![answer("One."), answer("Two.")]).await;
+    let dir = tempdir().unwrap();
+    let host = host(
+        dir.path(),
+        Arc::new(manifest(&provider.url)),
+        Some(Arc::new(Files)),
+    );
+    let pdf = [b"%PDF-".to_vec(), vec![b'.'; 20_000_000 - 5]].concat();
+    let one = attach(dir.path(), &pdf, "application/pdf", "one.pdf").await;
+    let two = attach(dir.path(), &pdf, "application/pdf", "two.pdf").await;
+
+    let mut updates = turn_in(&host, SESSION, "default", asking("Read it.", vec![one])).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    send(&host, SESSION, "next", asking("And this?", vec![two])).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let sent = sent(&provider);
+    assert_eq!(sent[0][0]["content"][1]["type"], "document");
+    assert_eq!(sent[1][0]["content"][1]["type"], "document");
+    let named = "File two.pdf (application/pdf, 20000000 bytes) is not shown.";
+    assert_eq!(sent[1][2]["content"][1]["text"], named);
+}
+
 /// A tool call reading `arguments`, as the `index`th block.
 fn reads(index: usize, id: &str, arguments: Value) -> [Value; 2] {
     tool_use(index, id, "read_attachment", arguments)
@@ -939,7 +968,7 @@ async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment
     let sent = sent(&provider);
     let named = &sent[1][2]["content"][0]["content"];
     let words = format!(
-        "File {hash} (text/plain, 204800 bytes) is not shown. Read it with read_attachment, blob {hash}."
+        "A file (text/plain, 204800 bytes) is not shown. Read it with read_attachment, blob {hash}."
     );
     assert_eq!(named, &json!([{"type": "text", "text": words}]));
     let results = sent[2][4]["content"].as_array().unwrap();

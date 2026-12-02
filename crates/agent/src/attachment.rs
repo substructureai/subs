@@ -3,7 +3,7 @@ use serde_json::json;
 
 use crate::blob::looks_like;
 use crate::error::say;
-use crate::{FILES, Kind, Message, Part, Role, Tool};
+use crate::{FILES, Kind, Part, Tool};
 
 /// The tool that reads lines of a text file only named in a message, run
 /// by the `files` executor. It reads `start_line` to `end_line`, from 1.
@@ -44,75 +44,69 @@ impl File<'_> {
     }
 }
 
-/// `message` with each file's size read from `blobs`. A file `not_shown`
-/// gives text for is kept, not shown, and named by that text after it.
-/// A tool result's text is judged as a `text/plain` file, whether inline
-/// or kept in `blobs`, and text not shown is kept there. Refused if a file
-/// is not stored.
-pub async fn attach(
+/// File `hash` with its size as stored, shown unless `not_shown` names
+/// it, and then the text that names it.
+pub async fn file(
     blobs: &dyn Blobs,
-    message: Message,
-    not_shown: &(dyn Fn(&File) -> Option<String> + Sync),
-) -> Result<Message, String> {
-    let output = message.role == Role::Tool;
-    let mut content = Vec::with_capacity(message.content.len());
-    for mut part in message.content {
-        let mut named = None;
-        match &mut part {
-            Part::Blob {
-                hash,
-                size,
-                mime,
-                name,
-                shown,
-            } => {
-                let bytes = stored(blobs, hash).await?;
-                *size = bytes.len() as u64;
-                let file = File {
-                    hash,
-                    mime,
-                    name: name.as_deref(),
-                    bytes: &bytes,
-                };
-                named = not_shown(&file).map(Part::text);
-                *shown = named.is_none();
-            }
-            Part::Text {
-                text,
-                blob,
-                size,
-                shown,
-            } if output && (!text.is_empty() || blob.is_some()) => {
-                let bytes = match blob {
-                    Some(hash) => stored(blobs, hash).await?,
-                    None => text.as_bytes().to_vec(),
-                };
-                let hash = match blob {
-                    Some(hash) => hash.clone(),
-                    None => Blob::new(&bytes).hash,
-                };
-                let file = File {
-                    hash: &hash,
-                    mime: "text/plain",
-                    name: None,
-                    bytes: &bytes,
-                };
-                named = not_shown(&file).map(Part::text);
-                *shown = named.is_none();
-                if !*shown && blob.is_none() {
-                    blobs.put(bytes.clone()).await.map_err(say)?;
-                    (*text, *blob) = (String::new(), Some(hash));
-                }
-                if blob.is_some() {
-                    *size = bytes.len() as u64;
-                }
-            }
-            _ => {}
-        }
-        content.push(part);
-        content.extend(named);
+    hash: String,
+    mime: String,
+    name: Option<String>,
+    not_shown: &mut impl FnMut(&File) -> Option<String>,
+) -> Result<(Part, Option<Part>), String> {
+    let bytes = stored(blobs, &hash).await?;
+    let file = File {
+        hash: &hash,
+        mime: &mime,
+        name: name.as_deref(),
+        bytes: &bytes,
+    };
+    let named = not_shown(&file);
+    let part = Part::Blob {
+        size: bytes.len() as u64,
+        shown: named.is_none(),
+        hash,
+        mime,
+        name,
+    };
+    Ok((part, named.map(Part::text)))
+}
+
+/// A tool's output text, inline or kept in blob `kept`, judged as a
+/// `text/plain` file: shown unless `not_shown` names it, and then kept in
+/// `blobs` and followed by the text that names it.
+pub async fn output(
+    blobs: &dyn Blobs,
+    text: String,
+    kept: Option<String>,
+    not_shown: &mut impl FnMut(&File) -> Option<String>,
+) -> Result<(Part, Option<Part>), String> {
+    let bytes = match &kept {
+        Some(hash) => stored(blobs, hash).await?,
+        None => text.into_bytes(),
+    };
+    let hash = kept.clone().unwrap_or_else(|| Blob::new(&bytes).hash);
+    let file = File {
+        hash: &hash,
+        mime: "text/plain",
+        name: None,
+        bytes: &bytes,
+    };
+    let named = not_shown(&file);
+    if named.is_none() && kept.is_none() {
+        let text = String::from_utf8(bytes).expect("it was text");
+        return Ok((Part::text(text), None));
     }
-    Ok(Message { content, ..message })
+    let size = bytes.len() as u64;
+    if kept.is_none() {
+        blobs.put(bytes).await.map_err(say)?;
+    }
+    let part = Part::Text {
+        text: String::new(),
+        blob: Some(hash),
+        size,
+        shown: named.is_none(),
+    };
+    Ok((part, named.map(Part::text)))
 }
 
 async fn stored(blobs: &dyn Blobs, hash: &str) -> Result<Vec<u8>, String> {

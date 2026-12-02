@@ -1,21 +1,25 @@
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use substructure::{Action, Outcome};
 
 use crate::error::say;
 use crate::{Agent, Closed, FILES, File, Input, Kind, Message, Part, Profile};
 
+/// The most lines one `read_attachment` reads.
+const LINES: u64 = 2000;
+
 /// The default worker's rules for what a model sees.
 pub struct Rules {
-    /// The model's profile. An image or PDF is sent whole if the model takes it
-    /// and it is within the model's `max_image` or `max_pdf`, or else its
-    /// `max_request`.
+    /// The model's profile. An image or PDF is shown if the model takes it,
+    /// its base64 is within the model's `max_image` or `max_pdf`, and the
+    /// base64 shown on the branch stays within 80% of its `max_request`,
+    /// leaving room for text.
     pub profile: Profile,
     /// The largest text file sent whole, in bytes; none sends any whole.
     /// A larger one is named, and read with `read_attachment`.
     pub text: Option<u64>,
-    /// The most lines one `read_attachment` reads.
-    pub lines: u64,
+    /// The base64 bytes of the images and PDFs shown on the branch so far.
+    pub shown: u64,
 }
 
 /// The default worker's settings: `[agent.NAME.default]`.
@@ -26,10 +30,11 @@ struct WorkerSettings {
 }
 
 impl Rules {
-    /// The rules for `agent` on its model, `profile`. Text is sent whole
-    /// up to `max_inline`, by default a tenth of the model's context at
-    /// about 4 bytes a token.
-    pub fn of(profile: &Profile, agent: &Agent) -> Result<Self, String> {
+    /// The rules for `agent` on its model, `profile`, on a branch that has
+    /// shown `shown` bytes of base64. Text is sent whole up to
+    /// `max_inline`, by default a tenth of the model's context at about 4
+    /// bytes a token.
+    pub fn of(profile: &Profile, agent: &Agent, shown: u64) -> Result<Self, String> {
         let settings = agent.workers.get("default").cloned();
         let settings = serde_json::from_value(settings.unwrap_or(json!({})));
         let WorkerSettings { max_inline } =
@@ -38,37 +43,47 @@ impl Rules {
         Ok(Self {
             profile: profile.clone(),
             text: max_inline.or(tenth),
-            lines: 2000,
+            shown,
         })
     }
 
-    /// None to show `file` whole; otherwise the text that names it.
-    pub fn not_shown(&self, file: &File) -> Option<String> {
+    /// None to show `file` whole, counting what it adds; otherwise the
+    /// text that names it.
+    pub fn not_shown(&mut self, file: &File) -> Option<String> {
         let size = file.bytes.len() as u64;
+        let base64 = size.div_ceil(3) * 4;
+        let room = self.profile.max_request.map(|max| max / 5 * 4);
         let fits = |input, max: Option<u64>| {
-            let max = max.or(self.profile.max_request);
-            self.profile.takes(input) && max.is_none_or(|max| size <= max) && file.looks_right()
+            self.profile.takes(input)
+                && max.is_none_or(|max| base64 <= max)
+                && room.is_none_or(|room| self.shown + base64 <= room)
+                && file.looks_right()
         };
-        let shown = size > 0
-            && match file.kind() {
-                Some(Kind::Image) => fits(Input::Image, self.profile.max_image),
-                Some(Kind::Pdf) => fits(Input::Pdf, self.profile.max_pdf),
-                Some(Kind::Text) => self.text.is_none_or(|max| size <= max),
-                None => false,
-            };
-        let (name, mime, hash) = (file.name.unwrap_or(file.hash), file.mime, file.hash);
-        match file.kind() {
-            _ if shown => None,
-            _ if size == 0 => Some(format!("File {name} ({mime}) is empty.")),
-            Some(Kind::Text) => Some(format!(
-                "File {name} ({mime}, {size} bytes) is not shown. Read it with read_attachment, blob {hash}."
-            )),
-            _ => Some(format!("File {name} ({mime}, {size} bytes) is not shown.")),
+        let name = file
+            .name
+            .map_or("A file".into(), |name| format!("File {name}"));
+        let (mime, hash) = (file.mime, file.hash);
+        let shown = match file.kind() {
+            _ if size == 0 => return Some(format!("{name} ({mime}) is empty.")),
+            Some(Kind::Text) if self.text.is_none_or(|max| size <= max) => return None,
+            Some(Kind::Text) => {
+                return Some(format!(
+                    "{name} ({mime}, {size} bytes) is not shown. Read it with read_attachment, blob {hash}."
+                ));
+            }
+            Some(Kind::Image) => fits(Input::Image, self.profile.max_image),
+            Some(Kind::Pdf) => fits(Input::Pdf, self.profile.max_pdf),
+            None => false,
+        };
+        if !shown {
+            return Some(format!("{name} ({mime}, {size} bytes) is not shown."));
         }
+        self.shown += base64;
+        None
     }
 
     /// Sets each `read_attachment` call's lines in `actions`, at most
-    /// `lines` of them. The model's answer keeps what it asked for.
+    /// 2000 of them. The model's answer keeps what it asked for.
     pub fn clamp(&self, actions: &mut [Action]) {
         for action in actions {
             if let Action::Call(call) = action
@@ -79,7 +94,7 @@ impl Rules {
                 let arguments = &mut call.body["arguments"];
                 let line = |key: &str| arguments[key].as_u64();
                 let start = line("start_line").unwrap_or(1).max(1);
-                let most = start + self.lines - 1;
+                let most = start + LINES - 1;
                 let end = line("end_line").map_or(most, |end| end.min(most));
                 arguments["start_line"] = json!(start);
                 arguments["end_line"] = json!(end);
@@ -91,26 +106,17 @@ impl Rules {
     /// after them unless they are all.
     pub fn tool_result(&self, closed: &Closed) -> Option<Message> {
         let mut result = closed.tool_result()?;
-        let range = closed.attributes.as_ref().filter(|_| reads(closed));
-        if let Some(range) = range.and_then(lines) {
-            result.content.push(Part::text(range));
+        let read = closed.call.kind == FILES
+            && closed.body["name"] == "read_attachment"
+            && closed.outcome == Outcome::Ok;
+        if let Some(range) = closed.attributes.as_ref().filter(|_| read) {
+            let line = |key: &str| range[key].as_u64().unwrap_or_default();
+            let (from, to, total) = (line("from"), line("to"), line("total"));
+            if (from, to) != (1, total) {
+                let lines = format!("[lines {from}-{to} of {total}]");
+                result.content.push(Part::text(lines));
+            }
         }
         Some(result)
     }
-}
-
-fn reads(closed: &Closed) -> bool {
-    closed.call.kind == FILES
-        && closed.body["name"] == "read_attachment"
-        && closed.outcome == Outcome::Ok
-}
-
-/// `{from, to, total}` as text, unless it is the whole file.
-fn lines(range: &Value) -> Option<String> {
-    let (from, to, total) = (
-        range["from"].as_u64()?,
-        range["to"].as_u64()?,
-        range["total"].as_u64()?,
-    );
-    ((from, to) != (1, total)).then(|| format!("[lines {from}-{to} of {total}]"))
 }

@@ -2,9 +2,11 @@ use std::sync::Arc;
 
 use actor_host::Blobs;
 
-use crate::attachment::{File, attach};
+use crate::attachment::{File, file, output};
 use crate::error::say;
-use crate::{Agent, Catalog, Llm, McpExecutor, Message, ModelCall, Profile, Profiles, Settings};
+use crate::{
+    Agent, Catalog, McpExecutor, Message, ModelCall, Part, Profile, Profiles, Role, Settings,
+};
 
 /// What workers are built from: settings by name, models' profiles, MCP
 /// servers' tools, and the blobs.
@@ -37,11 +39,6 @@ impl Toolbox {
     pub async fn agent(&self, name: &str) -> Result<Agent, String> {
         let agent = self.catalog.agent(name).await?;
         agent.ok_or_else(|| format!("no agent is named {name}"))
-    }
-
-    pub async fn llm(&self, name: &str) -> Result<Llm, String> {
-        let llm = self.catalog.llm(name).await?;
-        llm.ok_or_else(|| format!("no llm is named {name}"))
     }
 
     /// The profile of `agent`'s model.
@@ -95,12 +92,29 @@ impl Toolbox {
 
     /// `message` with each file's size read from the blobs. A file
     /// `not_shown` gives text for is kept, not shown, and named by that
-    /// text after it. Refused if a file is not stored.
+    /// text after it. A tool result's text is judged as a `text/plain`
+    /// file, whether inline or kept in the blobs, and text not shown is
+    /// kept there. Refused if a file is not stored.
     pub async fn attach(
         &self,
         message: Message,
-        not_shown: &(dyn Fn(&File) -> Option<String> + Sync),
+        mut not_shown: impl FnMut(&File) -> Option<String> + Send,
     ) -> Result<Message, String> {
-        attach(&*self.blobs, message, not_shown).await
+        let (blobs, tool) = (&*self.blobs, message.role == Role::Tool);
+        let mut content = Vec::with_capacity(message.content.len());
+        for part in message.content {
+            let (part, named) = match part {
+                Part::Blob {
+                    hash, mime, name, ..
+                } => file(blobs, hash, mime, name, &mut not_shown).await?,
+                Part::Text { text, blob, .. } if tool && (!text.is_empty() || blob.is_some()) => {
+                    output(blobs, text, blob, &mut not_shown).await?
+                }
+                part => (part, None),
+            };
+            content.push(part);
+            content.extend(named);
+        }
+        Ok(Message { content, ..message })
     }
 }

@@ -1,5 +1,6 @@
 use actor_host::{Executor, Run};
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use substructure::Command;
 
@@ -14,37 +15,50 @@ use crate::{
 /// tools stay the same through a session.
 pub struct Worker(pub Toolbox);
 
+/// The default worker's state on a branch.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct State {
+    /// The branch's changes to its agent's settings.
+    config: Config,
+    /// The base64 bytes of the images and PDFs shown on the branch.
+    shown: u64,
+}
+
 impl Worker {
     /// A request with a `config` body changes the settings; any other is a
     /// turn.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run)?;
-        let mut config = Config::of(turn.branch.state.as_ref());
+        let state = turn.branch.state.clone().unwrap_or_default();
+        let mut state: State = serde_json::from_value(state).unwrap_or_default();
         let mut actions = Actions::new(&turn);
         let change = turn
             .request
             .as_ref()
             .and_then(|request| request.get("config"));
         if let Some(change) = change {
-            match config.merge(change) {
+            match state.config.merge(change) {
                 Ok(merged) => {
-                    config = merged;
-                    actions.finish(&config);
+                    state.config = merged;
+                    actions.finish(&state.config);
                 }
                 Err(reason) => actions.fail(reason),
             }
         } else if turn.request.is_some() {
-            let agent = config.apply(self.0.agent(&turn.branch.worker).await?);
-            let rules = Rules::of(&self.0.profile(&agent).await?, &agent)?;
+            let agent = state.config.apply(self.0.agent(&turn.branch.worker).await?);
+            let profile = self.0.profile(&agent).await?;
+            let mut rules = Rules::of(&profile, &agent, state.shown)?;
             let mut settings = self.0.settings(&agent).await?;
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;
             }
             let mut call = self.0.model_call(&agent, &settings).await?;
             call.cache_key = Some(run.session.clone());
-            actions = self.turn(&turn, &call, &settings, &rules).await?;
+            actions = self.turn(&turn, &call, &settings, &mut rules).await?;
+            state.shown = rules.shown;
         }
-        actions.state = Some(json!({ "config": config }));
+        actions.state = Some(json!(state));
         Ok(actions)
     }
 
@@ -57,17 +71,17 @@ impl Worker {
         turn: &Turn,
         call: &ModelCall,
         settings: &Settings,
-        rules: &Rules,
+        rules: &mut Rules,
     ) -> Result<Actions, String> {
         let mut actions = Actions::new(turn);
-        let attach = async |message| self.0.attach(message, &|file| rules.not_shown(file)).await;
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
         if !turn.model_asked() {
             match user(request) {
                 Ok(message) => {
-                    actions.append(&attach(message).await?);
+                    let message = self.0.attach(message, |file| rules.not_shown(file)).await?;
+                    actions.append(&message);
                     actions.ask_model(call);
                 }
                 Err(reason) => actions.fail(reason),
@@ -75,16 +89,15 @@ impl Worker {
             return Ok(actions);
         }
         for closed in turn.closed.iter().filter(|_| !turn.reset) {
-            match closed.answer() {
-                Some(Ok(answer)) => actions.follow(&answer, settings),
-                Some(Err(reason)) => actions.fail(reason),
-                None => {
-                    if let Some(result) = rules.tool_result(closed) {
-                        let read = closed.call.kind == FILES;
-                        let result = if read { result } else { attach(result).await? };
-                        actions.append(&result);
-                    }
+            match (closed.answer(), rules.tool_result(closed)) {
+                (Some(Ok(answer)), _) => actions.follow(&answer, settings),
+                (Some(Err(reason)), _) => actions.fail(reason),
+                (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
+                (None, Some(result)) => {
+                    let result = self.0.attach(result, |file| rules.not_shown(file)).await?;
+                    actions.append(&result);
                 }
+                (None, None) => {}
             }
         }
         if (turn.reset || !turn.closed.is_empty()) && actions.idle() {

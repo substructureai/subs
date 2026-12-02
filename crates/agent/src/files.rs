@@ -12,8 +12,8 @@ use crate::{Kind, Part, close_with_parts};
 /// Runs file tools.
 pub const FILES: &str = "files";
 
-/// Runs `files` calls, each on a file its path holds, by the tool's name:
-/// so far only `read_attachment`. A result is the text read, put in
+/// Runs `files` calls, each on a file its path holds: so far only
+/// `read_attachment`. A result is the text read, put in
 /// `blobs` if it is over `max_text_part` bytes, and which part of the file
 /// it is as the close's attributes, for the worker to write as it likes.
 pub struct FilesExecutor {
@@ -31,10 +31,9 @@ impl FilesExecutor {
 
     async fn run_tool(&self, run: &Run) -> Result<(String, Value), String> {
         let name = run.body["name"].as_str().unwrap_or_default();
-        let tool = match name {
-            "read_attachment" => read_lines,
-            _ => return Err(format!("no file tool is named {name}")),
-        };
+        if name != "read_attachment" {
+            return Err(format!("no file tool is named {name}"));
+        }
         let arguments = &run.body["arguments"];
         let hash = arguments["blob"]
             .as_str()
@@ -49,7 +48,7 @@ impl FilesExecutor {
         let mime = mime.ok_or_else(|| format!("no file here has blob {hash}"))?;
         let bytes = self.blobs.get(hash).await.map_err(say)?;
         let bytes = bytes.ok_or_else(|| format!("blob {hash} is not stored"))?;
-        tool(arguments, mime, &bytes)
+        read_lines(arguments, mime, &bytes)
     }
 }
 

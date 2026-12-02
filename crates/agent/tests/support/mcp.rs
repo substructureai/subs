@@ -20,7 +20,8 @@ pub fn big() -> String {
 }
 
 /// `ls` and `read`; reading `missing` is an error, reading `all` gives one
-/// block of each kind, and reading `big` gives `big()`.
+/// block of each kind and a resource whose URI ends in `/`, and reading
+/// `big` gives `big()`.
 #[derive(Clone)]
 struct Files {
     tool_router: ToolRouter<Self>,
@@ -52,6 +53,7 @@ impl Files {
             ContentBlock::audio("SUQz", "audio/mpeg"),
             ContentBlock::embedded_text("file:///notes.txt", "one\ntwo\n"),
             ContentBlock::resource_link(Resource::new("file:///big.log", "big.log")),
+            ContentBlock::embedded_text("file:///notes/", "three\n"),
         ])
     }
 }

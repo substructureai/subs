@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 use tokio::time::timeout;
 
-use crate::blob::unstored;
+use crate::blob::{shown, unstored};
 use crate::error::say;
 use crate::{
     Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Profiles, Provider, Reply,
@@ -103,10 +103,11 @@ impl ModelExecutor {
         }
     }
 
-    /// The bytes of the blobs on `path`, by hash.
+    /// The bytes of the blobs shown on `path`, by hash.
     async fn contents(&self, path: &[Message]) -> Result<Contents, String> {
         let mut contents = Contents::new();
         let parts = path.iter().flat_map(|message| &message.content);
+        let parts = parts.filter(|part| shown(part));
         let hashes = parts.filter_map(|part| match part {
             Part::Blob { hash, .. } => Some(hash),
             Part::Text { blob, .. } => blob.as_ref(),

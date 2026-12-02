@@ -23,10 +23,10 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         ..Branch::default()
     };
     let turn = Turn::new(branch, "turn".into(), context, new);
-    let rules = Rules {
+    let mut rules = Rules {
         profile: Profile::default(),
         text: None,
-        lines: 2000,
+        shown: 0,
     };
     let mut settings = settings(Provider::Anthropic);
     settings.offer(read_attachment()).unwrap();
@@ -36,7 +36,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         settings: "settings".into(),
         cache_key: None,
     };
-    let actions = worker.turn(&turn, &call, &settings, &rules).await;
+    let actions = worker.turn(&turn, &call, &settings, &mut rules).await;
     actions.unwrap().list
 }
 

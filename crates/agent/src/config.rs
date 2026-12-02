@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::Agent;
@@ -8,17 +8,11 @@ const SETTINGS: [&str; 4] = ["llm", "model", "effort", "system"];
 
 /// A session's changes to its agent's settings, kept in the default
 /// worker's state.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Config(pub Map<String, Value>);
 
 impl Config {
-    /// The config in a worker's state.
-    pub fn of(state: Option<&Value>) -> Self {
-        let config = state.and_then(|state| state["config"].as_object());
-        Self(config.cloned().unwrap_or_default())
-    }
-
     /// This with `change` merged in. `null` drops the session's change, so
     /// the setting is the agent's again.
     pub fn merge(&self, change: &Value) -> Result<Self, String> {

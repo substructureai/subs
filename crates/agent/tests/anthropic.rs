@@ -244,7 +244,7 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     assert_eq!(content[2]["source"], notes);
     assert_eq!(content[2]["title"], "notes.md");
     assert_eq!(content[3]["type"], "document");
-    assert_eq!(content[3]["title"], "spec.pdf");
+    assert_eq!(content[3].get("title"), None);
     assert_eq!(content[3]["source"]["data"], "JVBERi0xLjc=");
     assert_eq!(content[4]["text"], "File log.txt is not shown.");
     assert_eq!(content.as_array().unwrap().len(), 5);
@@ -283,10 +283,10 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
 
     let empty = "a model can't be sent an empty file".into();
     assert_eq!(refused, Err(Error::Unsendable(empty)));
-    let rules = Rules {
+    let mut rules = Rules {
         profile: Profile::default(),
         text: None,
-        lines: 100,
+        shown: 0,
     };
     let empty = File {
         hash: &hash,

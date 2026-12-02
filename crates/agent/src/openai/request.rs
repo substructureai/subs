@@ -3,8 +3,8 @@ use std::mem;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::blob::{Inline, inline, text};
-use crate::{Contents, Error, Message, ModelCall, Part, Role, Settings};
+use crate::blob::{Sent, sent};
+use crate::{Contents, Error, Message, ModelCall, Role, Settings};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
 #[derive(Serialize)]
@@ -85,20 +85,24 @@ fn messages(path: &[Message], contents: &Contents) -> Result<Vec<Value>, Error> 
 fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>), Error> {
     let mut content = Vec::new();
     let mut calls = Vec::new();
-    for part in &message.content {
+    for part in sent(&message.content, contents)? {
         match part {
-            Part::Text { shown: false, .. } => {}
-            Part::Text {
-                text: inline, blob, ..
-            } => {
-                let text = text(inline, blob.as_deref(), contents)?;
+            Sent::Text(text) | Sent::Document { text, .. } => {
                 content.push(json!({"type": "text", "text": text}));
             }
-            Part::Blob { shown: false, .. } => {}
-            Part::Blob {
-                hash, mime, name, ..
-            } => content.push(block(inline(hash, mime, name.as_deref(), contents)?)),
-            Part::ToolCall {
+            Sent::Image { mime, base64 } => {
+                let url = format!("data:{mime};base64,{base64}");
+                content.push(json!({"type": "image_url", "image_url": {"url": url}}));
+            }
+            Sent::Pdf { name, base64 } => {
+                let mut file =
+                    json!({"file_data": format!("data:application/pdf;base64,{base64}")});
+                if let Some(name) = name {
+                    file["filename"] = json!(name);
+                }
+                content.push(json!({"type": "file", "file": file}));
+            }
+            Sent::ToolCall {
                 id,
                 name,
                 arguments,
@@ -109,7 +113,7 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
                 };
                 calls.push(json!({"id": id, "type": "function", "function": {"name": name, "arguments": arguments}}));
             }
-            Part::Reasoning { .. } => {}
+            Sent::Reasoning { .. } => {}
         }
     }
     let mut files = Vec::new();
@@ -129,18 +133,4 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
         out["tool_call_id"] = json!(id);
     }
     Ok((out, files))
-}
-
-fn block(inline: Inline) -> Value {
-    match inline {
-        Inline::Text { text, .. } => json!({"type": "text", "text": text}),
-        Inline::Image { mime, base64 } => {
-            let url = format!("data:{mime};base64,{base64}");
-            json!({"type": "image_url", "image_url": {"url": url}})
-        }
-        Inline::Pdf { name, base64 } => {
-            let data = format!("data:application/pdf;base64,{base64}");
-            json!({"type": "file", "file": {"filename": name, "file_data": data}})
-        }
-    }
 }

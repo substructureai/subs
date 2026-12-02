@@ -8,8 +8,8 @@ use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::ServiceError;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock, ProtocolVersion,
-    ResourceContents,
+    AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock, ImageContent,
+    ProtocolVersion, ResourceContents,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
@@ -116,14 +116,12 @@ impl McpExecutor {
         for block in result.content {
             parts.push(match block {
                 ContentBlock::Text(text) => Part::text(text.text),
-                ContentBlock::Image(image) => {
-                    let bytes = decode(&image.data)?;
-                    self.blob(bytes, image.mime_type, None).await?
-                }
-                ContentBlock::Audio(audio) => {
-                    let bytes = decode(&audio.data)?;
-                    self.blob(bytes, audio.mime_type, None).await?
-                }
+                ContentBlock::Image(ImageContent {
+                    data, mime_type, ..
+                })
+                | ContentBlock::Audio(AudioContent {
+                    data, mime_type, ..
+                }) => self.blob(decode(&data)?, mime_type, None).await?,
                 ContentBlock::Resource(resource) => match resource.resource {
                     ResourceContents::TextResourceContents {
                         uri,
@@ -235,5 +233,6 @@ fn decode(base64: &str) -> Result<Vec<u8>, String> {
 }
 
 fn file_name(uri: &str) -> Option<String> {
-    uri.rsplit('/').next().map(str::to_owned)
+    let name = uri.rsplit('/').next().filter(|name| !name.is_empty());
+    name.map(str::to_owned)
 }

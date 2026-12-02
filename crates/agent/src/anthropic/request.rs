@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::blob::{Inline, inline, text};
+use crate::blob::{Sent, sent};
 use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role, Settings};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
@@ -114,18 +114,27 @@ fn turns(path: &[Message], contents: &Contents) -> Result<Vec<Turn>, Error> {
 
 /// Empty text is refused, and a tool's input must be an object.
 fn blocks(content: &[Part], contents: &Contents) -> Result<Vec<Value>, Error> {
-    content
-        .iter()
-        .filter_map(|part| match part {
-            Part::Text { shown: false, .. } => None,
-            Part::Text {
-                text: inline, blob, ..
-            } => match text(inline, blob.as_deref(), contents) {
-                Ok(text) if text.is_empty() => None,
-                Ok(text) => Some(Ok(json!({"type": "text", "text": text}))),
-                Err(error) => Some(Err(error)),
-            },
-            Part::ToolCall {
+    let base64 = |mime: &str, data| json!({"type": "base64", "media_type": mime, "data": data});
+    let document = |source, name: Option<&str>| {
+        let mut document = json!({"type": "document", "source": source});
+        if let Some(name) = name {
+            document["title"] = json!(name);
+        }
+        document
+    };
+    let blocks = sent(content, contents)?.into_iter().filter_map(|part| {
+        Some(match part {
+            Sent::Text(text) if text.is_empty() => return None,
+            Sent::Text(text) => json!({"type": "text", "text": text}),
+            Sent::Image { mime, base64: data } => {
+                json!({"type": "image", "source": base64(&mime, data)})
+            }
+            Sent::Pdf { name, base64: data } => document(base64("application/pdf", data), name),
+            Sent::Document { name, text } => {
+                let source = json!({"type": "text", "media_type": "text/plain", "data": text});
+                document(source, name)
+            }
+            Sent::ToolCall {
                 id,
                 name,
                 arguments,
@@ -134,41 +143,14 @@ fn blocks(content: &[Part], contents: &Contents) -> Result<Vec<Value>, Error> {
                     Value::Object(_) => arguments.clone(),
                     _ => json!({}),
                 };
-                Some(Ok(
-                    json!({"type": "tool_use", "id": id, "name": name, "input": input}),
-                ))
+                json!({"type": "tool_use", "id": id, "name": name, "input": input})
             }
-            Part::Reasoning {
+            Sent::Reasoning {
                 provider: Provider::Anthropic,
                 block,
-            } => Some(Ok(block.clone())),
-            Part::Reasoning { .. } | Part::Blob { shown: false, .. } => None,
-            Part::Blob {
-                hash, mime, name, ..
-            } => Some(inline(hash, mime, name.as_deref(), contents).map(block)),
+            } => block.clone(),
+            Sent::Reasoning { .. } => return None,
         })
-        .collect()
-}
-
-/// A text source's `media_type` is always `text/plain`.
-fn block(inline: Inline) -> Value {
-    let base64 =
-        |mime: &str, data: String| json!({"type": "base64", "media_type": mime, "data": data});
-    let document = |source: Value, name: Option<String>| {
-        let mut document = json!({"type": "document", "source": source});
-        if let Some(name) = name {
-            document["title"] = json!(name);
-        }
-        document
-    };
-    match inline {
-        Inline::Image { mime, base64: data } => {
-            json!({"type": "image", "source": base64(&mime, data)})
-        }
-        Inline::Pdf { name, base64: data } => document(base64("application/pdf", data), Some(name)),
-        Inline::Text { name, text } => document(
-            json!({"type": "text", "media_type": "text/plain", "data": text}),
-            name,
-        ),
-    }
+    });
+    Ok(blocks.collect())
 }

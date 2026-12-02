@@ -3,8 +3,9 @@ use std::collections::HashMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use serde_json::Value;
 
-use crate::Error;
+use crate::{Error, Part, Provider};
 
 /// Blobs' bytes, by hash.
 pub type Contents = HashMap<String, Vec<u8>>;
@@ -44,57 +45,91 @@ pub fn looks_like(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
-/// A file as a renderer sends it.
-pub enum Inline {
-    Image { mime: String, base64: String },
-    Pdf { name: String, base64: String },
-    Text { name: Option<String>, text: String },
+/// A part as a renderer sends it, with the bytes of text and files.
+pub enum Sent<'a> {
+    Text(Cow<'a, str>),
+    Image {
+        mime: String,
+        base64: String,
+    },
+    Pdf {
+        name: Option<&'a str>,
+        base64: String,
+    },
+    /// A text file.
+    Document {
+        name: Option<&'a str>,
+        text: Cow<'a, str>,
+    },
+    ToolCall {
+        id: &'a str,
+        name: &'a str,
+        arguments: &'a Value,
+    },
+    Reasoning {
+        provider: Provider,
+        block: &'a Value,
+    },
 }
 
-/// Blob `hash`, as `mime`, with its bytes from `contents`.
-pub fn inline(
-    hash: &str,
-    mime: &str,
-    name: Option<&str>,
-    contents: &Contents,
-) -> Result<Inline, Error> {
-    let kind = Kind::of(mime);
-    let kind = kind.ok_or_else(|| Error::Unsendable(format!("a model can't be sent {mime}")))?;
-    let bytes = contents.get(hash);
-    let bytes = bytes.ok_or_else(|| unstored(hash))?;
-    Ok(match kind {
-        Kind::Image => Inline::Image {
+/// The parts of `content` a model is shown, with their bytes from
+/// `contents`.
+pub fn sent<'a>(content: &'a [Part], contents: &'a Contents) -> Result<Vec<Sent<'a>>, Error> {
+    let bytes = |hash: &str| contents.get(hash).ok_or_else(|| unstored(hash));
+    let parts = content.iter().filter(|part| shown(part));
+    parts
+        .map(|part| match part {
+            Part::Text {
+                text, blob: None, ..
+            } => Ok(Sent::Text(Cow::Borrowed(text))),
+            Part::Text {
+                blob: Some(hash), ..
+            } => Ok(Sent::Text(String::from_utf8_lossy(bytes(hash)?))),
+            Part::Blob {
+                hash, mime, name, ..
+            } => file(bytes(hash)?, mime, name.as_deref()),
+            Part::ToolCall {
+                id,
+                name,
+                arguments,
+            } => Ok(Sent::ToolCall {
+                id,
+                name,
+                arguments,
+            }),
+            Part::Reasoning { provider, block } => Ok(Sent::Reasoning {
+                provider: *provider,
+                block,
+            }),
+        })
+        .collect()
+}
+
+fn file<'a>(bytes: &'a [u8], mime: &str, name: Option<&'a str>) -> Result<Sent<'a>, Error> {
+    let unsendable = |what: &str| Error::Unsendable(format!("a model can't be sent {what}"));
+    Ok(match Kind::of(mime).ok_or_else(|| unsendable(mime))? {
+        Kind::Image => Sent::Image {
             mime: essence(mime),
             base64: STANDARD.encode(bytes),
         },
-        Kind::Pdf => Inline::Pdf {
-            name: name.unwrap_or(hash).to_owned(),
+        Kind::Pdf => Sent::Pdf {
+            name,
             base64: STANDARD.encode(bytes),
         },
-        Kind::Text if bytes.is_empty() => {
-            return Err(Error::Unsendable(
-                "a model can't be sent an empty file".into(),
-            ));
-        }
-        Kind::Text => Inline::Text {
-            name: name.map(str::to_owned),
-            text: String::from_utf8_lossy(bytes).into_owned(),
+        Kind::Text if bytes.is_empty() => return Err(unsendable("an empty file")),
+        Kind::Text => Sent::Document {
+            name,
+            text: String::from_utf8_lossy(bytes),
         },
     })
 }
 
-/// A text part's text: `text`, or the text kept in blob `hash`.
-pub fn text<'a>(
-    text: &'a str,
-    hash: Option<&str>,
-    contents: &'a Contents,
-) -> Result<Cow<'a, str>, Error> {
-    let Some(hash) = hash else {
-        return Ok(Cow::Borrowed(text));
-    };
-    let bytes = contents.get(hash);
-    let bytes = bytes.ok_or_else(|| unstored(hash))?;
-    Ok(String::from_utf8_lossy(bytes))
+/// Sent to the model: any part but text or a file not shown.
+pub fn shown(part: &Part) -> bool {
+    !matches!(
+        part,
+        Part::Text { shown: false, .. } | Part::Blob { shown: false, .. }
+    )
 }
 
 /// `image/png` of `Image/PNG; x=y`.

@@ -94,7 +94,7 @@ impl SearchBig {
             return Ok(actions);
         };
         if !turn.model_asked() {
-            actions.append(&self.toolbox.attach(user(request)?, &big).await?);
+            actions.append(&self.toolbox.attach(user(request)?, big).await?);
             actions.ask_model(&call);
         }
         for closed in turn.closed.iter().filter(|_| !turn.reset) {
