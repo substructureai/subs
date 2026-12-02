@@ -47,9 +47,28 @@ pub struct Llm {
     /// given.
     #[serde(default)]
     pub base_url: Option<String>,
+    /// The largest image sent whole, in bytes.
+    #[serde(default)]
+    pub max_image: Option<u64>,
+    /// The largest PDF sent whole, in bytes.
+    #[serde(default)]
+    pub max_pdf: Option<u64>,
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]
     pub key: String,
+}
+
+impl Llm {
+    /// The largest image and PDF sent whole, by default what the provider
+    /// takes.
+    pub fn limits(&self) -> (u64, u64) {
+        const MB: u64 = 1024 * 1024;
+        let (image, pdf) = match self.provider {
+            Provider::Anthropic => (5 * MB, 20 * MB),
+            Provider::Openai => (5 * MB, 20 * MB),
+        };
+        (self.max_image.unwrap_or(image), self.max_pdf.unwrap_or(pdf))
+    }
 }
 
 impl fmt::Debug for Llm {
@@ -57,6 +76,8 @@ impl fmt::Debug for Llm {
         let mut llm = f.debug_struct("Llm");
         llm.field("provider", &self.provider);
         llm.field("base_url", &self.base_url);
+        llm.field("max_image", &self.max_image);
+        llm.field("max_pdf", &self.max_pdf);
         llm.field("key", &"***").finish()
     }
 }

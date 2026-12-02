@@ -74,12 +74,12 @@ impl ModelExecutor {
         let mut contents = Contents::new();
         let parts = path.iter().flat_map(|message| &message.content);
         for part in parts {
-            if let Part::Blob { blob, .. } = part
-                && !contents.contains_key(&blob.hash)
+            if let Part::Blob { hash, .. } = part
+                && !contents.contains_key(hash)
             {
-                let found = self.blobs.get(&blob.hash).await.map_err(say)?;
-                let (bytes, _) = found.ok_or_else(|| say(Error::Unstored(blob.hash.clone())))?;
-                contents.insert(blob.hash.clone(), bytes);
+                let found = self.blobs.get(hash).await.map_err(say)?;
+                let bytes = found.ok_or_else(|| say(Error::Unstored(hash.clone())))?;
+                contents.insert(hash.clone(), bytes);
             }
         }
         Ok(contents)
@@ -191,7 +191,7 @@ impl Executor for ModelExecutor {
 }
 
 /// The messages on the path the call was made from.
-fn path(run: &Run) -> Result<Vec<Message>, String> {
+pub fn path(run: &Run) -> Result<Vec<Message>, String> {
     let Some(tip) = &run.call.from else {
         return Ok(Vec::new());
     };

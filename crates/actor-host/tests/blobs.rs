@@ -6,18 +6,20 @@ async fn blobs_are_stored_once_by_their_bytes_and_at_most_32_mb() {
     let path = dir.path().join("sessions.db");
     let blobs = SqliteBlobs::open(&path).unwrap();
 
-    let blob = blobs.put(b"hello".to_vec(), "text/plain").await.unwrap();
-    let again = blobs.put(b"hello".to_vec(), "text/plain").await.unwrap();
-    let too_big = blobs.put(vec![0; MAX_BLOB + 1], "text/plain").await;
+    let blob = blobs.put(b"hello".to_vec()).await.unwrap();
+    let again = blobs.put(b"hello".to_vec()).await.unwrap();
+    let too_big = blobs.put(vec![0; MAX_BLOB + 1]).await;
 
     assert_eq!(
         blob.hash,
         "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     );
-    assert_eq!((blob.mime.as_str(), blob.size), ("text/plain", 5));
+    assert_eq!(blob.size, 5);
     assert_eq!(again, blob);
-    let found = blobs.get(&blob.hash).await.unwrap();
-    assert_eq!(found, Some((b"hello".to_vec(), "text/plain".to_owned())));
+    assert_eq!(
+        blobs.get(&blob.hash).await.unwrap(),
+        Some(b"hello".to_vec())
+    );
     assert_eq!(blobs.get("missing").await.unwrap(), None);
     let db = rusqlite::Connection::open(&path).unwrap();
     let rows: u32 = db

@@ -77,9 +77,9 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
     for part in &message.content {
         match part {
             Part::Text { text } => content.push(json!({"type": "text", "text": text})),
-            Part::Blob { blob, name } => {
-                content.push(block(inline(blob, name.as_deref(), contents)?));
-            }
+            Part::Blob {
+                hash, mime, name, ..
+            } => content.push(block(inline(hash, mime, name.as_deref(), contents)?)),
             Part::ToolCall {
                 id,
                 name,

@@ -17,8 +17,9 @@ pub const BLOB: &str = "blob";
 /// only when nothing is in flight, so one round of tool calls is open at
 /// most. A call of another kind under the request, such as another
 /// worker's `interrupt`, is in flight until it ends, and its close is
-/// otherwise ignored. A request's body is text or a user message. The
-/// worker adds the tools, and each tool call's server.
+/// otherwise ignored. A request's body is text, or a user message of text
+/// and files, or the request fails. The worker adds the tools, and each
+/// tool call's server.
 pub fn decide(
     context: &[Event],
     new: &[Event],
@@ -36,7 +37,10 @@ pub fn decide(
         template,
     };
     if !turn.made.iter().any(|(call, _)| call.kind == MODEL) {
-        return act.ask(asked(body));
+        return match asked(body) {
+            Ok(message) => act.ask(message),
+            Err(reason) => vec![act.close(Outcome::Error, json!(reason))],
+        };
     }
 
     // A reset cancelled the calls made from nodes it took off the path.
@@ -221,10 +225,21 @@ fn reason(outcome: Outcome, body: &Option<Value>) -> Value {
     body.clone().unwrap_or_else(outcome)
 }
 
-fn asked(body: &Value) -> Message {
+fn asked(body: &Value) -> Result<Message, &'static str> {
+    if let Value::String(text) = body {
+        return Ok(Message::user(text));
+    }
+    let allowed = |part: &Part| matches!(part, Part::Text { .. } | Part::Blob { .. });
     match serde_json::from_value::<Message>(body.clone()) {
-        Ok(message) if message.role == Role::User => message,
-        _ => Message::user(text(body.clone())),
+        Ok(message)
+            if message.role == Role::User
+                && message.tool_call_id.is_none()
+                && !message.error
+                && message.content.iter().all(allowed) =>
+        {
+            Ok(message)
+        }
+        _ => Err("a request is text, or a user message of text and files"),
     }
 }
 

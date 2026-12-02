@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::sse::{self, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -38,13 +38,9 @@ pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>) -> Router {
 
 async fn upload(
     State(blobs): State<Arc<dyn Blobs>>,
-    headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Blob>, (StatusCode, String)> {
-    let mime = headers.get(header::CONTENT_TYPE);
-    let mime = mime.and_then(|mime| mime.to_str().ok());
-    let mime = mime.unwrap_or("application/octet-stream");
-    match blobs.put(bytes.into(), mime).await {
+    match blobs.put(bytes.into()).await {
         Ok(blob) => Ok(Json(blob)),
         Err(BlobError::TooBig) => {
             Err((StatusCode::PAYLOAD_TOO_LARGE, BlobError::TooBig.to_string()))
@@ -53,13 +49,18 @@ async fn upload(
     }
 }
 
+/// As a download, so a browser never runs it as a page on this origin.
 async fn download(
     State(blobs): State<Arc<dyn Blobs>>,
     Path(hash): Path<String>,
-) -> Result<([(header::HeaderName, String); 1], Vec<u8>), StatusCode> {
-    let found = blobs.get(&hash).await.map_err(blob_failed)?;
-    let (bytes, mime) = found.ok_or(StatusCode::NOT_FOUND)?;
-    Ok(([(header::CONTENT_TYPE, mime)], bytes))
+) -> Result<([(HeaderName, &'static str); 3], Vec<u8>), StatusCode> {
+    let bytes = blobs.get(&hash).await.map_err(blob_failed)?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CONTENT_DISPOSITION, "attachment"),
+    ];
+    Ok((headers, bytes.ok_or(StatusCode::NOT_FOUND)?))
 }
 
 async fn act(

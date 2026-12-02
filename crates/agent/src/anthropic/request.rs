@@ -130,7 +130,9 @@ fn blocks(content: &[Part], contents: &Contents) -> Result<Vec<Value>, Error> {
                 block,
             } => Some(Ok(block.clone())),
             Part::Reasoning { .. } => None,
-            Part::Blob { blob, name } => Some(inline(blob, name.as_deref(), contents).map(block)),
+            Part::Blob {
+                hash, mime, name, ..
+            } => Some(inline(hash, mime, name.as_deref(), contents).map(block)),
         })
         .collect()
 }
@@ -142,8 +144,8 @@ fn block(inline: Inline) -> Value {
         Inline::Image { mime, base64: data } => {
             json!({"type": "image", "source": base64(&mime, data)})
         }
-        Inline::Pdf { base64: data, .. } => {
-            json!({"type": "document", "source": base64("application/pdf", data)})
+        Inline::Pdf { name, base64: data } => {
+            json!({"type": "document", "source": base64("application/pdf", data), "title": name})
         }
         Inline::Text(text) => json!({"type": "text", "text": text}),
     }

@@ -8,6 +8,7 @@ listen = "127.0.0.1:7420"
 [llm.claude]
 provider = "anthropic"
 api_key_env = "CLAUDE_KEY"
+max_image = 1048576
 
 [llm.gpt]
 provider = "openai"
@@ -18,6 +19,7 @@ model = "claude-opus-5-5"
 effort = "medium"
 system_file = "prompt.md"
 mcp = ["files"]
+max_inline = 4096
 
 [mcp.files]
 url = "http://localhost:8931/mcp"
@@ -39,11 +41,14 @@ fn the_example_parses() {
 
     assert_eq!(config.database.to_str(), Some("sessions.db"));
     assert_eq!(config.listen, "127.0.0.1:7420");
-    assert_eq!(config.llm["claude"].llm.provider, Provider::Anthropic);
+    let claude = &config.llm["claude"].llm;
+    assert_eq!(claude.provider, Provider::Anthropic);
+    assert_eq!(claude.limits(), (1024 * 1024, 20 * 1024 * 1024));
     let agent = &config.agent["default"].agent;
     assert_eq!(agent.llm, "claude");
     assert_eq!(agent.mcp, ["files"]);
     assert_eq!(agent.effort.as_deref(), Some("medium"));
+    assert_eq!(agent.max_inline, Some(4096));
     let files = &config.mcp["files"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
     assert_eq!(files.headers["authorization"], "Bearer token");

@@ -24,7 +24,10 @@ pub async fn serve(
         (MODEL.to_owned(), model as Arc<dyn Executor>),
         (TOOL.to_owned(), mcp.clone()),
         (BLOB.to_owned(), Arc::new(BlobExecutor::new(blobs.clone()))),
-        (DECIDE.to_owned(), Arc::new(Worker::new(catalog, mcp))),
+        (
+            DECIDE.to_owned(),
+            Arc::new(Worker::new(catalog, mcp, blobs.clone())),
+        ),
     ]);
     let host = Host::start(database, executors)?;
     tracing::info!(address = %listener.local_addr()?, "serving");

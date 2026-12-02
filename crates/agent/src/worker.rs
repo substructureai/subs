@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use actor_host::{Executor, Run};
+use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{Action, Branch, Close, Command, Decision, Event, Outcome};
 
-use crate::attachment::{READ_ATTACHMENT, attach, read_attachment};
+use crate::attachment::{Limits, READ_ATTACHMENT, attach, read_attachment};
 use crate::config::{self, Config};
 use crate::error::say;
 use crate::{BLOB, Catalog, MODEL, McpExecutor, Message, TOOL, Tool, decide};
@@ -18,11 +18,16 @@ use crate::{BLOB, Catalog, MODEL, McpExecutor, Message, TOOL, Tool, decide};
 pub struct Worker {
     catalog: Arc<dyn Catalog>,
     mcp: Arc<McpExecutor>,
+    blobs: Arc<dyn Blobs>,
 }
 
 impl Worker {
-    pub fn new(catalog: Arc<dyn Catalog>, mcp: Arc<McpExecutor>) -> Self {
-        Self { catalog, mcp }
+    pub fn new(catalog: Arc<dyn Catalog>, mcp: Arc<McpExecutor>, blobs: Arc<dyn Blobs>) -> Self {
+        Self {
+            catalog,
+            mcp,
+            blobs,
+        }
     }
 
     /// The actions, and the state to pass on: the branch's config.
@@ -68,12 +73,13 @@ impl Worker {
         let new = events(decision.since, decision.until)?;
         let (tip, current) = (branch.tip.as_ref(), &decision.current);
         let mut actions = decide(&context, &new, tip, current, &template);
+        let limits = self.limits(&template.llm, max_inline).await?;
         let mut calls = Vec::new();
         for action in &mut actions {
             match action {
-                Action::Append { body, .. } => {
+                Action::Append { body, .. } if body["role"] != "assistant" => {
                     let message: Message = serde_json::from_value(body.take()).map_err(say)?;
-                    let message = attach(message, max_inline);
+                    let message = attach(&*self.blobs, message, &limits).await?;
                     *body = serde_json::to_value(message).expect("plain data");
                 }
                 Action::Call(call) if call.kind == MODEL || call.kind == TOOL => calls.push(call),
@@ -81,7 +87,15 @@ impl Worker {
             }
         }
         if !calls.is_empty() {
-            let (tools, offers) = self.tools(servers, max_inline.is_some()).await?;
+            let (mut tools, offers) = self.tools(servers).await?;
+            if max_inline.is_some() {
+                if let Some(server) = offers.get(READ_ATTACHMENT) {
+                    return Err(format!(
+                        "{server} offers tool {READ_ATTACHMENT}, which the agent has"
+                    ));
+                }
+                tools.push(read_attachment());
+            }
             for call in &mut calls {
                 let name = call.body["name"].as_str().unwrap_or_default();
                 if call.kind == MODEL {
@@ -96,12 +110,23 @@ impl Worker {
         Ok(actions)
     }
 
-    /// The tools of `servers`, in the same order every time, by server, then
-    /// `read_attachment` if `reads`, and the server that offers each.
+    /// What a model on block `llm` is sent whole.
+    async fn limits(&self, llm: &str, max_inline: Option<u64>) -> Result<Limits, String> {
+        let found = self.catalog.llm(llm).await.map_err(say)?;
+        let found = found.ok_or_else(|| format!("no llm is named {llm}"))?;
+        let (image, pdf) = found.limits();
+        Ok(Limits {
+            image,
+            pdf,
+            text: max_inline,
+        })
+    }
+
+    /// The tools of `servers`, in the same order every time, by server, and
+    /// the server that offers each.
     async fn tools(
         &self,
         mut servers: Vec<String>,
-        reads: bool,
     ) -> Result<(Vec<Tool>, HashMap<String, String>), String> {
         servers.sort();
         let (mut tools, mut offers) = (Vec::new(), HashMap::new());
@@ -113,14 +138,6 @@ impl Worker {
                 }
                 tools.push(tool);
             }
-        }
-        if reads {
-            if let Some(server) = offers.get(READ_ATTACHMENT) {
-                return Err(format!(
-                    "{server} offers tool {READ_ATTACHMENT}, which the agent has"
-                ));
-            }
-            tools.push(read_attachment());
         }
         Ok((tools, offers))
     }

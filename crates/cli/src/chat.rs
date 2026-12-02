@@ -50,10 +50,15 @@ pub async fn chat(
         }
         if let Some(path) = text.strip_prefix("/attach ") {
             match session.attach(Path::new(path.trim())).await {
-                Ok((blob, name)) => {
-                    writeln!(out, "[attached {name}, {}, {} bytes]", blob.mime, blob.size)?;
-                    let name = Some(name);
-                    attached.push(Part::Blob { blob, name });
+                Ok(file) => {
+                    if let Part::Blob {
+                        size, mime, name, ..
+                    } = &file
+                    {
+                        let name = name.as_deref().unwrap_or_default();
+                        writeln!(out, "[attached {name}, {mime}, {size} bytes]")?;
+                    }
+                    attached.push(file);
                 }
                 Err(error) => writeln!(out, "[error] {error:#}")?,
             }
@@ -126,15 +131,22 @@ impl Session {
         format!("{}/branches/{MAIN}", self.url)
     }
 
-    /// Uploads the file at `path`, and names it.
-    async fn attach(&self, path: &Path) -> Result<(Blob, String)> {
+    /// Uploads the file at `path`.
+    async fn attach(&self, path: &Path) -> Result<Part> {
         let read = std::fs::read(path);
         let bytes = read.with_context(|| format!("could not read {}", path.display()))?;
-        let mime = mime(path, &bytes);
-        let upload = self.http.post(&self.blobs).header("content-type", mime);
-        let uploaded = upload.body(bytes).send().await?.error_for_status()?;
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        Ok((uploaded.json().await?, name.into_owned()))
+        let mime = mime(path, &bytes).to_owned();
+        let upload = self.http.post(&self.blobs).body(bytes);
+        let blob: Blob = upload.send().await?.error_for_status()?.json().await?;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        Ok(Part::Blob {
+            hash: blob.hash,
+            size: blob.size,
+            mime,
+            name,
+        })
     }
 
     /// Sends `text`, after the `attached` files if any.

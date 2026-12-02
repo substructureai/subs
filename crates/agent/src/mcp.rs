@@ -98,28 +98,37 @@ impl McpExecutor {
         self.server(server).await?.call(params).await
     }
 
+    /// Text, and files put in the blobs. Audio is named only.
     async fn parts(&self, result: CallToolResult) -> Result<Vec<Part>, String> {
         let mut parts = Vec::new();
         for block in result.content {
             parts.push(match block {
                 ContentBlock::Text(text) => Part::Text { text: text.text },
                 ContentBlock::Image(image) => {
-                    self.blob(&image.data, &image.mime_type, None).await?
+                    let bytes = decode(&image.data)?;
+                    self.blob(bytes, image.mime_type, None).await?
                 }
-                ContentBlock::Audio(audio) => {
-                    self.blob(&audio.data, &audio.mime_type, None).await?
-                }
+                ContentBlock::Audio(audio) => Part::Text {
+                    text: format!("An audio clip ({}) is not shown.", audio.mime_type),
+                },
                 ContentBlock::Resource(resource) => match resource.resource {
-                    ResourceContents::TextResourceContents { text, .. } => Part::Text { text },
+                    ResourceContents::TextResourceContents {
+                        uri,
+                        mime_type,
+                        text,
+                        ..
+                    } => {
+                        let mime = mime_type.unwrap_or_else(|| "text/plain".into());
+                        self.blob(text.into_bytes(), mime, file_name(&uri)).await?
+                    }
                     ResourceContents::BlobResourceContents {
                         uri,
                         mime_type,
                         blob,
                         ..
                     } => {
-                        let mime = mime_type.as_deref().unwrap_or("application/octet-stream");
-                        let name = uri.rsplit('/').next().map(str::to_owned);
-                        self.blob(&blob, mime, name).await?
+                        let mime = mime_type.unwrap_or_else(|| "application/octet-stream".into());
+                        self.blob(decode(&blob)?, mime, file_name(&uri)).await?
                     }
                     _ => Part::Text {
                         text: "[resource]".into(),
@@ -136,10 +145,19 @@ impl McpExecutor {
         Ok(parts)
     }
 
-    async fn blob(&self, base64: &str, mime: &str, name: Option<String>) -> Result<Part, String> {
-        let bytes = STANDARD.decode(base64).map_err(say)?;
-        let blob = self.blobs.put(bytes, mime).await.map_err(say)?;
-        Ok(Part::Blob { blob, name })
+    async fn blob(
+        &self,
+        bytes: Vec<u8>,
+        mime: String,
+        name: Option<String>,
+    ) -> Result<Part, String> {
+        let blob = self.blobs.put(bytes).await.map_err(say)?;
+        Ok(Part::Blob {
+            hash: blob.hash,
+            size: blob.size,
+            mime,
+            name,
+        })
     }
 }
 
@@ -202,4 +220,12 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
     };
     let session = ClientInfo::default().serve_with_lifecycle(transport, lifecycle);
     timeout(WAIT, session).await.map_err(say)?.map_err(say)
+}
+
+fn decode(base64: &str) -> Result<Vec<u8>, String> {
+    STANDARD.decode(base64).map_err(say)
+}
+
+fn file_name(uri: &str) -> Option<String> {
+    uri.rsplit('/').next().map(str::to_owned)
 }

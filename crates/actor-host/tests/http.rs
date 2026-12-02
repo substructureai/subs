@@ -103,27 +103,27 @@ async fn the_stream_ids_events_by_position_and_resumes_after_the_last_event_id()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_blob_uploaded_downloads_with_its_type() {
+async fn a_blob_uploaded_downloads_as_bytes_a_browser_never_runs() {
     let dir = tempdir().unwrap();
     let app = app(dir.path(), start(dir.path(), Executors::new()));
-    let png = b"\x89PNG not really".to_vec();
+    let page = b"<script>alert(document.cookie)</script>".to_vec();
 
     let upload = Request::post("/blobs")
-        .header(header::CONTENT_TYPE, "image/png")
-        .body(Body::from(png.clone()));
+        .header(header::CONTENT_TYPE, "text/html")
+        .body(Body::from(page.clone()));
     let (status, body) = send(&app, upload.unwrap()).await;
     let blob: Blob = serde_json::from_slice(&body).unwrap();
     let download = Request::get(format!("/blobs/{}", blob.hash)).body(Body::empty());
     let response = app.clone().oneshot(download.unwrap()).await.unwrap();
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        (blob.mime.as_str(), blob.size),
-        ("image/png", png.len() as u64)
-    );
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(blob.size, page.len() as u64);
+    let headers = response.headers();
+    assert_eq!(headers[header::CONTENT_TYPE], "application/octet-stream");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(headers[header::CONTENT_DISPOSITION], "attachment");
     let downloaded = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert_eq!(downloaded, png);
+    assert_eq!(downloaded, page);
     let missing = Request::get("/blobs/missing").body(Body::empty());
     let (status, _) = send(&app, missing.unwrap()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

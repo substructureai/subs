@@ -89,21 +89,27 @@ pub fn conversation(provider: Provider) -> Vec<Message> {
 
 /// A blob part of `bytes`, and its bytes by hash.
 pub fn blob(bytes: &[u8], mime: &str, name: &str) -> (Part, (String, Vec<u8>)) {
-    let blob = Blob::new(bytes, mime).unwrap();
-    let contents = (blob.hash.clone(), bytes.to_vec());
-    let name = Some(name.into());
-    (Part::Blob { blob, name }, contents)
+    let Blob { hash, size } = Blob::new(bytes).unwrap();
+    let contents = (hash.clone(), bytes.to_vec());
+    let part = Part::Blob {
+        hash,
+        size,
+        mime: mime.into(),
+        name: Some(name.into()),
+    };
+    (part, contents)
 }
 
-/// The conversation with an image and a text file attached to its first
-/// message, and an image in its first tool result.
+/// The conversation with an image, a text file and a PDF attached to its
+/// first message, and an image in its first tool result.
 pub fn attached(provider: Provider) -> (Vec<Message>, Contents) {
     let (image, png) = blob(b"\x89PNG", "image/png", "shot.png");
     let (notes, md) = blob(b"# Notes\nRead src first.\n", "text/markdown", "notes.md");
+    let (spec, pdf) = blob(b"%PDF-1.7", "application/pdf", "spec.pdf");
     let mut path = conversation(provider);
-    path[0].content.extend([image.clone(), notes]);
+    path[0].content.extend([image.clone(), notes, spec]);
     path[2].content.push(image);
-    (path, HashMap::from([png, md]))
+    (path, HashMap::from([png, md, pdf]))
 }
 
 /// The conversation, and the conversation with attachments.
@@ -112,16 +118,17 @@ pub fn cases(provider: Provider) -> [(Vec<Message>, Contents); 2] {
 }
 
 /// Each request the path makes: every prefix that ends on a user message or
-/// the last result of a turn's tool calls.
+/// the last of a run of tool results.
 pub fn requests(
     path: &[Message],
     call: &ModelCall,
     provider: Provider,
     contents: &Contents,
 ) -> Vec<Vec<u8>> {
+    let last_of_run = |end: usize| path.get(end).is_none_or(|next| next.role != Role::Tool);
     (1..=path.len())
-        .filter(|&end| path[end - 1].role != Role::Assistant)
-        .filter_map(|end| render(&path[..end], call, provider, contents).ok())
+        .filter(|&end| path[end - 1].role != Role::Assistant && last_of_run(end))
+        .map(|end| render(&path[..end], call, provider, contents).unwrap())
         .collect()
 }
 

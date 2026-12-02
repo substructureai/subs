@@ -246,3 +246,21 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
         Error::Unfinished
     );
 }
+
+#[test]
+fn files_render_as_their_blocks_and_a_pdf_keeps_its_name() {
+    let (path, contents) = attached(Provider::Anthropic);
+    let call = model_call(Provider::Anthropic);
+    let bytes = render(&path[..1], &call, Provider::Anthropic, &contents).unwrap();
+    let request: Value = serde_json::from_slice(&bytes).unwrap();
+
+    let content = &request["messages"][0]["content"];
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(
+        content[2]["text"],
+        "File notes.md:\n# Notes\nRead src first.\n"
+    );
+    assert_eq!(content[3]["type"], "document");
+    assert_eq!(content[3]["title"], "spec.pdf");
+    assert_eq!(content[3]["source"]["data"], "JVBERi0xLjc=");
+}

@@ -30,7 +30,8 @@ impl Files {
             return CallToolResult::error(vec![ContentBlock::text("no such file")]);
         }
         let text = ContentBlock::text(format!("contents of {path}"));
-        CallToolResult::success(vec![text, ContentBlock::image("aGk=", "image/png")])
+        let png = ContentBlock::image("iVBORw0KGgo=", "image/png");
+        CallToolResult::success(vec![text, png])
     }
 }
 

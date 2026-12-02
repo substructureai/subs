@@ -10,8 +10,6 @@ use substructure::{
 };
 use thiserror::Error;
 
-use crate::Blob;
-
 /// One SQLite file that holds every session.
 pub struct Database(Connection);
 
@@ -74,21 +72,20 @@ impl Database {
         self.calls("open AND deadline <= ?1", [sql_integer(now.0)])
     }
 
-    pub fn put_blob(&self, blob: &Blob, bytes: &[u8]) -> Result<(), StoreError> {
+    pub fn put_blob(&self, hash: &str, bytes: &[u8]) -> Result<(), StoreError> {
         self.0.execute(
-            "INSERT OR IGNORE INTO blobs (hash, mime, bytes) VALUES (?1, ?2, ?3)",
-            params![blob.hash, blob.mime, bytes],
+            "INSERT OR IGNORE INTO blobs (hash, bytes) VALUES (?1, ?2)",
+            params![hash, bytes],
         )?;
         Ok(())
     }
 
-    /// The bytes of blob `hash`, and their type.
-    pub fn blob(&self, hash: &str) -> Result<Option<(Vec<u8>, String)>, StoreError> {
-        let found = self.0.query_row(
-            "SELECT bytes, mime FROM blobs WHERE hash = ?1",
-            [hash],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        );
+    pub fn blob(&self, hash: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let found = self
+            .0
+            .query_row("SELECT bytes FROM blobs WHERE hash = ?1", [hash], |row| {
+                row.get(0)
+            });
         Ok(found.optional()?)
     }
 

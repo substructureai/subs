@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use actor_host::Blob;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
@@ -9,7 +8,7 @@ use crate::Error;
 /// Blobs' bytes, by hash.
 pub type Contents = HashMap<String, Vec<u8>>;
 
-/// What a blob is to a model.
+/// What a file is to a model.
 #[derive(PartialEq)]
 pub enum Kind {
     Image,
@@ -32,22 +31,39 @@ impl Kind {
     }
 }
 
-/// A blob as a renderer sends it.
+/// Whether `bytes` start as a file of type `mime` does. Text always does.
+pub fn looks_like(mime: &str, bytes: &[u8]) -> bool {
+    match essence(mime).as_str() {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        "application/pdf" => bytes.starts_with(b"%PDF-"),
+        _ => true,
+    }
+}
+
+/// A file as a renderer sends it.
 pub enum Inline {
     Image { mime: String, base64: String },
     Pdf { name: String, base64: String },
     Text(String),
 }
 
-/// `blob` with its bytes from `contents`.
-pub fn inline(blob: &Blob, name: Option<&str>, contents: &Contents) -> Result<Inline, Error> {
-    let kind = Kind::of(&blob.mime).ok_or_else(|| Error::Unsendable(blob.mime.clone()))?;
-    let bytes = contents.get(&blob.hash);
-    let bytes = bytes.ok_or_else(|| Error::Unstored(blob.hash.clone()))?;
-    let name = name.unwrap_or(&blob.hash);
+/// Blob `hash`, as `mime`, with its bytes from `contents`.
+pub fn inline(
+    hash: &str,
+    mime: &str,
+    name: Option<&str>,
+    contents: &Contents,
+) -> Result<Inline, Error> {
+    let kind = Kind::of(mime).ok_or_else(|| Error::Unsendable(mime.to_owned()))?;
+    let bytes = contents.get(hash);
+    let bytes = bytes.ok_or_else(|| Error::Unstored(hash.to_owned()))?;
+    let name = name.unwrap_or(hash);
     Ok(match kind {
         Kind::Image => Inline::Image {
-            mime: essence(&blob.mime),
+            mime: essence(mime),
             base64: STANDARD.encode(bytes),
         },
         Kind::Pdf => Inline::Pdf {

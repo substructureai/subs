@@ -82,6 +82,8 @@ fn llm(url: &str) -> Llm {
     Llm {
         provider: Provider::Anthropic,
         base_url: Some(url.into()),
+        max_image: None,
+        max_pdf: None,
         key: "key".into(),
     }
 }
@@ -121,7 +123,10 @@ fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>)
         (MODEL.to_owned(), model as Arc<dyn Executor>),
         (TOOL.to_owned(), tools.unwrap_or_else(|| mcp.clone())),
         (BLOB.to_owned(), Arc::new(BlobExecutor::new(blobs(dir)))),
-        (DECIDE.to_owned(), Arc::new(Worker::new(catalog, mcp))),
+        (
+            DECIDE.to_owned(),
+            Arc::new(Worker::new(catalog, mcp, blobs(dir))),
+        ),
     ]);
     Host::start(dir.join("sessions.db"), executors).unwrap()
 }
@@ -583,14 +588,14 @@ async fn a_turn_uses_a_tool_from_an_mcp_server_and_sees_its_image() {
 
     assert_eq!(outcome, Outcome::Ok);
     assert_eq!(path.len(), 4);
-    let Part::Blob { blob, .. } = &path[2].content[1] else {
+    let Part::Blob { mime, size, .. } = &path[2].content[1] else {
         panic!("the image is a blob: {:?}", path[2]);
     };
-    assert_eq!((blob.mime.as_str(), blob.size), ("image/png", 2));
+    assert_eq!((mime.as_str(), *size), ("image/png", 8));
     let result = &second["messages"][2]["content"][0];
     assert_eq!(result["content"][0]["text"], "contents of a");
     assert_eq!(result["content"][1]["type"], "image");
-    assert_eq!(result["content"][1]["source"]["data"], "aGk=");
+    assert_eq!(result["content"][1]["source"]["data"], "iVBORw0KGgo=");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -653,18 +658,31 @@ async fn a_request_to_an_unknown_agent_fails_saying_so() {
     );
 }
 
-/// Puts `bytes` in the blobs in `dir`, as a part named `name`.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// Puts `bytes` in the blobs in `dir`, as a file of type `mime` named
+/// `name`.
 async fn attach(dir: &Path, bytes: &[u8], mime: &str, name: &str) -> Part {
-    let blob = blobs(dir).put(bytes.to_vec(), mime).await.unwrap();
-    let name = Some(name.into());
-    Part::Blob { blob, name }
+    let blob = blobs(dir).put(bytes.to_vec()).await.unwrap();
+    Part::Blob {
+        hash: blob.hash,
+        size: blob.size,
+        mime: mime.into(),
+        name: Some(name.into()),
+    }
 }
 
-fn asking(text: &str, attached: Part) -> Message {
-    Message {
-        content: vec![Part::Text { text: text.into() }, attached],
-        ..Message::user("")
-    }
+fn hash(file: &Part) -> String {
+    let Part::Blob { hash, .. } = file else {
+        panic!("a file: {file:?}")
+    };
+    hash.clone()
+}
+
+fn asking(text: &str, attached: Vec<Part>) -> Value {
+    let mut message = Message::user(text);
+    message.content.extend(attached);
+    json!(message)
 }
 
 /// The messages of each request the provider was sent.
@@ -682,19 +700,78 @@ async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
     let provider = serve(vec![answer("A cat.")]).await;
     let dir = tempdir().unwrap();
     let host = start(dir.path(), &provider.url, Files);
-    let image = attach(dir.path(), b"\x89PNG", "image/png", "cat.png").await;
-    let asked = asking("What is this?", image);
+    let image = attach(dir.path(), PNG, "image/png", "cat.png").await;
+    let asked = asking("What is this?", vec![image]);
 
-    let mut updates = turn_in(&host, SESSION, "default", json!(asked)).await;
+    let mut updates = turn_in(&host, SESSION, "default", asked.clone()).await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let image = &sent(&provider)[0][0]["content"][1];
     assert_eq!(image["type"], "image");
-    let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw=="});
+    let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="});
     assert_eq!(image["source"], source);
     let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
     let first = host.path(SESSION, &tip.unwrap()).unwrap()[0].body.clone();
-    assert_eq!(first, json!(asked));
+    assert_eq!(first, asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_sized_by_the_store_and_named_unless_it_is_what_it_says() {
+    let provider = serve(vec![answer("ok")]).await;
+    let dir = tempdir().unwrap();
+    let mut manifest = manifest(&provider.url);
+    manifest.agents.get_mut("default").unwrap().max_inline = Some(10);
+    manifest.llms.get_mut("claude").unwrap().max_image = Some(100);
+    let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
+    let mut notes = attach(
+        dir.path(),
+        b"one\ntwo\nthree\nfour\n",
+        "text/plain",
+        "notes.txt",
+    )
+    .await;
+    if let Part::Blob { size, .. } = &mut notes {
+        *size = 1;
+    }
+    let fake = attach(dir.path(), b"GIF89a", "image/png", "fake.png").await;
+    let big = attach(
+        dir.path(),
+        &[PNG, &[0; 100]].concat(),
+        "image/png",
+        "big.png",
+    )
+    .await;
+    let song = attach(dir.path(), b"ID3", "audio/mpeg", "song.mp3").await;
+    let asked = asking("What are these?", vec![notes.clone(), fake, big, song]);
+
+    let mut updates = turn_in(&host, SESSION, "default", asked).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let content = sent(&provider)[0][0]["content"].take();
+    let texts: Vec<&str> = (1..5)
+        .map(|i| content[i]["text"].as_str().unwrap())
+        .collect();
+    let notes = hash(&notes);
+    assert_eq!(
+        texts,
+        [
+            format!(
+                "File notes.txt (text/plain, 19 bytes) is not shown. Read it with read_attachment, blob {notes}."
+            ),
+            "File fake.png (image/png, 6 bytes) is not shown.".to_owned(),
+            "File big.png (image/png, 108 bytes) is not shown.".to_owned(),
+            "File song.mp3 (audio/mpeg, 3 bytes) is not shown.".to_owned(),
+        ]
+    );
+}
+
+/// A tool call reading `arguments`, as the `index`th block.
+fn reads(index: usize, id: &str, arguments: Value) -> [Value; 2] {
+    let input = arguments.to_string();
+    [
+        json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": "read_attachment", "input": {}}}),
+        json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": input}}),
+    ]
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -707,36 +784,90 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
         "notes.txt",
     )
     .await;
-    let Part::Blob { blob, .. } = notes.clone() else {
-        unreachable!()
-    };
-    let input = json!({"blob": blob.hash, "start_line": 2, "end_line": 3}).to_string();
-    let reads = sse(&[
-        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "read_attachment", "input": {}}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": input}}),
-        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}}),
-    ]);
-    let provider = serve(vec![Answer::Stream(reads), answer("Two and three.")]).await;
+    let image = attach(dir.path(), PNG, "image/png", "cat.png").await;
+    let (notes_hash, image_hash) = (hash(&notes), hash(&image));
+    let asks = sse(&[
+        &[json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}})][..],
+        &reads(0, "t1", json!({"blob": notes_hash, "start_line": 2, "end_line": 3})),
+        &reads(1, "t2", json!({"blob": notes_hash, "start_line": 3, "end_line": 2})),
+        &reads(2, "t3", json!({"blob": image_hash})),
+        &[json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}})],
+    ]
+    .concat());
+    let provider = serve(vec![Answer::Stream(asks), answer("Two and three.")]).await;
     let mut manifest = manifest(&provider.url);
     manifest.agents.get_mut("default").unwrap().max_inline = Some(10);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
 
-    let asked = json!(asking("What do my notes say?", notes));
+    let asked = asking("What do my notes say?", vec![notes, image]);
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
 
-    assert_eq!(closed(&mut updates, BLOB).await.0, Outcome::Ok);
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let named = format!(
-        "File notes.txt (text/plain, 19 bytes, blob {}) is not shown. Read it with read_attachment.",
-        blob.hash
-    );
     let sent = sent(&provider);
-    assert_eq!(sent[0][0]["content"][1]["text"], named);
-    let result = &sent[1][2]["content"][0];
-    assert_eq!(result["type"], "tool_result");
-    assert_eq!(result["content"][0]["text"], "two\nthree\n[lines 2-3 of 4]");
+    let named = sent[0][0]["content"][1]["text"].as_str().unwrap();
+    assert!(named.ends_with(&format!("read_attachment, blob {notes_hash}.")));
+    let results = sent[1][2]["content"].as_array().unwrap().iter();
+    let results = results.map(|result| {
+        (
+            result["content"][0]["text"].clone(),
+            result["is_error"].clone(),
+        )
+    });
+    let mut results: Vec<(Value, Value)> = results.collect();
+    results.sort_by_key(|(text, _)| text.to_string());
+    let refused = format!("no text file here has blob {image_hash}");
+    assert_eq!(
+        results,
+        [
+            (json!(refused), json!(true)),
+            (json!("start_line is after end_line"), json!(true)),
+            (json!("two\nthree\n[lines 2-3 of 4]"), Value::Null),
+        ]
+    );
     let first = &provider.requests.lock().unwrap()[0];
     let tools = serde_json::from_slice::<Value>(first).unwrap()["tools"].take();
     assert_eq!(tools[0]["name"], "read_attachment");
+}
+
+/// A request that must not be appended, then one that is.
+async fn refused_then_answered(body: Value) -> (Outcome, Option<Value>) {
+    let provider = serve(vec![answer("hi")]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url, Files);
+    let mut updates = turn_in(&host, SESSION, "default", body).await;
+    let refused = closed(&mut updates, BRANCH).await;
+
+    send(&host, SESSION, "next", json!("Hi.")).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
+    let path = host.path(SESSION, &tip.unwrap()).unwrap();
+    assert_eq!(path.len(), 2);
+    refused
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_naming_an_unstored_blob_fails_and_the_branch_goes_on() {
+    let unstored = Part::Blob {
+        hash: "0".repeat(64),
+        size: 3,
+        mime: "text/plain".into(),
+        name: None,
+    };
+
+    let refused = refused_then_answered(asking("Read it.", vec![unstored])).await;
+
+    let reason = format!("blob {} is not stored", "0".repeat(64));
+    assert_eq!(refused, (Outcome::Error, Some(json!(reason))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_is_not_text_and_files_fails_and_the_branch_goes_on() {
+    let reason = json!("a request is text, or a user message of text and files");
+    let tool_call = asking("Call it.", vec![call("c1", "x")]);
+    let assistant = json!(Message::assistant("Hi."));
+    for body in [tool_call, assistant, json!(7)] {
+        let refused = refused_then_answered(body).await;
+        assert_eq!(refused, (Outcome::Error, Some(reason.clone())));
+    }
 }
