@@ -1,19 +1,28 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{self, Sse};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 use substructure::{Action, Branch, BranchName, Command, Event, Node, NodeId, Position};
 
-use crate::{Error, Host, StoreError, Update};
+use crate::{Blob, BlobError, Blobs, Error, Host, MAX_BLOB, StoreError, Update};
 
-/// The sessions over HTTP. It has no auth, so whoever mounts it adds that.
-pub fn router(host: Arc<Host>) -> Router {
+/// The sessions and blobs over HTTP. It has no auth, so whoever mounts it
+/// adds that.
+pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>) -> Router {
+    let blobs = Router::new()
+        .route(
+            "/blobs",
+            post(upload).layer(DefaultBodyLimit::max(MAX_BLOB)),
+        )
+        .route("/blobs/{hash}", get(download))
+        .with_state(blobs);
     Router::new()
         .route(
             "/sessions/{session}/branches/{branch}",
@@ -24,6 +33,33 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/sessions/{session}/events", get(events))
         .route("/sessions/{session}/stream", get(stream))
         .with_state(host)
+        .merge(blobs)
+}
+
+async fn upload(
+    State(blobs): State<Arc<dyn Blobs>>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<Json<Blob>, (StatusCode, String)> {
+    let mime = headers.get(header::CONTENT_TYPE);
+    let mime = mime.and_then(|mime| mime.to_str().ok());
+    let mime = mime.unwrap_or("application/octet-stream");
+    match blobs.put(bytes.into(), mime).await {
+        Ok(blob) => Ok(Json(blob)),
+        Err(BlobError::TooBig) => {
+            Err((StatusCode::PAYLOAD_TOO_LARGE, BlobError::TooBig.to_string()))
+        }
+        Err(error) => Err((blob_failed(error), String::new())),
+    }
+}
+
+async fn download(
+    State(blobs): State<Arc<dyn Blobs>>,
+    Path(hash): Path<String>,
+) -> Result<([(header::HeaderName, String); 1], Vec<u8>), StatusCode> {
+    let found = blobs.get(&hash).await.map_err(blob_failed)?;
+    let (bytes, mime) = found.ok_or(StatusCode::NOT_FOUND)?;
+    Ok(([(header::CONTENT_TYPE, mime)], bytes))
 }
 
 async fn act(
@@ -114,6 +150,11 @@ fn server_sent(update: Update) -> Result<sse::Event, axum::Error> {
             .event("progress")
             .json_data(json!({ "call": call, "body": body })),
     }
+}
+
+fn blob_failed(error: BlobError) -> StatusCode {
+    tracing::error!(%error, "the blob store failed");
+    StatusCode::INTERNAL_SERVER_ERROR
 }
 
 fn store_failed(error: StoreError) -> StatusCode {

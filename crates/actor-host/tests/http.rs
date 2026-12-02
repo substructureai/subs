@@ -2,10 +2,12 @@ mod support;
 
 use std::time::Duration;
 
-use actor_host::{Executors, router};
+use std::sync::Arc;
+
+use actor_host::{Blob, Executors, SqliteBlobs, router};
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use substructure::{Action, BRANCH, Branch, Event};
@@ -27,6 +29,11 @@ async fn post(app: &Router, path: &str, action: &Action) -> (StatusCode, Vec<u8>
     send(app, request.unwrap()).await
 }
 
+fn app(dir: &std::path::Path, host: Arc<actor_host::Host>) -> Router {
+    let blobs = SqliteBlobs::open(dir.join("sessions.db")).unwrap();
+    router(host, Arc::new(blobs))
+}
+
 async fn read<T: DeserializeOwned>(app: &Router, path: &str) -> T {
     let request = Request::get(path).body(Body::empty());
     let (status, body) = send(app, request.unwrap()).await;
@@ -37,7 +44,7 @@ async fn read<T: DeserializeOwned>(app: &Router, path: &str) -> T {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_starts_takes_a_send_and_reads_back_over_http() {
     let dir = tempdir().unwrap();
-    let app = router(start(dir.path(), Executors::new()));
+    let app = app(dir.path(), start(dir.path(), Executors::new()));
     let main = "/sessions/session/branches/main";
 
     let (forked, _) = post(&app, main, &fork("main")).await;
@@ -83,7 +90,7 @@ async fn the_stream_ids_events_by_position_and_resumes_after_the_last_event_id()
     for branch in ["a", "b", "c"] {
         act(&host, branch, fork(branch)).await;
     }
-    let app = router(host.clone());
+    let app = app(dir.path(), host.clone());
     let stream = "/sessions/session/stream";
 
     let first = stream_ids(&app, Request::get(stream).body(Body::empty()).unwrap(), 3).await;
@@ -93,4 +100,31 @@ async fn the_stream_ids_events_by_position_and_resumes_after_the_last_event_id()
 
     assert_eq!(first, ["0", "1", "2"]);
     assert_eq!(resumed, ["2", "3"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blob_uploaded_downloads_with_its_type() {
+    let dir = tempdir().unwrap();
+    let app = app(dir.path(), start(dir.path(), Executors::new()));
+    let png = b"\x89PNG not really".to_vec();
+
+    let upload = Request::post("/blobs")
+        .header(header::CONTENT_TYPE, "image/png")
+        .body(Body::from(png.clone()));
+    let (status, body) = send(&app, upload.unwrap()).await;
+    let blob: Blob = serde_json::from_slice(&body).unwrap();
+    let download = Request::get(format!("/blobs/{}", blob.hash)).body(Body::empty());
+    let response = app.clone().oneshot(download.unwrap()).await.unwrap();
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (blob.mime.as_str(), blob.size),
+        ("image/png", png.len() as u64)
+    );
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    let downloaded = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(downloaded, png);
+    let missing = Request::get("/blobs/missing").body(Body::empty());
+    let (status, _) = send(&app, missing.unwrap()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

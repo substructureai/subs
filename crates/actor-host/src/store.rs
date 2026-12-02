@@ -10,6 +10,8 @@ use substructure::{
 };
 use thiserror::Error;
 
+use crate::Blob;
+
 /// One SQLite file that holds every session.
 pub struct Database(Connection);
 
@@ -25,7 +27,7 @@ pub enum StoreError {
 
 /// The schema's versions, oldest first. `PRAGMA user_version` counts those
 /// applied.
-const VERSIONS: [&str; 1] = [include_str!("schema.sql")];
+const VERSIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("blobs.sql")];
 
 /// How long a connection waits for another's lock.
 const BUSY: Duration = Duration::from_secs(5);
@@ -70,6 +72,24 @@ impl Database {
     /// The open calls whose deadline has passed at `now`.
     pub fn overdue_calls(&self, now: Time) -> Result<Vec<(String, Event)>, StoreError> {
         self.calls("open AND deadline <= ?1", [sql_integer(now.0)])
+    }
+
+    pub fn put_blob(&self, blob: &Blob, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO blobs (hash, mime, bytes) VALUES (?1, ?2, ?3)",
+            params![blob.hash, blob.mime, bytes],
+        )?;
+        Ok(())
+    }
+
+    /// The bytes of blob `hash`, and their type.
+    pub fn blob(&self, hash: &str) -> Result<Option<(Vec<u8>, String)>, StoreError> {
+        let found = self.0.query_row(
+            "SELECT bytes, mime FROM blobs WHERE hash = ?1",
+            [hash],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        );
+        Ok(found.optional()?)
     }
 
     fn calls(&self, which: &str, params: impl Params) -> Result<Vec<(String, Event)>, StoreError> {

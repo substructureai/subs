@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use actor_host::{Executor, Host, router};
+use actor_host::{Executor, Host, SqliteBlobs, router};
 use anyhow::Result;
 use substructure::DECIDE;
 use substructure_agent::{Catalog, MODEL, McpExecutor, ModelExecutor, TOOL, Worker};
@@ -23,7 +23,8 @@ pub async fn serve(
         (DECIDE.to_owned(), Arc::new(Worker::new(catalog, mcp))),
     ]);
     let host = Host::start(database, executors)?;
+    let blobs = Arc::new(SqliteBlobs::open(database)?);
     tracing::info!(address = %listener.local_addr()?, "serving");
-    axum::serve(listener, router(host)).await?;
+    axum::serve(listener, router(host, blobs)).await?;
     Ok(())
 }
