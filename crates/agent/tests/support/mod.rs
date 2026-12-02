@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use actor_host::Blob;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Contents, Delta, Error, MCP, Message, Parser, Part, Provider, Reply, Role, Settings, Tool,
-    render,
+    Contents, Delta, Error, MCP, Message, ModelCall, Parser, Part, Provider, Reply, Role, Settings,
+    Tool, render,
 };
 
 /// A current model.
@@ -18,6 +18,16 @@ pub fn model(provider: Provider) -> &'static str {
     match provider {
         Provider::Anthropic => "claude-opus-5-5",
         Provider::Openai => "gpt-5.1",
+    }
+}
+
+/// A call of the model, with no cache key.
+pub fn model_call(provider: Provider) -> ModelCall {
+    ModelCall {
+        llm: "llm".into(),
+        model: model(provider).into(),
+        settings: String::new(),
+        cache_key: None,
     }
 }
 
@@ -147,7 +157,16 @@ pub fn requests(
     let last_of_run = |end: usize| path.get(end).is_none_or(|next| next.role != Role::Tool);
     (1..=path.len())
         .filter(|&end| path[end - 1].role != Role::Assistant && last_of_run(end))
-        .map(|end| render(&path[..end], model(provider), settings, provider, contents).unwrap())
+        .map(|end| {
+            render(
+                &path[..end],
+                &model_call(provider),
+                settings,
+                provider,
+                contents,
+            )
+            .unwrap()
+        })
         .collect()
 }
 

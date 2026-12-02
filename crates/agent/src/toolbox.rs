@@ -1,6 +1,7 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
-use actor_host::Blobs;
+use actor_host::{Blob, Blobs};
 
 use crate::attachment::{File, attach};
 use crate::error::say;
@@ -13,6 +14,8 @@ pub struct Toolbox {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
     mcp: Arc<McpExecutor>,
+    /// The hashes of the settings it has stored.
+    stored: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Toolbox {
@@ -23,6 +26,7 @@ impl Toolbox {
             catalog,
             blobs,
             mcp,
+            stored: Arc::default(),
         }
     }
 
@@ -53,18 +57,24 @@ impl Toolbox {
         Ok(settings)
     }
 
-    /// A call of `agent`'s model with `settings`, which it stores: equal
-    /// settings have one hash.
+    /// A call of `agent`'s model with `settings`, which it stores unless it
+    /// has already: equal settings have one hash.
     pub async fn model_call(
         &self,
         agent: &Agent,
         settings: &Settings,
     ) -> Result<ModelCall, String> {
-        let stored = self.blobs.put(settings.bytes()).await.map_err(say)?;
+        let bytes = settings.bytes();
+        let hash = Blob::new(&bytes).map_err(say)?.hash;
+        if !self.stored.lock().unwrap().contains(&hash) {
+            self.blobs.put(bytes).await.map_err(say)?;
+            self.stored.lock().unwrap().insert(hash.clone());
+        }
         Ok(ModelCall {
             llm: agent.llm.clone(),
             model: agent.model.clone(),
-            settings: stored.hash,
+            settings: hash,
+            cache_key: None,
         })
     }
 

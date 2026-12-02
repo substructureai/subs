@@ -16,7 +16,7 @@ fn a_tool_call_must_be_answered_before_anything_else() {
     assert_eq!(
         render(
             &asked,
-            model(Provider::Anthropic),
+            &model_call(Provider::Anthropic),
             &settings,
             Provider::Anthropic,
             &HashMap::new()
@@ -26,7 +26,7 @@ fn a_tool_call_must_be_answered_before_anything_else() {
     assert_eq!(
         render(
             &[&asked[..], &[Message::tool("c1", "a")]].concat(),
-            model(Provider::Anthropic),
+            &model_call(Provider::Anthropic),
             &settings,
             Provider::Anthropic,
             &HashMap::new()
@@ -41,7 +41,7 @@ fn a_tool_call_must_be_answered_before_anything_else() {
     assert_eq!(
         render(
             &interrupted,
-            model(Provider::Anthropic),
+            &model_call(Provider::Anthropic),
             &settings,
             Provider::Anthropic,
             &HashMap::new()
@@ -57,7 +57,7 @@ fn a_tool_result_must_answer_an_open_call() {
     assert_eq!(
         render(
             &stray,
-            model(Provider::Anthropic),
+            &model_call(Provider::Anthropic),
             &settings,
             Provider::Anthropic,
             &HashMap::new()
@@ -73,7 +73,7 @@ fn a_tool_result_must_answer_an_open_call() {
     assert_eq!(
         render(
             &twice,
-            model(Provider::Anthropic),
+            &model_call(Provider::Anthropic),
             &settings,
             Provider::Anthropic,
             &HashMap::new()

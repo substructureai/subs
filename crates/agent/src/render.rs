@@ -1,18 +1,20 @@
-use crate::{Contents, Error, Message, Part, Provider, Role, Settings, anthropic, openai};
+use crate::{
+    Contents, Error, Message, ModelCall, Part, Provider, Role, Settings, anthropic, openai,
+};
 
-/// `provider`'s request body for `model` with `settings` from `path`,
+/// `provider`'s request body for `call` with `settings` from `path`,
 /// streaming. `contents` holds the bytes of the path's blobs, by hash.
 pub fn render(
     path: &[Message],
-    model: &str,
+    call: &ModelCall,
     settings: &Settings,
     provider: Provider,
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
     check(path)?;
     match provider {
-        Provider::Anthropic => anthropic::render(path, model, settings, contents),
-        Provider::Openai => openai::render(path, model, settings, contents),
+        Provider::Anthropic => anthropic::render(path, call, settings, contents),
+        Provider::Openai => openai::render(path, call, settings, contents),
     }
 }
 

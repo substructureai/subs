@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, Message, Parser, Part, Provider, Settings, Stop, Usage, render,
+    Delta, Error, Message, ModelCall, Parser, Part, Provider, Settings, Stop, Usage, render,
 };
 use support::*;
 
@@ -12,7 +12,7 @@ fn request(path: &[Message], settings: &Settings) -> Value {
     serde_json::from_slice(
         &render(
             path,
-            model(Provider::Openai),
+            &model_call(Provider::Openai),
             settings,
             Provider::Openai,
             &HashMap::new(),
@@ -76,10 +76,14 @@ fn settings_come_from_the_call() {
     let path = [Message::user("Hi")];
     let given = Settings {
         max_tokens: Some(8000),
-        cache_key: Some("session-1".into()),
         ..settings(Provider::Openai)
     };
-    let asked = request(&path, &given);
+    let call = ModelCall {
+        cache_key: Some("session-1".into()),
+        ..model_call(Provider::Openai)
+    };
+    let asked = render(&path, &call, &given, Provider::Openai, &HashMap::new());
+    let asked: Value = serde_json::from_slice(&asked.unwrap()).unwrap();
     assert_eq!(asked["max_completion_tokens"], 8000);
     assert_eq!(asked["reasoning_effort"], "medium");
     assert_eq!(asked["prompt_cache_key"], "session-1");
@@ -125,7 +129,7 @@ fn a_tool_results_images_follow_the_tool_results_as_a_user_message() {
     let given = settings(Provider::Openai);
     let bytes = render(
         &path[..4],
-        model(Provider::Openai),
+        &model_call(Provider::Openai),
         &given,
         Provider::Openai,
         &contents,

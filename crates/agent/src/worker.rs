@@ -37,11 +37,11 @@ impl Worker {
             let agent = config.apply(self.0.agent(&turn.branch.worker).await?);
             let rules = Rules::of(&self.0.llm(&agent.llm).await?, &agent)?;
             let mut settings = self.0.settings(&agent).await?;
-            settings.cache_key = Some(run.session.clone());
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;
             }
-            let call = self.0.model_call(&agent, &settings).await?;
+            let mut call = self.0.model_call(&agent, &settings).await?;
+            call.cache_key = Some(run.session.clone());
             actions = self.turn(&turn, &call, &settings, &rules).await?;
         }
         actions.state = Some(json!({ "config": config }));

@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::blob::{Inline, inline};
-use crate::{Contents, Error, Message, Part, Role, Settings};
+use crate::{Contents, Error, Message, ModelCall, Part, Role, Settings};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
 #[derive(Serialize)]
@@ -25,17 +25,17 @@ struct Request<'a> {
 
 pub fn render(
     path: &[Message],
-    model: &str,
+    call: &ModelCall,
     settings: &Settings,
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
     let system = (!settings.system.is_empty())
         .then(|| json!({"role": "system", "content": settings.system}));
     let request = Request {
-        model,
+        model: &call.model,
         max_completion_tokens: settings.max_tokens,
         reasoning_effort: settings.effort.as_deref(),
-        prompt_cache_key: settings.cache_key.as_deref(),
+        prompt_cache_key: call.cache_key.as_deref(),
         stream: true,
         stream_options: json!({"include_usage": true}),
         tools: settings

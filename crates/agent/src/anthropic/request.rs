@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::blob::{Inline, inline};
-use crate::{Contents, Error, Message, Part, Provider, Role, Settings};
+use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role, Settings};
 
 const MAX_TOKENS: u64 = 64_000;
 
@@ -31,7 +31,7 @@ struct Turn {
 
 pub fn render(
     path: &[Message],
-    model: &str,
+    call: &ModelCall,
     settings: &Settings,
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
@@ -60,7 +60,7 @@ pub fn render(
     breakpoint(tools.last_mut(), &cache);
 
     let request = Request {
-        model,
+        model: &call.model,
         max_tokens: settings.max_tokens.unwrap_or(MAX_TOKENS),
         thinking: settings
             .effort

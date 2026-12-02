@@ -61,7 +61,7 @@ impl ModelExecutor {
         let settings: Settings = serde_json::from_slice(&settings).map_err(say)?;
         let path = path(run)?;
         let contents = self.contents(&path).await?;
-        let body = render(&path, &call.model, &settings, llm.provider, &contents);
+        let body = render(&path, &call, &settings, llm.provider, &contents);
         let body = body.map_err(say)?;
         let mut tried = 0;
         loop {

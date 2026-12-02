@@ -35,6 +35,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         llm: "claude".into(),
         model: model(Provider::Anthropic).into(),
         settings: "settings".into(),
+        cache_key: None,
     };
     let actions = worker.turn(&turn, &call, &settings, &rules).await;
     actions.unwrap().list

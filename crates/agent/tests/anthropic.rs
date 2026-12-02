@@ -12,7 +12,7 @@ fn request(path: &[Message], settings: &Settings) -> Value {
     serde_json::from_slice(
         &render(
             path,
-            model(Provider::Anthropic),
+            &model_call(Provider::Anthropic),
             settings,
             Provider::Anthropic,
             &HashMap::new(),
@@ -264,7 +264,7 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     let given = settings(Provider::Anthropic);
     let bytes = render(
         &path[..1],
-        model(Provider::Anthropic),
+        &model_call(Provider::Anthropic),
         &given,
         Provider::Anthropic,
         &contents,
@@ -287,7 +287,7 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
 
     let bytes = render(
         &path[..4],
-        model(Provider::Anthropic),
+        &model_call(Provider::Anthropic),
         &given,
         Provider::Anthropic,
         &contents,
@@ -311,7 +311,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
 
     let refused = render(
         &[message],
-        model(Provider::Anthropic),
+        &model_call(Provider::Anthropic),
         &given,
         Provider::Anthropic,
         &contents,

@@ -16,6 +16,9 @@ pub struct ModelCall {
     pub model: String,
     /// The hash of its [`Settings`], stored as a blob.
     pub settings: String,
+    /// OpenAI's `prompt_cache_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_key: Option<String>,
 }
 
 /// What a model call sends besides its model and path.
@@ -29,9 +32,6 @@ pub struct Settings {
     pub max_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// OpenAI's `prompt_cache_key`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_key: Option<String>,
     /// Anthropic's cache breakpoint `ttl`, `5m` unless given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<String>,

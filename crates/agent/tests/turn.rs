@@ -383,6 +383,33 @@ async fn each_agent_runs_on_its_own_model_block() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_sessions_of_one_agent_share_its_settings_and_keep_their_own_cache_key() {
+    let provider = serve(vec![answer("One."), answer("Two.")]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url, Files).await;
+
+    for session in ["a", "b"] {
+        let mut updates = turn_in(&host, session, "default", json!("Hi.")).await;
+        assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    }
+
+    let call = |session: &str| {
+        let events = host.events(session, 0, Position::MAX, None).unwrap();
+        let body = events.into_iter().find_map(|event| match event {
+            Event::CallOpened { call, body, .. } if call.kind == MODEL => Some(body),
+            _ => None,
+        });
+        body.unwrap()
+    };
+    let (a, b) = (call("a"), call("b"));
+    assert_eq!(a["settings"], b["settings"]);
+    assert_eq!(
+        (&a["cache_key"], &b["cache_key"]),
+        (&json!("a"), &json!("b"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     let answers = ["One.", "Two.", "Three.", "Four."].map(answer);
     let provider = serve(answers.into()).await;
@@ -910,10 +937,10 @@ async fn a_model_call_in_the_log_names_its_settings_and_is_small() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn model_calls_with_the_same_settings_share_a_hash_and_the_cache() {
-    let (bodies, settings, requests) = many_tools().await;
+    let (bodies, _, requests) = many_tools().await;
 
     assert_eq!(bodies[0], bodies[1]);
-    assert_eq!(settings.cache_key.as_deref(), Some(SESSION));
+    assert_eq!(bodies[0]["cache_key"], SESSION);
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);
 }
