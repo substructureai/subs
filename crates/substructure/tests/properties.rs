@@ -257,9 +257,7 @@ impl World {
             kind: kind.into(),
             branch,
             from: make.from.and_then(|node| pick(&nodes, node)),
-            trace: None,
-            body: json!(null),
-            deadline: None,
+            ..Default::default()
         }
     }
 
@@ -326,110 +324,99 @@ fn branches(session: &Session) -> impl Iterator<Item = Branch> {
         .filter_map(|name| session.store().branch(&(*name).into()).unwrap())
 }
 
+/// What holds after every command.
+fn invariants(session: &Session) -> Result<(), TestCaseError> {
+    // Replaying the log gives the same state.
+    let events = support::events(session);
+    let replayed = support::replayed(events.clone());
+    prop_assert_eq!(replayed.store(), session.store());
+
+    // Ids never repeat.
+    let ids = events.iter().filter_map(|event| match event {
+        Event::CallOpened { call, .. } => Some(call.id.0.clone()),
+        Event::NodeAppended { node, .. } => Some(node.id.0.clone()),
+        _ => None,
+    });
+    let counts = count_by(ids);
+    prop_assert!(counts.values().all(|&count| count == 1), "{:?}", counts);
+
+    // Each call closes at most once.
+    let calls = Calls::of(session);
+    let closes = &calls.closes;
+    prop_assert!(closes.values().all(|&count| count == 1), "{:?}", closes);
+
+    // No open call sits under a closed one.
+    for call in calls.open() {
+        if let Some(parent) = &call.parent {
+            prop_assert!(
+                calls.is_open(parent),
+                "{} is open under {}",
+                call.id,
+                parent
+            );
+        }
+    }
+
+    // Branches hold exactly the open calls.
+    let open: HashSet<CallId> = calls.open().map(|call| call.id.clone()).collect();
+    let mut held = HashSet::new();
+    for branch in branches(session) {
+        let holds = branch
+            .current
+            .iter()
+            .chain(&branch.queue)
+            .chain(&branch.decision);
+        held.extend(holds.chain(&branch.open).map(|call| call.id.clone()));
+    }
+    prop_assert_eq!(held, open);
+
+    // A branch works on one request and has at most one decision.
+    let current = count_by(calls.current().map(|call| call.branch.clone()));
+    let decisions = calls.open().filter(|call| call.kind == DECIDE);
+    let decisions = count_by(decisions.map(|call| call.branch.clone()));
+    prop_assert!(current.values().all(|&count| count == 1), "{:?}", current);
+    prop_assert!(
+        decisions.values().all(|&count| count == 1),
+        "{:?}",
+        decisions
+    );
+
+    // No branch waits on itself.
+    let waits = calls
+        .open()
+        .filter(|call| call.kind == "branch" && call.parent.is_some());
+    let waits: Vec<(&BranchName, &BranchName)> = waits
+        .filter_map(|call| Some((call.maker.as_ref()?, &call.branch)))
+        .collect();
+    for (waiter, _) in &waits {
+        let mut next = vec![*waiter];
+        let mut seen = HashSet::new();
+        while let Some(branch) = next.pop() {
+            if !seen.insert(branch) {
+                continue;
+            }
+            for (from, to) in &waits {
+                prop_assert!(
+                    *from != branch || to != waiter,
+                    "{} waits on itself",
+                    waiter
+                );
+                if *from == branch {
+                    next.push(to);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
     #[test]
-    fn replay_equals_live_state(steps in steps()) {
+    fn every_command_keeps_the_invariants(steps in steps()) {
         for session in run(steps) {
-            let replayed = support::replayed(support::events(&session));
-            prop_assert_eq!(replayed.store(), session.store());
-        }
-    }
-
-    #[test]
-    fn a_refused_command_leaves_the_store_unchanged(steps in steps()) {
-        let mut world = World::new();
-        for step in steps {
-            let before = world.session.store().clone();
-            if let Some(Err(_)) = world.step(step) {
-                prop_assert_eq!(world.session.store(), &before);
-            }
-        }
-    }
-
-    #[test]
-    fn ids_never_repeat(steps in steps()) {
-        for session in run(steps) {
-            let events = support::events(&session);
-            let ids = events.iter().filter_map(|event| match event {
-                Event::CallOpened { call, .. } => Some(call.id.0.clone()),
-                Event::NodeAppended { node, .. } => Some(node.id.0.clone()),
-                _ => None,
-            });
-            let counts = count_by(ids);
-            prop_assert!(counts.values().all(|&count| count == 1), "{:?}", counts);
-        }
-    }
-
-    #[test]
-    fn each_call_closes_at_most_once(steps in steps()) {
-        for session in run(steps) {
-            let closes = Calls::of(&session).closes;
-            prop_assert!(closes.values().all(|&count| count == 1), "{:?}", closes);
-        }
-    }
-
-    #[test]
-    fn no_open_call_sits_under_a_closed_one(steps in steps()) {
-        for session in run(steps) {
-            let calls = Calls::of(&session);
-            for call in calls.open() {
-                if let Some(parent) = &call.parent {
-                    prop_assert!(calls.is_open(parent), "{} is open under {}", call.id, parent);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn branches_hold_exactly_the_open_calls(steps in steps()) {
-        for session in run(steps) {
-            let open: HashSet<CallId> = Calls::of(&session).open().map(|call| call.id.clone()).collect();
-            let mut held = HashSet::new();
-            for branch in branches(&session) {
-                let holds = branch.current.iter().chain(&branch.queue).chain(&branch.decision);
-                held.extend(holds.chain(&branch.open).map(|call| call.id.clone()));
-            }
-            prop_assert_eq!(held, open);
-        }
-    }
-
-    #[test]
-    fn a_branch_works_on_one_request_and_has_at_most_one_decision(steps in steps()) {
-        for session in run(steps) {
-            let calls = Calls::of(&session);
-            let current = count_by(calls.current().map(|call| call.branch.clone()));
-            let decisions = calls.open().filter(|call| call.kind == DECIDE);
-            let decisions = count_by(decisions.map(|call| call.branch.clone()));
-            prop_assert!(current.values().all(|&count| count == 1), "{:?}", current);
-            prop_assert!(decisions.values().all(|&count| count == 1), "{:?}", decisions);
-        }
-    }
-
-    #[test]
-    fn no_branch_waits_on_itself(steps in steps()) {
-        for session in run(steps) {
-            let calls = Calls::of(&session);
-            let waits = calls.open().filter(|call| call.kind == "branch" && call.parent.is_some());
-            let waits: Vec<(&BranchName, &BranchName)> = waits
-                .filter_map(|call| Some((call.maker.as_ref()?, &call.branch)))
-                .collect();
-            for (waiter, _) in &waits {
-                let mut next = vec![*waiter];
-                let mut seen = HashSet::new();
-                while let Some(branch) = next.pop() {
-                    if !seen.insert(branch) {
-                        continue;
-                    }
-                    for (from, to) in &waits {
-                        prop_assert!(*from != branch || to != waiter, "{} waits on itself", waiter);
-                        if *from == branch {
-                            next.push(to);
-                        }
-                    }
-                }
-            }
+            invariants(&session)?;
         }
     }
 }

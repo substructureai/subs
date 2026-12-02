@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::call::{BRANCH, DECIDE};
 use crate::ids::decision_id;
-use crate::work::{Work, children, find};
+use crate::work::{Work, children};
 use crate::{
     Action, Branch, BranchName, Call, CallId, Close, Command, Decision, Error, Event, Fork, Id,
     NewCall, Node, NodeId, Outcome, Refused, Reset,
@@ -58,16 +58,19 @@ impl<E> Work<'_, E> {
         Ok(())
     }
 
-    /// Applies `action` on `branch`, from its open `decision` or from
-    /// outside.
     fn action(
         &mut self,
         branch: &BranchName,
         action: Action,
         decision: Option<&Call>,
     ) -> Result<(), Error<E>> {
-        allowed(branch, &action, decision.is_some())?;
-        if self.repeats(&action) {
+        match decision {
+            Some(_) => from_decision(branch, &action)?,
+            None => from_outside(branch, &action)?,
+        }
+        // Making a node or call whose id exists already, in the store or
+        // earlier in this command, does nothing, so retries are safe.
+        if makes(&action).is_some_and(|id| self.exists(id)) {
             return Ok(());
         }
         let by = decision.map(|decision| decision.id.clone());
@@ -94,16 +97,14 @@ impl<E> Work<'_, E> {
         }
     }
 
-    /// Making a node or call whose id exists already, in the store or
-    /// earlier in this command, does nothing, so retries are safe.
-    fn repeats(&self, action: &Action) -> bool {
-        makes(action).is_some_and(|id| self.exists(id))
-    }
-
     /// The open call `id` on `branch`, or `None` if it is closed or unknown.
     fn held(&mut self, branch: &BranchName, id: &CallId) -> Result<Option<Call>, Error<E>> {
-        let branch = self.branch(branch)?;
-        Ok(branch.and_then(|branch| find(branch, id)).cloned())
+        let Some(branch) = self.branch(branch)? else {
+            return Ok(None);
+        };
+        let held = branch.current.iter().chain(&branch.queue);
+        let mut held = held.chain(&branch.decision).chain(&branch.open);
+        Ok(held.find(|call| &call.id == id).cloned())
     }
 
     /// The branch `name`, refused if it was never forked.
@@ -133,11 +134,9 @@ impl<E> Work<'_, E> {
             Some(maker) => self.existing_branch(maker)?.current.clone(),
             None => None,
         };
-        if waits && current.is_none() {
-            return Err(Refused::Idle(new.id).into());
-        }
         let (parent, cause) = if waits {
-            (current, None)
+            let current = current.ok_or_else(|| Refused::Idle(new.id.clone()))?;
+            (Some(current), None)
         } else {
             (None, current.map(|current| current.id))
         };
@@ -151,10 +150,11 @@ impl<E> Work<'_, E> {
                 return Err(Refused::OffPath(from.clone()).into());
             }
         }
-        if waits
+        // The parent is the maker's current request, so it works on the
+        // maker.
+        if let Some(parent) = &parent
             && new.kind == BRANCH
-            && let Some(maker) = maker
-            && self.waits_on(&new.branch, maker)?
+            && self.waits_on(&new.branch, &parent.branch)?
         {
             return Err(Refused::Cycle(new.id).into());
         }
@@ -410,15 +410,6 @@ fn next_decision(branch: &Branch) -> Option<Call> {
         (Some(_), _) => None,
         (None, None) => branch.queue.first().cloned(),
         (None, Some(current)) => branch.due.then(|| current.clone()),
-    }
-}
-
-/// Who may do what.
-fn allowed(branch: &BranchName, action: &Action, by_decision: bool) -> Result<(), Refused> {
-    if by_decision {
-        from_decision(branch, action)
-    } else {
-        from_outside(branch, action)
     }
 }
 

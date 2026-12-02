@@ -49,13 +49,12 @@ pub trait Store {
 }
 
 /// What one command wrote: its events, from position `at`, and the
-/// branches and nodes they changed.
+/// branches they changed. Its nodes are in its `node.appended` events.
 #[derive(Debug)]
 pub struct Commit {
     pub at: Position,
     pub events: Vec<Event>,
     pub branches: Vec<Branch>,
-    pub nodes: Vec<Node>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -117,19 +116,21 @@ impl Store for MemoryStore {
             });
         }
         for event in &commit.events {
-            if let Event::CallOpened { call, .. } = event {
-                assert!(self.ids.insert(Id::from(&call.id)), "{} is taken", call.id);
+            match event {
+                Event::CallOpened { call, .. } => {
+                    assert!(self.ids.insert(Id::from(&call.id)), "{} is taken", call.id);
+                }
+                Event::NodeAppended { node, .. } => {
+                    self.ids.insert(Id::from(&node.id));
+                    self.nodes.insert(node.id.clone(), node.clone());
+                }
+                _ => {}
             }
         }
-        self.ids
-            .extend(commit.nodes.iter().map(|node| Id::from(&node.id)));
         self.events.extend(commit.events.iter().cloned());
         let branches = commit.branches.iter();
         self.branches
             .extend(branches.map(|branch| (branch.name.clone(), branch.clone())));
-        let nodes = commit.nodes.iter();
-        self.nodes
-            .extend(nodes.map(|node| (node.id.clone(), node.clone())));
         Ok(())
     }
 }

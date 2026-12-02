@@ -13,7 +13,6 @@ pub struct Branch {
     pub current: Option<Call>,
     /// Requests waiting their turn, oldest first.
     pub queue: Vec<Call>,
-    /// Its open decision.
     pub decision: Option<Call>,
     /// Its other open calls: the branch calls it made, and the non-branch
     /// calls that work on it.

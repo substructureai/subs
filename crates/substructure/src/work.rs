@@ -104,7 +104,6 @@ impl<'a, E> Work<'a, E> {
             at: self.start,
             events: self.events,
             branches: changed.filter_map(|name| branches.remove(&name)?).collect(),
-            nodes: self.nodes,
         }
     }
 
@@ -116,6 +115,7 @@ impl<'a, E> Work<'a, E> {
                 let target = self.branch_mut(&call.branch)?;
                 match call.kind.as_str() {
                     BRANCH => {
+                        // A busy branch hears of a new request.
                         target.due |= target.current.is_some();
                         target.queue.push(call.clone());
                         if let Some(maker) = &call.maker {
@@ -132,12 +132,7 @@ impl<'a, E> Work<'a, E> {
                 if let Some(maker) = &call.maker {
                     let maker = self.branch_mut(maker)?;
                     maker.open.retain(|open| open.id != call.id);
-                    let news = call
-                        .parent
-                        .as_ref()
-                        .is_some_and(|parent| is_current(maker, parent));
-                    let own = by.is_some() && by == &maker.last_decision;
-                    maker.due |= news && !own;
+                    maker.due |= hears_of_close(maker, call, by.as_ref());
                 }
             }
             Event::NodeAppended { node, branch, .. } => {
@@ -193,6 +188,15 @@ fn start_decision(branch: &mut Branch, decision: &Call, at: Position) {
     branch.since = at;
 }
 
+/// A maker hears of a close under its current request, unless its own
+/// last decision made it.
+fn hears_of_close(maker: &Branch, closed: &Call, by: Option<&CallId>) -> bool {
+    let under_current = closed.parent.as_ref();
+    let under_current = under_current.is_some_and(|parent| is_current(maker, parent));
+    let own = by.is_some() && by == maker.last_decision.as_ref();
+    under_current && !own
+}
+
 fn remove(branch: &mut Branch, id: &CallId) {
     if is_current(branch, id) {
         branch.current = None;
@@ -201,13 +205,6 @@ fn remove(branch: &mut Branch, id: &CallId) {
     branch.decision.take_if(|decision| &decision.id == id);
     branch.queue.retain(|call| &call.id != id);
     branch.open.retain(|call| &call.id != id);
-}
-
-/// The open call `id` on `branch`, if any.
-pub fn find<'a>(branch: &'a Branch, id: &CallId) -> Option<&'a Call> {
-    let held = branch.current.iter().chain(&branch.queue);
-    let mut held = held.chain(&branch.decision).chain(&branch.open);
-    held.find(|call| &call.id == id)
 }
 
 /// The open calls on `branch` whose parent is `id`, oldest first.

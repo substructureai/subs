@@ -88,10 +88,7 @@ pub fn call(id: &str, kind: &str, branch: &str) -> NewCall {
         id: id.into(),
         kind: kind.into(),
         branch: branch.into(),
-        from: None,
-        trace: None,
-        body: Value::Null,
-        deadline: None,
+        ..Default::default()
     }
 }
 

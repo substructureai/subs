@@ -29,20 +29,17 @@ impl<S: Store> Actor<S> {
         self.commit(work.into_commit())
     }
 
-    /// Writes `events` into the store as if they had been applied here, a
-    /// thousand per commit.
+    /// Writes `events` into the store, in one commit, as if they had been
+    /// applied here.
     pub fn replay(
         &mut self,
         events: impl IntoIterator<Item = Event>,
     ) -> Result<(), Error<S::Error>> {
-        let mut events = events.into_iter().peekable();
-        while events.peek().is_some() {
-            let mut work = Work::new(&self.store, self.head, Time::default());
-            for event in events.by_ref().take(1000) {
-                work.emit(event)?;
-            }
-            self.commit(work.into_commit())?;
+        let mut work = Work::new(&self.store, self.head, Time::default());
+        for event in events {
+            work.emit(event)?;
         }
+        self.commit(work.into_commit())?;
         Ok(())
     }
 
@@ -58,7 +55,6 @@ impl<S: Store> Actor<S> {
         self.head
     }
 
-    /// Reads go to the store.
     pub fn store(&self) -> &S {
         &self.store
     }

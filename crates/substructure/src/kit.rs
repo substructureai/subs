@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 use std::fmt::Debug;
 
-use serde_json::Value;
-
 use crate::{
     Action, Actor, BranchName, Close, Command, Commit, Event, Fork, Id, MemoryStore, NewCall,
     NodeId, Outcome, Store, Time,
@@ -33,7 +31,6 @@ where
             at,
             events: all[..1].to_vec(),
             branches: Vec::new(),
-            nodes: Vec::new(),
         };
         assert!(store.commit(&commit).is_err(), "a commit at {at} went in");
     }
@@ -53,10 +50,7 @@ where
         id: id.into(),
         kind: kind.into(),
         branch: branch.into(),
-        from: None,
-        trace: None,
-        body: Value::Null,
-        deadline: None,
+        ..Default::default()
     };
     let append = |node: &str| Action::Append {
         node: node.into(),
