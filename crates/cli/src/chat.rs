@@ -13,10 +13,13 @@ use serde_json::{Value, json};
 use substructure::{
     Action, BRANCH, Branch, CallId, Close, Event, Fork, NewCall, Outcome, Position,
 };
-use substructure_agent::{INTERRUPT, MODEL, TOOL};
+use substructure_agent::{MODEL, TOOL};
 use uuid::Uuid;
 
 const MAIN: &str = "main";
+/// A question for a person, with body `{"text", "choices"?}`, answered by
+/// closing it `ok` with `{"choice"}` or `{"text"}`.
+const INTERRUPT: &str = "interrupt";
 
 /// Chats with `main` in `session` on the server at `url`, forking it with
 /// `agent`, or `default`, if it is new. Each of `lines` is a turn, or the
@@ -116,16 +119,17 @@ impl Session {
         done(self.act(&send).await?).await
     }
 
-    /// `y` or `yes` approves; anything else says no, and why.
-    async fn answer(&self, question: CallId, line: &str) -> Result<()> {
+    /// Answers with `line`: the choice it names, or else its text.
+    async fn answer(&self, question: Question, line: &str) -> Result<()> {
         let line = line.trim();
-        let answer = match line.to_lowercase().as_str() {
-            "y" | "yes" => json!({"approve": true}),
-            _ => json!({"approve": false, "text": line}),
+        let answer = if question.choices.iter().any(|choice| choice == line) {
+            json!({ "choice": line })
+        } else {
+            json!({ "text": line })
         };
         let close = Action::Close(Close {
             body: Some(answer),
-            ..Close::new(question, Outcome::Ok)
+            ..Close::new(question.call, Outcome::Ok)
         });
         done(self.act(&close).await?).await
     }
@@ -213,13 +217,18 @@ impl Updates {
     }
 }
 
+struct Question {
+    call: CallId,
+    choices: Vec<String>,
+}
+
 /// What a turn on `main` has shown so far.
 #[derive(Default)]
 struct Screen {
     models: HashSet<CallId>,
     tools: HashMap<CallId, String>,
     /// A question that waits for a line.
-    asked: Option<CallId>,
+    asked: Option<Question>,
     mid_line: bool,
 }
 
@@ -256,9 +265,18 @@ impl Screen {
                         self.line(out, &format!("[{name}]"))?;
                         self.tools.insert(call.id, name);
                     } else if call.kind == INTERRUPT {
-                        let name = body["tool"]["name"].as_str().unwrap_or_default();
-                        self.line(out, &format!("[{name}?] {}", body["ask"]))?;
-                        self.asked = Some(call.id);
+                        let choices: Vec<String> =
+                            serde_json::from_value(body["choices"].clone()).unwrap_or_default();
+                        let text = body["text"].as_str().unwrap_or_default();
+                        let mut question = format!("[?] {text}");
+                        if !choices.is_empty() {
+                            question += &format!(" ({})", choices.join(", "));
+                        }
+                        self.line(out, &question)?;
+                        self.asked = Some(Question {
+                            call: call.id,
+                            choices,
+                        });
                     }
                 }
                 Event::CallClosed { call, outcome, .. } => {

@@ -95,8 +95,6 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         Some(&"asked".into()),
         &turn,
         &template,
-        "default",
-        None,
     );
     let failed = Message {
         error: true,
@@ -118,15 +116,7 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         Outcome::Ok,
         json!({"size": 1}),
     );
-    let actions = decide(
-        &context,
-        &[first],
-        Some(node),
-        &turn,
-        &template,
-        "default",
-        None,
-    );
+    let actions = decide(&context, &[first], Some(node), &turn, &template);
 
     assert_eq!(appends(&actions), [Message::tool("t1", r#"{"size":1}"#)]);
     let (Action::Append { node, .. }, Action::Call(model)) = (&actions[0], &actions[1]) else {
@@ -161,21 +151,11 @@ fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
         Some(&question),
         &"turn".into(),
         &template,
-        "default",
-        None,
     );
     assert_eq!(actions, [], "c2 is still in flight");
 
     let new = [reset, cancelled("c1"), cancelled("c2")];
-    let actions = decide(
-        &asked(),
-        &new,
-        Some(&question),
-        &"turn".into(),
-        &template,
-        "default",
-        None,
-    );
+    let actions = decide(&asked(), &new, Some(&question), &"turn".into(), &template);
     assert_eq!(appends(&actions), []);
     let [Action::Call(model)] = &actions[..] else {
         panic!("one call");
@@ -196,9 +176,41 @@ fn a_request_that_waited_starts_when_its_turn_comes() {
         Some(&"before".into()),
         &"turn".into(),
         &template,
-        "default",
-        None,
     );
     assert_eq!(appends(&actions), [Message::user("And then?")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
+}
+
+#[test]
+fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_its_close_is_ignored() {
+    let template = model_call(Provider::Anthropic);
+    let turn = "turn".into();
+    let question = call("i1", "interrupt", Some("asked"));
+    let mut context = asked();
+    context.push(opened(question.clone(), json!({"text": "Go on?"})));
+    let results = [
+        closed(call("c1", TOOL, Some("asked")), Outcome::Ok, json!("a")),
+        closed(call("c2", TOOL, Some("asked")), Outcome::Ok, json!("b")),
+    ];
+    let actions = decide(&context, &results, Some(&"asked".into()), &turn, &template);
+    assert_eq!(appends(&actions).len(), 2);
+    assert_eq!(
+        actions.len(),
+        2,
+        "no model call while the interrupt is open"
+    );
+
+    let Action::Append { node: tip, .. } = &actions[1] else {
+        panic!("an append");
+    };
+    context.extend(results);
+    for (action, message) in actions.iter().zip(appends(&actions)) {
+        let Action::Append { node, .. } = action else {
+            panic!("an append");
+        };
+        context.push(appended(&node.0, &message));
+    }
+    let answered = closed(question, Outcome::Ok, json!({"choice": "yes"}));
+    let actions = decide(&context, &[answered], Some(tip), &turn, &template);
+    assert_eq!(actions, []);
 }

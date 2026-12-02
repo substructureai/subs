@@ -71,7 +71,6 @@ impl McpExecutor {
             name: tool.name.into_owned(),
             description: tool.description.unwrap_or_default().into_owned(),
             input_schema: Value::Object((*tool.input_schema).clone()),
-            server: Some(name.to_owned()),
         });
         let server = Arc::new(Server {
             settings,

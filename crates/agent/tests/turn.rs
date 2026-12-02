@@ -11,15 +11,15 @@ use axum::http::StatusCode;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, CallId, Close, Command, DECIDE, Event, Fork, NewCall, Outcome, Position,
+    Action, BRANCH, Close, Command, DECIDE, Event, Fork, NewCall, Outcome, Position,
 };
 use substructure_agent::{
-    Agent, Catalog, CatalogError, INTERRUPT, Llm, MODEL, Manifest, McpExecutor, McpServer, Message,
-    ModelExecutor, Provider, Role, TOOL, ToolUse, Worker,
+    Agent, Catalog, CatalogError, Llm, MODEL, Manifest, McpExecutor, McpServer, Message,
+    ModelExecutor, Provider, Role, TOOL, Worker,
 };
 use support::provider::{Answer, serve};
 use support::*;
-use tempfile::{TempDir, tempdir};
+use tempfile::tempdir;
 use tokio::sync::Notify;
 
 const SESSION: &str = "session";
@@ -210,29 +210,17 @@ fn tool_use(index: usize, id: &str, path: &str) -> [Value; 2] {
     ]
 }
 
-/// The model reads `a` and `b` at once.
-fn asks_to_read_a_and_b() -> Answer {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_calls_two_tools_and_answers() {
     let [a, b] = [tool_use(0, "t1", "a"), tool_use(1, "t2", "b")];
-    Answer::Stream(sse(&[
+    let asks = sse(&[
         &[json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}})][..],
         &a,
         &b,
         &[json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}})],
     ]
-    .concat()))
-}
-
-/// The messages on `main`'s path.
-fn messages(host: &Host) -> Vec<Message> {
-    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
-    let path = host.path(SESSION, &tip.unwrap()).unwrap().into_iter();
-    path.map(|node| serde_json::from_value(node.body).unwrap())
-        .collect()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_turn_calls_two_tools_and_answers() {
-    let provider = serve(vec![asks_to_read_a_and_b(), answer("Both are small.")]).await;
+    .concat());
+    let provider = serve(vec![Answer::Stream(asks), answer("Both are small.")]).await;
     let dir = tempdir().unwrap();
     let host = start(dir.path(), &provider.url, Files);
 
@@ -244,7 +232,18 @@ async fn a_turn_calls_two_tools_and_answers() {
         body,
         Some(serde_json::to_value(Message::assistant("Both are small.")).unwrap())
     );
-    let path = messages(&host);
+    let tip = host
+        .branch(SESSION, &"main".into())
+        .unwrap()
+        .unwrap()
+        .tip
+        .unwrap();
+    let path: Vec<Message> = host
+        .path(SESSION, &tip)
+        .unwrap()
+        .into_iter()
+        .map(|node| serde_json::from_value(node.body).unwrap())
+        .collect();
     let roles: Vec<Role> = path.iter().map(|m| m.role).collect();
     use Role::*;
     assert_eq!(roles, [User, Assistant, Tool, Tool, Assistant]);
@@ -637,118 +636,4 @@ async fn a_request_to_an_unknown_agent_fails_saying_so() {
         closed(&mut updates, BRANCH).await,
         (Outcome::Error, Some(reason))
     );
-}
-
-/// Asks before reading `a`, and reads it if the answer approves: approvals
-/// built on a gate.
-struct Approvals;
-
-impl substructure_agent::Gate for Approvals {
-    fn ask(&self, _: &str, tool: &ToolUse) -> Option<Value> {
-        (tool.arguments["path"] == "a").then(|| json!("Read a?"))
-    }
-
-    fn answer(&self, _: &str, _: &ToolUse, answer: &Value) -> Result<(), String> {
-        match answer["approve"].as_bool() {
-            Some(true) => Ok(()),
-            _ => Err("the user said no".into()),
-        }
-    }
-}
-
-/// A turn on a host whose worker has `Approvals`, in which the model reads
-/// `a` and `b`, then answers. It returns when the question about `a` opens.
-async fn ask_about_a() -> (
-    TempDir,
-    Arc<Host>,
-    support::provider::Provider,
-    Updates,
-    CallId,
-) {
-    let provider = serve(vec![asks_to_read_a_and_b(), answer("Done.")]).await;
-    let dir = tempdir().unwrap();
-    let catalog: Arc<dyn Catalog> = Arc::new(manifest(&provider.url));
-    let mcp = Arc::new(McpExecutor::new(catalog.clone()));
-    let model = Arc::new(ModelExecutor::new(catalog.clone()));
-    let worker = Worker::new(catalog, mcp).with_gate(Approvals);
-    let executors = HashMap::from([
-        (MODEL.to_owned(), model as Arc<dyn Executor>),
-        (TOOL.to_owned(), Arc::new(Files)),
-        (DECIDE.to_owned(), Arc::new(worker)),
-    ]);
-    let host = Host::start(dir.path().join("sessions.db"), executors).unwrap();
-    let mut updates = turn(&host, "Read a and b.").await;
-    let question = loop {
-        if let Update::Event { event, .. } = next(&mut updates).await
-            && let Event::CallOpened { call, body, .. } = *event
-            && call.kind == INTERRUPT
-        {
-            let read = json!({"id": "t1", "name": "read", "arguments": {"path": "a"}});
-            assert_eq!(body, json!({"tool": read, "ask": "Read a?"}));
-            break call.id;
-        }
-    };
-    (dir, host, provider, updates, question)
-}
-
-async fn reply(host: &Arc<Host>, question: CallId, answer: Value) {
-    let close = Close {
-        body: Some(answer),
-        ..Close::new(question, Outcome::Ok)
-    };
-    let close = Command::Act(Action::Close(close));
-    host.apply(SESSION, &"main".into(), close).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_approved_tool_runs_and_the_model_is_asked_again() {
-    let (_dir, host, provider, mut updates, question) = ask_about_a().await;
-
-    reply(&host, question, json!({"approve": true})).await;
-
-    let done = serde_json::to_value(Message::assistant("Done.")).unwrap();
-    assert_eq!(
-        closed(&mut updates, BRANCH).await,
-        (Outcome::Ok, Some(done))
-    );
-    assert!(messages(&host).contains(&Message::tool("t1", "contents of a")));
-    assert_eq!(provider.requests.lock().unwrap().len(), 2);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_denied_tool_never_runs_and_the_model_is_told_no() {
-    let (_dir, host, provider, mut updates, question) = ask_about_a().await;
-
-    reply(&host, question, json!({"approve": false, "text": "not a"})).await;
-
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
-    let read: Vec<&Value> = events
-        .iter()
-        .filter_map(|event| match event {
-            Event::CallOpened { call, body, .. } if call.kind == TOOL => {
-                Some(&body["arguments"]["path"])
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(read, [&json!("b")]);
-    let requests = provider.requests.lock().unwrap();
-    let second: Value = serde_json::from_slice(&requests[1]).unwrap();
-    let turns = second["messages"].as_array().unwrap().iter();
-    let mut blocks = turns.flat_map(|turn| turn["content"].as_array().unwrap());
-    let denied = blocks.find(|block| block["tool_use_id"] == "t1").unwrap();
-    assert_eq!(denied["is_error"], true);
-    assert_eq!(denied["content"][0]["text"], "the user said no");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn cancelling_a_turn_cancels_its_question() {
-    let (_dir, host, _provider, mut updates, _) = ask_about_a().await;
-
-    let cancel = Close::new("turn".into(), Outcome::Cancelled);
-    let cancel = Command::Act(Action::Close(cancel));
-    host.apply(SESSION, &"main".into(), cancel).await.unwrap();
-
-    assert_eq!(closed(&mut updates, INTERRUPT).await.0, Outcome::Cancelled);
 }

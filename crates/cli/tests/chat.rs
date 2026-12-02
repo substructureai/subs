@@ -1,17 +1,16 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use actor_host::{Executor, Host, router};
+use actor_host::{Executor, Host, Run, router};
+use async_trait::async_trait;
 use axum::Router;
 use axum::extract::State;
 use axum::routing::post;
 use futures_util::stream;
 use serde_json::{Value, json};
 use subs_v2::{Config, chat, serve};
-use substructure::DECIDE;
-use substructure_agent::{
-    Gate, MODEL, Manifest, McpExecutor, ModelExecutor, TOOL, ToolUse, Worker,
+use substructure::{
+    Action, BRANCH, CallId, Close, Command, DECIDE, Decision, Event, NewCall, Outcome, Position,
 };
 use tempfile::tempdir;
 use tokio::net::TcpListener;
@@ -50,21 +49,6 @@ async fn chat_once(url: &str, session: &str, line: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-/// Agent `default` on the provider at `url`, keeping sessions in `dir`.
-fn config(dir: &Path, url: &str) -> (Config, Manifest) {
-    let database = dir.join("sessions.db");
-    let config = Config::parse(&format!(
-        "database = {database:?}\nlisten = \"127.0.0.1:0\"\n\
-         [llm.gpt]\nprovider = \"openai\"\nbase_url = {url:?}\n\
-         [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n"
-    ))
-    .unwrap();
-    let manifest = config
-        .manifest(|name| (name == "OPENAI_API_KEY").then(|| "key".into()))
-        .unwrap();
-    (config, manifest)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_typed_line_prints_the_models_answer() {
     let provider = provider(vec![
@@ -74,7 +58,16 @@ async fn a_typed_line_prints_the_models_answer() {
     ])
     .await;
     let dir = tempdir().unwrap();
-    let (config, manifest) = config(dir.path(), &provider);
+    let database = dir.path().join("sessions.db");
+    let config = Config::parse(&format!(
+        "database = {database:?}\nlisten = \"127.0.0.1:0\"\n\
+         [llm.gpt]\nprovider = \"openai\"\nbase_url = {provider:?}\n\
+         [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n"
+    ))
+    .unwrap();
+    let manifest = config
+        .manifest(|name| (name == "OPENAI_API_KEY").then(|| "key".into()))
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { serve(&config.database, Arc::new(manifest), listener).await });
@@ -94,63 +87,75 @@ async fn a_typed_line_prints_the_models_answer() {
     );
 }
 
-/// Asks before every tool, and runs it if approved.
-struct Approvals;
+/// A worker that asks a question for each request, and closes it with the
+/// answer.
+struct Asks;
 
-impl Gate for Approvals {
-    fn ask(&self, _: &str, tool: &ToolUse) -> Option<Value> {
-        Some(tool.arguments.clone())
-    }
-
-    fn answer(&self, _: &str, _: &ToolUse, answer: &Value) -> Result<(), String> {
-        match &answer["approve"] {
-            Value::Bool(true) => Ok(()),
-            _ => Err(answer["text"].as_str().unwrap_or_default().to_owned()),
+#[async_trait]
+impl Executor for Asks {
+    async fn run(&self, run: Run) -> Command {
+        let decision: Decision = serde_json::from_value(run.body).unwrap();
+        let (since, until) = (decision.since, decision.until);
+        let events = run
+            .host
+            .events(&run.session, since, until, Some(&decision.branch));
+        let action = events.unwrap().into_iter().find_map(|event| match event {
+            Event::CallOpened { call, .. } if call.id == decision.current => {
+                Some(Action::Call(NewCall {
+                    id: CallId(format!("{}-question", call.id.0)),
+                    kind: "interrupt".into(),
+                    branch: decision.branch.clone(),
+                    body: json!({"text": "Go on?", "choices": ["yes", "no"]}),
+                    ..Default::default()
+                }))
+            }
+            Event::CallClosed { call, body, .. } if call.kind == "interrupt" => {
+                Some(Action::Close(Close {
+                    body,
+                    ..Close::new(decision.current.clone(), Outcome::Ok)
+                }))
+            }
+            _ => None,
+        });
+        Command::Decide {
+            call: run.call.id,
+            actions: action.into_iter().collect(),
+            state: None,
         }
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_is_answered_with_the_next_line() {
-    let read = include_str!("../../agent/tests/streams/openai.sse").to_owned();
-    let provider = provider(vec![
-        read.clone(),
-        answer("It declares one module."),
-        read,
-        answer("I won't."),
-    ])
-    .await;
     let dir = tempdir().unwrap();
-    let (config, manifest) = config(dir.path(), &provider);
-    let catalog = Arc::new(manifest);
-    let mcp = Arc::new(McpExecutor::new(catalog.clone()));
-    let executors = HashMap::from([
-        (
-            MODEL.to_owned(),
-            Arc::new(ModelExecutor::new(catalog.clone())) as Arc<dyn Executor>,
-        ),
-        (TOOL.to_owned(), mcp.clone()),
-        (
-            DECIDE.to_owned(),
-            Arc::new(Worker::new(catalog, mcp).with_gate(Approvals)),
-        ),
-    ]);
-    let host = Host::start(&config.database, executors).unwrap();
+    let executors = HashMap::from([(DECIDE.to_owned(), Arc::new(Asks) as Arc<dyn Executor>)]);
+    let host = Host::start(dir.path().join("sessions.db"), executors).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, router(host)).await });
+    let app = router(host.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await });
 
-    let lines = ["What is in lib.rs?", "y", "And again?", "no, leave it"];
+    let lines = ["Start.", "yes", "Again.", " maybe later "].map(str::to_owned);
     let mut out = Vec::new();
-    let lines = stream::iter(lines.map(str::to_owned));
-    chat(&url, "s1", None, lines, &mut out).await.unwrap();
+    chat(&url, "s1", None, stream::iter(lines), &mut out)
+        .await
+        .unwrap();
 
-    let asked = r#"[read?] {"path":"src/lib.rs"}"#;
+    let question = "[?] Go on? (yes, no)\n";
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        format!(
-            "session s1\nI'll read it.\n{asked}\n[read]\n[read error]\nIt declares one module.\n\
-             I'll read it.\n{asked}\nI won't.\n"
-        )
+        format!("session s1\n{question}{question}")
+    );
+    let events = host.events("s1", 0, Position::MAX, None).unwrap();
+    let answers: Vec<Value> = events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::CallClosed { call, body, .. } if call.kind == BRANCH => body,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        [json!({"choice": "yes"}), json!({"text": "maybe later"})]
     );
 }
