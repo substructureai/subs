@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, Params, params};
+use rusqlite::{Connection, OpenFlags, Params, Transaction, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
 use substructure::{
     Branch, BranchName, CallId, Commit, Event, Fenced, Id, Node, NodeId, Position, Store, Time,
@@ -241,8 +241,9 @@ impl Store for SessionStore<'_> {
     }
 
     fn commit(&mut self, commit: &Commit) -> Result<(), StoreError> {
-        // Rolls back if dropped before its commit.
-        let transaction = self.db.unchecked_transaction()?;
+        // Immediate, so the busy timeout covers taking the write lock. Rolls
+        // back if dropped before its commit.
+        let transaction = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
         let at = commit.at;
         let head = self.head()?;
         if at != head {
