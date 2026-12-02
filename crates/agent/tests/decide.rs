@@ -7,8 +7,8 @@ use actor_host::Blob;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    FILES, MCP, MODEL, Manifest, Message, ModelCall, Part, Profile, Provider, Rules, Settings,
-    Turn, Worker, read_attachment,
+    FILES, Lineage, MCP, MODEL, Manifest, Message, ModelCall, Part, Profile, Provider, Role, Rules,
+    Settings, Turn, Worker, read_attachment,
 };
 use support::host::{blobs, toolbox};
 use support::*;
@@ -23,7 +23,8 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         tip: Some(tip.into()),
         ..Branch::default()
     };
-    let turn = Turn::new(branch, "turn".into(), context, new);
+    let mut turn = Turn::new(branch, "turn".into(), context, new);
+    turn.keep_answers(unanswered(context.iter().chain(new), tip));
     let mut rules = Rules {
         profile: Profile::default(),
         text: None,
@@ -32,8 +33,36 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         subagent_tools: Default::default(),
     };
     blobs(dir.path()).put(offered().bytes()).await.unwrap();
-    let actions = worker.turn(&turn, &model_call(), &mut rules).await;
+    let (call, mut lineage) = (model_call(), Lineage::default());
+    let actions = worker.turn(&turn, &call, &mut rules, &mut lineage).await;
     actions.unwrap().list
+}
+
+/// The tool calls of the last answer on the path to `tip`, the nodes
+/// appended up to it, that no result after it answers.
+fn unanswered<'a>(events: impl Iterator<Item = &'a Event>, tip: &str) -> Vec<String> {
+    let mut path = Vec::new();
+    for event in events {
+        if let Event::NodeAppended { node, .. } = event {
+            path.push(serde_json::from_value::<Message>(node.body.clone()).unwrap());
+            if node.id.0 == tip {
+                break;
+            }
+        }
+    }
+    let answer = path.iter().rposition(|message| message.role != Role::Tool);
+    let Some(answer) = answer else {
+        return Vec::new();
+    };
+    let answered: Vec<_> = path[answer..]
+        .iter()
+        .filter_map(|m| m.tool_call_id.clone())
+        .collect();
+    let calls = path[answer]
+        .tool_calls()
+        .into_iter()
+        .map(|(id, ..)| id.to_owned());
+    calls.filter(|id| !answered.contains(id)).collect()
 }
 
 /// The settings the model is asked with.

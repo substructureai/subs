@@ -43,6 +43,21 @@ pub enum Mode {
     Any,
 }
 
+/// What a branch starts subagents with. Its worker keeps it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lineage {
+    /// 0 for a branch asked from outside, else one below its caller's.
+    pub depth: u64,
+    /// A branch this deep starts none.
+    pub max_depth: u64,
+    /// The base64 bytes of the images and PDFs its path has shown, which a
+    /// forked subagent's path holds too.
+    pub shown: u64,
+    /// The handles of the detached subagents it started whose answers it
+    /// has not had.
+    pub working: Vec<String>,
+}
+
 /// One tool per subagent, or one `subagent` tool for all of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

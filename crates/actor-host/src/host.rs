@@ -105,6 +105,10 @@ impl Host {
         self.read(|db| db.session(session).branch(name))
     }
 
+    pub fn node(&self, session: &str, id: &NodeId) -> Result<Option<Node>, StoreError> {
+        self.read(|db| db.session(session).node(id))
+    }
+
     pub fn path(&self, session: &str, tip: &NodeId) -> Result<Vec<Node>, StoreError> {
         self.read(|db| db.session(session).path(tip))
     }

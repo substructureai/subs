@@ -310,3 +310,37 @@ async fn a_forked_subagent_counts_what_its_parents_path_has_shown() {
     let named = "File two.pdf (application/pdf, 20000000 bytes) is not shown.";
     assert_eq!(result[0]["text"], named);
 }
+
+/// A forked child keeps its caller's tools at `max_depth`, so it shares
+/// its caller's prefix, but can't start a subagent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
+    let provider = serve(vec![
+        delegates("lead", "Check part A."),
+        delegates("lead", "Check it again."),
+        answer("A is fine."),
+        answer("All is fine."),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let lead = Agent {
+        workers: [("default".into(), json!({"max_depth": 1}))].into(),
+        ..agent("claude-opus-5-5", "You lead.", &[("lead", Context::Fork)])
+    };
+    let host = host(
+        dir.path(),
+        &provider.url,
+        HashMap::from([("lead".into(), lead)]),
+    );
+
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Review the plan.")).await;
+
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    let requests = provider.requests.lock().unwrap();
+    assert_extends(&requests[1], &requests[0]);
+    let again: Value = serde_json::from_slice(&requests[2]).unwrap();
+    let result = &again["messages"][2]["content"][0];
+    assert_eq!(result["is_error"], true);
+    let refused = "lead can't start: the depth limit, 1, is reached";
+    assert_eq!(result["content"][0]["text"], refused);
+}

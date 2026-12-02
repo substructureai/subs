@@ -2,10 +2,10 @@ mod actions;
 
 pub use actions::{Actions, command};
 
-use actor_host::Run;
+use actor_host::{Host, Run};
 use serde::Deserialize;
 use serde_json::Value;
-use substructure::{BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, Outcome};
+use substructure::{BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, NodeId, Outcome};
 
 use crate::error::say;
 use crate::{MODEL, Message, Part, Role};
@@ -18,16 +18,17 @@ pub struct Turn {
     /// The request's body, once it has opened.
     pub request: Option<Value>,
     /// The calls under the request that closed in the decision's range, in
-    /// order, but for those made before the branch was last reset, whose
-    /// results no longer fit its path, and those the request's own
-    /// decisions closed, which knew. Each is new to this decision.
+    /// order, but for those the request's own decisions closed, which knew.
+    /// [`Turn::read`] keeps a tool result only if it answers one of
+    /// `unanswered`, once; any other call is kept only if it was made after
+    /// the branch was last reset.
+    /// Each is new to this decision.
     pub closed: Vec<Closed>,
     /// The requests waiting in the branch's queue, oldest first, with their
     /// bodies.
     pub queued: Vec<(Call, Value)>,
-    /// Before anything is made under the request, the tool calls at the
-    /// branch's tip left with no result, as when a request is cancelled
-    /// while they run. Read only by [`Turn::read`].
+    /// The tool calls of the last answer on the branch's path that no
+    /// result after it answers, as [`Turn::keep_answers`] sets them.
     pub unanswered: Vec<String>,
     id: CallId,
     made: Vec<(Call, Value)>,
@@ -65,11 +66,22 @@ impl Turn {
         let context = events(start, decision.since)?;
         let new = events(decision.since, decision.until)?;
         let mut turn = Self::new(branch, decision.current, &context, &new);
-        if let Some(tip) = turn.branch.tip.as_ref().filter(|_| turn.made.is_empty()) {
-            let path = host.path(session, tip).map_err(say)?;
-            turn.unanswered = unanswered(path.into_iter().rev().map(|node| node.body))?;
-        }
+        turn.keep_answers(unanswered(host, session, turn.branch.tip.clone())?);
         Ok(turn)
+    }
+
+    /// Sets `unanswered`, and keeps of the tool results in `closed` only
+    /// those that answer one of them, each once.
+    pub fn keep_answers(&mut self, unanswered: Vec<String>) {
+        let mut open = unanswered.clone();
+        self.closed.retain(|closed| {
+            let Some(id) = closed.body["tool_call_id"].as_str() else {
+                return true;
+            };
+            let at = open.iter().position(|open| open == id);
+            at.map(|at| open.remove(at)).is_some()
+        });
+        self.unanswered = unanswered;
     }
 
     /// The turn of request `id` on `branch`: `context` is what came before
@@ -137,8 +149,11 @@ impl Turn {
             }
         }
         let current = &turn.made[stale..];
-        let current = |closed: &Closed| current.iter().any(|(call, _)| call.id == closed.call.id);
-        turn.closed.retain(current);
+        let fits = |closed: &Closed| {
+            closed.body.get("tool_call_id").is_some()
+                || current.iter().any(|(call, _)| call.id == closed.call.id)
+        };
+        turn.closed.retain(fits);
         let queue = &turn.branch.queue;
         requests.retain(|(request, _)| queue.iter().any(|call| call.id == request.id));
         turn.queued = requests;
@@ -185,22 +200,13 @@ impl Closed {
     }
 
     /// A tool call's result, answering the `tool_call_id` it was made
-    /// with: its parts, the text parts of a message such as a subagent's
-    /// answer, or its text. None for a call with no `tool_call_id`.
+    /// with, as [`content`] reads it. None for a call with no
+    /// `tool_call_id`.
     pub fn tool_result(&self) -> Option<Message> {
         let id = self.body["tool_call_id"].as_str()?;
-        let text_parts = |answer: Message| {
-            let parts = answer.content.into_iter();
-            parts
-                .filter(|part| matches!(part, Part::Text { .. }))
-                .collect()
-        };
-        let content = Vec::<Part>::deserialize(&self.result)
-            .or_else(|_| Message::deserialize(&self.result).map(text_parts))
-            .unwrap_or_else(|_| vec![Part::text(text(&self.result))]);
         Some(Message {
             role: Role::Tool,
-            content,
+            content: content(&self.result),
             tool_call_id: Some(id.to_owned()),
             error: self.outcome != Outcome::Ok,
         })
@@ -239,12 +245,19 @@ pub fn user(request: &Value) -> Result<Message, String> {
     }
 }
 
-/// The tool calls of the last answer on a path, read back from its end,
-/// that no tool result after it answers.
-fn unanswered(back: impl Iterator<Item = Value>) -> Result<Vec<String>, String> {
+/// The tool calls of the last answer on the path to `tip` that no tool
+/// result after it answers, read back from the tip a node at a time. A node
+/// that is not a message is passed over.
+fn unanswered(host: &Host, session: &str, tip: Option<NodeId>) -> Result<Vec<String>, String> {
     let mut answered = Vec::new();
-    for body in back {
-        let message: Message = serde_json::from_value(body).map_err(say)?;
+    let mut next = tip;
+    while let Some(id) = next {
+        let node = host.node(session, &id).map_err(say)?;
+        let node = node.ok_or_else(|| format!("no node {id}"))?;
+        next = node.parent;
+        let Ok(message) = Message::deserialize(&node.body) else {
+            continue;
+        };
         if message.role != Role::Tool {
             let calls = message.tool_calls().into_iter().map(|(id, ..)| id);
             let calls = calls.filter(|id| !answered.iter().any(|done| done == id));
@@ -255,7 +268,20 @@ fn unanswered(back: impl Iterator<Item = Value>) -> Result<Vec<String>, String> 
     Ok(Vec::new())
 }
 
-pub fn text(value: &Value) -> String {
+/// A close body as content: its parts, the text parts of a message such as
+/// a subagent's answer, or its text.
+pub fn content(result: &Value) -> Vec<Part> {
+    let text_parts = |answer: Message| {
+        let parts = answer.content.into_iter();
+        let text = parts.filter(|part| matches!(part, Part::Text { .. }));
+        text.collect()
+    };
+    Vec::<Part>::deserialize(result)
+        .or_else(|_| Message::deserialize(result).map(text_parts))
+        .unwrap_or_else(|_| vec![Part::text(text(result))])
+}
+
+fn text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         value => value.to_string(),

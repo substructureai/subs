@@ -1,13 +1,13 @@
 use actor_host::Run;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use substructure::{
     Action, BRANCH, BranchName, Call, CallId, Close, Command, Fork, NewCall, NodeId, Outcome,
 };
 use uuid::Uuid;
 
-use crate::turn::text;
-use crate::{Context, MODEL, Message, ModelCall, Part, Settings, Tool, Turn, WAIT};
+use crate::turn::content;
+use crate::{Context, Lineage, MODEL, Message, ModelCall, Part, Settings, Tool, Turn, WAIT};
 
 /// A decision's actions for its request, and the state to pass on. Each
 /// call is made from the branch's tip, as the appends before it move it.
@@ -15,13 +15,9 @@ pub struct Actions {
     pub list: Vec<Action>,
     /// The branch's state from now on; none keeps it as it is.
     pub state: Option<Value>,
-    /// The base64 bytes of the images and PDFs shown on the branch, which a
-    /// forked subagent's path holds too.
-    pub shown: u64,
     branch: BranchName,
     request: CallId,
     tip: Option<NodeId>,
-    depth: u64,
     /// The branch a detached subagent answers.
     reply_to: Option<BranchName>,
     /// The calls under the request in flight: kind, id and body.
@@ -31,21 +27,17 @@ pub struct Actions {
 
 impl Actions {
     pub fn new(turn: &Turn) -> Self {
+        let request = turn.request.as_ref();
+        let reply_to = request.and_then(|request| request["reply_to"].as_str());
+        let in_flight = turn.in_flight().into_iter();
         Self {
             list: Vec::new(),
             state: None,
-            shown: 0,
             branch: turn.branch.name.clone(),
             request: turn.id.clone(),
             tip: turn.branch.tip.clone(),
-            depth: turn.depth(),
-            reply_to: turn.request.as_ref().and_then(|request| {
-                let reply_to = request["reply_to"].as_str()?;
-                Some(BranchName::from(reply_to))
-            }),
-            in_flight: turn
-                .in_flight()
-                .into_iter()
+            reply_to: reply_to.map(BranchName::from),
+            in_flight: in_flight
                 .map(|(call, body)| (call.kind, call.id, body))
                 .collect(),
             closed: false,
@@ -77,9 +69,10 @@ impl Actions {
 
     /// Appends the model's `answer`, then runs each tool call with the tool
     /// of that name in `settings`, or gives it a failed result if there is
-    /// none. A forked subagent starts at the node before the answer. An
-    /// answer with no tool calls finishes the request.
-    pub fn follow(&mut self, answer: &Message, settings: &Settings) {
+    /// none. Subagents start as `lineage` says, a forked one at the node
+    /// before the answer. An answer with no tool calls finishes the
+    /// request.
+    pub fn follow(&mut self, answer: &Message, settings: &Settings, lineage: &mut Lineage) {
         let before = self.tip.clone();
         self.append(answer);
         let tool_calls = answer.tool_calls();
@@ -89,8 +82,9 @@ impl Actions {
         for (id, name, arguments) in tool_calls {
             match settings.tool(name) {
                 Some(tool) if tool.kind == BRANCH => {
-                    self.run_subagent(tool, id, arguments, before.clone())
+                    self.run_subagent(tool, id, arguments, before.clone(), lineage)
                 }
+                Some(tool) if tool.kind == WAIT => self.wait(tool, id, arguments, lineage),
                 Some(tool) => self.run_tool(tool, id, arguments),
                 None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
             }
@@ -110,16 +104,29 @@ impl Actions {
     /// Runs the subagent of `tool` that `arguments` name, or else the one
     /// the tool is named after, for the model's tool call `id`, on a new
     /// branch: an empty root, or for a forked one, at node `at`. It is
-    /// sent the tool call, its depth, one below this branch's, and what
-    /// its path has shown: `shown` for a forked one, else 0. A blocking
-    /// one is called. A detached one is sent this branch as `reply_to`,
-    /// and the tool result, naming the branch as its handle, is appended
-    /// at once.
-    pub fn run_subagent(&mut self, tool: &Tool, id: &str, arguments: &Value, at: Option<NodeId>) {
+    /// sent the tool call, its depth, one below `lineage`'s, and what its
+    /// path has shown: `lineage.shown` for a forked one, else 0. A blocking
+    /// one is called. A detached one is sent this branch as `reply_to`, its
+    /// handle, the branch's name, is added to `lineage.working`, and a tool
+    /// result naming it is appended at once. At `lineage.max_depth` none
+    /// starts, and the result says so.
+    pub fn run_subagent(
+        &mut self,
+        tool: &Tool,
+        id: &str,
+        arguments: &Value,
+        at: Option<NodeId>,
+        lineage: &mut Lineage,
+    ) {
         let name = arguments["agent"].as_str().unwrap_or(&tool.name);
         let Some(subagent) = tool.subagents.iter().find(|sub| sub.agent == name) else {
             return self.append(&Message::failed(id, format!("no subagent is named {name}")));
         };
+        if lineage.depth >= lineage.max_depth {
+            let max = lineage.max_depth;
+            let refused = format!("{name} can't start: the depth limit, {max}, is reached");
+            return self.append(&Message::failed(id, refused));
+        }
         let handle = BranchName(Uuid::new_v4().to_string());
         let forked = subagent.context == Context::Fork;
         self.list.push(Action::Fork(Fork {
@@ -131,14 +138,15 @@ impl Actions {
             "name": tool.name,
             "arguments": arguments,
             "tool_call_id": id,
-            "depth": self.depth + 1,
-            "shown": if forked { self.shown } else { 0 },
+            "depth": lineage.depth + 1,
+            "shown": if forked { lineage.shown } else { 0 },
         });
         if !subagent.detached(arguments) {
             return self.call_on(handle, BRANCH, body);
         }
         body["reply_to"] = json!(self.branch);
         self.send(handle.clone(), body);
+        lineage.working.push(handle.0.clone());
         let started = format!(
             "{name} is working on it as {handle}. Its answer will come as a message, \
              or call {WAIT} with handle {handle} to wait for it."
@@ -146,40 +154,64 @@ impl Actions {
         self.append(&Message::tool(id, started));
     }
 
-    /// Answers each `wait` in flight whose subagent's answer waits in
-    /// `queued`, the branch's queue: closes that request, merged into the
-    /// `wait`, and closes the `wait` with the answer's text, appended as its
-    /// tool result.
-    pub fn answer_waits(&mut self, queued: &[(Call, Value)]) {
-        let mut queued: Vec<&(Call, Value)> = queued.iter().collect();
-        let in_flight = self.in_flight.clone();
-        let waits = in_flight.iter().filter(|(kind, ..)| kind == WAIT);
-        for (_, wait, body) in waits {
-            let handle = &body["arguments"]["handle"];
-            let found = queued.iter().position(|(_, queued)| {
-                queued["subagent"]["handle"] == *handle && handle.is_string()
-            });
-            let Some((request, answer)) = found.map(|at| queued.remove(at)) else {
+    /// Waits for the detached subagent `arguments.handle` names, if it is
+    /// in `lineage.working`. Otherwise the result fails at once.
+    fn wait(&mut self, tool: &Tool, id: &str, arguments: &Value, lineage: &Lineage) {
+        let handle = arguments["handle"].as_str().unwrap_or_default();
+        if lineage.working.iter().any(|working| working == handle) {
+            return self.run_tool(tool, id, arguments);
+        }
+        let unknown = format!(
+            "No subagent {handle} is working: its answer has come already, or there is none."
+        );
+        self.append(&Message::failed(id, unknown));
+    }
+
+    /// Answers every `wait` in flight whose subagent's answer waits in
+    /// `queued`, the branch's queue: closes each such `wait` with the
+    /// answer's text, closes the answer's request, merged into them, and
+    /// takes the handle out of `lineage.working`. Returns each wait's tool
+    /// result, to append.
+    pub fn answer_waits(
+        &mut self,
+        queued: &[(Call, Value)],
+        lineage: &mut Lineage,
+    ) -> Vec<Message> {
+        let mut results = Vec::new();
+        for (request, answer) in queued {
+            let answer = &answer["subagent"];
+            let Some(handle) = answer["handle"].as_str() else {
                 continue;
             };
-            let answer = &answer["subagent"];
-            let (ok, said) = (answer["outcome"] == "ok", text(&answer["text"]));
+            let waits: Vec<(CallId, Value)> = self
+                .in_flight
+                .iter()
+                .filter(|(kind, _, body)| kind == WAIT && body["arguments"]["handle"] == handle)
+                .map(|(_, call, body)| (call.clone(), body.clone()))
+                .collect();
+            if waits.is_empty() {
+                continue;
+            }
+            let ok = answer["outcome"] == "ok";
+            let said = said(&answer["text"]);
             let outcome = if ok { Outcome::Ok } else { Outcome::Error };
-            self.list
-                .push(Action::Close(Close::new(request.id.clone(), Outcome::Ok)));
-            self.list.push(Action::Close(Close {
-                body: Some(json!(said)),
-                ..Close::new(wait.clone(), outcome)
-            }));
-            let id = body["tool_call_id"].as_str().unwrap_or_default();
-            let result = if ok {
-                Message::tool(id, said)
-            } else {
-                Message::failed(id, said)
-            };
-            self.append(&result);
-            self.in_flight.retain(|(_, call, _)| call != wait);
+            for (wait, body) in waits {
+                self.list.push(Action::Close(Close {
+                    body: Some(json!(said)),
+                    ..Close::new(wait.clone(), outcome)
+                }));
+                self.in_flight.retain(|(_, call, _)| call != &wait);
+                let id = body["tool_call_id"].as_str().unwrap_or_default();
+                results.push(match ok {
+                    true => Message::tool(id, &said),
+                    false => Message::failed(id, &said),
+                });
+            }
+            let merged = Close::new(request.id.clone(), Outcome::Ok);
+            self.list.push(Action::Close(merged));
+            lineage.working.retain(|working| working != handle);
         }
+        results
     }
 
     /// Makes a call of `kind`, such as an `interrupt`.
@@ -228,7 +260,7 @@ impl Actions {
                 "handle": self.branch,
                 "outcome": outcome,
                 "text": said(&body),
-            }, "depth": self.depth.saturating_sub(1)});
+            }});
             self.send(reply_to, answer);
         }
         self.list.push(Action::Close(Close {
@@ -239,17 +271,14 @@ impl Actions {
     }
 }
 
-/// The text of a request's close: a message's text parts, one a line, or
-/// its text.
+/// A close body's text, as [`content`] reads it, a text part a line.
 fn said(body: &Value) -> String {
-    let Ok(message) = Message::deserialize(body) else {
-        return text(body);
-    };
-    let parts = message.content.iter().filter_map(|part| match part {
+    let parts = content(body);
+    let text = parts.iter().filter_map(|part| match part {
         Part::Text { text, .. } => Some(text.as_str()),
         _ => None,
     });
-    parts.collect::<Vec<_>>().join("\n")
+    text.collect::<Vec<_>>().join("\n")
 }
 
 /// What a worker answers the decision `run` asks for: `decided`'s actions,

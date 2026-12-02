@@ -21,8 +21,9 @@
 //! - [`user`]: a request as a user message, a subagent's task or a
 //!   detached subagent's answer included.
 //! - [`Actions`]: append messages, ask the model, follow its answer, run
-//!   tools, run subagents on branches of their own, answer `wait`s, make
-//!   other calls such as an `interrupt`, and finish or fail.
+//!   tools, run subagents on branches of their own as a [`Lineage`] says,
+//!   answer `wait`s, make other calls such as an `interrupt`, and finish
+//!   or fail.
 //! - [`Rules`] and [`read_attachment`]: the default worker's own choices,
 //!   from its settings, `[agent.NAME.default]`.
 //!
@@ -31,8 +32,9 @@
 //! own kind and executor. An executor that returns parts can close with
 //! [`close_with_parts`], which keeps big text in a blob.
 //!
-//! The default worker's turn, less its config requests and the count of
-//! files shown it keeps in the branch's state:
+//! The default worker's turn, less its config requests and what it keeps
+//! in the branch's state: the files shown, the branch's depth, whether it
+//! was forked, and its detached subagents still working:
 //!
 //! ```ignore
 //! struct Plain(Toolbox);
@@ -51,7 +53,12 @@
 //!         let mut rules = Rules::of(&self.0.profile(&agent).await?, &agent, 0)?;
 //!         let mut settings = self.0.settings(&agent).await?;
 //!         settings.offer(read_attachment())?;
-//!         if turn.depth() < rules.max_depth {
+//!         let mut lineage = Lineage {
+//!             depth: turn.depth(),
+//!             max_depth: rules.max_depth,
+//!             ..Lineage::default()
+//!         };
+//!         if lineage.depth < rules.max_depth {
 //!             for tool in self.0.subagents(&agent, rules.subagent_tools).await? {
 //!                 settings.offer(tool)?;
 //!             }
@@ -73,7 +80,7 @@
 //!         for closed in &turn.closed {
 //!             match (closed.answer(), rules.tool_result(closed)) {
 //!                 (Some(Ok(answer)), _) => {
-//!                     actions.follow(&answer, &self.0.offered(closed).await?)
+//!                     actions.follow(&answer, &self.0.offered(closed).await?, &mut lineage)
 //!                 }
 //!                 (Some(Err(reason)), _) => actions.fail(reason),
 //!                 (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
@@ -84,7 +91,10 @@
 //!                 (None, None) => {}
 //!             }
 //!         }
-//!         actions.answer_waits(&turn.queued);
+//!         for result in actions.answer_waits(&turn.queued, &mut lineage) {
+//!             let result = self.0.attach(result, |file| rules.not_shown(file));
+//!             actions.append(&rules.name_pdfs(result.await?));
+//!         }
 //!         actions.ask_if_idle(&call);
 //!         rules.clamp(&mut actions.list);
 //!         Ok(actions)
@@ -134,7 +144,7 @@ pub use profile::{Input, Profile, Profiles};
 pub use render::render;
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;
-pub use subagent::{Context, Mode, Subagent, SubagentTools, WAIT, subagent_tools};
+pub use subagent::{Context, Lineage, Mode, Subagent, SubagentTools, WAIT, subagent_tools};
 pub use toolbox::Toolbox;
 pub use turn::{Actions, Closed, Turn, command, user};
 pub use units::size;
