@@ -6,21 +6,36 @@ use substructure::{
 };
 use uuid::Uuid;
 
+use crate::config::{self, Config};
 use crate::{Message, Part, Worker};
 
 pub const MODEL: &str = "model";
 pub const TOOL: &str = "tool";
 
-/// What `worker` does for request `current`. `new` is the decision's
-/// range, and each close in it is acted on here and never again; `context`
-/// is the turn before it. The model is asked only when nothing is in
-/// flight, so one round of tool calls is open at most.
+/// What `worker` does for request `current`, and the state it passes on.
+/// `new` is the decision's range, and each close in it is acted on here
+/// and never again; `context` is the turn before it. The model is asked
+/// only when nothing is in flight, so one round of tool calls is open at
+/// most.
 pub fn decide(
     context: &[Event],
     new: &[Event],
     tip: Option<&NodeId>,
     current: &CallId,
     worker: &Worker,
+) -> (Vec<Action>, Value) {
+    let mut config = config::passed_on(new);
+    let actions = actions(context, new, tip, current, worker, &mut config);
+    (actions, json!({ "config": config }))
+}
+
+fn actions(
+    context: &[Event],
+    new: &[Event],
+    tip: Option<&NodeId>,
+    current: &CallId,
+    worker: &Worker,
+    config: &mut Config,
 ) -> Vec<Action> {
     let turn = Turn::read(context.iter().chain(new), current);
     let Some((request, body)) = turn.request else {
@@ -29,10 +44,19 @@ pub fn decide(
     let act = Act {
         branch: &request.branch,
         current,
-        template: serde_json::to_value(&worker.template).expect("plain data"),
+        template: config::apply(&worker.template, config),
         servers: &worker.servers,
     };
     if !turn.made.iter().any(|(call, _)| call.kind == MODEL) {
+        if let Some(change) = body.get("config") {
+            return vec![match config::merge(&worker.template, config, change) {
+                Ok(merged) => {
+                    *config = merged;
+                    act.close(Outcome::Ok, Value::Object(config.clone()))
+                }
+                Err(reason) => act.close(Outcome::Error, json!(reason)),
+            }];
+        }
         return act.ask(Message::user(text(body.clone())));
     }
 

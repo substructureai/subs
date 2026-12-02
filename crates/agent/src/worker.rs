@@ -2,12 +2,13 @@ use std::collections::HashMap;
 
 use actor_host::{Executor, Run, StoreError};
 use async_trait::async_trait;
-use serde_json::json;
+use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Decision, Outcome};
 
 use crate::{Error, ModelCall, Tool, decide};
 
-/// An agent. It answers each decision with its model call, `template`.
+/// An agent. It answers each decision with its model call, `template`, as
+/// the session's config changes it.
 pub struct Worker {
     pub template: ModelCall,
     /// The server that offers each of the template's tools.
@@ -39,7 +40,7 @@ impl Worker {
 
     /// Reads the turn from where its request opened: up to the decision's
     /// range as context, then the range itself.
-    fn decide(&self, run: &Run) -> Result<Vec<Action>, StoreError> {
+    fn decide(&self, run: &Run) -> Result<(Vec<Action>, Value), StoreError> {
         let decision: Decision = serde_json::from_value(run.body.clone())?;
         let (host, session, branch) = (&run.host, &run.session, &decision.branch);
         let tip = host.branch(session, branch)?.and_then(|branch| branch.tip);
@@ -56,10 +57,10 @@ impl Worker {
 impl Executor for Worker {
     async fn run(&self, run: Run) -> Command {
         match self.decide(&run) {
-            Ok(actions) => Command::Decide {
+            Ok((actions, state)) => Command::Decide {
                 call: run.call.id,
                 actions,
-                state: None,
+                state: Some(state),
             },
             Err(error) => Command::Act(Action::Close(Close {
                 body: Some(json!(error.to_string())),

@@ -426,6 +426,40 @@ async fn each_agent_runs_on_its_own_model_block() {
     assert_eq!(asked_for(&two), [(json!("claude-sonnet-5"), json!("high"))]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
+    let provider = serve(vec![answer("One."), answer("Two."), answer("Three.")]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url, Files);
+    let mut updates = turn(&host, "Hi.").await;
+    closed(&mut updates, BRANCH).await;
+    let mut request = async |id: &str, body: Value| {
+        send(&host, SESSION, id, body).await;
+        closed(&mut updates, BRANCH).await
+    };
+
+    let sonnet = json!({"config": {"model": "claude-sonnet-5"}});
+    let changed = request("sonnet", sonnet).await;
+    request("next", json!("Hi again.")).await;
+    let low = request("low", json!({"config": {"effort": "low"}})).await;
+    request("last", json!("Bye.")).await;
+
+    assert_eq!(
+        changed,
+        (Outcome::Ok, Some(json!({"model": "claude-sonnet-5"})))
+    );
+    let merged = json!({"model": "claude-sonnet-5", "effort": "low"});
+    assert_eq!(low, (Outcome::Ok, Some(merged)));
+    assert_eq!(
+        asked_for(&provider),
+        [
+            (json!("claude-opus-5-5"), json!("high")),
+            (json!("claude-sonnet-5"), json!("high")),
+            (json!("claude-sonnet-5"), json!("low")),
+        ]
+    );
+}
+
 fn connection(name: &str, url: &str) -> Connection {
     Connection {
         name: name.into(),
