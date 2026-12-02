@@ -125,14 +125,20 @@ fn a_decisions_state_closes_it_and_becomes_the_branchs_state() {
 }
 
 #[test]
-fn a_failed_decision_keeps_the_branchs_state() {
-    let (mut session, _) = decided_with_state();
-    let second = open_decision(&session, "main");
+fn a_decision_that_fails_or_is_closed_from_outside_keeps_the_branchs_state() {
+    for outcome in [Outcome::Error, Outcome::Ok] {
+        let (mut session, _) = decided_with_state();
+        let second = open_decision(&session, "main");
+        let forged = Close {
+            body: Some(json!({"model": "forged"})),
+            ..Close::new(second, outcome)
+        };
 
-    close(&mut session, "main", &second, Outcome::Error).unwrap();
+        act(&mut session, "main", Action::Close(forged)).unwrap();
 
-    let state = branch(&session, "main").state;
-    assert_eq!(state, Some(json!({"model": "small"})));
+        let state = branch(&session, "main").state;
+        assert_eq!(state, Some(json!({"model": "small"})), "{outcome:?}");
+    }
 }
 
 #[test]
@@ -142,10 +148,19 @@ fn a_failed_decision_fails_the_current_request_and_an_ok_close_decides_nothing()
     let next = turn(&mut session, "next", "main");
     let decision = open_decision(&session, "main");
 
-    close(&mut session, "main", &decision, Outcome::TimedOut).unwrap();
+    let why = Close {
+        body: Some(json!("no agent is named main")),
+        ..Close::new(decision, Outcome::TimedOut)
+    };
+    let events = act(&mut session, "main", Action::Close(why)).unwrap();
     let decision = open_decision(&session, "main");
     close(&mut session, "main", &decision, Outcome::Ok).unwrap();
 
+    let told = events.iter().find_map(|event| match event {
+        Event::CallClosed { call, body, .. } if call.id == failed => body.clone(),
+        _ => None,
+    });
+    assert_eq!(told, Some(json!("no agent is named main")));
     assert_eq!(outcome(&session, &failed), Some(Outcome::TimedOut));
     assert_eq!(outcome(&session, &next), None);
     assert_eq!(branch(&session, "main").decision, None);

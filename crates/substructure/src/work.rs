@@ -137,7 +137,8 @@ impl<'a, E> Work<'a, E> {
             } => {
                 let branch = self.branch_mut(&call.branch)?;
                 remove(branch, &call.id);
-                if call.kind == DECIDE && *outcome == Outcome::Ok && body.is_some() {
+                let own = by.as_ref() == Some(&call.id);
+                if call.kind == DECIDE && own && *outcome == Outcome::Ok && body.is_some() {
                     branch.state = body.clone();
                 }
                 if let Some(maker) = &call.maker {

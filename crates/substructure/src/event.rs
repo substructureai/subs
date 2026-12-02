@@ -10,12 +10,7 @@ pub enum Event {
     #[serde(rename = "call.opened")]
     CallOpened { at: Time, call: Call, body: Value },
     #[serde(rename = "call.dispatched")]
-    CallDispatched {
-        at: Time,
-        call: Call,
-        attempt: u32,
-        executor: String,
-    },
+    CallDispatched { at: Time, call: Call, attempt: u32 },
     /// `by` is the decision that caused the close, directly or as a side
     /// effect, or `None` for a close from outside.
     #[serde(rename = "call.closed")]

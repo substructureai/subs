@@ -186,7 +186,6 @@ impl World {
                 let dispatched = Command::Dispatched {
                     call: call.id,
                     attempt: 1,
-                    executor: "executor".into(),
                 };
                 (call.branch, dispatched)
             }

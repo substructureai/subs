@@ -57,9 +57,7 @@ async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
     let events = host.events(SESSION, 0, Position::MAX, None);
     let events = events.unwrap();
     let dispatched = events.iter().filter_map(|event| match event {
-        Event::CallDispatched {
-            attempt, executor, ..
-        } => Some((executor.as_str(), *attempt)),
+        Event::CallDispatched { call, attempt, .. } => Some((call.kind.as_str(), *attempt)),
         _ => None,
     });
     let dispatched: Vec<(&str, u32)> = dispatched.collect();

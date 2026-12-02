@@ -234,7 +234,6 @@ impl Host {
         let dispatched = Command::Dispatched {
             call: call.id.clone(),
             attempt,
-            executor: call.kind.clone(),
         };
         let closed = self
             .apply(session, &call.branch, dispatched)

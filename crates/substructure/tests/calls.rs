@@ -172,7 +172,6 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
     let dispatched = |attempt| Command::Dispatched {
         call: lookup.clone(),
         attempt,
-        executor: "mcp".into(),
     };
 
     let first = apply(&mut session, "main", dispatched(1)).unwrap();
@@ -185,7 +184,6 @@ fn the_host_records_each_delivery_attempt_while_the_call_is_open() {
             at: Time(0),
             call: sent,
             attempt: 1,
-            executor: "mcp".into()
         }]
     );
     assert!(after_close.is_empty());

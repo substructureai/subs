@@ -25,7 +25,7 @@ pub struct Branch {
     /// Where its last decision opened, or where it was forked. The next
     /// decision is told what happened from here on.
     pub since: Position,
-    /// The state of the last decision that closed `ok` with one. A failed
-    /// decision leaves it as it was.
+    /// The state of the last decide that came with one. A decision that
+    /// fails, or is closed from outside, leaves it as it was.
     pub state: Option<Value>,
 }

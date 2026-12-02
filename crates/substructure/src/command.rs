@@ -18,12 +18,8 @@ pub enum Command {
         actions: Vec<Action>,
         state: Option<Value>,
     },
-    /// The host handed `call` to an executor.
-    Dispatched {
-        call: CallId,
-        attempt: u32,
-        executor: String,
-    },
+    /// The host handed `call` to the executor for its kind.
+    Dispatched { call: CallId, attempt: u32 },
 }
 
 /// Something a command does. An append adds a node to the decision's

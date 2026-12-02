@@ -22,17 +22,12 @@ impl<E> Work<'_, E> {
                 actions,
                 state,
             } => self.decide(branch, &call, actions, state),
-            Command::Dispatched {
-                call,
-                attempt,
-                executor,
-            } => {
+            Command::Dispatched { call, attempt } => {
                 if let Some(call) = self.held(branch, &call)? {
                     self.emit(Event::CallDispatched {
                         at: self.at(),
                         call,
                         attempt,
-                        executor,
                     })?;
                 }
                 Ok(())
@@ -224,7 +219,7 @@ impl<E> Work<'_, E> {
 
     /// Closes `call` after cancelling every open call under it. A call
     /// closes only once. If the worker can't decide, the branch's current
-    /// request fails too.
+    /// request fails too, with the decision's body.
     fn close(
         &mut self,
         call: Call,
@@ -238,7 +233,7 @@ impl<E> Work<'_, E> {
             at: self.at(),
             call: call.clone(),
             outcome,
-            body,
+            body: body.clone(),
             attributes,
             by: by.cloned(),
         })?;
@@ -247,7 +242,7 @@ impl<E> Work<'_, E> {
             && let Some(request) = &call.parent
             && let Some(request) = self.held(&call.branch, request)?
         {
-            self.close(request, outcome, None, None, by)?;
+            self.close(request, outcome, body, None, by)?;
         }
         Ok(())
     }
