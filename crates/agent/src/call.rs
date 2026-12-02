@@ -11,6 +11,8 @@ pub enum Provider {
 /// The body of a `model` call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelCall {
+    /// The model block whose key and base URL it runs on.
+    pub llm: String,
     pub provider: Provider,
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

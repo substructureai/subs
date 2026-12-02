@@ -15,7 +15,7 @@ pub use decide::{MODEL, TOOL, decide};
 pub use error::Error;
 pub use mcp::{Connection, McpExecutor};
 pub use message::{Message, Part, Role};
-pub use model::{Api, ModelExecutor};
+pub use model::{Llm, ModelExecutor};
 pub use render::render;
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use worker::Worker;

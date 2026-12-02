@@ -16,12 +16,13 @@ use uuid::Uuid;
 
 const MAIN: &str = "main";
 
-/// Chats with `main` in `session` on the server at `url`. Each of `lines`
-/// is a turn, and what `main` does in it goes to `out`. Ctrl-C cancels a
-/// turn.
+/// Chats with `main` in `session` on the server at `url`, forking it with
+/// `agent` if it is new. Each of `lines` is a turn, and what `main` does in
+/// it goes to `out`. Ctrl-C cancels a turn.
 pub async fn chat(
     url: &str,
     session: &str,
+    agent: &str,
     mut lines: impl Stream<Item = String> + Unpin,
     mut out: impl Write,
 ) -> Result<()> {
@@ -30,7 +31,7 @@ pub async fn chat(
         http: Client::new(),
         url: format!("{}/sessions/{session}", url.trim_end_matches('/')),
     };
-    session.fork().await?;
+    session.fork(agent).await?;
     while let Some(line) = lines.next().await {
         let text = line.trim();
         if text.is_empty() {
@@ -68,11 +69,11 @@ struct Session {
 }
 
 impl Session {
-    async fn fork(&self) -> Result<()> {
+    async fn fork(&self, agent: &str) -> Result<()> {
         let fork = Action::Fork(Fork {
             branch: MAIN.into(),
             tip: None,
-            worker: "default".into(),
+            worker: agent.into(),
         });
         let response = self.act(&fork).await?;
         // Refused only when main exists.

@@ -40,7 +40,9 @@ fn answer(text: &str) -> String {
 async fn chat_once(url: &str, session: &str, line: &str) -> String {
     let mut out = Vec::new();
     let lines = stream::iter([line.to_owned()]);
-    chat(url, session, lines, &mut out).await.unwrap();
+    chat(url, session, "assistant", lines, &mut out)
+        .await
+        .unwrap();
     String::from_utf8(out).unwrap()
 }
 
@@ -55,20 +57,17 @@ async fn a_typed_line_prints_the_models_answer() {
     let dir = tempdir().unwrap();
     let database = dir.path().join("sessions.db");
     let config = Config::parse(&format!(
-        "database = {database:?}\nlisten = \"127.0.0.1:0\"\n\
-         [agent]\nprovider = \"openai\"\nmodel = \"gpt-5.1\"\n"
+        "database = {database:?}\nlisten = \"127.0.0.1:0\"\ndefault_agent = \"assistant\"\n\
+         [llm.gpt]\nprovider = \"openai\"\nbase_url = {provider:?}\n\
+         [agent.assistant]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n"
     ))
     .unwrap();
-    let api = config
-        .api(|name| match name {
-            "OPENAI_API_KEY" => Some("key".into()),
-            "OPENAI_BASE_URL" => Some(provider.clone()),
-            _ => None,
-        })
+    let llms = config
+        .llms(|name| (name == "OPENAI_API_KEY").then(|| "key".into()))
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(serve(config, api, listener));
+    tokio::spawn(serve(config, llms, listener));
 
     let first = chat_once(&url, "s1", "What is in lib.rs?").await;
     let again = chat_once(&url, "s1", "Thanks").await;

@@ -12,8 +12,8 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Fork, NewCall, Outcome, Position};
 use substructure_agent::{
-    Api, Connection, Error, MODEL, McpExecutor, Message, ModelExecutor, Provider, Role, TOOL,
-    Worker,
+    Connection, Error, Llm, MODEL, McpExecutor, Message, ModelCall, ModelExecutor, Provider, Role,
+    TOOL, Worker,
 };
 use support::provider::{Answer, serve};
 use support::*;
@@ -56,47 +56,68 @@ impl Executor for Gate {
 }
 
 fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
-    let api = Api {
-        base_url: url.into(),
-        key: "key".into(),
-    };
-    let model = ModelExecutor::new(Some(api), None);
+    let agent = ("default", model_call(Provider::Anthropic));
+    host(dir, &[("claude", url)], vec![agent], tools)
+}
+
+/// A host with an Anthropic model block at each of `llms`, and each of
+/// `agents`.
+fn host(
+    dir: &Path,
+    llms: &[(&str, &str)],
+    agents: Vec<(&str, ModelCall)>,
+    tools: impl Executor + 'static,
+) -> Arc<Host> {
+    let llms = llms.iter().map(|(name, url)| {
+        let llm = Llm {
+            provider: Provider::Anthropic,
+            base_url: url.to_string(),
+            key: "key".into(),
+        };
+        (name.to_string(), llm)
+    });
+    let model = ModelExecutor::new(llms.collect());
     let executors = HashMap::from([
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
         (TOOL.to_owned(), Arc::new(tools) as Arc<dyn Executor>),
     ]);
-    let worker = Worker {
-        template: model_call(Provider::Anthropic),
-    };
-    let workers = HashMap::from([("default".to_owned(), Arc::new(worker) as Arc<dyn Executor>)]);
-    Host::start(dir.join("sessions.db"), executors, workers).unwrap()
+    let workers = agents.into_iter().map(|(name, template)| {
+        let worker = Arc::new(worker(template)) as Arc<dyn Executor>;
+        (name.to_owned(), worker)
+    });
+    Host::start(dir.join("sessions.db"), executors, workers.collect()).unwrap()
 }
 
 /// Starts `main` and sends it a turn.
 async fn turn(host: &Arc<Host>, text: &str) -> Updates {
+    turn_in(host, SESSION, "default", text).await
+}
+
+/// Starts `main` in `session` with `agent`, and sends it a turn.
+async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, text: &str) -> Updates {
     let fork = Action::Fork(Fork {
         branch: "main".into(),
         tip: None,
-        worker: "default".into(),
+        worker: agent.into(),
     });
-    host.apply(SESSION, &"main".into(), Command::Act(fork))
+    host.apply(session, &"main".into(), Command::Act(fork))
         .await
         .unwrap();
-    let updates = host.subscribe(SESSION, 0).await.unwrap();
-    send(host, "turn", text).await;
+    let updates = host.subscribe(session, 0).await.unwrap();
+    send(host, session, "turn", json!(text)).await;
     updates
 }
 
-async fn send(host: &Arc<Host>, id: &str, text: &str) {
+async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
     let send = Action::Send(NewCall {
         id: id.into(),
         kind: BRANCH.into(),
         branch: "main".into(),
-        body: json!(text),
+        body,
         ..Default::default()
     });
     let send = Command::Act(send);
-    host.apply(SESSION, &"main".into(), send).await.unwrap();
+    host.apply(session, &"main".into(), send).await.unwrap();
 }
 
 /// Waits for a call of `kind` to be dispatched.
@@ -289,7 +310,7 @@ async fn a_request_sent_during_a_turn_runs_after_it() {
     let mut updates = turn(&host, "Read a.").await;
     dispatched(&mut updates, TOOL).await;
 
-    send(&host, "second", "And then?").await;
+    send(&host, SESSION, "second", json!("And then?")).await;
     closed(&mut updates, substructure::DECIDE).await;
     gate.notify_one();
 
@@ -364,6 +385,47 @@ async fn a_stream_that_is_overloaded_or_cut_off_is_tried_again() {
     assert_eq!(provider.requests.lock().unwrap().len(), 3);
 }
 
+/// The model and effort of each request the provider was sent.
+fn asked_for(provider: &support::provider::Provider) -> Vec<(Value, Value)> {
+    let requests = provider.requests.lock().unwrap();
+    let requests = requests.iter().map(|request| {
+        let request: Value = serde_json::from_slice(request).unwrap();
+        (
+            request["model"].clone(),
+            request["output_config"]["effort"].clone(),
+        )
+    });
+    requests.collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_agent_runs_on_its_own_model_block() {
+    let (one, two) = (
+        serve(vec![answer("One.")]).await,
+        serve(vec![answer("Two.")]).await,
+    );
+    let dir = tempdir().unwrap();
+    let agent = |llm: &str, model: &str| ModelCall {
+        llm: llm.into(),
+        model: model.into(),
+        ..model_call(Provider::Anthropic)
+    };
+    let llms = [("one", one.url.as_str()), ("two", two.url.as_str())];
+    let agents = vec![
+        ("first", agent("one", "claude-opus-5-5")),
+        ("second", agent("two", "claude-sonnet-5")),
+    ];
+    let host = host(dir.path(), &llms, agents, Files);
+
+    for (session, agent) in [("a", "first"), ("b", "second")] {
+        let mut updates = turn_in(&host, session, agent, "Hi.").await;
+        assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    }
+
+    assert_eq!(asked_for(&one), [(json!("claude-opus-5-5"), json!("high"))]);
+    assert_eq!(asked_for(&two), [(json!("claude-sonnet-5"), json!("high"))]);
+}
+
 fn connection(name: &str, url: &str) -> Connection {
     Connection {
         name: name.into(),
@@ -378,6 +440,7 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>) {
     let (mcp, tools) = McpExecutor::connect(vec![connection("files", &mcp::serve().await)])
         .await
         .unwrap();
+    let tools = &tools["files"];
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(names, ["ls", "read"]);
     assert_eq!(
@@ -420,11 +483,23 @@ async fn an_mcp_tool_error_fails_its_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn two_connections_offering_one_tool_fail_to_connect() {
+async fn two_servers_of_one_agent_may_not_offer_one_tool() {
     let url = mcp::serve().await;
     let connections = vec![connection("one", &url), connection("two", &url)];
+    let (_, tools) = McpExecutor::connect(connections).await.unwrap();
+    let agent = |servers: &[&str]| {
+        let servers = servers
+            .iter()
+            .map(|name| (name.to_string(), tools[*name].clone()));
+        let template = ModelCall {
+            tools: Vec::new(),
+            ..model_call(Provider::Anthropic)
+        };
+        Worker::new(template, servers.collect())
+    };
 
-    let error = McpExecutor::connect(connections).await.err().unwrap();
+    assert!(agent(&["one"]).is_ok() && agent(&["two"]).is_ok());
+    let error = agent(&["one", "two"]).err().unwrap();
 
     assert_eq!(
         error,

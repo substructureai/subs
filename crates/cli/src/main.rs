@@ -11,17 +11,22 @@ use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(about = "Serve an agent, and chat with it")]
+#[command(about = "Serve agents, and chat with them")]
 enum Cli {
-    /// Serve the agent in the config file.
+    /// Serve the agents in the config file.
     Serve {
         #[arg(long, default_value = "subs.toml")]
         config: PathBuf,
     },
-    /// Chat with a session, a new one unless given.
+    /// Chat with a session, a new one unless given. A new session runs the
+    /// config file's default agent unless given another.
     Chat {
         #[arg(long)]
         session: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long, default_value = "subs.toml")]
+        config: PathBuf,
         #[arg(long, default_value = "http://127.0.0.1:7420")]
         url: String,
     },
@@ -35,17 +40,26 @@ async fn main() -> Result<()> {
             let logs = tracing_subscriber::fmt().with_env_filter(filter);
             logs.with_writer(std::io::stderr).init();
             let config = Config::read(&config)?;
-            let api = config.api(|name| std::env::var(name).ok())?;
+            let llms = config.llms(|name| std::env::var(name).ok())?;
             let listener = TcpListener::bind(&config.listen).await?;
             tokio::select! {
-                served = serve(config, api, listener) => served,
+                served = serve(config, llms, listener) => served,
                 _ = tokio::signal::ctrl_c() => Ok(()),
             }
         }
-        Cli::Chat { session, url } => {
+        Cli::Chat {
+            session,
+            agent,
+            config,
+            url,
+        } => {
+            let agent = match agent {
+                Some(agent) => agent,
+                None => Config::read(&config)?.default_agent,
+            };
             let session = session.unwrap_or_else(|| Uuid::new_v4().to_string());
             let lines = typed(DefaultEditor::new()?);
-            chat(&url, &session, lines, std::io::stdout()).await
+            chat(&url, &session, &agent, lines, std::io::stdout()).await
         }
     }
 }

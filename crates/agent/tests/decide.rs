@@ -82,7 +82,7 @@ fn asked() -> Vec<Event> {
 
 #[test]
 fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
-    let template = model_call(Provider::Anthropic);
+    let worker = worker(model_call(Provider::Anthropic));
     let turn = "turn".into();
     let second = closed(
         call("c2", TOOL, Some("asked")),
@@ -94,7 +94,7 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         std::slice::from_ref(&second),
         Some(&"asked".into()),
         &turn,
-        &template,
+        &worker,
     );
     let failed = Message {
         error: true,
@@ -116,7 +116,7 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         Outcome::Ok,
         json!({"size": 1}),
     );
-    let actions = decide(&context, &[first], Some(node), &turn, &template);
+    let actions = decide(&context, &[first], Some(node), &turn, &worker);
 
     assert_eq!(appends(&actions), [Message::tool("t1", r#"{"size":1}"#)]);
     let (Action::Append { node, .. }, Action::Call(model)) = (&actions[0], &actions[1]) else {
@@ -130,7 +130,7 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
 
 #[test]
 fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
-    let template = model_call(Provider::Anthropic);
+    let worker = worker(model_call(Provider::Anthropic));
     let reset = Event::BranchReset {
         at: Time(0),
         branch: "main".into(),
@@ -150,12 +150,12 @@ fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
         &[reset.clone(), cancelled("c1")],
         Some(&question),
         &"turn".into(),
-        &template,
+        &worker,
     );
     assert_eq!(actions, [], "c2 is still in flight");
 
     let new = [reset, cancelled("c1"), cancelled("c2")];
-    let actions = decide(&asked(), &new, Some(&question), &"turn".into(), &template);
+    let actions = decide(&asked(), &new, Some(&question), &"turn".into(), &worker);
     assert_eq!(appends(&actions), []);
     let [Action::Call(model)] = &actions[..] else {
         panic!("one call");
@@ -168,14 +168,14 @@ fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
 
 #[test]
 fn a_request_that_waited_starts_when_its_turn_comes() {
-    let template = model_call(Provider::Anthropic);
+    let worker = worker(model_call(Provider::Anthropic));
     let waited = [opened(call("turn", BRANCH, None), json!("And then?"))];
     let actions = decide(
         &waited,
         &[],
         Some(&"before".into()),
         &"turn".into(),
-        &template,
+        &worker,
     );
     assert_eq!(appends(&actions), [Message::user("And then?")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));

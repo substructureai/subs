@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use actor_host::{Executor, Run};
@@ -28,11 +28,9 @@ pub struct Connection {
     pub headers: Vec<(String, String)>,
 }
 
-/// Runs `tool` calls on the MCP servers that offer them.
+/// Runs `tool` calls on the MCP server each names.
 pub struct McpExecutor {
-    servers: Vec<Server>,
-    /// Each tool's server, by index.
-    tools: HashMap<String, usize>,
+    servers: HashMap<String, Server>,
 }
 
 struct Server {
@@ -43,13 +41,12 @@ struct Server {
 type Session = RunningService<RoleClient, ClientInfo>;
 
 impl McpExecutor {
-    /// Opens every connection and lists its tools.
-    pub async fn connect(connections: Vec<Connection>) -> Result<(Self, Vec<Tool>), Error> {
-        let mut executor = Self {
-            servers: Vec::new(),
-            tools: HashMap::new(),
-        };
-        let mut tools = Vec::new();
+    /// Opens every connection and lists its tools, by server.
+    pub async fn connect(
+        connections: Vec<Connection>,
+    ) -> Result<(Self, BTreeMap<String, Vec<Tool>>), Error> {
+        let mut servers = HashMap::new();
+        let mut tools = BTreeMap::new();
         for connection in connections {
             let failed = |reason| Error::Connection {
                 connection: connection.name.clone(),
@@ -57,39 +54,32 @@ impl McpExecutor {
             };
             let session = open(&connection).await.map_err(failed)?;
             let listed = session.list_all_tools().await.map_err(|e| failed(say(e)))?;
-            for tool in listed {
-                let name = tool.name.into_owned();
-                if let Some(&first) = executor.tools.get(&name) {
-                    let first = executor.servers[first].connection.name.clone();
-                    return Err(Error::SameTool {
-                        tool: name,
-                        first,
-                        second: connection.name,
-                    });
-                }
-                executor.tools.insert(name.clone(), executor.servers.len());
-                tools.push(Tool {
-                    name,
-                    description: tool.description.unwrap_or_default().into_owned(),
-                    input_schema: Value::Object((*tool.input_schema).clone()),
-                });
-            }
-            executor.servers.push(Server {
+            let listed = listed.into_iter().map(|tool| Tool {
+                name: tool.name.into_owned(),
+                description: tool.description.unwrap_or_default().into_owned(),
+                input_schema: Value::Object((*tool.input_schema).clone()),
+            });
+            tools.insert(connection.name.clone(), listed.collect());
+            let server = Server {
                 connection,
                 session: Mutex::new(Arc::new(session)),
-            });
+            };
+            servers.insert(server.connection.name.clone(), server);
         }
-        Ok((executor, tools))
+        Ok((Self { servers }, tools))
     }
 
     async fn call(&self, body: &Value) -> Result<CallToolResult, String> {
         let name = body["name"].as_str().unwrap_or_default();
-        let Some(&server) = self.tools.get(name) else {
-            return Err(format!("no tool is named {name}"));
+        let server = body["server"]
+            .as_str()
+            .and_then(|name| self.servers.get(name));
+        let Some(server) = server else {
+            return Err(format!("no server offers {name}"));
         };
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = body["arguments"].as_object().cloned();
-        self.servers[server].call(params).await
+        server.call(params).await
     }
 }
 

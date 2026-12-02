@@ -4,15 +4,23 @@ use substructure_agent::Provider;
 const EXAMPLE: &str = r#"
 database = "sessions.db"
 listen = "127.0.0.1:7420"
+default_agent = "assistant"
 
-[agent]
+[llm.claude]
 provider = "anthropic"
+api_key_env = "ANTHROPIC_API_KEY"
+
+[llm.gpt]
+provider = "openai"
+
+[agent.assistant]
+llm = "claude"
 model = "claude-opus-5-5"
 effort = "medium"
-system = "You are a careful engineer."
+system_file = "prompt.md"
+mcp = ["files"]
 
-[[mcp]]
-name = "files"
+[mcp.files]
 url = "http://localhost:8931/mcp"
 headers = { authorization = "Bearer token" }
 "#;
@@ -23,13 +31,13 @@ fn the_example_parses() {
 
     assert_eq!(config.database.to_str(), Some("sessions.db"));
     assert_eq!(config.listen, "127.0.0.1:7420");
-    assert_eq!(config.agent.provider, Provider::Anthropic);
-    assert_eq!(config.agent.effort.as_deref(), Some("medium"));
-    assert_eq!(
-        config.agent.system().unwrap(),
-        "You are a careful engineer."
-    );
+    assert_eq!(config.llm["claude"].provider, Provider::Anthropic);
+    let agent = &config.agent[&config.default_agent];
+    assert_eq!(agent.llm, "claude");
+    assert_eq!(agent.mcp, ["files"]);
+    assert_eq!(agent.effort.as_deref(), Some("medium"));
     let connections = config.connections();
+    assert_eq!(connections[0].name, "files");
     assert_eq!(connections[0].url, "http://localhost:8931/mcp");
     assert_eq!(
         connections[0].headers,
@@ -38,18 +46,40 @@ fn the_example_parses() {
 }
 
 #[test]
-fn only_the_agents_provider_needs_a_key() {
+fn a_name_that_is_not_defined_is_refused() {
+    let refused = |from: &str, to: &str| {
+        let text = EXAMPLE.replacen(from, to, 1);
+        Config::parse(&text).err().unwrap().to_string()
+    };
+
+    assert_eq!(
+        refused("llm = \"claude\"", "llm = \"opus\""),
+        "agent assistant uses llm opus, which is not defined"
+    );
+    assert_eq!(
+        refused("mcp = [\"files\"]", "mcp = [\"files\", \"web\"]"),
+        "agent assistant uses mcp web, which is not defined"
+    );
+    assert_eq!(
+        refused("default_agent = \"assistant\"", "default_agent = \"coder\""),
+        "default_agent coder is not defined"
+    );
+}
+
+#[test]
+fn only_the_llms_an_agent_uses_need_a_key() {
     let config = Config::parse(EXAMPLE).unwrap();
     let openai = |name: &str| (name == "OPENAI_API_KEY").then(|| "key".to_owned());
     let anthropic = |name: &str| (name == "ANTHROPIC_API_KEY").then(|| "key".to_owned());
 
-    let Err(missing) = config.api(openai) else {
+    let Err(missing) = config.llms(openai) else {
         panic!("a key for the wrong provider");
     };
     assert_eq!(
         missing.to_string(),
-        "the agent's provider needs ANTHROPIC_API_KEY set"
+        "llm claude needs ANTHROPIC_API_KEY set"
     );
-    let api = config.api(anthropic).unwrap();
-    assert_eq!(api.base_url, "https://api.anthropic.com/v1");
+    let llms = config.llms(anthropic).unwrap();
+    assert_eq!(llms.keys().collect::<Vec<_>>(), ["claude"]);
+    assert_eq!(llms["claude"].base_url, "https://api.anthropic.com/v1");
 }

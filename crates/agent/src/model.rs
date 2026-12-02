@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use actor_host::{Executor, Run};
@@ -16,18 +17,19 @@ const MOST_WAIT: Duration = Duration::from_secs(60);
 /// How long a stream may go without a byte.
 const SILENCE: Duration = Duration::from_secs(300);
 
-/// A provider's API: its base URL, such as `https://api.anthropic.com/v1`,
-/// and key.
-pub struct Api {
+/// A model block: the provider its API speaks, its base URL, such as
+/// `https://api.anthropic.com/v1`, and key.
+pub struct Llm {
+    pub provider: Provider,
     pub base_url: String,
     pub key: String,
 }
 
-/// Runs `model` calls. OpenAI's API also serves OpenRouter.
+/// Runs `model` calls on the model blocks they name. OpenAI's API also
+/// serves OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
-    anthropic: Option<Api>,
-    openai: Option<Api>,
+    llms: HashMap<String, Llm>,
 }
 
 /// Why a try failed, and how long to wait before the next, if one could
@@ -38,24 +40,29 @@ struct Failed {
 }
 
 impl ModelExecutor {
-    pub fn new(anthropic: Option<Api>, openai: Option<Api>) -> Self {
+    pub fn new(llms: HashMap<String, Llm>) -> Self {
         let http = reqwest::Client::builder().read_timeout(SILENCE).build();
         Self {
             http: http.expect("an HTTP client"),
-            anthropic,
-            openai,
+            llms,
         }
     }
 
     /// Sends the call's request until it is answered, or fails for good.
     async fn call(&self, run: &Run) -> Result<Reply, String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
+        let Some(llm) = self.llms.get(&call.llm) else {
+            return Err(format!("no llm is named {}", call.llm));
+        };
+        if llm.provider != call.provider {
+            return Err(format!("llm {} is not {:?}", call.llm, call.provider));
+        }
         let body = render(&path(run)?, &call).map_err(say)?;
         let mut tried = 0;
         loop {
             tried += 1;
             let backoff = Duration::from_millis(500 << (tried - 1));
-            match self.try_once(run, &call, &body, backoff).await {
+            match self.try_once(run, llm, &body, backoff).await {
                 Ok(reply) => return Ok(reply),
                 Err(Failed {
                     retry: Some(wait), ..
@@ -68,11 +75,11 @@ impl ModelExecutor {
     async fn try_once(
         &self,
         run: &Run,
-        call: &ModelCall,
+        llm: &Llm,
         body: &[u8],
         backoff: Duration,
     ) -> Result<Reply, Failed> {
-        let response = self.send(call.provider, body, backoff).await?;
+        let response = self.send(llm, body, backoff).await?;
         let status = response.status();
         if !status.is_success() {
             let busy = status == StatusCode::REQUEST_TIMEOUT
@@ -89,7 +96,7 @@ impl ModelExecutor {
             retry: matches!(error, Error::Overloaded(_) | Error::Unfinished).then_some(backoff),
             reason: say(error),
         };
-        let mut parser = Parser::new(call.provider);
+        let mut parser = Parser::new(llm.provider);
         let mut line = |line: &[u8]| {
             let line = String::from_utf8_lossy(line);
             for delta in parser
@@ -119,31 +126,22 @@ impl ModelExecutor {
         parser.finish().map_err(failed)
     }
 
-    async fn send(
-        &self,
-        provider: Provider,
-        body: &[u8],
-        backoff: Duration,
-    ) -> Result<Response, Failed> {
-        let (api, path) = match provider {
-            Provider::Anthropic => (&self.anthropic, "/messages"),
-            Provider::Openai => (&self.openai, "/chat/completions"),
+    async fn send(&self, llm: &Llm, body: &[u8], backoff: Duration) -> Result<Response, Failed> {
+        let path = match llm.provider {
+            Provider::Anthropic => "/messages",
+            Provider::Openai => "/chat/completions",
         };
-        let api = api.as_ref().ok_or_else(|| Failed {
-            reason: format!("no API for {provider:?}"),
-            retry: None,
-        })?;
-        let url = format!("{}{path}", api.base_url.trim_end_matches('/'));
+        let url = format!("{}{path}", llm.base_url.trim_end_matches('/'));
         let request = self
             .http
             .post(url)
             .header("content-type", "application/json")
             .body(body.to_vec());
-        let request = match provider {
+        let request = match llm.provider {
             Provider::Anthropic => request
-                .header("x-api-key", &api.key)
+                .header("x-api-key", &llm.key)
                 .header("anthropic-version", "2023-06-01"),
-            Provider::Openai => request.bearer_auth(&api.key),
+            Provider::Openai => request.bearer_auth(&llm.key),
         };
         request.send().await.map_err(|error| Failed {
             retry: (!error.is_builder()).then_some(backoff),

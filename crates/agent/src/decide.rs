@@ -1,24 +1,26 @@
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 use substructure::{
     Action, BranchName, Call, CallId, Close, DECIDE, Event, NewCall, NodeId, Outcome,
 };
 use uuid::Uuid;
 
-use crate::{Message, ModelCall, Part};
+use crate::{Message, Part, Worker};
 
 pub const MODEL: &str = "model";
 pub const TOOL: &str = "tool";
 
-/// What the default worker does for request `current`. `new` is the
-/// decision's range, and each close in it is acted on here and never
-/// again; `context` is the turn before it. The model is asked only when
-/// nothing is in flight, so one round of tool calls is open at most.
+/// What `worker` does for request `current`. `new` is the decision's
+/// range, and each close in it is acted on here and never again; `context`
+/// is the turn before it. The model is asked only when nothing is in
+/// flight, so one round of tool calls is open at most.
 pub fn decide(
     context: &[Event],
     new: &[Event],
     tip: Option<&NodeId>,
     current: &CallId,
-    template: &ModelCall,
+    worker: &Worker,
 ) -> Vec<Action> {
     let turn = Turn::read(context.iter().chain(new), current);
     let Some((request, body)) = turn.request else {
@@ -27,7 +29,8 @@ pub fn decide(
     let act = Act {
         branch: &request.branch,
         current,
-        template,
+        template: serde_json::to_value(&worker.template).expect("plain data"),
+        servers: &worker.servers,
     };
     if !turn.made.iter().any(|(call, _)| call.kind == MODEL) {
         return act.ask(Message::user(text(body.clone())));
@@ -137,12 +140,13 @@ impl<'a> Turn<'a> {
 struct Act<'a> {
     branch: &'a BranchName,
     current: &'a CallId,
-    template: &'a ModelCall,
+    template: Value,
+    servers: &'a HashMap<String, String>,
 }
 
 impl Act<'_> {
     fn template(&self) -> Value {
-        serde_json::to_value(self.template).expect("plain data")
+        self.template.clone()
     }
 
     /// Appends `message` and calls the model from it.
@@ -166,7 +170,9 @@ impl Act<'_> {
                 arguments,
             } = part
             {
-                let body = json!({"id": id, "name": name, "arguments": arguments});
+                let server = self.servers.get(name);
+                let body =
+                    json!({"id": id, "name": name, "arguments": arguments, "server": server});
                 actions.push(self.call(TOOL, &node, body));
             }
         }
