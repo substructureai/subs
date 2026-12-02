@@ -18,7 +18,9 @@
 //!   from its settings, `[agent.NAME.default]`.
 //!
 //! A tool names the kind of call that runs it: `mcp` for MCP tools,
-//! `files` for file tools, or a custom worker's own kind and executor.
+//! `files` for file tools, or a custom worker's own kind and executor. An
+//! executor that returns parts can close with [`close_with_parts`], which
+//! keeps big text as a blob.
 //!
 //! ```ignore
 //! struct Echo(Toolbox);
@@ -74,6 +76,7 @@ mod mcp;
 mod message;
 mod model;
 mod openai;
+mod output;
 mod render;
 mod reply;
 mod rules;
@@ -91,6 +94,7 @@ pub use files::{FILES, FilesExecutor};
 pub use mcp::{MCP, McpExecutor};
 pub use message::{Message, Part, Role};
 pub use model::{MODEL, ModelExecutor};
+pub use output::close_with_parts;
 pub use render::render;
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;

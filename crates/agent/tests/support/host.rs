@@ -12,6 +12,7 @@ use super::provider::Answer;
 use super::sse;
 
 pub const SESSION: &str = "session";
+pub const MAX_TEXT_PART: u64 = 16 * 1024;
 
 /// The blobs in the database in `dir`.
 pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {

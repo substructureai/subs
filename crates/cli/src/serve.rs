@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use actor_host::{Executor, Host, SqliteBlobs, router};
@@ -10,15 +9,19 @@ use substructure_agent::{
 };
 use tokio::net::TcpListener;
 
-/// Runs the sessions in `database` with the settings in `catalog`, and
-/// serves them on `listener` until it fails.
+use crate::Config;
+
+/// Runs the sessions in `config`'s database with the settings in
+/// `catalog`, and serves them on `listener` until it fails.
 pub async fn serve(
-    database: &Path,
+    config: &Config,
     catalog: Arc<dyn Catalog>,
     listener: TcpListener,
 ) -> Result<()> {
+    let (database, max_text_part) = (&config.database, config.max_text_part);
     let blobs = Arc::new(SqliteBlobs::open(database)?);
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs.clone()));
+    let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), max_text_part);
+    let mcp = Arc::new(mcp);
     let toolbox = Toolbox::new(catalog.clone(), blobs.clone(), mcp.clone());
     let executors = HashMap::from([
         (
@@ -28,7 +31,7 @@ pub async fn serve(
         (MCP.to_owned(), mcp),
         (
             FILES.to_owned(),
-            Arc::new(FilesExecutor::new(blobs.clone())),
+            Arc::new(FilesExecutor::new(blobs.clone(), max_text_part)),
         ),
         (DECIDE.to_owned(), Arc::new(Worker(toolbox))),
     ]);

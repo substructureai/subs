@@ -11,8 +11,14 @@ struct Path {
     path: String,
 }
 
-/// `ls` and `read`; reading `missing` is an error, and reading `all` gives
-/// one block of each kind.
+/// 200 KB of text, in 2,048 lines.
+pub fn big() -> String {
+    let line = |n| format!("line {n:04}{}\n", ".".repeat(90));
+    (1..=2048).map(line).collect()
+}
+
+/// `ls` and `read`; reading `missing` is an error, reading `all` gives one
+/// block of each kind, and reading `big` gives `big()`.
 #[derive(Clone)]
 struct Files {
     tool_router: ToolRouter<Self>,
@@ -29,6 +35,9 @@ impl Files {
     fn read(&self, Parameters(Path { path }): Parameters<Path>) -> CallToolResult {
         if path == "missing" {
             return CallToolResult::error(vec![ContentBlock::text("no such file")]);
+        }
+        if path == "big" {
+            return CallToolResult::success(vec![ContentBlock::text(big())]);
         }
         let text = ContentBlock::text(format!("contents of {path}"));
         let png = ContentBlock::image("iVBORw0KGgo=", "image/png");

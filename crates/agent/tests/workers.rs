@@ -242,13 +242,16 @@ fn host(
     more: Vec<(&str, Arc<dyn Executor>)>,
 ) -> Arc<Host> {
     let catalog: Arc<dyn Catalog> = Arc::new(manifest);
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir)));
+    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
     let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone());
     let model = ModelExecutor::new(catalog, blobs(dir));
     let mut executors = HashMap::from([
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
         (MCP.to_owned(), mcp as Arc<dyn Executor>),
-        (FILES.to_owned(), Arc::new(FilesExecutor::new(blobs(dir)))),
+        (
+            FILES.to_owned(),
+            Arc::new(FilesExecutor::new(blobs(dir), MAX_TEXT_PART)),
+        ),
         (DECIDE.to_owned(), worker(toolbox)),
     ]);
     executors.extend(more.into_iter().map(|(kind, run)| (kind.to_owned(), run)));

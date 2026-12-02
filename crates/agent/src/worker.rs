@@ -3,7 +3,9 @@ use async_trait::async_trait;
 use serde_json::json;
 use substructure::Command;
 
-use crate::{Actions, Config, ModelCall, Rules, Toolbox, Turn, command, read_attachment, user};
+use crate::{
+    Actions, Config, File, ModelCall, Rules, Toolbox, Turn, command, read_attachment, user,
+};
 
 /// The default worker. Each decision runs the agent its branch names, as
 /// the catalog has it now, with the branch's changes to its settings. An
@@ -55,14 +57,17 @@ impl Worker {
         rules: &Rules,
     ) -> Result<Actions, String> {
         let mut actions = Actions::new(turn);
-        let attach = async |message| self.0.attach(message, &|file| rules.not_shown(file)).await;
+        let attach = async |message, whole: bool| {
+            let not_shown = |file: &File| rules.not_shown(file).filter(|_| !whole);
+            self.0.attach(message, &not_shown).await
+        };
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
         if !turn.model_asked() {
             match user(request) {
                 Ok(message) => {
-                    actions.append(&attach(message).await?);
+                    actions.append(&attach(message, false).await?);
                     actions.ask_model(call);
                 }
                 Err(reason) => actions.fail(reason),
@@ -75,7 +80,8 @@ impl Worker {
                 Some(Err(reason)) => actions.fail(reason),
                 None => {
                     if let Some(result) = rules.tool_result(closed) {
-                        actions.append(&attach(result).await?);
+                        let whole = rules.shows_whole(closed);
+                        actions.append(&attach(result, whole).await?);
                     }
                 }
             }

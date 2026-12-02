@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actor_host::{Executor, Host, Run, Update, Updates};
+use actor_host::{Blob, Executor, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -118,13 +118,16 @@ async fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Hos
 /// A host on `catalog`, whose `mcp` calls go to `tools`, or else to MCP
 /// servers.
 fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>) -> Arc<Host> {
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir)));
+    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
     let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone());
     let model = Arc::new(ModelExecutor::new(catalog, blobs(dir)));
     let executors = HashMap::from([
         (MODEL.to_owned(), model as Arc<dyn Executor>),
         (MCP.to_owned(), tools.unwrap_or(mcp)),
-        (FILES.to_owned(), Arc::new(FilesExecutor::new(blobs(dir)))),
+        (
+            FILES.to_owned(),
+            Arc::new(FilesExecutor::new(blobs(dir), MAX_TEXT_PART)),
+        ),
         (DECIDE.to_owned(), Arc::new(Worker(toolbox))),
     ]);
     Host::start(dir.join("sessions.db"), executors).unwrap()
@@ -741,20 +744,22 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
     assert_eq!(first["content"][2]["text"], json!(named));
     let results = sent[1][2]["content"].as_array().unwrap().iter();
     let results = results.map(|result| {
-        (
-            result["content"][0]["text"].clone(),
-            result["is_error"].clone(),
-        )
+        let content = result["content"].as_array().unwrap().iter();
+        let texts: Vec<Value> = content.map(|block| block["text"].clone()).collect();
+        (texts, result["is_error"].clone())
     });
-    let mut results: Vec<(Value, Value)> = results.collect();
-    results.sort_by_key(|(text, _)| text.to_string());
+    let mut results: Vec<(Vec<Value>, Value)> = results.collect();
+    results.sort_by_key(|(texts, _)| texts[0].to_string());
     let refused = "the file is image/png, not text";
     assert_eq!(
         results,
         [
-            (json!("start_line is after end_line"), json!(true)),
-            (json!(refused), json!(true)),
-            (json!("two\nthree\n[lines 2-3 of 4]"), Value::Null),
+            (vec![json!("start_line is after end_line")], json!(true)),
+            (vec![json!(refused)], json!(true)),
+            (
+                vec![json!("two\nthree"), json!("[lines 2-3 of 4]")],
+                Value::Null
+            ),
         ]
     );
     let first = &provider.requests.lock().unwrap()[0];
@@ -809,4 +814,54 @@ async fn a_request_that_is_not_text_and_files_fails_and_the_branch_goes_on() {
 /// The default worker's settings with `max_inline`.
 fn max_inline(bytes: u64) -> BTreeMap<String, Value> {
     BTreeMap::from([("default".into(), json!({ "max_inline": bytes }))])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_big_tool_result_is_kept_as_a_blob_named_and_read_with_read_attachment() {
+    let big = mcp::big();
+    let hash = Blob::new(big.as_bytes()).unwrap().hash;
+    let read = asks(&[
+        reads(
+            0,
+            "t2",
+            json!({"blob": hash, "start_line": 2, "end_line": 3}),
+        ),
+        reads(1, "t3", json!({"blob": hash})),
+    ]);
+    let provider = serve(vec![asks_to_read("big"), read, answer("Done.")]).await;
+    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
+    manifest.agents.get_mut("default").unwrap().workers = max_inline(4096);
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), Arc::new(manifest), None);
+
+    let mut updates = turn(&host, "Read big.").await;
+
+    let (_, body) = closed(&mut updates, MCP).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let blob = json!({"type": "blob", "hash": hash, "size": big.len(), "mime": "text/plain"});
+    assert_eq!(body, Some(json!([blob])));
+    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let longest = events.iter().map(|event| json!(event).to_string().len());
+    assert!(longest.max().unwrap() < MAX_TEXT_PART as usize);
+    let sent = sent(&provider);
+    let named = &sent[1][2]["content"][0]["content"];
+    let words = format!(
+        "File {hash} (text/plain, 204800 bytes) is not shown. Read it with read_attachment, blob {hash}."
+    );
+    assert_eq!(named, &json!([{"type": "text", "text": words}]));
+    let results = sent[2][4]["content"].as_array().unwrap();
+    let result = |id: &str| {
+        let result = results.iter().find(|result| result["tool_use_id"] == id);
+        result.unwrap()["content"].clone()
+    };
+    let lines: Vec<&str> = big.lines().collect();
+    let two = json!([
+        {"type": "text", "text": lines[1..3].join("\n")},
+        {"type": "text", "text": "[lines 2-3 of 2048]"},
+    ]);
+    assert_eq!(result("t2"), two);
+    let most = result("t3");
+    assert_eq!(most[0]["type"], "document");
+    assert_eq!(most[0]["source"]["data"], lines[..2000].join("\n"));
+    assert_eq!(most[1]["text"], "[lines 1-2000 of 2048]");
 }

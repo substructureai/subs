@@ -9,7 +9,7 @@ use substructure_agent::{
     FILES, MCP, MODEL, Manifest, McpExecutor, Message, Part, Provider, Rules, Toolbox, Turn,
     Worker, read_attachment,
 };
-use support::host::blobs;
+use support::host::{MAX_TEXT_PART, blobs};
 use support::*;
 use tempfile::tempdir;
 
@@ -36,7 +36,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
 
 fn worker(dir: &Path) -> Worker {
     let catalog = Arc::new(Manifest::default());
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir)));
+    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
     Worker(Toolbox::new(catalog, blobs(dir), mcp))
 }
 

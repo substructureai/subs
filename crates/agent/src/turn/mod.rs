@@ -35,6 +35,8 @@ pub struct Closed {
     pub outcome: Outcome,
     /// Its close body, or its outcome when it has none.
     pub result: Value,
+    /// Its close attributes, such as a model's token counts.
+    pub attributes: Option<Value>,
     /// Made from the branch's tip.
     from_tip: bool,
 }
@@ -81,6 +83,7 @@ impl Turn {
                     call,
                     outcome,
                     body,
+                    attributes,
                     ..
                 } if turn.under(call) => {
                     let made = turn.made.iter().find(|(made, _)| made.id == call.id);
@@ -90,6 +93,7 @@ impl Turn {
                         body: made.map_or(Value::Null, |(_, body)| body.clone()),
                         outcome: *outcome,
                         result: body.clone().unwrap_or_else(outcome_json),
+                        attributes: attributes.clone(),
                         from_tip: call.from == turn.branch.tip,
                     });
                 }

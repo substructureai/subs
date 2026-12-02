@@ -21,7 +21,7 @@ use substructure::{Action, Close, Command, Outcome};
 use tokio::time::timeout;
 
 use crate::error::say;
-use crate::{Catalog, McpServer, Part, Tool};
+use crate::{Catalog, McpServer, Part, Tool, close_with_parts};
 
 /// Runs MCP tools.
 pub const MCP: &str = "mcp";
@@ -33,10 +33,12 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// Runs `mcp` calls on the MCP server each names. It connects to a server
 /// when it is first used, and again when its settings in the catalog
-/// change. A result closes with all its parts, each file put in `blobs`.
+/// change. A result closes with all its parts, each file and each text over
+/// `max_text_part` bytes put in `blobs`.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
+    max_text_part: u64,
     servers: Mutex<HashMap<String, Arc<Server>>>,
 }
 
@@ -50,10 +52,11 @@ struct Server {
 type Session = RunningService<RoleClient, ClientInfo>;
 
 impl McpExecutor {
-    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>) -> Self {
+    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, max_text_part: u64) -> Self {
         Self {
             catalog,
             blobs,
+            max_text_part,
             servers: Mutex::default(),
         }
     }
@@ -93,14 +96,20 @@ impl McpExecutor {
         Ok(server)
     }
 
-    async fn call(&self, body: &Value) -> Result<CallToolResult, String> {
+    /// The call's outcome and parts.
+    async fn call(&self, body: &Value) -> Result<(Outcome, Vec<Part>), String> {
         let name = body["name"].as_str().unwrap_or_default();
         let Some(server) = body["server"].as_str() else {
             return Err(format!("no server offers {name}"));
         };
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = body["arguments"].as_object().cloned();
-        self.server(server).await?.call(params).await
+        let result = self.server(server).await?.call(params).await?;
+        let outcome = match result.is_error {
+            Some(true) => Outcome::Error,
+            _ => Outcome::Ok,
+        };
+        Ok((outcome, self.parts(result).await?))
     }
 
     /// Text, and files put in the blobs with their types. What is neither
@@ -165,24 +174,17 @@ impl McpExecutor {
 #[async_trait]
 impl Executor for McpExecutor {
     async fn run(&self, run: Run) -> Command {
-        let called = self.call(&run.body).await;
-        let (outcome, body) = match called {
-            Ok(result) => {
-                let outcome = match result.is_error {
-                    Some(true) => Outcome::Error,
-                    _ => Outcome::Ok,
-                };
-                match self.parts(result).await {
-                    Ok(parts) => (outcome, json!(parts)),
-                    Err(reason) => (Outcome::Error, json!(reason)),
-                }
+        let (id, blobs) = (run.call.id, &*self.blobs);
+        let close = match self.call(&run.body).await {
+            Ok((outcome, parts)) => {
+                close_with_parts(blobs, self.max_text_part, id, outcome, parts).await
             }
-            Err(reason) => (Outcome::Error, json!(reason)),
+            Err(reason) => Close {
+                body: Some(json!(reason)),
+                ..Close::new(id, Outcome::Error)
+            },
         };
-        Command::Act(Action::Close(Close {
-            body: Some(body),
-            ..Close::new(run.call.id, outcome)
-        }))
+        Command::Act(Action::Close(close))
     }
 }
 

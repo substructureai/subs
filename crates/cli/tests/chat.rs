@@ -53,7 +53,7 @@ async fn served(provider: &str, dir: &Path) -> String {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { serve(&config.database, Arc::new(manifest), listener).await });
+    tokio::spawn(async move { serve(&config, Arc::new(manifest), listener).await });
     url
 }
 

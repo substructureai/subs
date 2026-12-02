@@ -81,35 +81,36 @@ impl Rules {
         }
     }
 
-    /// `closed`'s tool result, with what `read_attachment` read written as
-    /// its lines, and which they are unless they are all.
+    /// `closed`'s tool result, with which lines `read_attachment` read
+    /// after them unless they are all.
     pub fn tool_result(&self, closed: &Closed) -> Option<Message> {
         let mut result = closed.tool_result()?;
-        let read = closed.call.kind == FILES
-            && closed.body["name"] == "read_attachment"
-            && closed.outcome == Outcome::Ok;
-        if let Some(text) = read.then(|| lines(&closed.result)).flatten() {
-            result.content = vec![Part::Text { text }];
+        let range = closed.attributes.as_ref().filter(|_| reads(closed));
+        if let Some(range) = range.and_then(lines) {
+            result.content.push(Part::Text { text: range });
         }
         Some(result)
     }
+
+    /// A read's lines are shown whole: naming them would only ask for
+    /// another read.
+    pub fn shows_whole(&self, closed: &Closed) -> bool {
+        reads(closed)
+    }
 }
 
-/// `{lines, from, to, total}` as text.
-fn lines(read: &Value) -> Option<String> {
-    let lines: Vec<&str> = read["lines"]
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+fn reads(closed: &Closed) -> bool {
+    closed.call.kind == FILES
+        && closed.body["name"] == "read_attachment"
+        && closed.outcome == Outcome::Ok
+}
+
+/// `{from, to, total}` as text, unless it is the whole file.
+fn lines(range: &Value) -> Option<String> {
     let (from, to, total) = (
-        read["from"].as_u64()?,
-        read["to"].as_u64()?,
-        read["total"].as_u64()?,
+        range["from"].as_u64()?,
+        range["to"].as_u64()?,
+        range["total"].as_u64()?,
     );
-    let mut text = lines.join("\n");
-    if (from, to) != (1, total) {
-        text += &format!("\n[lines {from}-{to} of {total}]");
-    }
-    Some(text)
+    ((from, to) != (1, total)).then(|| format!("[lines {from}-{to} of {total}]"))
 }

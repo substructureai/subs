@@ -10,6 +10,10 @@ use substructure_agent::{Agent, Llm, Manifest, McpServer, Provider};
 pub struct Config {
     pub database: PathBuf,
     pub listen: String,
+    /// The largest text part a tool's result keeps in the log, in bytes. A
+    /// larger one is kept as a blob.
+    #[serde(default = "max_text_part")]
+    pub max_text_part: u64,
     #[serde(default)]
     pub llm: BTreeMap<String, LlmBlock>,
     pub agent: BTreeMap<String, AgentBlock>,
@@ -18,6 +22,10 @@ pub struct Config {
     /// Where `system_file`s are read from: beside the config file.
     #[serde(skip)]
     pub dir: PathBuf,
+}
+
+fn max_text_part() -> u64 {
+    16 * 1024
 }
 
 /// A model block, and the variable that holds its key.

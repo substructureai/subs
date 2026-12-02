@@ -41,7 +41,7 @@ async fn main() -> Result<()> {
             let manifest = config.manifest(|name| std::env::var(name).ok())?;
             let listener = TcpListener::bind(&config.listen).await?;
             tokio::select! {
-                served = serve(&config.database, Arc::new(manifest), listener) => served,
+                served = serve(&config, Arc::new(manifest), listener) => served,
                 _ = tokio::signal::ctrl_c() => Ok(()),
             }
         }

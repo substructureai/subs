@@ -4,6 +4,7 @@ use substructure_agent::{Catalog, Provider};
 const EXAMPLE: &str = r#"
 database = "sessions.db"
 listen = "127.0.0.1:7420"
+max_text_part = 32768
 
 [llm.claude]
 provider = "anthropic"
@@ -43,6 +44,9 @@ fn the_example_parses() {
 
     assert_eq!(config.database.to_str(), Some("sessions.db"));
     assert_eq!(config.listen, "127.0.0.1:7420");
+    assert_eq!(config.max_text_part, 32768);
+    let plain = Config::parse(&EXAMPLE.replace("max_text_part = 32768\n", "")).unwrap();
+    assert_eq!(plain.max_text_part, 16 * 1024);
     let claude = &config.llm["claude"].llm;
     assert_eq!(claude.provider, Provider::Anthropic);
     assert_eq!(claude.limits(), (1024 * 1024, 20 * 1024 * 1024));
