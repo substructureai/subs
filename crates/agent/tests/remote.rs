@@ -86,7 +86,7 @@ fn read_file() -> Tool {
         }),
         kind: "read_file".into(),
         server: None,
-        context: None,
+        subagents: Vec::new(),
     }
 }
 

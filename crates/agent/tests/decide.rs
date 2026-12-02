@@ -29,6 +29,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         text: None,
         shown: 0,
         max_depth: 2,
+        subagent_tools: Default::default(),
     };
     blobs(dir.path()).put(offered().bytes()).await.unwrap();
     let actions = worker.turn(&turn, &model_call(), &mut rules).await;
@@ -316,6 +317,7 @@ fn the_default_worker_names_a_pdf_it_shows_that_has_no_name() {
         text: None,
         shown: 0,
         max_depth: 2,
+        subagent_tools: Default::default(),
     };
 
     let named = rules.name_pdfs(message.clone());

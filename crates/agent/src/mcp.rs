@@ -82,7 +82,7 @@ impl McpExecutor {
             input_schema: Value::Object((*tool.input_schema).clone()),
             kind: MCP.into(),
             server: Some(name.to_owned()),
-            context: None,
+            subagents: Vec::new(),
         });
         let server = Arc::new(Server {
             settings,

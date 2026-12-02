@@ -11,7 +11,8 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Agent, Context, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Provider, Subagent, Worker,
+    Agent, Context, Llm, MCP, MODEL, Manifest, McpServer, Message, Mode, Part, Provider, Subagent,
+    Worker,
 };
 use support::host::*;
 use support::provider::{Answer, serve};
@@ -25,6 +26,7 @@ fn agent(model: &str, system: &str, subagents: &[(&str, Context)]) -> Agent {
         agent: agent.to_string(),
         description: None,
         context: *context,
+        mode: Mode::Blocking,
     });
     Agent {
         llm: "claude".into(),

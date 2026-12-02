@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use subs_v2::Config;
-use substructure_agent::{Base, Catalog, Context, Input, Profile, Provider, Subagent};
+use substructure_agent::{Base, Catalog, Context, Input, Mode, Profile, Provider, Subagent};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
@@ -27,11 +27,12 @@ max_tokens = 16000
 cache_ttl = "1h"
 system_file = "prompt.md"
 mcp = ["files"]
-subagents = [{agent = "researcher"}, {agent = "default", description = "Works on a part.", context = "fork"}]
+subagents = [{agent = "researcher", mode = "any"}, {agent = "default", description = "Works on a part.", context = "fork"}]
 
 [agent.default.default]
 max_inline = 4096
 max_depth = 3
+subagent_tools = "single"
 
 [agent.researcher]
 description = "Finds and summarises sources."
@@ -93,15 +94,17 @@ fn the_example_parses() {
     assert_eq!(agent.cache_ttl.as_deref(), Some("1h"));
     assert_eq!(
         agent.workers["default"],
-        serde_json::json!({"max_inline": 4096, "max_depth": 3})
+        serde_json::json!({"max_inline": 4096, "max_depth": 3, "subagent_tools": "single"})
     );
     assert_eq!(agent.worker, "default");
     let fork = Subagent {
         agent: "default".into(),
         description: Some("Works on a part.".into()),
         context: Context::Fork,
+        mode: Mode::Blocking,
     };
     assert_eq!(agent.subagents[1], fork);
+    assert_eq!(agent.subagents[0].mode, Mode::Any);
     let researcher = &config.agent["researcher"].agent;
     assert_eq!(researcher.worker, "files");
     assert_eq!(
@@ -185,6 +188,8 @@ fn a_size_or_duration_must_say_its_unit() {
     assert!(field.contains("unknown field `retry`"), "{field}");
     let base = refused("base = \"default\"", "base = \"plain\"");
     assert!(base.contains("unknown variant `plain`"), "{base}");
+    let mode = refused("\"any\"", "\"either\"");
+    assert!(mode.contains("unknown variant `either`"), "{mode}");
     let context = refused("\"fork\"", "\"copy\"");
     assert!(context.contains("unknown variant `copy`"), "{context}");
 }
@@ -209,7 +214,7 @@ fn a_name_that_is_not_defined_is_refused() {
         "agent researcher uses worker web, which is not defined"
     );
     assert_eq!(
-        refused("{agent = \"researcher\"}", "{agent = \"critic\"}"),
+        refused("{agent = \"researcher\"", "{agent = \"critic\""),
         "agent default uses subagent critic, which is not defined"
     );
     assert_eq!(

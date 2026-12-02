@@ -2,7 +2,7 @@ use actor_host::Blobs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Context;
+use crate::Subagent;
 use crate::error::say;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +88,7 @@ pub struct Tool {
     /// The MCP server that offers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
-    /// Where a subagent's branch starts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<Context>,
+    /// The subagents a `branch` tool may start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<Subagent>,
 }

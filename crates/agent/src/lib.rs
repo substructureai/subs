@@ -11,16 +11,18 @@
 //! - [`Toolbox`]: an agent by name, its model's [`Profile`], the agent's
 //!   [`Settings`] with its MCP tools, a [`ModelCall`] that stores them and
 //!   names them by hash, [`Toolbox::offered`], the settings a model call
-//!   was made with, [`Toolbox::subagents`], the tools that call an agent's
-//!   [`Subagent`]s, and [`Toolbox::attach`], which decides which files a
-//!   message shows.
-//! - [`Turn`]: the request, and the calls under it that closed since the
+//!   was made with, [`Toolbox::subagents`], the tools that start an
+//!   agent's [`Subagent`]s and `wait` for detached ones, and
+//!   [`Toolbox::attach`], which decides which files a message shows.
+//! - [`Turn`]: the request, the calls under it that closed since the
 //!   last decision, each a [`Closed`] that gives the model's answer or a
-//!   tool result. Calls made before a reset are left out.
-//! - [`user`]: a request as a user message, a subagent's task included.
+//!   tool result, and the requests queued behind it. Calls made before a
+//!   reset are left out.
+//! - [`user`]: a request as a user message, a subagent's task or a
+//!   detached subagent's answer included.
 //! - [`Actions`]: append messages, ask the model, follow its answer, run
-//!   tools, call subagents on branches of their own, make other calls such
-//!   as an `interrupt`, and finish or fail.
+//!   tools, run subagents on branches of their own, answer `wait`s, make
+//!   other calls such as an `interrupt`, and finish or fail.
 //! - [`Rules`] and [`read_attachment`]: the default worker's own choices,
 //!   from its settings, `[agent.NAME.default]`.
 //!
@@ -50,7 +52,7 @@
 //!         let mut settings = self.0.settings(&agent).await?;
 //!         settings.offer(read_attachment())?;
 //!         if turn.depth() < rules.max_depth {
-//!             for tool in self.0.subagents(&agent).await? {
+//!             for tool in self.0.subagents(&agent, rules.subagent_tools).await? {
 //!                 settings.offer(tool)?;
 //!             }
 //!         }
@@ -61,6 +63,9 @@
 //!             return Ok(actions);
 //!         };
 //!         if !turn.model_asked() {
+//!             for id in &turn.unanswered {
+//!                 actions.append(&Message::failed(id, "The request ended before this call did."));
+//!             }
 //!             let message = self.0.attach(user(request)?, |file| rules.not_shown(file));
 //!             actions.append(&rules.name_pdfs(message.await?));
 //!             actions.ask_model(&call);
@@ -79,6 +84,7 @@
 //!                 (None, None) => {}
 //!             }
 //!         }
+//!         actions.answer_waits(&turn.queued);
 //!         actions.ask_if_idle(&call);
 //!         rules.clamp(&mut actions.list);
 //!         Ok(actions)
@@ -128,7 +134,7 @@ pub use profile::{Input, Profile, Profiles};
 pub use render::render;
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;
-pub use subagent::{Context, Subagent};
+pub use subagent::{Context, Mode, Subagent, SubagentTools, WAIT, subagent_tools};
 pub use toolbox::Toolbox;
 pub use turn::{Actions, Closed, Turn, command, user};
 pub use units::size;

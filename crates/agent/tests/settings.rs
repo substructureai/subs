@@ -61,7 +61,7 @@ fn tool(name: &str, schema: &str) -> Tool {
         input_schema: serde_json::from_str::<Value>(schema).unwrap(),
         kind: "custom".into(),
         server: None,
-        context: None,
+        subagents: Vec::new(),
     }
 }
 

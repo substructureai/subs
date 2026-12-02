@@ -5,7 +5,7 @@ pub use actions::{Actions, command};
 use actor_host::Run;
 use serde::Deserialize;
 use serde_json::Value;
-use substructure::{Branch, Call, CallId, DECIDE, Decision, Event, Outcome};
+use substructure::{BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, Outcome};
 
 use crate::error::say;
 use crate::{MODEL, Message, Part, Role};
@@ -19,11 +19,20 @@ pub struct Turn {
     pub request: Option<Value>,
     /// The calls under the request that closed in the decision's range, in
     /// order, but for those made before the branch was last reset, whose
-    /// results no longer fit its path. Each is new to this decision.
+    /// results no longer fit its path, and those the request's own
+    /// decisions closed, which knew. Each is new to this decision.
     pub closed: Vec<Closed>,
+    /// The requests waiting in the branch's queue, oldest first, with their
+    /// bodies.
+    pub queued: Vec<(Call, Value)>,
+    /// Before anything is made under the request, the tool calls at the
+    /// branch's tip left with no result, as when a request is cancelled
+    /// while they run. Read only by [`Turn::read`].
+    pub unanswered: Vec<String>,
     id: CallId,
     made: Vec<(Call, Value)>,
     ended: Vec<CallId>,
+    decisions: Vec<CallId>,
 }
 
 /// A call under the request that closed.
@@ -55,7 +64,12 @@ impl Turn {
         };
         let context = events(start, decision.since)?;
         let new = events(decision.since, decision.until)?;
-        Ok(Self::new(branch, decision.current, &context, &new))
+        let mut turn = Self::new(branch, decision.current, &context, &new);
+        if let Some(tip) = turn.branch.tip.as_ref().filter(|_| turn.made.is_empty()) {
+            let path = host.path(session, tip).map_err(say)?;
+            turn.unanswered = unanswered(path.into_iter().rev().map(|node| node.body))?;
+        }
+        Ok(turn)
     }
 
     /// The turn of request `id` on `branch`: `context` is what came before
@@ -65,10 +79,14 @@ impl Turn {
             branch,
             request: None,
             closed: Vec::new(),
+            queued: Vec::new(),
+            unanswered: Vec::new(),
             id,
             made: Vec::new(),
             ended: Vec::new(),
+            decisions: Vec::new(),
         };
+        let mut requests = Vec::new();
         // How many of the calls made came before the last reset.
         let mut stale = 0;
         let events = context.iter().map(|event| (event, false));
@@ -76,6 +94,16 @@ impl Turn {
             match event {
                 Event::CallOpened { call, body, .. } if call.id == turn.id => {
                     turn.request = Some(body.clone())
+                }
+                Event::CallOpened { call, .. }
+                    if call.kind == DECIDE && call.parent.as_ref() == Some(&turn.id) =>
+                {
+                    turn.decisions.push(call.id.clone())
+                }
+                Event::CallOpened { call, body, .. }
+                    if call.kind == BRANCH && call.branch == turn.branch.name =>
+                {
+                    requests.push((call.clone(), body.clone()))
                 }
                 Event::CallOpened { call, body, .. } if turn.under(call) => {
                     turn.made.push((call.clone(), body.clone()))
@@ -85,9 +113,13 @@ impl Turn {
                     outcome,
                     body,
                     attributes,
+                    by,
                     ..
                 } if turn.under(call) => {
                     turn.ended.push(call.id.clone());
+                    if by.as_ref().is_some_and(|by| turn.decisions.contains(by)) {
+                        continue;
+                    }
                     let made = turn.made.iter().find(|(made, _)| made.id == call.id);
                     let outcome_json = || serde_json::to_value(outcome).expect("plain data");
                     turn.closed.extend(is_new.then(|| Closed {
@@ -107,6 +139,9 @@ impl Turn {
         let current = &turn.made[stale..];
         let current = |closed: &Closed| current.iter().any(|(call, _)| call.id == closed.call.id);
         turn.closed.retain(current);
+        let queue = &turn.branch.queue;
+        requests.retain(|(request, _)| queue.iter().any(|call| call.id == request.id));
+        turn.queued = requests;
         turn
     }
 
@@ -129,9 +164,10 @@ impl Turn {
         depth.unwrap_or(0)
     }
 
-    fn in_flight(&self) -> bool {
-        let mut made = self.made.iter();
-        made.any(|(call, _)| !self.ended.contains(&call.id))
+    fn in_flight(&self) -> Vec<(Call, Value)> {
+        let made = self.made.iter();
+        let open = made.filter(|(call, _)| !self.ended.contains(&call.id));
+        open.cloned().collect()
     }
 }
 
@@ -171,11 +207,19 @@ impl Closed {
     }
 }
 
-/// A request as a user message: its text, a subagent call's task, or a
-/// user message of text and files.
+/// A request as a user message: its text, a subagent call's task, a
+/// detached subagent's answer, or a user message of text and files.
 pub fn user(request: &Value) -> Result<Message, String> {
     if let Value::String(text) = request {
         return Ok(Message::user(text));
+    }
+    if let Some(result) = request.get("subagent") {
+        let handle = result["handle"].as_str().unwrap_or_default();
+        let text = result["text"].as_str().unwrap_or_default();
+        return Ok(Message::user(match result["outcome"] == "ok" {
+            true => format!("Subagent {handle} finished:\n\n{text}"),
+            false => format!("Subagent {handle} failed: {text}"),
+        }));
     }
     if request.get("tool_call_id").is_some() {
         let task = request["arguments"]["task"].as_str();
@@ -195,7 +239,23 @@ pub fn user(request: &Value) -> Result<Message, String> {
     }
 }
 
-fn text(value: &Value) -> String {
+/// The tool calls of the last answer on a path, read back from its end,
+/// that no tool result after it answers.
+fn unanswered(back: impl Iterator<Item = Value>) -> Result<Vec<String>, String> {
+    let mut answered = Vec::new();
+    for body in back {
+        let message: Message = serde_json::from_value(body).map_err(say)?;
+        if message.role != Role::Tool {
+            let calls = message.tool_calls().into_iter().map(|(id, ..)| id);
+            let calls = calls.filter(|id| !answered.iter().any(|done| done == id));
+            return Ok(calls.map(str::to_owned).collect());
+        }
+        answered.extend(message.tool_call_id);
+    }
+    Ok(Vec::new())
+}
+
+pub fn text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         value => value.to_string(),

@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -86,6 +86,77 @@ async fn answer(State(script): State<Script>, body: Bytes) -> Response {
         script.1.lock().unwrap().push(body);
         script.0.pop_front().expect("an answer for each request")
     };
+    respond(answer)
+}
+
+/// A provider on a local port that answers each model from its own
+/// script, in order, waiting up to 10 s for an answer to be pushed, and
+/// keeps the request bodies.
+pub struct Live {
+    pub url: String,
+    pub requests: Arc<Mutex<Vec<Bytes>>>,
+    answers: Answers,
+}
+
+type Answers = Arc<Mutex<HashMap<String, VecDeque<Answer>>>>;
+
+impl Live {
+    pub fn push(&self, model: &str, answer: Answer) {
+        let mut answers = self.answers.lock().unwrap();
+        answers.entry(model.into()).or_default().push_back(answer);
+    }
+
+    /// The requests sent for `model`, in order.
+    pub fn sent(&self, model: &str) -> Vec<Value> {
+        let requests = self.requests.lock().unwrap();
+        let requests = requests
+            .iter()
+            .map(|r| serde_json::from_slice::<Value>(r).unwrap());
+        requests
+            .filter(|request| request["model"] == model)
+            .collect()
+    }
+}
+
+pub async fn serve_live() -> Live {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let answers = Answers::default();
+    let app = Router::new()
+        .route("/v1/messages", post(live))
+        .with_state((answers.clone(), requests.clone()))
+        .layer(DefaultBodyLimit::disable());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Live {
+        url,
+        requests,
+        answers,
+    }
+}
+
+async fn live(
+    State((answers, requests)): State<(Answers, Arc<Mutex<Vec<Bytes>>>)>,
+    body: Bytes,
+) -> Response {
+    let request: Value = serde_json::from_slice(&body).unwrap();
+    let model = request["model"].as_str().unwrap().to_owned();
+    requests.lock().unwrap().push(body);
+    for _ in 0..1000 {
+        let answer = answers
+            .lock()
+            .unwrap()
+            .get_mut(&model)
+            .and_then(VecDeque::pop_front);
+        if let Some(answer) = answer {
+            return respond(answer);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    (StatusCode::BAD_REQUEST, format!("no answer for {model}")).into_response()
+}
+
+fn respond(answer: Answer) -> Response {
     let response = Response::builder().header("retry-after", "0");
     match answer {
         Answer::Stream(sse) => response.body(Body::from(sse)),

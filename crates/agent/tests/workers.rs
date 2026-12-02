@@ -126,7 +126,7 @@ fn search_file(kind: &str) -> Tool {
         }),
         kind: kind.into(),
         server: None,
-        context: None,
+        subagents: Vec::new(),
     }
 }
 

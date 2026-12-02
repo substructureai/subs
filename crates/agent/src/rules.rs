@@ -3,7 +3,7 @@ use serde_json::json;
 use substructure::{Action, Outcome};
 
 use crate::error::say;
-use crate::{Agent, Closed, FILES, File, Input, Kind, Message, Part, Profile};
+use crate::{Agent, Closed, FILES, File, Input, Kind, Message, Part, Profile, SubagentTools};
 
 /// The most lines one `read_attachment` reads.
 const LINES: u64 = 2000;
@@ -24,6 +24,7 @@ pub struct Rules {
     /// asked from outside is at depth 0, and a subagent one below its
     /// caller.
     pub max_depth: u64,
+    pub subagent_tools: SubagentTools,
 }
 
 /// The default worker's settings: `[agent.NAME.default]`.
@@ -32,6 +33,8 @@ pub struct Rules {
 struct WorkerSettings {
     max_inline: Option<u64>,
     max_depth: Option<u64>,
+    #[serde(default)]
+    subagent_tools: SubagentTools,
 }
 
 impl Rules {
@@ -45,6 +48,7 @@ impl Rules {
         let WorkerSettings {
             max_inline,
             max_depth,
+            subagent_tools,
         } = settings.map_err(|e| format!("[default] {}", say(e)))?;
         let tenth = profile.context.map(|tokens| tokens / 10 * 4);
         Ok(Self {
@@ -52,6 +56,7 @@ impl Rules {
             text: max_inline.or(tenth),
             shown,
             max_depth: max_depth.unwrap_or(2),
+            subagent_tools,
         })
     }
 

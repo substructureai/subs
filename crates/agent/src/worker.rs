@@ -5,7 +5,8 @@ use serde_json::{Map, Value, json};
 use substructure::Command;
 
 use crate::{
-    Actions, Config, FILES, ModelCall, Rules, Toolbox, Turn, command, read_attachment, user,
+    Actions, Config, FILES, Message, ModelCall, Rules, Toolbox, Turn, command, read_attachment,
+    user,
 };
 
 /// The default worker. Each decision runs the agent its branch names, as
@@ -65,7 +66,7 @@ impl Worker {
                 settings.offer(read_attachment())?;
             }
             if turn.depth() < rules.max_depth {
-                for tool in self.0.subagents(&agent).await? {
+                for tool in self.0.subagents(&agent, rules.subagent_tools).await? {
                     settings.offer(tool)?;
                 }
             }
@@ -94,6 +95,10 @@ impl Worker {
             return Ok(actions);
         };
         if !turn.model_asked() {
+            for id in &turn.unanswered {
+                let ended = "The request ended before this call did.";
+                actions.append(&Message::failed(id, ended));
+            }
             match user(request) {
                 Ok(message) => {
                     let message = self.0.attach(message, |file| rules.not_shown(file)).await?;
@@ -115,6 +120,7 @@ impl Worker {
                 (None, None) => {}
             }
         }
+        actions.answer_waits(&turn.queued);
         actions.ask_if_idle(call);
         rules.clamp(&mut actions.list);
         Ok(actions)
