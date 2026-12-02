@@ -1,46 +1,25 @@
-use std::collections::HashMap;
-
 use serde_json::{Value, json};
 use substructure::{
     Action, BranchName, Call, CallId, Close, DECIDE, Event, NewCall, NodeId, Outcome,
 };
 use uuid::Uuid;
 
-use crate::config::{self, Config};
 use crate::{Message, ModelCall, Part};
 
 pub const MODEL: &str = "model";
 pub const TOOL: &str = "tool";
 
-/// What an agent with model call `template`, whose tools are offered by
-/// `servers`, does for request `current`, and the state it passes on from
-/// the branch's `state`.
+/// What an agent with model call `template` does for request `current`.
 /// `new` is the decision's range, and each close in it is acted on here
 /// and never again; `context` is the turn before it. The model is asked
 /// only when nothing is in flight, so one round of tool calls is open at
-/// most.
+/// most. The worker adds the tools, and each tool call's server.
 pub fn decide(
     context: &[Event],
     new: &[Event],
     tip: Option<&NodeId>,
     current: &CallId,
-    state: Option<&Value>,
     template: &ModelCall,
-    servers: &HashMap<String, String>,
-) -> (Vec<Action>, Value) {
-    let mut config = config::of(state);
-    let actions = actions(context, new, tip, current, template, servers, &mut config);
-    (actions, json!({ "config": config }))
-}
-
-fn actions(
-    context: &[Event],
-    new: &[Event],
-    tip: Option<&NodeId>,
-    current: &CallId,
-    template: &ModelCall,
-    servers: &HashMap<String, String>,
-    config: &mut Config,
 ) -> Vec<Action> {
     let turn = Turn::read(context.iter().chain(new), current);
     let Some((request, body)) = turn.request else {
@@ -49,19 +28,9 @@ fn actions(
     let act = Act {
         branch: &request.branch,
         current,
-        template: config::apply(template, config),
-        servers,
+        template,
     };
     if !turn.made.iter().any(|(call, _)| call.kind == MODEL) {
-        if let Some(change) = body.get("config") {
-            return vec![match config::merge(template, config, change) {
-                Ok(merged) => {
-                    *config = merged;
-                    act.close(Outcome::Ok, Value::Object(config.clone()))
-                }
-                Err(reason) => act.close(Outcome::Error, json!(reason)),
-            }];
-        }
         return act.ask(Message::user(text(body.clone())));
     }
 
@@ -169,13 +138,12 @@ impl<'a> Turn<'a> {
 struct Act<'a> {
     branch: &'a BranchName,
     current: &'a CallId,
-    template: Value,
-    servers: &'a HashMap<String, String>,
+    template: &'a ModelCall,
 }
 
 impl Act<'_> {
     fn template(&self) -> Value {
-        self.template.clone()
+        serde_json::to_value(self.template).expect("plain data")
     }
 
     /// Appends `message` and calls the model from it.
@@ -199,9 +167,7 @@ impl Act<'_> {
                 arguments,
             } = part
             {
-                let server = self.servers.get(name);
-                let body =
-                    json!({"id": id, "name": name, "arguments": arguments, "server": server});
+                let body = json!({"id": id, "name": name, "arguments": arguments});
                 actions.push(self.call(TOOL, &node, body));
             }
         }

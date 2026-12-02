@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
 
-use crate::ModelCall;
+use crate::{Agent, ModelCall};
 
 /// The settings a session may change.
 const SETTINGS: [&str; 4] = ["llm", "model", "effort", "system"];
@@ -14,31 +14,37 @@ pub fn of(state: Option<&Value>) -> Config {
     config.cloned().unwrap_or_default()
 }
 
-/// `template` as `config` changes it. `null` clears a setting.
-pub fn apply(template: &ModelCall, config: &Config) -> Value {
-    let mut call = serde_json::to_value(template).expect("plain data");
-    let fields = call.as_object_mut().expect("an object");
-    for (key, value) in config {
-        match value {
-            Value::Null => fields.remove(key),
-            value => fields.insert(key.clone(), value.clone()),
-        };
-    }
-    call
-}
-
-/// `config` with `change` merged in, refused unless it still makes a model
-/// call from `template`.
-pub fn merge(template: &ModelCall, config: &Config, change: &Value) -> Result<Config, String> {
+/// `config` with `change` merged in. `null` drops the session's change, so
+/// the setting is the agent's again.
+pub fn merge(config: &Config, change: &Value) -> Result<Config, String> {
     let Some(change) = change.as_object() else {
         return Err("a config is an object".into());
     };
-    if let Some(key) = change.keys().find(|key| !SETTINGS.contains(&key.as_str())) {
-        return Err(format!("{key} is not a setting"));
-    }
     let mut merged = config.clone();
-    merged.extend(change.clone());
-    let call = serde_json::from_value::<ModelCall>(apply(template, &merged));
-    call.map_err(|error| error.to_string())?;
+    for (key, value) in change {
+        if !SETTINGS.contains(&key.as_str()) {
+            return Err(format!("{key} is not a setting"));
+        }
+        match value {
+            Value::Null => merged.remove(key),
+            Value::String(_) => merged.insert(key.clone(), value.clone()),
+            _ => return Err(format!("{key} is text or null")),
+        };
+    }
     Ok(merged)
+}
+
+/// The model call `agent` makes, as `config` changes it, without tools.
+pub fn apply(agent: Agent, config: &Config) -> ModelCall {
+    let set = |key: &str| config.get(key).and_then(Value::as_str).map(str::to_owned);
+    ModelCall {
+        llm: set("llm").unwrap_or(agent.llm),
+        model: set("model").unwrap_or(agent.model),
+        effort: set("effort").or(agent.effort),
+        system: set("system").unwrap_or(agent.system),
+        tools: Vec::new(),
+        max_tokens: None,
+        cache_key: None,
+        cache_ttl: None,
+    }
 }

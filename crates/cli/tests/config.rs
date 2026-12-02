@@ -1,19 +1,18 @@
 use subs_v2::Config;
-use substructure_agent::Provider;
+use substructure_agent::{Catalog, Provider};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
 listen = "127.0.0.1:7420"
-default_agent = "assistant"
 
 [llm.claude]
 provider = "anthropic"
-api_key_env = "ANTHROPIC_API_KEY"
+api_key_env = "CLAUDE_KEY"
 
 [llm.gpt]
 provider = "openai"
 
-[agent.assistant]
+[agent.default]
 llm = "claude"
 model = "claude-opus-5-5"
 effort = "medium"
@@ -25,14 +24,23 @@ url = "http://localhost:8931/mcp"
 headers = { authorization = "Bearer token" }
 "#;
 
+/// The example, in a directory with its prompt.
+fn example() -> (tempfile::TempDir, Config) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("prompt.md"), "You help.").unwrap();
+    std::fs::write(dir.path().join("subs.toml"), EXAMPLE).unwrap();
+    let config = Config::read(&dir.path().join("subs.toml")).unwrap();
+    (dir, config)
+}
+
 #[test]
 fn the_example_parses() {
-    let config = Config::parse(EXAMPLE).unwrap();
+    let (_dir, config) = example();
 
     assert_eq!(config.database.to_str(), Some("sessions.db"));
     assert_eq!(config.listen, "127.0.0.1:7420");
-    assert_eq!(config.llm["claude"].provider, Provider::Anthropic);
-    let agent = &config.agent[&config.default_agent];
+    assert_eq!(config.llm["claude"].llm.provider, Provider::Anthropic);
+    let agent = &config.agent["default"].agent;
     assert_eq!(agent.llm, "claude");
     assert_eq!(agent.mcp, ["files"]);
     assert_eq!(agent.effort.as_deref(), Some("medium"));
@@ -50,37 +58,36 @@ fn a_name_that_is_not_defined_is_refused() {
 
     assert_eq!(
         refused("llm = \"claude\"", "llm = \"opus\""),
-        "agent assistant uses llm opus, which is not defined"
+        "agent default uses llm opus, which is not defined"
     );
     assert_eq!(
         refused("mcp = [\"files\"]", "mcp = [\"files\", \"web\"]"),
-        "agent assistant uses mcp web, which is not defined"
+        "agent default uses mcp web, which is not defined"
     );
     assert_eq!(
-        refused("default_agent = \"assistant\"", "default_agent = \"coder\""),
-        "default_agent coder is not defined"
+        refused("effort", "system = \"You help.\"\neffort"),
+        "agent default has both system and system_file"
+    );
+    assert_eq!(
+        refused("effort", "efort"),
+        "agent default has an unknown field efort"
     );
 }
 
-#[test]
-fn only_the_llms_an_agent_uses_need_a_key() {
-    let example = EXAMPLE.replace("system_file = \"prompt.md\"", "system = \"Be careful.\"");
-    let config = Config::parse(&example).unwrap();
-    let openai = |name: &str| (name == "OPENAI_API_KEY").then(|| "key".to_owned());
-    let anthropic = |name: &str| (name == "ANTHROPIC_API_KEY").then(|| "key".to_owned());
+#[tokio::test]
+async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs() {
+    let (_dir, config) = example();
+    let manifest = config
+        .manifest(|name| (name == "CLAUDE_KEY").then(|| "key".to_owned()))
+        .unwrap();
 
-    let Err(missing) = config.manifest(openai) else {
-        panic!("a key for the wrong provider");
-    };
+    assert_eq!(manifest.agents["default"].system, "You help.");
+    let claude = manifest.llm("claude").await.unwrap().unwrap();
     assert_eq!(
-        missing.to_string(),
-        "llm claude needs ANTHROPIC_API_KEY set"
+        (claude.key.as_str(), claude.base_url.as_deref()),
+        ("key", None)
     );
-    let manifest = config.manifest(anthropic).unwrap();
-    assert_eq!(manifest.llms.keys().collect::<Vec<_>>(), ["claude"]);
-    assert_eq!(
-        manifest.llms["claude"].base_url,
-        "https://api.anthropic.com/v1"
-    );
-    assert_eq!(manifest.agents["assistant"].system, "Be careful.");
+    assert!(format!("{claude:?}").contains(r#"key: "***""#));
+    let missing = manifest.llm("gpt").await.err().unwrap();
+    assert_eq!(missing.to_string(), "the llm gpt needs OPENAI_API_KEY set");
 }

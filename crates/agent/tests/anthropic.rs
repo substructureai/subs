@@ -5,7 +5,7 @@ use substructure_agent::{Delta, Error, Message, ModelCall, Part, Provider, Stop,
 use support::*;
 
 fn request(path: &[Message], call: &ModelCall) -> Value {
-    serde_json::from_slice(&render(path, call).unwrap()).unwrap()
+    serde_json::from_slice(&render(path, call, Provider::Anthropic).unwrap()).unwrap()
 }
 
 fn kinds(turn: &Value) -> Vec<&str> {
@@ -26,7 +26,11 @@ fn breakpoints_sit_on_the_system_the_last_tool_and_the_last_two_user_turns() {
         cache_ttl: Some("1h".into()),
         ..model_call(Provider::Anthropic)
     };
-    for bytes in requests(&conversation(Provider::Anthropic), &call) {
+    for bytes in requests(
+        &conversation(Provider::Anthropic),
+        &call,
+        Provider::Anthropic,
+    ) {
         let request: Value = serde_json::from_slice(&bytes).unwrap();
         let turns = request["messages"].as_array().unwrap();
         let mut expected = vec![
@@ -76,6 +80,7 @@ fn the_next_request_reads_back_what_the_last_one_wrote() {
     let requests = requests(
         &conversation(Provider::Anthropic),
         &model_call(Provider::Anthropic),
+        Provider::Anthropic,
     );
     for pair in requests.windows(2) {
         let [earlier, later] =

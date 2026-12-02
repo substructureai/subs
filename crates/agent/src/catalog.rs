@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use thiserror::Error;
 
 use crate::Provider;
@@ -18,7 +19,8 @@ pub trait Catalog: Send + Sync {
 #[error("{0}")]
 pub struct CatalogError(pub String);
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Agent {
     /// The model block it runs on.
     pub llm: String,
@@ -32,18 +34,33 @@ pub struct Agent {
     pub mcp: Vec<String>,
 }
 
-/// A model block: the provider its API speaks, its base URL, such as
-/// `https://api.anthropic.com/v1`, and key.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A model block.
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Llm {
     pub provider: Provider,
-    pub base_url: String,
+    /// The provider's own, such as `https://api.anthropic.com/v1`, unless
+    /// given.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Never read with the settings; whoever holds the block sets it.
+    #[serde(skip)]
     pub key: String,
+}
+
+impl fmt::Debug for Llm {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let mut llm = f.debug_struct("Llm");
+        llm.field("provider", &self.provider);
+        llm.field("base_url", &self.base_url);
+        llm.field("key", &"***").finish()
+    }
 }
 
 /// An MCP server over streamable HTTP. `headers` go with every request,
 /// such as `authorization`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpServer {
     pub url: String,
     #[serde(default)]
@@ -56,6 +73,8 @@ pub struct Manifest {
     pub agents: HashMap<String, Agent>,
     pub llms: HashMap<String, Llm>,
     pub mcp: HashMap<String, McpServer>,
+    /// Model blocks that have no key, and the variable that would hold it.
+    pub unkeyed: HashMap<String, String>,
 }
 
 #[async_trait]
@@ -65,6 +84,10 @@ impl Catalog for Manifest {
     }
 
     async fn llm(&self, name: &str) -> Result<Option<Llm>, CatalogError> {
+        if let Some(variable) = self.unkeyed.get(name) {
+            let reason = format!("the llm {name} needs {variable} set");
+            return Err(CatalogError(reason));
+        }
         Ok(self.llms.get(name).cloned())
     }
 

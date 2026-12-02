@@ -40,9 +40,7 @@ fn answer(text: &str) -> String {
 async fn chat_once(url: &str, session: &str, line: &str) -> String {
     let mut out = Vec::new();
     let lines = stream::iter([line.to_owned()]);
-    chat(url, session, "assistant", lines, &mut out)
-        .await
-        .unwrap();
+    chat(url, session, None, lines, &mut out).await.unwrap();
     String::from_utf8(out).unwrap()
 }
 
@@ -57,9 +55,9 @@ async fn a_typed_line_prints_the_models_answer() {
     let dir = tempdir().unwrap();
     let database = dir.path().join("sessions.db");
     let config = Config::parse(&format!(
-        "database = {database:?}\nlisten = \"127.0.0.1:0\"\ndefault_agent = \"assistant\"\n\
+        "database = {database:?}\nlisten = \"127.0.0.1:0\"\n\
          [llm.gpt]\nprovider = \"openai\"\nbase_url = {provider:?}\n\
-         [agent.assistant]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n"
+         [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n"
     ))
     .unwrap();
     let manifest = config
@@ -77,4 +75,9 @@ async fn a_typed_line_prints_the_models_answer() {
         "session s1\nI'll read it.\n[read]\n[read error]\nIt declares one module.\n"
     );
     assert_eq!(again, "session s1\nYou're welcome.\n");
+    let other = chat(&url, "s1", Some("coder"), stream::empty(), Vec::new()).await;
+    assert_eq!(
+        other.err().unwrap().to_string(),
+        "the session runs agent default, so it cannot run coder"
+    );
 }

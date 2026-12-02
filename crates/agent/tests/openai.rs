@@ -7,7 +7,7 @@ use substructure_agent::{
 use support::*;
 
 fn request(path: &[Message], call: &ModelCall) -> Value {
-    serde_json::from_slice(&render(path, call).unwrap()).unwrap()
+    serde_json::from_slice(&render(path, call, Provider::Openai).unwrap()).unwrap()
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use actor_host::{Executor, Run};
 use async_trait::async_trait;
@@ -13,11 +14,15 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
+use tokio::time::timeout;
 
+use crate::error::say;
 use crate::{Catalog, McpServer, Tool};
 
 const PREFERRED: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
+/// The longest connecting, or listing tools, may take.
+const WAIT: Duration = Duration::from_secs(10);
 
 /// Runs `tool` calls on the MCP server each names. It connects to a server
 /// when it is first used, and again when its settings in the catalog
@@ -57,9 +62,11 @@ impl McpExecutor {
         if let Some(server) = kept.filter(|server| server.settings == settings) {
             return Ok(server);
         }
-        let failed = |reason| format!("{name}: {reason}");
+        let failed = |reason| format!("server {name}: {reason}");
         let session = open(&settings).await.map_err(failed)?;
-        let listed = session.list_all_tools().await.map_err(|e| failed(say(e)))?;
+        let listed = timeout(WAIT, session.list_all_tools()).await;
+        let listed = listed.map_err(say).and_then(|listed| listed.map_err(say));
+        let listed = listed.map_err(failed)?;
         let tools = listed.into_iter().map(|tool| Tool {
             name: tool.name.into_owned(),
             description: tool.description.unwrap_or_default().into_owned(),
@@ -135,7 +142,7 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
         legacy_version: Some(LEGACY),
     };
     let session = ClientInfo::default().serve_with_lifecycle(transport, lifecycle);
-    session.await.map_err(say)
+    timeout(WAIT, session).await.map_err(say)?.map_err(say)
 }
 
 /// The text in order, and a line naming anything else.
@@ -147,8 +154,4 @@ fn text(result: &CallToolResult) -> String {
         _ => "[resource]",
     });
     lines.collect::<Vec<_>>().join("\n")
-}
-
-fn say(error: impl std::fmt::Display) -> String {
-    error.to_string()
 }

@@ -81,7 +81,7 @@ impl Catalog for Changing {
 fn llm(url: &str) -> Llm {
     Llm {
         provider: Provider::Anthropic,
-        base_url: url.into(),
+        base_url: Some(url.into()),
         key: "key".into(),
     }
 }
@@ -103,7 +103,7 @@ fn manifest(url: &str) -> Manifest {
     Manifest {
         agents: HashMap::from([("default".into(), agent("claude", "claude-opus-5-5", &[]))]),
         llms: HashMap::from([("claude".into(), llm(url))]),
-        mcp: HashMap::new(),
+        ..Manifest::default()
     }
 }
 
@@ -447,7 +447,7 @@ async fn each_agent_runs_on_its_own_model_block() {
             ("second".into(), agent("two", "claude-sonnet-5", &[])),
         ]),
         llms: HashMap::from([("one".into(), llm(&one.url)), ("two".into(), llm(&two.url))]),
-        mcp: HashMap::new(),
+        ..Manifest::default()
     };
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
 
@@ -462,7 +462,8 @@ async fn each_agent_runs_on_its_own_model_block() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
-    let provider = serve(vec![answer("One."), answer("Two."), answer("Three.")]).await;
+    let answers = ["One.", "Two.", "Three.", "Four."].map(answer);
+    let provider = serve(answers.into()).await;
     let dir = tempdir().unwrap();
     let host = start(dir.path(), &provider.url, Files);
     let mut updates = turn(&host, "Hi.").await;
@@ -477,6 +478,8 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     request("next", json!("Hi again.")).await;
     let low = request("low", json!({"config": {"effort": "low"}})).await;
     request("last", json!("Bye.")).await;
+    let back = request("back", json!({"config": {"model": null}})).await;
+    request("again", json!("Back?")).await;
 
     assert_eq!(
         changed,
@@ -484,12 +487,14 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     );
     let merged = json!({"model": "claude-sonnet-5", "effort": "low"});
     assert_eq!(low, (Outcome::Ok, Some(merged)));
+    assert_eq!(back, (Outcome::Ok, Some(json!({"effort": "low"}))));
     assert_eq!(
         asked_for(&provider),
         [
             (json!("claude-opus-5-5"), json!("high")),
             (json!("claude-sonnet-5"), json!("high")),
             (json!("claude-sonnet-5"), json!("low")),
+            (json!("claude-opus-5-5"), json!("low")),
         ]
     );
 }
@@ -595,8 +600,40 @@ async fn two_servers_of_one_agent_may_not_offer_one_tool() {
 
     let refused = json!("one and two both offer tool ls");
     assert_eq!(
-        closed(&mut updates, DECIDE).await,
+        closed(&mut updates, BRANCH).await,
         (Outcome::Error, Some(refused))
     );
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_request_needs_no_mcp_server_but_a_turn_does() {
+    let manifest = on_mcp("", "http://127.0.0.1:1/mcp", &["files"]);
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), Arc::new(manifest), None);
+
+    let mut updates = turn(&host, "Hi.").await;
+    let (outcome, body) = closed(&mut updates, BRANCH).await;
+    send(&host, SESSION, "low", json!({"config": {"effort": "low"}})).await;
+
+    assert_eq!(outcome, Outcome::Error);
+    let reason = body.unwrap();
+    assert!(
+        reason.as_str().unwrap().starts_with("server files: "),
+        "{reason}"
+    );
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_to_an_unknown_agent_fails_saying_so() {
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), "", Files);
+
+    let mut updates = turn_in(&host, SESSION, "asistant", "Hi.").await;
+
+    let reason = json!("no agent is named asistant");
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Error, Some(reason))
+    );
 }

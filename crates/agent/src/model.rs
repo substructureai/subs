@@ -8,6 +8,7 @@ use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 
+use crate::error::say;
 use crate::{Catalog, Error, Llm, Message, ModelCall, Parser, Provider, Reply, render};
 
 /// Tries per call, when the provider is busy, unreachable or cut off.
@@ -42,10 +43,11 @@ impl ModelExecutor {
 
     /// Sends the call's request until it is answered, or fails for good.
     async fn call(&self, run: &Run) -> Result<Reply, String> {
-        let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
+        let mut call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await.map_err(say)?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
-        let body = render(&path(run)?, &call).map_err(say)?;
+        call.cache_key.get_or_insert_with(|| run.session.clone());
+        let body = render(&path(run)?, &call, llm.provider).map_err(say)?;
         let mut tried = 0;
         loop {
             tried += 1;
@@ -115,11 +117,12 @@ impl ModelExecutor {
     }
 
     async fn send(&self, llm: &Llm, body: &[u8], backoff: Duration) -> Result<Response, Failed> {
-        let path = match llm.provider {
-            Provider::Anthropic => "/messages",
-            Provider::Openai => "/chat/completions",
+        let (base_url, path) = match llm.provider {
+            Provider::Anthropic => ("https://api.anthropic.com/v1", "/messages"),
+            Provider::Openai => ("https://api.openai.com/v1", "/chat/completions"),
         };
-        let url = format!("{}{path}", llm.base_url.trim_end_matches('/'));
+        let base_url = llm.base_url.as_deref().unwrap_or(base_url);
+        let url = format!("{}{path}", base_url.trim_end_matches('/'));
         let request = self
             .http
             .post(url)
@@ -174,10 +177,6 @@ fn path(run: &Run) -> Result<Vec<Message>, String> {
         .into_iter()
         .map(|node| serde_json::from_value(node.body));
     messages.collect::<Result<_, _>>().map_err(say)
-}
-
-fn say(error: impl std::fmt::Display) -> String {
-    error.to_string()
 }
 
 fn retry_after(response: &Response) -> Option<Duration> {

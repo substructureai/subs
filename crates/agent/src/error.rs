@@ -14,3 +14,7 @@ pub enum Error {
     #[error("the stream ended before the message did")]
     Unfinished,
 }
+
+pub fn say(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}

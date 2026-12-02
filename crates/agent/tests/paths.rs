@@ -11,9 +11,16 @@ fn a_tool_call_must_be_answered_before_anything_else() {
         assistant(vec![call("c1", "a"), call("c2", "b")]),
     ];
     let unanswered = Err(Error::Unanswered("c2".into()));
-    assert_eq!(render(&asked, &model), Err(Error::Unanswered("c1".into())));
     assert_eq!(
-        render(&[&asked[..], &[Message::tool("c1", "a")]].concat(), &model),
+        render(&asked, &model, Provider::Anthropic),
+        Err(Error::Unanswered("c1".into()))
+    );
+    assert_eq!(
+        render(
+            &[&asked[..], &[Message::tool("c1", "a")]].concat(),
+            &model,
+            Provider::Anthropic
+        ),
         unanswered
     );
     let interrupted = [
@@ -21,19 +28,28 @@ fn a_tool_call_must_be_answered_before_anything_else() {
         &[Message::tool("c1", "a"), Message::user("Stop.")],
     ]
     .concat();
-    assert_eq!(render(&interrupted, &model), unanswered);
+    assert_eq!(
+        render(&interrupted, &model, Provider::Anthropic),
+        unanswered
+    );
 }
 
 #[test]
 fn a_tool_result_must_answer_an_open_call() {
     let model = model_call(Provider::Openai);
     let stray = [Message::user("Hi."), Message::tool("c1", "a")];
-    assert_eq!(render(&stray, &model), Err(Error::Unasked("c1".into())));
+    assert_eq!(
+        render(&stray, &model, Provider::Anthropic),
+        Err(Error::Unasked("c1".into()))
+    );
     let twice = [
         Message::user("Read it."),
         assistant(vec![call("c1", "a")]),
         Message::tool("c1", "a"),
         Message::tool("c1", "a"),
     ];
-    assert_eq!(render(&twice, &model), Err(Error::Unasked("c1".into())));
+    assert_eq!(
+        render(&twice, &model, Provider::Anthropic),
+        Err(Error::Unasked("c1".into()))
+    );
 }

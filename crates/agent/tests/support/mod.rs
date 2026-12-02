@@ -16,7 +16,6 @@ pub fn model_call(provider: Provider) -> ModelCall {
     };
     ModelCall {
         llm: llm.into(),
-        provider,
         model: model.into(),
         system: "You are a careful engineer.".into(),
         tools: vec![tool("ls"), tool("read")],
@@ -87,10 +86,10 @@ pub fn conversation(provider: Provider) -> Vec<Message> {
 
 /// Each request the path makes: every prefix that ends on a user message or
 /// the last result of a turn's tool calls.
-pub fn requests(path: &[Message], call: &ModelCall) -> Vec<Vec<u8>> {
+pub fn requests(path: &[Message], call: &ModelCall, provider: Provider) -> Vec<Vec<u8>> {
     (1..=path.len())
         .filter(|&end| path[end - 1].role != Role::Assistant)
-        .filter_map(|end| render(&path[..end], call).ok())
+        .filter_map(|end| render(&path[..end], call, provider).ok())
         .collect()
 }
 

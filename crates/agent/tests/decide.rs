@@ -1,7 +1,5 @@
 mod support;
 
-use std::collections::HashMap;
-
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Call, Event, Node, Outcome, Time};
 use substructure_agent::{MODEL, Message, Provider, TOOL, decide};
@@ -96,11 +94,8 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         std::slice::from_ref(&second),
         Some(&"asked".into()),
         &turn,
-        None,
         &template,
-        &HashMap::new(),
-    )
-    .0;
+    );
     let failed = Message {
         error: true,
         ..Message::tool("t2", "denied")
@@ -121,16 +116,7 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         Outcome::Ok,
         json!({"size": 1}),
     );
-    let actions = decide(
-        &context,
-        &[first],
-        Some(node),
-        &turn,
-        None,
-        &template,
-        &HashMap::new(),
-    )
-    .0;
+    let actions = decide(&context, &[first], Some(node), &turn, &template);
 
     assert_eq!(appends(&actions), [Message::tool("t1", r#"{"size":1}"#)]);
     let (Action::Append { node, .. }, Action::Call(model)) = (&actions[0], &actions[1]) else {
@@ -164,24 +150,12 @@ fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
         &[reset.clone(), cancelled("c1")],
         Some(&question),
         &"turn".into(),
-        None,
         &template,
-        &HashMap::new(),
-    )
-    .0;
+    );
     assert_eq!(actions, [], "c2 is still in flight");
 
     let new = [reset, cancelled("c1"), cancelled("c2")];
-    let actions = decide(
-        &asked(),
-        &new,
-        Some(&question),
-        &"turn".into(),
-        None,
-        &template,
-        &HashMap::new(),
-    )
-    .0;
+    let actions = decide(&asked(), &new, Some(&question), &"turn".into(), &template);
     assert_eq!(appends(&actions), []);
     let [Action::Call(model)] = &actions[..] else {
         panic!("one call");
@@ -201,11 +175,8 @@ fn a_request_that_waited_starts_when_its_turn_comes() {
         &[],
         Some(&"before".into()),
         &"turn".into(),
-        None,
         &template,
-        &HashMap::new(),
-    )
-    .0;
+    );
     assert_eq!(appends(&actions), [Message::user("And then?")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
 }

@@ -10,19 +10,21 @@ use futures_util::{Stream, StreamExt};
 use reqwest::{Client, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, CallId, Close, Event, Fork, NewCall, Outcome, Position};
+use substructure::{
+    Action, BRANCH, Branch, CallId, Close, Event, Fork, NewCall, Outcome, Position,
+};
 use substructure_agent::{MODEL, TOOL};
 use uuid::Uuid;
 
 const MAIN: &str = "main";
 
 /// Chats with `main` in `session` on the server at `url`, forking it with
-/// `agent` if it is new. Each of `lines` is a turn, and what `main` does in
-/// it goes to `out`. Ctrl-C cancels a turn.
+/// `agent`, or `default`, if it is new. Each of `lines` is a turn, and what
+/// `main` does in it goes to `out`. Ctrl-C cancels a turn.
 pub async fn chat(
     url: &str,
     session: &str,
-    agent: &str,
+    agent: Option<&str>,
     mut lines: impl Stream<Item = String> + Unpin,
     mut out: impl Write,
 ) -> Result<()> {
@@ -31,7 +33,7 @@ pub async fn chat(
         http: Client::new(),
         url: format!("{}/sessions/{session}", url.trim_end_matches('/')),
     };
-    session.fork(agent).await?;
+    session.start(agent).await?;
     while let Some(line) = lines.next().await {
         let text = line.trim();
         if text.is_empty() {
@@ -69,18 +71,30 @@ struct Session {
 }
 
 impl Session {
-    async fn fork(&self, agent: &str) -> Result<()> {
-        let fork = Action::Fork(Fork {
-            branch: MAIN.into(),
-            tip: None,
-            worker: agent.into(),
-        });
-        let response = self.act(&fork).await?;
-        // Refused only when main exists.
-        if response.status() == StatusCode::BAD_REQUEST {
-            return Ok(());
+    /// Forks `main` with `agent` if it does not exist. An existing `main`
+    /// keeps its agent.
+    async fn start(&self, agent: Option<&str>) -> Result<()> {
+        let response = self.http.get(self.branch()).send().await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            let fork = Action::Fork(Fork {
+                branch: MAIN.into(),
+                tip: None,
+                worker: agent.unwrap_or("default").into(),
+            });
+            return done(self.act(&fork).await?).await;
         }
-        done(response).await
+        let main: Branch = response.error_for_status()?.json().await?;
+        if let Some(agent) = agent.filter(|agent| *agent != main.worker) {
+            bail!(
+                "the session runs agent {}, so it cannot run {agent}",
+                main.worker
+            );
+        }
+        Ok(())
+    }
+
+    fn branch(&self) -> String {
+        format!("{}/branches/{MAIN}", self.url)
     }
 
     async fn send(&self, id: &CallId, text: &str) -> Result<()> {
@@ -100,8 +114,7 @@ impl Session {
     }
 
     async fn act(&self, action: &Action) -> Result<Response> {
-        let url = format!("{}/branches/{MAIN}", self.url);
-        Ok(self.http.post(url).json(action).send().await?)
+        Ok(self.http.post(self.branch()).json(action).send().await?)
     }
 
     /// What happens from the session's head on.
