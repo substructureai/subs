@@ -19,8 +19,7 @@ use substructure_agent::{MODEL, Message, Part, TOOL};
 use uuid::Uuid;
 
 const MAIN: &str = "main";
-/// A question for a person, with body `{"text", "choices"?}`, answered by
-/// closing it `ok` with `{"choice"}` or `{"text"}`.
+/// A question for a person, answered by closing it `ok` with the line typed.
 const INTERRUPT: &str = "interrupt";
 
 /// Chats with `main` in `session` on the server at `url`, forking it with
@@ -157,17 +156,11 @@ impl Session {
         done(self.act(&send).await?).await
     }
 
-    /// Answers with `line`: the choice it names, or else its text.
-    async fn answer(&self, question: Question, line: &str) -> Result<()> {
-        let line = line.trim();
-        let answer = if question.choices.iter().any(|choice| choice == line) {
-            json!({ "choice": line })
-        } else {
-            json!({ "text": line })
-        };
+    /// Answers the question `call` with `line`.
+    async fn answer(&self, call: CallId, line: &str) -> Result<()> {
         let close = Action::Close(Close {
-            body: Some(answer),
-            ..Close::new(question.call, Outcome::Ok)
+            body: Some(json!(line.trim())),
+            ..Close::new(call, Outcome::Ok)
         });
         done(self.act(&close).await?).await
     }
@@ -255,18 +248,13 @@ impl Updates {
     }
 }
 
-struct Question {
-    call: CallId,
-    choices: Vec<String>,
-}
-
 /// What a turn on `main` has shown so far.
 #[derive(Default)]
 struct Screen {
     models: HashSet<CallId>,
     tools: HashMap<CallId, String>,
     /// A question that waits for a line.
-    asked: Option<Question>,
+    asked: Option<CallId>,
     mid_line: bool,
 }
 
@@ -303,18 +291,8 @@ impl Screen {
                         self.line(out, &format!("[{name}]"))?;
                         self.tools.insert(call.id, name);
                     } else if call.kind == INTERRUPT {
-                        let choices: Vec<String> =
-                            serde_json::from_value(body["choices"].clone()).unwrap_or_default();
-                        let text = body["text"].as_str().unwrap_or_default();
-                        let mut question = format!("[?] {text}");
-                        if !choices.is_empty() {
-                            question += &format!(" ({})", choices.join(", "));
-                        }
-                        self.line(out, &question)?;
-                        self.asked = Some(Question {
-                            call: call.id,
-                            choices,
-                        });
+                        self.line(out, &format!("[?] {body}"))?;
+                        self.asked = Some(call.id);
                     }
                 }
                 Event::CallClosed { call, outcome, .. } => {

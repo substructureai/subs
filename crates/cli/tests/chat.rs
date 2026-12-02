@@ -117,7 +117,7 @@ impl Executor for Asks {
                     id: CallId(format!("{}-question", call.id.0)),
                     kind: "interrupt".into(),
                     branch: decision.branch.clone(),
-                    body: json!({"text": "Go on?", "choices": ["yes", "no"]}),
+                    body: json!("Go on?"),
                     ..Default::default()
                 }))
             }
@@ -154,7 +154,7 @@ async fn a_question_is_answered_with_the_next_line() {
         .await
         .unwrap();
 
-    let question = "[?] Go on? (yes, no)\n";
+    let question = "[?] \"Go on?\"\n";
     assert_eq!(
         String::from_utf8(out).unwrap(),
         format!("session s1\n{question}{question}")
@@ -167,10 +167,7 @@ async fn a_question_is_answered_with_the_next_line() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        answers,
-        [json!({"choice": "yes"}), json!({"text": "maybe later"})]
-    );
+    assert_eq!(answers, [json!("yes"), json!("maybe later")]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
