@@ -5,24 +5,22 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actor_host::{Blobs, Executor, Host, Run, SqliteBlobs, Update, Updates};
+use actor_host::{Executor, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use axum::http::StatusCode;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
-use substructure::{
-    Action, BRANCH, Close, Command, DECIDE, Event, Fork, NewCall, Outcome, Position,
-};
+use substructure::{Action, BRANCH, Close, Command, DECIDE, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, BLOB, BlobExecutor, Catalog, CatalogError, Llm, MODEL, Manifest, McpExecutor, McpServer,
-    Message, ModelExecutor, Part, Provider, Role, TOOL, Worker,
+    Agent, Catalog, CatalogError, DefaultSettings, FILES, FilesExecutor, Llm, MCP, MODEL, Manifest,
+    McpServer, Message, ModelExecutor, Part, Provider, Role, Toolbox, Worker,
 };
+use support::host::*;
 use support::provider::{Answer, serve};
 use support::*;
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
-const SESSION: &str = "session";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// Reads a file at once, except `a`, which waits for another tool to close
 /// first.
@@ -34,7 +32,7 @@ impl Executor for Files {
         let path = run.body["arguments"]["path"].as_str().unwrap().to_owned();
         if path == "a" {
             let mut updates = run.host.subscribe(&run.session, 0).await.unwrap();
-            closed(&mut updates, TOOL).await;
+            closed(&mut updates, MCP).await;
         }
         Command::Act(Action::Close(Close {
             body: Some(json!(format!("contents of {path}"))),
@@ -97,7 +95,7 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
         effort: call.effort,
         system: call.system,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
-        max_inline: None,
+        default: DefaultSettings::default(),
     }
 }
 
@@ -110,62 +108,30 @@ fn manifest(url: &str) -> Manifest {
     }
 }
 
-fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
-    host(dir, Arc::new(manifest(url)), Some(Arc::new(tools)))
+/// Agent `default` with the tools of the test MCP server, whose calls go to
+/// `tools`.
+async fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
+    let manifest = on_mcp(url, &mcp::serve().await, &["files"]);
+    host(dir, Arc::new(manifest), Some(Arc::new(tools)))
 }
 
-/// A host on `catalog`, whose tool calls go to `tools`, or else to MCP
+/// A host on `catalog`, whose `mcp` calls go to `tools`, or else to MCP
 /// servers.
 fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>) -> Arc<Host> {
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir)));
-    let model = Arc::new(ModelExecutor::new(catalog.clone(), blobs(dir)));
+    let toolbox = Toolbox::new(catalog.clone(), blobs(dir));
+    let model = Arc::new(ModelExecutor::new(catalog, blobs(dir)));
     let executors = HashMap::from([
         (MODEL.to_owned(), model as Arc<dyn Executor>),
-        (TOOL.to_owned(), tools.unwrap_or_else(|| mcp.clone())),
-        (BLOB.to_owned(), Arc::new(BlobExecutor::new(blobs(dir)))),
-        (
-            DECIDE.to_owned(),
-            Arc::new(Worker::new(catalog, mcp, blobs(dir))),
-        ),
+        (MCP.to_owned(), tools.unwrap_or(toolbox.mcp.clone())),
+        (FILES.to_owned(), Arc::new(FilesExecutor::new(blobs(dir)))),
+        (DECIDE.to_owned(), Arc::new(Worker(toolbox))),
     ]);
     Host::start(dir.join("sessions.db"), executors).unwrap()
-}
-
-/// The blobs in the database in `dir`.
-fn blobs(dir: &Path) -> Arc<dyn Blobs> {
-    Arc::new(SqliteBlobs::open(dir.join("sessions.db")).unwrap())
 }
 
 /// Starts `main` and sends it a turn.
 async fn turn(host: &Arc<Host>, text: &str) -> Updates {
     turn_in(host, SESSION, "default", json!(text)).await
-}
-
-/// Starts `main` in `session` with `agent`, and sends it a turn.
-async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, body: Value) -> Updates {
-    let fork = Action::Fork(Fork {
-        branch: "main".into(),
-        tip: None,
-        worker: agent.into(),
-    });
-    host.apply(session, &"main".into(), Command::Act(fork))
-        .await
-        .unwrap();
-    let updates = host.subscribe(session, 0).await.unwrap();
-    send(host, session, "turn", body).await;
-    updates
-}
-
-async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
-    let send = Action::Send(NewCall {
-        id: id.into(),
-        kind: BRANCH.into(),
-        branch: "main".into(),
-        body,
-        ..Default::default()
-    });
-    let send = Command::Act(send);
-    host.apply(session, &"main".into(), send).await.unwrap();
 }
 
 /// Waits for a call of `kind` to be dispatched.
@@ -180,61 +146,12 @@ async fn dispatched(updates: &mut Updates, kind: &str) {
     }
 }
 
-async fn next(updates: &mut Updates) -> Update {
-    let next = tokio::time::timeout(Duration::from_secs(10), updates.next());
-    next.await
-        .expect("an update in time")
-        .expect("the stream goes on")
-}
-
-/// Waits for the next call of `kind` to close.
-async fn closed(updates: &mut Updates, kind: &str) -> (Outcome, Option<Value>) {
-    loop {
-        if let Update::Event { event, .. } = next(updates).await
-            && let Event::CallClosed {
-                call,
-                outcome,
-                body,
-                ..
-            } = *event
-            && call.kind == kind
-        {
-            return (outcome, body);
-        }
-    }
-}
-
-fn answer(text: &str) -> Answer {
-    Answer::Stream(sse(&[
-        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
-        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
-        json!({"type": "message_stop"}),
-    ]))
-}
-
-fn tool_use(index: usize, id: &str, path: &str) -> [Value; 2] {
-    let input = json!({ "path": path }).to_string();
-    [
-        json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": "read", "input": {}}}),
-        json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": input}}),
-    ]
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_calls_two_tools_and_answers() {
-    let [a, b] = [tool_use(0, "t1", "a"), tool_use(1, "t2", "b")];
-    let asks = sse(&[
-        &[json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}})][..],
-        &a,
-        &b,
-        &[json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}})],
-    ]
-    .concat());
-    let provider = serve(vec![Answer::Stream(asks), answer("Both are small.")]).await;
+    let [a, b] = [reads_path(0, "t1", "a"), reads_path(1, "t2", "b")];
+    let provider = serve(vec![asks(&[a, b]), answer("Both are small.")]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files);
+    let host = start(dir.path(), &provider.url, Files).await;
 
     let mut updates = turn(&host, "Read a and b.").await;
 
@@ -244,18 +161,7 @@ async fn a_turn_calls_two_tools_and_answers() {
         body,
         Some(serde_json::to_value(Message::assistant("Both are small.")).unwrap())
     );
-    let tip = host
-        .branch(SESSION, &"main".into())
-        .unwrap()
-        .unwrap()
-        .tip
-        .unwrap();
-    let path: Vec<Message> = host
-        .path(SESSION, &tip)
-        .unwrap()
-        .into_iter()
-        .map(|node| serde_json::from_value(node.body).unwrap())
-        .collect();
+    let path = path(&host, SESSION);
     let roles: Vec<Role> = path.iter().map(|m| m.role).collect();
     use Role::*;
     assert_eq!(roles, [User, Assistant, Tool, Tool, Assistant]);
@@ -271,7 +177,7 @@ async fn a_busy_provider_is_tried_again_within_one_attempt() {
     let busy = Answer::Status(StatusCode::TOO_MANY_REQUESTS, String::new());
     let provider = serve(vec![busy, answer("Hello.")]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files);
+    let host = start(dir.path(), &provider.url, Files).await;
 
     let mut updates = turn(&host, "Hi.").await;
 
@@ -297,7 +203,7 @@ async fn a_provider_error_fails_the_model_call_and_the_turn() {
     )])
     .await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files);
+    let host = start(dir.path(), &provider.url, Files).await;
 
     let mut updates = turn(&host, "Hi.").await;
 
@@ -322,7 +228,7 @@ async fn cancelling_a_turn_stops_the_model_mid_stream() {
     ]);
     let provider = serve(vec![Answer::Hang(start_of, dropped.clone())]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files);
+    let host = start(dir.path(), &provider.url, Files).await;
     let mut updates = turn(&host, "Tell me a story.").await;
     loop {
         if let Update::Progress { body, .. } = next(&mut updates).await {
@@ -340,13 +246,13 @@ async fn cancelling_a_turn_stops_the_model_mid_stream() {
     stopped.await.expect("the provider's stream is dropped");
 }
 
+/// The model calling `read` on `path`, as the `index`th block.
+fn reads_path(index: usize, id: &str, path: &str) -> [Value; 2] {
+    tool_use(index, id, "read", json!({ "path": path }))
+}
+
 fn asks_to_read(path: &str) -> Answer {
-    Answer::Stream(sse(&[
-        &[json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}})][..],
-        &tool_use(0, "t1", path),
-        &[json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}})],
-    ]
-    .concat()))
+    asks(&[reads_path(0, "t1", path)])
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -354,9 +260,9 @@ async fn a_request_sent_during_a_turn_runs_after_it() {
     let provider = serve(vec![asks_to_read("a"), answer("one"), answer("two")]).await;
     let dir = tempdir().unwrap();
     let gate = Arc::new(Notify::new());
-    let host = start(dir.path(), &provider.url, Gate(gate.clone()));
+    let host = start(dir.path(), &provider.url, Gate(gate.clone())).await;
     let mut updates = turn(&host, "Read a.").await;
-    dispatched(&mut updates, TOOL).await;
+    dispatched(&mut updates, MCP).await;
 
     send(&host, SESSION, "second", json!("And then?")).await;
     closed(&mut updates, substructure::DECIDE).await;
@@ -372,9 +278,9 @@ async fn a_request_sent_during_a_turn_runs_after_it() {
 async fn after_a_reset_to_the_question_the_turn_asks_again_and_finishes() {
     let provider = serve(vec![asks_to_read("a"), answer("Again.")]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Gate(Arc::new(Notify::new())));
+    let host = start(dir.path(), &provider.url, Gate(Arc::new(Notify::new()))).await;
     let mut updates = turn(&host, "Read a.").await;
-    dispatched(&mut updates, TOOL).await;
+    dispatched(&mut updates, MCP).await;
     let main = "main".into();
     let tip = host.branch(SESSION, &main).unwrap().unwrap().tip.unwrap();
     let question = host.path(SESSION, &tip).unwrap()[0].id.clone();
@@ -406,7 +312,7 @@ async fn after_a_reset_to_the_question_the_turn_asks_again_and_finishes() {
             |event: &&Event| matches!(event, Event::CallOpened { call, .. } if call.kind == kind);
         events.iter().filter(opens).count()
     };
-    assert_eq!((made(TOOL), made(MODEL)), (1, 2));
+    assert_eq!((made(MCP), made(MODEL)), (1, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -421,7 +327,7 @@ async fn a_stream_that_is_overloaded_or_cut_off_is_tried_again() {
     ]));
     let provider = serve(vec![overloaded, cut_off, answer("Hello.")]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files);
+    let host = start(dir.path(), &provider.url, Files).await;
 
     let mut updates = turn(&host, "Hi.").await;
 
@@ -477,7 +383,7 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     let answers = ["One.", "Two.", "Three.", "Four."].map(answer);
     let provider = serve(answers.into()).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files);
+    let host = start(dir.path(), &provider.url, Files).await;
     let mut updates = turn(&host, "Hi.").await;
     closed(&mut updates, BRANCH).await;
     let mut request = async |id: &str, body: Value| {
@@ -565,7 +471,7 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
 
     let mut updates = turn(&host, "Read it.").await;
 
-    let (outcome, _) = closed(&mut updates, TOOL).await;
+    let (outcome, _) = closed(&mut updates, MCP).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let requests = provider.requests.lock().unwrap().clone();
     let tools = serde_json::from_slice::<Value>(&requests[0]).unwrap()["tools"].take();
@@ -685,7 +591,7 @@ async fn a_config_request_needs_no_mcp_server_but_a_turn_does() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_to_an_unknown_agent_fails_saying_so() {
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), "", Files);
+    let host = start(dir.path(), "", Files).await;
 
     let mut updates = turn_in(&host, SESSION, "asistant", json!("Hi.")).await;
 
@@ -694,34 +600,6 @@ async fn a_request_to_an_unknown_agent_fails_saying_so() {
         closed(&mut updates, BRANCH).await,
         (Outcome::Error, Some(reason))
     );
-}
-
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-
-/// Puts `bytes` in the blobs in `dir`, as a file of type `mime` named
-/// `name`.
-async fn attach(dir: &Path, bytes: &[u8], mime: &str, name: &str) -> Part {
-    let blob = blobs(dir).put(bytes.to_vec()).await.unwrap();
-    Part::Blob {
-        hash: blob.hash,
-        size: blob.size,
-        mime: mime.into(),
-        name: Some(name.into()),
-        shown: true,
-    }
-}
-
-fn hash(file: &Part) -> String {
-    let Part::Blob { hash, .. } = file else {
-        panic!("a file: {file:?}")
-    };
-    hash.clone()
-}
-
-fn asking(text: &str, attached: Vec<Part>) -> Value {
-    let mut message = Message::user(text);
-    message.content.extend(attached);
-    json!(message)
 }
 
 /// The messages of each request the provider was sent.
@@ -738,7 +616,7 @@ fn sent(provider: &support::provider::Provider) -> Vec<Value> {
 async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
     let provider = serve(vec![answer("A cat.")]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files);
+    let host = start(dir.path(), &provider.url, Files).await;
     let image = attach(dir.path(), PNG, "image/png", "cat.png").await;
     let asked = asking("What is this?", vec![image]);
 
@@ -759,7 +637,12 @@ async fn a_file_is_sized_by_the_store_and_named_unless_it_is_what_it_says() {
     let provider = serve(vec![answer("ok")]).await;
     let dir = tempdir().unwrap();
     let mut manifest = manifest(&provider.url);
-    manifest.agents.get_mut("default").unwrap().max_inline = Some(10);
+    manifest
+        .agents
+        .get_mut("default")
+        .unwrap()
+        .default
+        .max_inline = Some(10);
     manifest.llms.get_mut("claude").unwrap().max_image = Some(100);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
     let mut notes = attach(
@@ -806,11 +689,7 @@ async fn a_file_is_sized_by_the_store_and_named_unless_it_is_what_it_says() {
 
 /// A tool call reading `arguments`, as the `index`th block.
 fn reads(index: usize, id: &str, arguments: Value) -> [Value; 2] {
-    let input = arguments.to_string();
-    [
-        json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": "read_attachment", "input": {}}}),
-        json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": input}}),
-    ]
+    tool_use(index, id, "read_attachment", arguments)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -825,17 +704,27 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
     .await;
     let image = attach(dir.path(), PNG, "image/png", "cat.png").await;
     let (notes_hash, image_hash) = (hash(&notes), hash(&image));
-    let asks = sse(&[
-        &[json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}})][..],
-        &reads(0, "t1", json!({"blob": notes_hash, "start_line": 2, "end_line": 3})),
-        &reads(1, "t2", json!({"blob": notes_hash, "start_line": 3, "end_line": 2})),
-        &reads(2, "t3", json!({"blob": image_hash})),
-        &[json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}})],
-    ]
-    .concat());
-    let provider = serve(vec![Answer::Stream(asks), answer("Two and three.")]).await;
+    let asks = asks(&[
+        reads(
+            0,
+            "t1",
+            json!({"blob": notes_hash, "start_line": 2, "end_line": 3}),
+        ),
+        reads(
+            1,
+            "t2",
+            json!({"blob": notes_hash, "start_line": 3, "end_line": 2}),
+        ),
+        reads(2, "t3", json!({"blob": image_hash})),
+    ]);
+    let provider = serve(vec![asks, answer("Two and three.")]).await;
     let mut manifest = manifest(&provider.url);
-    manifest.agents.get_mut("default").unwrap().max_inline = Some(10);
+    manifest
+        .agents
+        .get_mut("default")
+        .unwrap()
+        .default
+        .max_inline = Some(10);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
 
     let asked = asking("What do my notes say?", vec![notes, image]);
@@ -859,12 +748,12 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
     });
     let mut results: Vec<(Value, Value)> = results.collect();
     results.sort_by_key(|(text, _)| text.to_string());
-    let refused = format!("no text file here has blob {image_hash}");
+    let refused = "the file is image/png, not text";
     assert_eq!(
         results,
         [
-            (json!(refused), json!(true)),
             (json!("start_line is after end_line"), json!(true)),
+            (json!(refused), json!(true)),
             (json!("two\nthree\n[lines 2-3 of 4]"), Value::Null),
         ]
     );
@@ -877,7 +766,7 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
 async fn refused_then_answered(body: Value) -> (Outcome, Option<Value>) {
     let provider = serve(vec![answer("hi")]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files);
+    let host = start(dir.path(), &provider.url, Files).await;
     let mut updates = turn_in(&host, SESSION, "default", body).await;
     let refused = closed(&mut updates, BRANCH).await;
 

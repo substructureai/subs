@@ -1,9 +1,39 @@
 mod support;
 
+use std::path::Path;
+use std::sync::Arc;
+
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Call, Event, Node, Outcome, Time};
-use substructure_agent::{MODEL, Message, Provider, TOOL, decide};
+use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
+use substructure_agent::{
+    MCP, MODEL, Manifest, Message, Part, Provider, Rules, Toolbox, Turn, Worker,
+};
+use support::host::blobs;
 use support::*;
+use tempfile::tempdir;
+
+/// What the default worker does for request `turn` on `main` at `tip`.
+async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
+    let dir = tempdir().unwrap();
+    let worker = worker(dir.path());
+    let branch = Branch {
+        name: "main".into(),
+        tip: Some(tip.into()),
+        ..Branch::default()
+    };
+    let turn = Turn::new(branch, "turn".into(), context, new);
+    let rules = Rules {
+        image: 0,
+        pdf: 0,
+        text: None,
+    };
+    let call = model_call(Provider::Anthropic);
+    worker.turn(&turn, &call, &rules).await.unwrap().list
+}
+
+fn worker(dir: &Path) -> Worker {
+    Worker(Toolbox::new(Arc::new(Manifest::default()), blobs(dir)))
+}
 
 fn call(id: &str, kind: &str, from: Option<&str>) -> Call {
     Call {
@@ -61,6 +91,10 @@ fn appends(actions: &[Action]) -> Vec<Message> {
     bodies.collect()
 }
 
+fn read(path: &str) -> Value {
+    json!({"name": "read", "arguments": {"path": path}, "server": "files"})
+}
+
 /// A turn whose model asked for tools `t1` and `t2`, made as `c1` and `c2`
 /// from node `asked`.
 fn asked() -> Vec<Event> {
@@ -75,32 +109,20 @@ fn asked() -> Vec<Event> {
             serde_json::to_value(&answer).unwrap(),
         ),
         appended("asked", &answer),
-        opened(call("c1", TOOL, Some("asked")), json!({"id": "t1"})),
-        opened(call("c2", TOOL, Some("asked")), json!({"id": "t2"})),
+        opened(call("c1:t1", MCP, Some("asked")), read("a")),
+        opened(call("c2:t2", MCP, Some("asked")), read("b")),
     ]
 }
 
-#[test]
-fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
-    let template = model_call(Provider::Anthropic);
-    let turn = "turn".into();
+#[tokio::test]
+async fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
     let second = closed(
-        call("c2", TOOL, Some("asked")),
+        call("c2:t2", MCP, Some("asked")),
         Outcome::Error,
         json!("denied"),
     );
-    let actions = decide(
-        &asked(),
-        std::slice::from_ref(&second),
-        Some(&"asked".into()),
-        &turn,
-        &template,
-    );
-    let failed = Message {
-        error: true,
-        ..Message::tool("t2", "denied")
-    };
-    assert_eq!(appends(&actions), [failed]);
+    let actions = decide(&asked(), std::slice::from_ref(&second), "asked").await;
+    assert_eq!(appends(&actions), [Message::failed("t2", "denied")]);
     assert_eq!(actions.len(), 1);
 
     let Action::Append { node, body } = &actions[0] else {
@@ -112,11 +134,11 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         appended(&node.0, &serde_json::from_value(body.clone()).unwrap()),
     ]);
     let first = closed(
-        call("c1", TOOL, Some("asked")),
+        call("c1:t1", MCP, Some("asked")),
         Outcome::Ok,
         json!({"size": 1}),
     );
-    let actions = decide(&context, &[first], Some(node), &turn, &template);
+    let actions = decide(&context, &[first], &node.0).await;
 
     assert_eq!(appends(&actions), [Message::tool("t1", r#"{"size":1}"#)]);
     let (Action::Append { node, .. }, Action::Call(model)) = (&actions[0], &actions[1]) else {
@@ -128,9 +150,8 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
     );
 }
 
-#[test]
-fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
-    let template = model_call(Provider::Anthropic);
+#[tokio::test]
+async fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
     let reset = Event::BranchReset {
         at: Time(0),
         branch: "main".into(),
@@ -139,23 +160,17 @@ fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
     };
     let cancelled = |id: &str| {
         closed(
-            call(id, TOOL, Some("asked")),
+            call(id, MCP, Some("asked")),
             Outcome::Cancelled,
             Value::Null,
         )
     };
-    let question = "question".into();
-    let actions = decide(
-        &asked(),
-        &[reset.clone(), cancelled("c1")],
-        Some(&question),
-        &"turn".into(),
-        &template,
-    );
+    let question = NodeId::from("question");
+    let actions = decide(&asked(), &[reset.clone(), cancelled("c1:t1")], "question").await;
     assert_eq!(actions, [], "c2 is still in flight");
 
-    let new = [reset, cancelled("c1"), cancelled("c2")];
-    let actions = decide(&asked(), &new, Some(&question), &"turn".into(), &template);
+    let new = [reset, cancelled("c1:t1"), cancelled("c2:t2")];
+    let actions = decide(&asked(), &new, "question").await;
     assert_eq!(appends(&actions), []);
     let [Action::Call(model)] = &actions[..] else {
         panic!("one call");
@@ -166,33 +181,24 @@ fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
     );
 }
 
-#[test]
-fn a_request_that_waited_starts_when_its_turn_comes() {
-    let template = model_call(Provider::Anthropic);
+#[tokio::test]
+async fn a_request_that_waited_starts_when_its_turn_comes() {
     let waited = [opened(call("turn", BRANCH, None), json!("And then?"))];
-    let actions = decide(
-        &waited,
-        &[],
-        Some(&"before".into()),
-        &"turn".into(),
-        &template,
-    );
+    let actions = decide(&waited, &[], "before").await;
     assert_eq!(appends(&actions), [Message::user("And then?")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
 }
 
-#[test]
-fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_its_close_is_ignored() {
-    let template = model_call(Provider::Anthropic);
-    let turn = "turn".into();
+#[tokio::test]
+async fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_its_close_is_ignored() {
     let question = call("i1", "interrupt", Some("asked"));
     let mut context = asked();
     context.push(opened(question.clone(), json!({"text": "Go on?"})));
     let results = [
-        closed(call("c1", TOOL, Some("asked")), Outcome::Ok, json!("a")),
-        closed(call("c2", TOOL, Some("asked")), Outcome::Ok, json!("b")),
+        closed(call("c1:t1", MCP, Some("asked")), Outcome::Ok, json!("a")),
+        closed(call("c2:t2", MCP, Some("asked")), Outcome::Ok, json!("b")),
     ];
-    let actions = decide(&context, &results, Some(&"asked".into()), &turn, &template);
+    let actions = decide(&context, &results, "asked").await;
     assert_eq!(appends(&actions).len(), 2);
     assert_eq!(
         actions.len(),
@@ -211,6 +217,28 @@ fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_its_close_is_ignored() {
         context.push(appended(&node.0, &message));
     }
     let answered = closed(question, Outcome::Ok, json!({"choice": "yes"}));
-    let actions = decide(&context, &[answered], Some(tip), &turn, &template);
+    let actions = decide(&context, &[answered], &tip.0).await;
     assert_eq!(actions, []);
+}
+
+#[tokio::test]
+async fn a_tool_the_agent_does_not_have_fails_and_the_model_is_asked_again() {
+    let answer = assistant(vec![Part::ToolCall {
+        id: "t1".into(),
+        name: "rm".into(),
+        arguments: json!({}),
+    }]);
+    let question = call("m1", MODEL, Some("question"));
+    let context = [
+        opened(call("turn", BRANCH, None), json!("Clean up.")),
+        appended("question", &Message::user("Clean up.")),
+        opened(question.clone(), Value::Null),
+    ];
+    let new = [closed(question, Outcome::Ok, json!(answer))];
+
+    let actions = decide(&context, &new, "question").await;
+
+    let failed = Message::failed("t1", "no tool is named rm");
+    assert_eq!(appends(&actions), [answer, failed]);
+    assert!(matches!(&actions[2], Action::Call(model) if model.kind == MODEL));
 }

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod host;
 pub mod mcp;
 pub mod provider;
 
@@ -8,7 +9,8 @@ use std::collections::HashMap;
 use actor_host::Blob;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Contents, Delta, Error, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool, render,
+    Contents, Delta, Error, MCP, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool,
+    render,
 };
 
 /// A current model with an effort, so thinking settings are in the bytes.
@@ -34,6 +36,8 @@ fn tool(name: &str) -> Tool {
         name: name.into(),
         description: format!("{name} a path"),
         input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        kind: MCP.into(),
+        server: Some("files".into()),
     }
 }
 

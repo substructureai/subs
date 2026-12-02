@@ -6,7 +6,7 @@ use actor_host::{Executor, Host, SqliteBlobs, router};
 use anyhow::Result;
 use substructure::DECIDE;
 use substructure_agent::{
-    BLOB, BlobExecutor, Catalog, MODEL, McpExecutor, ModelExecutor, TOOL, Worker,
+    Catalog, FILES, FilesExecutor, MCP, MODEL, ModelExecutor, Toolbox, Worker,
 };
 use tokio::net::TcpListener;
 
@@ -18,16 +18,18 @@ pub async fn serve(
     listener: TcpListener,
 ) -> Result<()> {
     let blobs = Arc::new(SqliteBlobs::open(database)?);
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs.clone()));
-    let model = Arc::new(ModelExecutor::new(catalog.clone(), blobs.clone()));
+    let toolbox = Toolbox::new(catalog.clone(), blobs.clone());
     let executors = HashMap::from([
-        (MODEL.to_owned(), model as Arc<dyn Executor>),
-        (TOOL.to_owned(), mcp.clone()),
-        (BLOB.to_owned(), Arc::new(BlobExecutor::new(blobs.clone()))),
         (
-            DECIDE.to_owned(),
-            Arc::new(Worker::new(catalog, mcp, blobs.clone())),
+            MODEL.to_owned(),
+            Arc::new(ModelExecutor::new(catalog, blobs.clone())) as Arc<dyn Executor>,
         ),
+        (MCP.to_owned(), toolbox.mcp.clone()),
+        (
+            FILES.to_owned(),
+            Arc::new(FilesExecutor::new(blobs.clone())),
+        ),
+        (DECIDE.to_owned(), Arc::new(Worker(toolbox))),
     ]);
     let host = Host::start(database, executors)?;
     tracing::info!(address = %listener.local_addr()?, "serving");

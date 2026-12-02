@@ -9,7 +9,7 @@ use crate::Error;
 pub type Contents = HashMap<String, Vec<u8>>;
 
 /// What a file is to a model.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Image,
     Pdf,

@@ -32,6 +32,15 @@ pub struct Agent {
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
+    /// Read only by the default worker.
+    #[serde(default)]
+    pub default: DefaultSettings,
+}
+
+/// The default worker's settings.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultSettings {
     /// The largest text file, in bytes, sent whole; a larger one is named,
     /// and read with `read_attachment`.
     #[serde(default)]

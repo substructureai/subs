@@ -33,6 +33,27 @@ impl Message {
         }
     }
 
+    /// Its tool calls: id, name and arguments.
+    pub fn tool_calls(&self) -> Vec<(&str, &str, &Value)> {
+        let calls = self.content.iter().filter_map(|part| match part {
+            Part::ToolCall {
+                id,
+                name,
+                arguments,
+            } => Some((id.as_str(), name.as_str(), arguments)),
+            _ => None,
+        });
+        calls.collect()
+    }
+
+    /// A tool result saying the call failed.
+    pub fn failed(call_id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            error: true,
+            ..Self::tool(call_id, text)
+        }
+    }
+
     fn new(role: Role, text: impl Into<String>) -> Self {
         Self {
             role,

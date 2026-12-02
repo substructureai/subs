@@ -13,6 +13,9 @@ use crate::{
     Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Provider, Reply, render,
 };
 
+/// Runs model calls.
+pub const MODEL: &str = "model";
+
 /// Tries per call, when the provider is busy, unreachable or cut off.
 const TRIES: u32 = 4;
 /// The longest a provider may ask us to wait.

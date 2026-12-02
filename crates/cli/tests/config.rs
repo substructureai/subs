@@ -19,6 +19,8 @@ model = "claude-opus-5-5"
 effort = "medium"
 system_file = "prompt.md"
 mcp = ["files"]
+
+[agent.default.default]
 max_inline = 4096
 
 [mcp.files]
@@ -48,7 +50,7 @@ fn the_example_parses() {
     assert_eq!(agent.llm, "claude");
     assert_eq!(agent.mcp, ["files"]);
     assert_eq!(agent.effort.as_deref(), Some("medium"));
-    assert_eq!(agent.max_inline, Some(4096));
+    assert_eq!(agent.default.max_inline, Some(4096));
     let files = &config.mcp["files"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
     assert_eq!(files.headers["authorization"], "Bearer token");
@@ -77,6 +79,9 @@ fn a_name_that_is_not_defined_is_refused() {
         refused("effort", "efort"),
         "agent default has an unknown field efort"
     );
+    let refused = Config::parse(&EXAMPLE.replace("max_inline", "max_inlined"));
+    let refused = format!("{:#}", refused.err().unwrap());
+    assert!(refused.contains("unknown field `max_inlined`"), "{refused}");
 }
 
 #[tokio::test]

@@ -1,0 +1,134 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use actor_host::{Blobs, Host, SqliteBlobs, Update, Updates};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
+use substructure_agent::{Message, Part};
+
+use super::provider::Answer;
+use super::sse;
+
+pub const SESSION: &str = "session";
+
+/// The blobs in the database in `dir`.
+pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
+    Arc::new(SqliteBlobs::open(dir.join("sessions.db")).unwrap())
+}
+
+/// Puts `bytes` in the blobs in `dir`, as a file of type `mime` named
+/// `name`.
+pub async fn attach(dir: &Path, bytes: &[u8], mime: &str, name: &str) -> Part {
+    let blob = blobs(dir).put(bytes.to_vec()).await.unwrap();
+    Part::Blob {
+        hash: blob.hash,
+        size: blob.size,
+        mime: mime.into(),
+        name: Some(name.into()),
+        shown: true,
+    }
+}
+
+pub fn hash(file: &Part) -> String {
+    let Part::Blob { hash, .. } = file else {
+        panic!("a file: {file:?}")
+    };
+    hash.clone()
+}
+
+pub fn asking(text: &str, attached: Vec<Part>) -> Value {
+    let mut message = Message::user(text);
+    message.content.extend(attached);
+    json!(message)
+}
+
+/// Starts `main` in `session` with `agent`, and sends it a turn.
+pub async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, body: Value) -> Updates {
+    let fork = Action::Fork(Fork {
+        branch: "main".into(),
+        tip: None,
+        worker: agent.into(),
+    });
+    host.apply(session, &"main".into(), Command::Act(fork))
+        .await
+        .unwrap();
+    let updates = host.subscribe(session, 0).await.unwrap();
+    send(host, session, "turn", body).await;
+    updates
+}
+
+pub async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
+    let send = Action::Send(NewCall {
+        id: id.into(),
+        kind: BRANCH.into(),
+        branch: "main".into(),
+        body,
+        ..Default::default()
+    });
+    let send = Command::Act(send);
+    host.apply(session, &"main".into(), send).await.unwrap();
+}
+
+/// The messages on `main` in `session`.
+pub fn path(host: &Host, session: &str) -> Vec<Message> {
+    let tip = host.branch(session, &"main".into()).unwrap().unwrap().tip;
+    let path = host.path(session, &tip.unwrap()).unwrap().into_iter();
+    path.map(|node| serde_json::from_value(node.body).unwrap())
+        .collect()
+}
+
+pub async fn next(updates: &mut Updates) -> Update {
+    let next = tokio::time::timeout(Duration::from_secs(10), updates.next());
+    next.await
+        .expect("an update in time")
+        .expect("the stream goes on")
+}
+
+/// Waits for the next call of `kind` to close.
+pub async fn closed(updates: &mut Updates, kind: &str) -> (Outcome, Option<Value>) {
+    loop {
+        if let Update::Event { event, .. } = next(updates).await
+            && let Event::CallClosed {
+                call,
+                outcome,
+                body,
+                ..
+            } = *event
+            && call.kind == kind
+        {
+            return (outcome, body);
+        }
+    }
+}
+
+pub fn answer(text: &str) -> Answer {
+    Answer::Stream(sse(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+        json!({"type": "message_stop"}),
+    ]))
+}
+
+/// The model calling tool `name` as `id`, with `arguments`, as the
+/// `index`th block.
+pub fn tool_use(index: usize, id: &str, name: &str, arguments: Value) -> [Value; 2] {
+    let input = arguments.to_string();
+    [
+        json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}),
+        json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": input}}),
+    ]
+}
+
+/// The model calling the tools of `uses`.
+pub fn asks(uses: &[[Value; 2]]) -> Answer {
+    let start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}});
+    let stop = json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}});
+    let mut events = vec![start];
+    events.extend(uses.iter().flatten().cloned());
+    events.push(stop);
+    Answer::Stream(sse(&events))
+}

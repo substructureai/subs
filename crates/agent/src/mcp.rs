@@ -23,12 +23,15 @@ use tokio::time::timeout;
 use crate::error::say;
 use crate::{Catalog, McpServer, Part, Tool};
 
+/// Runs MCP tools.
+pub const MCP: &str = "mcp";
+
 const PREFERRED: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 /// The longest connecting, or listing tools, may take.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Runs `tool` calls on the MCP server each names. It connects to a server
+/// Runs `mcp` calls on the MCP server each names. It connects to a server
 /// when it is first used, and again when its settings in the catalog
 /// change. A result closes with all its parts, each file put in `blobs`.
 pub struct McpExecutor {
@@ -77,6 +80,8 @@ impl McpExecutor {
             name: tool.name.into_owned(),
             description: tool.description.unwrap_or_default().into_owned(),
             input_schema: Value::Object((*tool.input_schema).clone()),
+            kind: MCP.into(),
+            server: Some(name.to_owned()),
         });
         let server = Arc::new(Server {
             settings,

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use substructure::{
     Action, BRANCH, Branch, CallId, Close, Event, Fork, NewCall, Outcome, Position,
 };
-use substructure_agent::{MODEL, Message, Part, TOOL};
+use substructure_agent::{MODEL, Message, Part};
 use uuid::Uuid;
 
 const MAIN: &str = "main";
@@ -298,14 +298,15 @@ impl Screen {
                 }
                 Event::CallOpened { call, body, .. } if call.branch.0 == MAIN => {
                     if call.kind == MODEL {
+                        self.end_line(out)?;
                         self.models.insert(call.id);
-                    } else if call.kind == TOOL {
-                        let name = body["name"].as_str().unwrap_or_default().to_owned();
-                        self.line(out, &format!("[{name}]"))?;
-                        self.tools.insert(call.id, name);
                     } else if call.kind == INTERRUPT {
                         self.line(out, &format!("[?] {body}"))?;
                         self.asked = Some(call.id);
+                    } else if let Some(name) = body["name"].as_str() {
+                        // A tool call, of whatever kind runs it.
+                        self.line(out, &format!("[{name}]"))?;
+                        self.tools.insert(call.id, name.to_owned());
                     }
                 }
                 Event::CallClosed { call, outcome, .. } => {
