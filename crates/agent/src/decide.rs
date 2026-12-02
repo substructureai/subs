@@ -4,10 +4,12 @@ use substructure::{
 };
 use uuid::Uuid;
 
-use crate::{Message, ModelCall, Part};
+use crate::{Message, ModelCall, Part, Role};
 
 pub const MODEL: &str = "model";
 pub const TOOL: &str = "tool";
+/// A tool call answered from the blobs.
+pub const BLOB: &str = "blob";
 
 /// What an agent with model call `template` does for request `current`.
 /// `new` is the decision's range, and each close in it is acted on here
@@ -15,8 +17,8 @@ pub const TOOL: &str = "tool";
 /// only when nothing is in flight, so one round of tool calls is open at
 /// most. A call of another kind under the request, such as another
 /// worker's `interrupt`, is in flight until it ends, and its close is
-/// otherwise ignored. The worker adds the tools, and each tool call's
-/// server.
+/// otherwise ignored. A request's body is text or a user message. The
+/// worker adds the tools, and each tool call's server.
 pub fn decide(
     context: &[Event],
     new: &[Event],
@@ -34,7 +36,7 @@ pub fn decide(
         template,
     };
     if !turn.made.iter().any(|(call, _)| call.kind == MODEL) {
-        return act.ask(Message::user(text(body.clone())));
+        return act.ask(asked(body));
     }
 
     // A reset cancelled the calls made from nodes it took off the path.
@@ -59,11 +61,13 @@ pub fn decide(
                     _ => vec![act.close(Outcome::Error, json!("the model's answer is unreadable"))],
                 };
             }
-        } else if call.kind == TOOL {
+        } else if call.kind == TOOL || call.kind == BLOB {
             let id = turn.body(&call.id)["id"].as_str().unwrap_or_default();
             let result = Message {
+                role: Role::Tool,
+                content: parts(reason(outcome, body)),
+                tool_call_id: Some(id.to_owned()),
                 error: outcome != Outcome::Ok,
-                ..Message::tool(id, text(reason(outcome, body)))
             };
             let node = new_id();
             actions.push(append(&node, &result));
@@ -215,6 +219,21 @@ fn new_id() -> NodeId {
 fn reason(outcome: Outcome, body: &Option<Value>) -> Value {
     let outcome = || serde_json::to_value(outcome).expect("plain data");
     body.clone().unwrap_or_else(outcome)
+}
+
+fn asked(body: &Value) -> Message {
+    match serde_json::from_value::<Message>(body.clone()) {
+        Ok(message) if message.role == Role::User => message,
+        _ => Message::user(text(body.clone())),
+    }
+}
+
+/// A tool's close body: a list of parts, or text.
+fn parts(body: Value) -> Vec<Part> {
+    match serde_json::from_value(body.clone()) {
+        Ok(parts) => parts,
+        Err(_) => vec![Part::Text { text: text(body) }],
+    }
 }
 
 fn text(value: Value) -> String {

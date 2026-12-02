@@ -1,4 +1,5 @@
 mod anthropic;
+mod attachment;
 mod blob;
 mod call;
 mod catalog;
@@ -13,10 +14,11 @@ mod render;
 mod reply;
 mod worker;
 
+pub use attachment::{BlobExecutor, READ_ATTACHMENT};
 pub use blob::Contents;
 pub use call::{ModelCall, Provider, Tool};
 pub use catalog::{Agent, Catalog, CatalogError, Llm, Manifest, McpServer};
-pub use decide::{MODEL, TOOL, decide};
+pub use decide::{BLOB, MODEL, TOOL, decide};
 pub use error::Error;
 pub use mcp::McpExecutor;
 pub use message::{Message, Part, Role};

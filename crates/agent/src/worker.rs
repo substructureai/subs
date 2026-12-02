@@ -6,12 +6,15 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{Action, Branch, Close, Command, Decision, Event, Outcome};
 
+use crate::attachment::{READ_ATTACHMENT, attach, read_attachment};
 use crate::config::{self, Config};
 use crate::error::say;
-use crate::{Catalog, MODEL, McpExecutor, TOOL, Tool, decide};
+use crate::{BLOB, Catalog, MODEL, McpExecutor, Message, TOOL, Tool, decide};
 
 /// Runs decisions. Each runs the agent its branch names, as the catalog has
-/// it now, with the branch's changes to its settings.
+/// it now, with the branch's changes to its settings. An agent with
+/// `max_inline` always offers `read_attachment`, so its tools stay the same
+/// through a session.
 pub struct Worker {
     catalog: Arc<dyn Catalog>,
     mcp: Arc<McpExecutor>,
@@ -53,6 +56,7 @@ impl Worker {
         let agent = self.catalog.agent(&branch.worker).await.map_err(say)?;
         let agent = agent.ok_or_else(|| format!("no agent is named {}", branch.worker))?;
         let servers = agent.mcp.clone();
+        let max_inline = agent.max_inline;
         let template = config::apply(agent, config);
         let events = |since, until| {
             let events = run
@@ -64,20 +68,27 @@ impl Worker {
         let new = events(decision.since, decision.until)?;
         let (tip, current) = (branch.tip.as_ref(), &decision.current);
         let mut actions = decide(&context, &new, tip, current, &template);
-        let mut calls: Vec<_> = actions
-            .iter_mut()
-            .filter_map(|action| match action {
-                Action::Call(call) if call.kind == MODEL || call.kind == TOOL => Some(call),
-                _ => None,
-            })
-            .collect();
+        let mut calls = Vec::new();
+        for action in &mut actions {
+            match action {
+                Action::Append { body, .. } => {
+                    let message: Message = serde_json::from_value(body.take()).map_err(say)?;
+                    let message = attach(message, max_inline);
+                    *body = serde_json::to_value(message).expect("plain data");
+                }
+                Action::Call(call) if call.kind == MODEL || call.kind == TOOL => calls.push(call),
+                _ => {}
+            }
+        }
         if !calls.is_empty() {
-            let (tools, offers) = self.tools(servers).await?;
+            let (tools, offers) = self.tools(servers, max_inline.is_some()).await?;
             for call in &mut calls {
+                let name = call.body["name"].as_str().unwrap_or_default();
                 if call.kind == MODEL {
                     call.body["tools"] = json!(tools);
+                } else if max_inline.is_some() && name == READ_ATTACHMENT {
+                    call.kind = BLOB.into();
                 } else {
-                    let name = call.body["name"].as_str().unwrap_or_default();
                     call.body["server"] = json!(offers.get(name));
                 }
             }
@@ -85,11 +96,12 @@ impl Worker {
         Ok(actions)
     }
 
-    /// The tools of `servers`, in the same order every time, by server, and
-    /// the server that offers each.
+    /// The tools of `servers`, in the same order every time, by server, then
+    /// `read_attachment` if `reads`, and the server that offers each.
     async fn tools(
         &self,
         mut servers: Vec<String>,
+        reads: bool,
     ) -> Result<(Vec<Tool>, HashMap<String, String>), String> {
         servers.sort();
         let (mut tools, mut offers) = (Vec::new(), HashMap::new());
@@ -101,6 +113,14 @@ impl Worker {
                 }
                 tools.push(tool);
             }
+        }
+        if reads {
+            if let Some(server) = offers.get(READ_ATTACHMENT) {
+                return Err(format!(
+                    "{server} offers tool {READ_ATTACHMENT}, which the agent has"
+                ));
+            }
+            tools.push(read_attachment());
         }
         Ok((tools, offers))
     }

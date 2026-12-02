@@ -2,12 +2,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actor_host::{Executor, Run};
+use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::ServiceError;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock, ProtocolVersion,
+    ResourceContents,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
@@ -17,7 +20,7 @@ use substructure::{Action, Close, Command, Outcome};
 use tokio::time::timeout;
 
 use crate::error::say;
-use crate::{Catalog, McpServer, Tool};
+use crate::{Catalog, McpServer, Part, Tool};
 
 const PREFERRED: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
@@ -26,9 +29,11 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// Runs `tool` calls on the MCP server each names. It connects to a server
 /// when it is first used, and again when its settings in the catalog
-/// change.
+/// change. A result closes with its parts, with images and other binary
+/// content put in `blobs`.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
+    blobs: Arc<dyn Blobs>,
     servers: Mutex<HashMap<String, Arc<Server>>>,
 }
 
@@ -42,9 +47,10 @@ struct Server {
 type Session = RunningService<RoleClient, ClientInfo>;
 
 impl McpExecutor {
-    pub fn new(catalog: Arc<dyn Catalog>) -> Self {
+    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>) -> Self {
         Self {
             catalog,
+            blobs,
             servers: Mutex::default(),
         }
     }
@@ -91,18 +97,71 @@ impl McpExecutor {
         params.arguments = body["arguments"].as_object().cloned();
         self.server(server).await?.call(params).await
     }
+
+    async fn parts(&self, result: CallToolResult) -> Result<Vec<Part>, String> {
+        let mut parts = Vec::new();
+        for block in result.content {
+            parts.push(match block {
+                ContentBlock::Text(text) => Part::Text { text: text.text },
+                ContentBlock::Image(image) => {
+                    self.blob(&image.data, &image.mime_type, None).await?
+                }
+                ContentBlock::Audio(audio) => {
+                    self.blob(&audio.data, &audio.mime_type, None).await?
+                }
+                ContentBlock::Resource(resource) => match resource.resource {
+                    ResourceContents::TextResourceContents { text, .. } => Part::Text { text },
+                    ResourceContents::BlobResourceContents {
+                        uri,
+                        mime_type,
+                        blob,
+                        ..
+                    } => {
+                        let mime = mime_type.as_deref().unwrap_or("application/octet-stream");
+                        let name = uri.rsplit('/').next().map(str::to_owned);
+                        self.blob(&blob, mime, name).await?
+                    }
+                    _ => Part::Text {
+                        text: "[resource]".into(),
+                    },
+                },
+                ContentBlock::ResourceLink(link) => Part::Text {
+                    text: format!("[resource {}]", link.uri),
+                },
+                _ => Part::Text {
+                    text: "[content]".into(),
+                },
+            });
+        }
+        Ok(parts)
+    }
+
+    async fn blob(&self, base64: &str, mime: &str, name: Option<String>) -> Result<Part, String> {
+        let bytes = STANDARD.decode(base64).map_err(say)?;
+        let blob = self.blobs.put(bytes, mime).await.map_err(say)?;
+        Ok(Part::Blob { blob, name })
+    }
 }
 
 #[async_trait]
 impl Executor for McpExecutor {
     async fn run(&self, run: Run) -> Command {
-        let (outcome, text) = match self.call(&run.body).await {
-            Ok(result) if result.is_error == Some(true) => (Outcome::Error, text(&result)),
-            Ok(result) => (Outcome::Ok, text(&result)),
-            Err(reason) => (Outcome::Error, reason),
+        let called = self.call(&run.body).await;
+        let (outcome, body) = match called {
+            Ok(result) => {
+                let outcome = match result.is_error {
+                    Some(true) => Outcome::Error,
+                    _ => Outcome::Ok,
+                };
+                match self.parts(result).await {
+                    Ok(parts) => (outcome, json!(parts)),
+                    Err(reason) => (Outcome::Error, json!(reason)),
+                }
+            }
+            Err(reason) => (Outcome::Error, json!(reason)),
         };
         Command::Act(Action::Close(Close {
-            body: Some(json!(text)),
+            body: Some(body),
             ..Close::new(run.call.id, outcome)
         }))
     }
@@ -143,15 +202,4 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
     };
     let session = ClientInfo::default().serve_with_lifecycle(transport, lifecycle);
     timeout(WAIT, session).await.map_err(say)?.map_err(say)
-}
-
-/// The text in order, and a line naming anything else.
-fn text(result: &CallToolResult) -> String {
-    let lines = result.content.iter().map(|block| match block {
-        ContentBlock::Text(text) => text.text.as_str(),
-        ContentBlock::Image(_) => "[image]",
-        ContentBlock::Audio(_) => "[audio]",
-        _ => "[resource]",
-    });
-    lines.collect::<Vec<_>>().join("\n")
 }

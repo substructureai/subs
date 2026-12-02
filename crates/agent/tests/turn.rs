@@ -14,8 +14,8 @@ use substructure::{
     Action, BRANCH, Close, Command, DECIDE, Event, Fork, NewCall, Outcome, Position,
 };
 use substructure_agent::{
-    Agent, Catalog, CatalogError, Llm, MODEL, Manifest, McpExecutor, McpServer, Message,
-    ModelExecutor, Provider, Role, TOOL, Worker,
+    Agent, BLOB, BlobExecutor, Catalog, CatalogError, Llm, MODEL, Manifest, McpExecutor, McpServer,
+    Message, ModelExecutor, Part, Provider, Role, TOOL, Worker,
 };
 use support::provider::{Answer, serve};
 use support::*;
@@ -95,6 +95,7 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
         effort: call.effort,
         system: call.system,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
+        max_inline: None,
     }
 }
 
@@ -114,11 +115,12 @@ fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
 /// A host on `catalog`, whose tool calls go to `tools`, or else to MCP
 /// servers.
 fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>) -> Arc<Host> {
-    let mcp = Arc::new(McpExecutor::new(catalog.clone()));
+    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir)));
     let model = Arc::new(ModelExecutor::new(catalog.clone(), blobs(dir)));
     let executors = HashMap::from([
         (MODEL.to_owned(), model as Arc<dyn Executor>),
         (TOOL.to_owned(), tools.unwrap_or_else(|| mcp.clone())),
+        (BLOB.to_owned(), Arc::new(BlobExecutor::new(blobs(dir)))),
         (DECIDE.to_owned(), Arc::new(Worker::new(catalog, mcp))),
     ]);
     Host::start(dir.join("sessions.db"), executors).unwrap()
@@ -131,11 +133,11 @@ fn blobs(dir: &Path) -> Arc<dyn Blobs> {
 
 /// Starts `main` and sends it a turn.
 async fn turn(host: &Arc<Host>, text: &str) -> Updates {
-    turn_in(host, SESSION, "default", text).await
+    turn_in(host, SESSION, "default", json!(text)).await
 }
 
 /// Starts `main` in `session` with `agent`, and sends it a turn.
-async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, text: &str) -> Updates {
+async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, body: Value) -> Updates {
     let fork = Action::Fork(Fork {
         branch: "main".into(),
         tip: None,
@@ -145,7 +147,7 @@ async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, text: &str) -> Up
         .await
         .unwrap();
     let updates = host.subscribe(session, 0).await.unwrap();
-    send(host, session, "turn", json!(text)).await;
+    send(host, session, "turn", body).await;
     updates
 }
 
@@ -457,7 +459,7 @@ async fn each_agent_runs_on_its_own_model_block() {
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
 
     for (session, agent) in [("a", "first"), ("b", "second")] {
-        let mut updates = turn_in(&host, session, agent, "Hi.").await;
+        let mut updates = turn_in(&host, session, agent, json!("Hi.")).await;
         assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     }
 
@@ -548,9 +550,9 @@ fn on_mcp(provider: &str, url: &str, names: &[&str]) -> Manifest {
     }
 }
 
-/// A turn that reads `path` with the MCP server's `read`, and the path it
-/// leaves.
-async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>) {
+/// A turn that reads `path` with the MCP server's `read`, the path it
+/// leaves, and the second request.
+async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
     let provider = serve(vec![asks_to_read(path), answer("Done.")]).await;
     let manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
     let dir = tempdir().unwrap();
@@ -560,8 +562,8 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>) {
 
     let (outcome, _) = closed(&mut updates, TOOL).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let first = &provider.requests.lock().unwrap()[0];
-    let tools = serde_json::from_slice::<Value>(first).unwrap()["tools"].take();
+    let requests = provider.requests.lock().unwrap().clone();
+    let tools = serde_json::from_slice::<Value>(&requests[0]).unwrap()["tools"].take();
     assert_eq!(tools[0]["name"], "ls");
     assert_eq!(tools[1]["name"], "read");
     assert_eq!(
@@ -571,21 +573,29 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>) {
     let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
     let path = host.path(SESSION, &tip.unwrap()).unwrap().into_iter();
     let path = path.map(|node| serde_json::from_value(node.body).unwrap());
-    (outcome, path.collect())
+    let second = serde_json::from_slice(&requests[1]).unwrap();
+    (outcome, path.collect(), second)
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_uses_a_tool_from_an_mcp_server() {
-    let (outcome, path) = read_over_mcp("a").await;
+async fn a_turn_uses_a_tool_from_an_mcp_server_and_sees_its_image() {
+    let (outcome, path, second) = read_over_mcp("a").await;
 
     assert_eq!(outcome, Outcome::Ok);
     assert_eq!(path.len(), 4);
-    assert_eq!(path[2], Message::tool("t1", "contents of a\n[image]"));
+    let Part::Blob { blob, .. } = &path[2].content[1] else {
+        panic!("the image is a blob: {:?}", path[2]);
+    };
+    assert_eq!((blob.mime.as_str(), blob.size), ("image/png", 2));
+    let result = &second["messages"][2]["content"][0];
+    assert_eq!(result["content"][0]["text"], "contents of a");
+    assert_eq!(result["content"][1]["type"], "image");
+    assert_eq!(result["content"][1]["source"]["data"], "aGk=");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_tool_error_fails_its_call() {
-    let (outcome, path) = read_over_mcp("missing").await;
+    let (outcome, path, _) = read_over_mcp("missing").await;
 
     assert_eq!(outcome, Outcome::Error);
     let failed = Message {
@@ -634,11 +644,99 @@ async fn a_request_to_an_unknown_agent_fails_saying_so() {
     let dir = tempdir().unwrap();
     let host = start(dir.path(), "", Files);
 
-    let mut updates = turn_in(&host, SESSION, "asistant", "Hi.").await;
+    let mut updates = turn_in(&host, SESSION, "asistant", json!("Hi.")).await;
 
     let reason = json!("no agent is named asistant");
     assert_eq!(
         closed(&mut updates, BRANCH).await,
         (Outcome::Error, Some(reason))
     );
+}
+
+/// Puts `bytes` in the blobs in `dir`, as a part named `name`.
+async fn attach(dir: &Path, bytes: &[u8], mime: &str, name: &str) -> Part {
+    let blob = blobs(dir).put(bytes.to_vec(), mime).await.unwrap();
+    let name = Some(name.into());
+    Part::Blob { blob, name }
+}
+
+fn asking(text: &str, attached: Part) -> Message {
+    Message {
+        content: vec![Part::Text { text: text.into() }, attached],
+        ..Message::user("")
+    }
+}
+
+/// The messages of each request the provider was sent.
+fn sent(provider: &support::provider::Provider) -> Vec<Value> {
+    let requests = provider.requests.lock().unwrap();
+    let requests = requests.iter().map(|request| {
+        let mut request: Value = serde_json::from_slice(request).unwrap();
+        request["messages"].take()
+    });
+    requests.collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
+    let provider = serve(vec![answer("A cat.")]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url, Files);
+    let image = attach(dir.path(), b"\x89PNG", "image/png", "cat.png").await;
+    let asked = asking("What is this?", image);
+
+    let mut updates = turn_in(&host, SESSION, "default", json!(asked)).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let image = &sent(&provider)[0][0]["content"][1];
+    assert_eq!(image["type"], "image");
+    let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw=="});
+    assert_eq!(image["source"], source);
+    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
+    let first = host.path(SESSION, &tip.unwrap()).unwrap()[0].body.clone();
+    assert_eq!(first, json!(asked));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
+    let dir = tempdir().unwrap();
+    let notes = attach(
+        dir.path(),
+        b"one\ntwo\nthree\nfour\n",
+        "text/plain",
+        "notes.txt",
+    )
+    .await;
+    let Part::Blob { blob, .. } = notes.clone() else {
+        unreachable!()
+    };
+    let input = json!({"blob": blob.hash, "start_line": 2, "end_line": 3}).to_string();
+    let reads = sse(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "read_attachment", "input": {}}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": input}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}}),
+    ]);
+    let provider = serve(vec![Answer::Stream(reads), answer("Two and three.")]).await;
+    let mut manifest = manifest(&provider.url);
+    manifest.agents.get_mut("default").unwrap().max_inline = Some(10);
+    let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
+
+    let asked = json!(asking("What do my notes say?", notes));
+    let mut updates = turn_in(&host, SESSION, "default", asked).await;
+
+    assert_eq!(closed(&mut updates, BLOB).await.0, Outcome::Ok);
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let named = format!(
+        "File notes.txt (text/plain, 19 bytes, blob {}) is not shown. Read it with read_attachment.",
+        blob.hash
+    );
+    let sent = sent(&provider);
+    assert_eq!(sent[0][0]["content"][1]["text"], named);
+    let result = &sent[1][2]["content"][0];
+    assert_eq!(result["type"], "tool_result");
+    assert_eq!(result["content"][0]["text"], "two\nthree\n[lines 2-3 of 4]");
+    let first = &provider.requests.lock().unwrap()[0];
+    let tools = serde_json::from_slice::<Value>(first).unwrap()["tools"].take();
+    assert_eq!(tools[0]["name"], "read_attachment");
 }

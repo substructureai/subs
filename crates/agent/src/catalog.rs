@@ -32,6 +32,10 @@ pub struct Agent {
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
+    /// The largest text file, in bytes, sent whole; a larger one is named,
+    /// and read with `read_attachment`.
+    #[serde(default)]
+    pub max_inline: Option<u64>,
 }
 
 /// A model block.
