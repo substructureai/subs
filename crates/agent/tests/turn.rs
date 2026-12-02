@@ -55,32 +55,6 @@ impl Executor for Gate {
     }
 }
 
-/// A catalog whose settings may change while it is used.
-struct Changing(Mutex<Manifest>);
-
-#[async_trait]
-impl Catalog for Changing {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.agent(name).await
-    }
-
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.llm(name).await
-    }
-
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.mcp(name).await
-    }
-
-    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.model(llm, model).await
-    }
-}
-
 fn llm(url: &str) -> Llm {
     Llm {
         base_url: Some(url.into()),
@@ -100,6 +74,7 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
         max_tokens: settings.max_tokens,
         cache_ttl: None,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
+        worker: "default".into(),
         workers: Default::default(),
     }
 }

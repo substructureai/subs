@@ -216,6 +216,7 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
         max_tokens: settings.max_tokens,
         cache_ttl: None,
         mcp: mcp.iter().map(|_| "files".to_owned()).collect(),
+        worker: "default".into(),
         workers: [("default".into(), json!({"max_inline": 10}))].into(),
     };
     let llm = Llm {

@@ -12,9 +12,46 @@ use actor_host::{Blob, BlobError, Blobs};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Contents, Delta, Error, MCP, Message, ModelCall, Parser, Part, Provider, Reply, Role, Settings,
-    Tool, render,
+    Agent, Catalog, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message, ModelCall,
+    Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Settings, Tool,
+    render,
 };
+
+/// A catalog whose settings may change while it is used.
+pub struct Changing(pub Mutex<Manifest>);
+
+#[async_trait]
+impl Catalog for Changing {
+    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.agent(name).await
+    }
+
+    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.llm(name).await
+    }
+
+    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.mcp(name).await
+    }
+
+    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.model(llm, model).await
+    }
+
+    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.worker(name).await
+    }
+
+    async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.executor(kind).await
+    }
+}
 
 /// Blobs in memory, which can be lost.
 #[derive(Default)]

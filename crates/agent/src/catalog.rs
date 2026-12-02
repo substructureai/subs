@@ -17,6 +17,9 @@ pub trait Catalog: Send + Sync {
     async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String>;
     /// What it says of `model` on model block `llm`, over what is found.
     async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String>;
+    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String>;
+    /// The remote executor of calls of `kind`.
+    async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String>;
 }
 
 /// An agent: its model and what it may use. Any other field is one
@@ -39,6 +42,9 @@ pub struct Agent {
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
+    /// The worker that decides for it: `default`, or a remote worker.
+    #[serde(default = "default")]
+    pub worker: String,
     /// Each worker's settings, by its name, such as `default`.
     #[serde(flatten)]
     pub workers: BTreeMap<String, Value>,
@@ -69,6 +75,10 @@ pub struct Llm {
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]
     pub key: String,
+}
+
+fn default() -> String {
+    "default".into()
 }
 
 fn retries() -> u32 {
@@ -137,6 +147,42 @@ fn mcp_timeout() -> Duration {
     Duration::from_secs(10)
 }
 
+/// A worker in another service, asked over HTTP. `headers` go with every
+/// request.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteWorker {
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// The built-in worker whose proposal it is sent.
+    #[serde(default)]
+    pub base: Option<Base>,
+    /// The longest one decision may take.
+    #[serde(default = "worker_timeout", deserialize_with = "duration")]
+    pub timeout: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Base {
+    Default,
+}
+
+fn worker_timeout() -> Duration {
+    Duration::from_secs(60)
+}
+
+/// An executor in another service, asked over HTTP. `headers` go with
+/// every request.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteExecutor {
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
 /// Settings held as plain data.
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
@@ -145,6 +191,9 @@ pub struct Manifest {
     pub mcp: HashMap<String, McpServer>,
     /// Models' profiles over what is found, by model id, on any block.
     pub models: HashMap<String, Profile>,
+    pub workers: HashMap<String, RemoteWorker>,
+    /// Remote executors, by the kind of call they run.
+    pub executors: HashMap<String, RemoteExecutor>,
     /// Model blocks that have no key, and the variable that would hold it.
     pub unkeyed: HashMap<String, String>,
 }
@@ -168,5 +217,13 @@ impl Catalog for Manifest {
 
     async fn model(&self, _llm: &str, model: &str) -> Result<Option<Profile>, String> {
         Ok(self.models.get(model).cloned())
+    }
+
+    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
+        Ok(self.workers.get(name).cloned())
+    }
+
+    async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String> {
+        Ok(self.executors.get(kind).cloned())
     }
 }

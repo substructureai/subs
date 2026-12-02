@@ -3,9 +3,10 @@
 //! The engine stores and runs; a worker decides. A worker is an executor
 //! for `decide` calls: it reads the decision's [`Turn`], and answers with
 //! [`Actions`] through [`command`]. [`executors`] wires it beside the
-//! model, MCP and file executors. The default [`Worker`] is built only
-//! from the parts below, and a custom worker can reuse or replace any of
-//! them:
+//! model, MCP and file executors, as the default worker; an agent can name
+//! a [`RemoteWorker`] instead, and a kind of call a [`RemoteExecutor`],
+//! each asked over HTTP. The default [`Worker`] is built only from the
+//! parts below, and a custom worker can reuse or replace any of them:
 //!
 //! - [`Toolbox`]: an agent by name, its model's [`Profile`], the agent's
 //!   [`Settings`] with its MCP tools, a [`ModelCall`] that stores them and
@@ -90,6 +91,7 @@ mod model;
 mod openai;
 mod output;
 mod profile;
+mod remote;
 mod render;
 mod reply;
 mod rules;
@@ -97,14 +99,15 @@ mod toolbox;
 mod turn;
 mod units;
 mod worker;
+mod workers;
 
 pub use attachment::{File, read_attachment};
 pub use blob::{Contents, Kind};
 pub use call::{ModelCall, Provider, Settings, Tool};
-pub use catalog::{Agent, Catalog, Llm, Manifest, McpServer};
+pub use catalog::{Agent, Base, Catalog, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker};
 pub use config::Config;
 pub use error::Error;
-pub use executors::executors;
+pub use executors::{Executors, executors};
 pub use files::{FILES, FilesExecutor};
 pub use mcp::{MCP, McpExecutor};
 pub use message::{Message, Part, Role};
@@ -118,3 +121,4 @@ pub use toolbox::Toolbox;
 pub use turn::{Actions, Closed, Turn, command, user};
 pub use units::size;
 pub use worker::Worker;
+pub use workers::Workers;

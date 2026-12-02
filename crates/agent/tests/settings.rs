@@ -23,6 +23,7 @@ fn agent(mcp: &[&str]) -> Agent {
         max_tokens: None,
         cache_ttl: None,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
+        worker: "default".into(),
         workers: Default::default(),
     }
 }

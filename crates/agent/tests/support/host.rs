@@ -36,7 +36,8 @@ pub fn host_with(
     more: Vec<(&str, Arc<dyn Executor>)>,
 ) -> Arc<Host> {
     let mut executors = executors(catalog, blobs(dir), MAX_TEXT_PART, worker);
-    executors.extend(more.into_iter().map(|(kind, run)| (kind.to_owned(), run)));
+    let more = more.into_iter().map(|(kind, run)| (kind.to_owned(), run));
+    executors.local.extend(more);
     Host::start(dir.join("sessions.db"), executors).unwrap()
 }
 
