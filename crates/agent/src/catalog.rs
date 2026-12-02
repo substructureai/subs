@@ -149,7 +149,7 @@ fn mcp_timeout() -> Duration {
 
 /// A worker in another service, asked over HTTP. `headers` go with every
 /// request.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteWorker {
     pub url: String,
@@ -158,9 +158,19 @@ pub struct RemoteWorker {
     /// The built-in worker whose proposal it is sent.
     #[serde(default)]
     pub base: Option<Base>,
-    /// The longest one decision may take.
+    /// The longest one decision may take, retries included.
     #[serde(default = "worker_timeout", deserialize_with = "duration")]
     pub timeout: Duration,
+}
+
+impl fmt::Debug for RemoteWorker {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let mut worker = f.debug_struct("RemoteWorker");
+        worker.field("url", &self.url);
+        worker.field("headers", &hidden(&self.headers));
+        worker.field("base", &self.base);
+        worker.field("timeout", &self.timeout).finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -175,12 +185,34 @@ fn worker_timeout() -> Duration {
 
 /// An executor in another service, asked over HTTP. `headers` go with
 /// every request.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteExecutor {
     pub url: String,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// The longest one call may take, retries included, unless its
+    /// deadline is sooner.
+    #[serde(default = "executor_timeout", deserialize_with = "duration")]
+    pub timeout: Duration,
+}
+
+fn executor_timeout() -> Duration {
+    Duration::from_secs(600)
+}
+
+impl fmt::Debug for RemoteExecutor {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let mut executor = f.debug_struct("RemoteExecutor");
+        executor.field("url", &self.url);
+        executor.field("headers", &hidden(&self.headers));
+        executor.field("timeout", &self.timeout).finish()
+    }
+}
+
+/// Header names, each with its value hidden.
+fn hidden(headers: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
+    headers.keys().map(|name| (name.as_str(), "***")).collect()
 }
 
 /// Settings held as plain data.

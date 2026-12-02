@@ -5,19 +5,20 @@ mod support;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use actor_host::{Blob, Executor, Run, Update, router};
 use async_trait::async_trait;
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, DECIDE, Event, Node, Outcome};
 use substructure_agent::{
-    Actions, Agent, Base, Llm, MODEL, Manifest, Message, Part, Provider, RemoteExecutor,
-    RemoteWorker, Role, Settings, Tool, Turn, Worker, command,
+    Actions, Agent, Base, Catalog, Llm, MODEL, Manifest, McpServer, Message, Part, Profile,
+    Provider, RemoteExecutor, RemoteWorker, Role, Settings, Tool, Turn, Worker, command,
 };
 use support::host::*;
 use support::provider::serve;
@@ -264,7 +265,7 @@ fn worker(url: &str, base: Option<Base>) -> RemoteWorker {
         url: url.into(),
         headers: [("authorization".into(), "Bearer worker".into())].into(),
         base,
-        timeout: std::time::Duration::from_secs(10),
+        timeout: Duration::from_secs(10),
     }
 }
 
@@ -272,7 +273,13 @@ fn executor(url: &str) -> RemoteExecutor {
     RemoteExecutor {
         url: url.into(),
         headers: Default::default(),
+        timeout: Duration::from_secs(10),
     }
+}
+
+/// A close body of text, as a remote executor's is kept.
+fn text(text: &str) -> Value {
+    json!([Part::text(text)])
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -330,7 +337,7 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     for asked in remote.asked() {
         let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
         keys.sort();
-        assert_eq!(keys, ["decision", "proposal", "session"]);
+        assert_eq!(keys, ["decision", "proposal", "session", "state"]);
     }
     let read = &reads.asked()[0];
     assert_eq!(
@@ -401,7 +408,7 @@ async fn a_remote_executor_sends_progress_then_closes() {
                     seen.push(json!({"closed": body, "attributes": attributes}));
                 }
                 Event::CallClosed { call, body, .. } if call.kind == BRANCH => {
-                    assert_eq!(body, Some(json!("counted")));
+                    assert_eq!(body, Some(text("counted")));
                     break;
                 }
                 _ => {}
@@ -409,7 +416,7 @@ async fn a_remote_executor_sends_progress_then_closes() {
         }
     }
 
-    let closed = json!({"closed": "counted", "attributes": {"lines": 3}});
+    let closed = json!({"closed": text("counted"), "attributes": {"lines": 3}});
     assert_eq!(seen, [json!({"step": 1}), closed]);
 }
 
@@ -478,6 +485,218 @@ async fn a_changed_executor_url_takes_the_next_call_without_a_restart() {
     send(&host, SESSION, "again", json!("Count again.")).await;
     let again = closed(&mut updates, BRANCH).await;
 
-    assert_eq!(first, (Outcome::Ok, Some(json!("a"))));
-    assert_eq!(again, (Outcome::Ok, Some(json!("b"))));
+    assert_eq!(first, (Outcome::Ok, Some(text("a"))));
+    assert_eq!(again, (Outcome::Ok, Some(text("b"))));
+}
+
+/// A catalog that has everything but remote executors, which it can't read.
+struct ExecutorsDown(Manifest);
+
+#[async_trait]
+impl Catalog for ExecutorsDown {
+    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
+        self.0.agent(name).await
+    }
+
+    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
+        self.0.llm(name).await
+    }
+
+    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
+        self.0.mcp(name).await
+    }
+
+    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String> {
+        self.0.model(llm, model).await
+    }
+
+    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
+        self.0.worker(name).await
+    }
+
+    async fn executor(&self, _kind: &str) -> Result<Option<RemoteExecutor>, String> {
+        Err("the catalog is down".into())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_executor_the_catalog_cant_look_up_stays_open() {
+    let dir = tempdir().unwrap();
+    let catalog = Arc::new(ExecutorsDown(Manifest::default()));
+    let host = host_with(
+        dir.path(),
+        catalog,
+        |_| Arc::new(CallsOnce("external")),
+        vec![],
+    );
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    let waited = tokio::time::timeout(Duration::from_secs(1), closed(&mut updates, "external"));
+
+    assert!(waited.await.is_err(), "the call closed");
+}
+
+/// A turn whose one call of kind `big` a remote answers with `reply`.
+async fn answered(reply: Value) -> (Outcome, Option<Value>) {
+    let dir = tempdir().unwrap();
+    let app = Router::new().route("/", post(move || async move { Json(reply) }));
+    let manifest = Manifest {
+        executors: HashMap::from([("big".into(), executor(&listen(app).await))]),
+        ..Manifest::default()
+    };
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest),
+        |_| Arc::new(CallsOnce("big")),
+        vec![],
+    );
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    closed(&mut updates, "big").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_executors_big_text_is_kept_in_a_blob_and_too_big_a_reply_fails() {
+    let big = "x".repeat(8 << 20);
+    let (outcome, body) = answered(json!({"outcome": "ok", "body": big})).await;
+    assert_eq!(outcome, Outcome::Ok);
+    let parts: Vec<Part> = serde_json::from_value(body.unwrap()).unwrap();
+    assert!(matches!(&parts[..], [Part::Text { blob: Some(_), size, .. }] if *size == 8 << 20));
+
+    let huge = "x".repeat(MAX_BLOB as usize);
+    let (outcome, body) = answered(json!({"outcome": "ok", "body": huge})).await;
+    let reason = format!("executor big sent a reply over {MAX_BLOB} bytes");
+    assert_eq!((outcome, body), (Outcome::Error, Some(json!(reason))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_workers_timeout_bounds_its_retries() {
+    let dir = tempdir().unwrap();
+    let slow = || async {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let slow = listen(Router::new().route("/", post(slow))).await;
+    let mut manifest = manifest("http://127.0.0.1:1", "slow");
+    let slow = RemoteWorker {
+        timeout: Duration::from_secs(1),
+        ..worker(&slow, None)
+    };
+    manifest.workers = HashMap::from([("slow".into(), slow)]);
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest),
+        |t| Arc::new(Worker(t)),
+        vec![],
+    );
+    let started = Instant::now();
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
+    let decision = closed(&mut updates, DECIDE).await;
+
+    let failed = (Outcome::Error, Some(json!("worker slow timed out")));
+    assert_eq!(decision, failed);
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(1500), "took {took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_worker_on_the_default_keeps_its_config_in_the_state_it_returns() {
+    let dir = tempdir().unwrap();
+    let provider = serve(vec![answer("Hello.")]).await;
+    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let kept = asked.clone();
+    let mine = move |Json(asked): Json<Value>| async move {
+        kept.lock().unwrap().push(asked.clone());
+        let mut state = asked["state"].clone();
+        state["mine"] = json!(1);
+        Json(json!({"actions": asked["proposal"], "state": state}))
+    };
+    let mine = listen(Router::new().route("/", post(mine))).await;
+    let mut manifest = manifest(&provider.url, "mine");
+    manifest.workers = HashMap::from([("mine".into(), worker(&mine, Some(Base::Default)))]);
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest),
+        |t| Arc::new(Worker(t)),
+        vec![],
+    );
+
+    let change = json!({"config": {"system": "Changed system."}});
+    let mut updates = turn_in(&host, SESSION, "default", change).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    send(&host, SESSION, "again", json!("Hi.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let sent: Value = serde_json::from_slice(&provider.requests.lock().unwrap()[0]).unwrap();
+    assert_eq!(sent["system"][0]["text"], "Changed system.");
+    let asked = asked.lock().unwrap();
+    assert_eq!(
+        asked[1]["state"]["config"],
+        json!({"system": "Changed system."})
+    );
+    assert_eq!(asked[1]["state"]["mine"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_executor_that_never_answers_times_out() {
+    let dir = tempdir().unwrap();
+    let silent = || std::future::pending::<StatusCode>();
+    let silent = listen(Router::new().route("/", post(silent))).await;
+    let silent = RemoteExecutor {
+        timeout: Duration::from_millis(300),
+        ..executor(&silent)
+    };
+    let manifest = Manifest {
+        executors: HashMap::from([("silent".into(), silent)]),
+        ..Manifest::default()
+    };
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest),
+        |_| Arc::new(CallsOnce("silent")),
+        vec![],
+    );
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+
+    let timed_out = (Outcome::TimedOut, Some(json!("executor silent timed out")));
+    assert_eq!(closed(&mut updates, "silent").await, timed_out);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_is_not_followed_where_it_redirects() {
+    let dir = tempdir().unwrap();
+    let seen: Arc<Mutex<Option<HeaderMap>>> = Arc::default();
+    let kept = seen.clone();
+    let other = move |headers: HeaderMap| async move {
+        *kept.lock().unwrap() = Some(headers);
+        Json(json!({"outcome": "ok", "body": "elsewhere"}))
+    };
+    let other = listen(Router::new().route("/", post(other))).await;
+    let other = other.replace("127.0.0.1", "localhost");
+    let redirect = move || async move { Redirect::temporary(&format!("{other}/")) };
+    let redirect = listen(Router::new().route("/", post(redirect))).await;
+    let remote = RemoteExecutor {
+        headers: [("x-api-key".into(), "secret".into())].into(),
+        ..executor(&redirect)
+    };
+    let manifest = Manifest {
+        executors: HashMap::from([("go".into(), remote)]),
+        ..Manifest::default()
+    };
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest),
+        |_| Arc::new(CallsOnce("go")),
+        vec![],
+    );
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+
+    let refused = json!("executor go answered 307 Temporary Redirect");
+    assert_eq!(
+        closed(&mut updates, "go").await,
+        (Outcome::Error, Some(refused))
+    );
+    assert!(seen.lock().unwrap().is_none());
 }

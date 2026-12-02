@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use substructure::DECIDE;
 use substructure_agent::{
-    Agent, Llm, Manifest, McpServer, Profile, Provider, RemoteExecutor, RemoteWorker, size,
+    Agent, FILES, Llm, MCP, MODEL, Manifest, McpServer, Profile, Provider, RemoteExecutor,
+    RemoteWorker, size,
 };
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +39,9 @@ pub struct Config {
     pub dir: PathBuf,
 }
 
+/// The kinds of call that always run here.
+const BUILT_IN: [&str; 4] = [MODEL, MCP, FILES, DECIDE];
+
 fn max_text_part() -> u64 {
     16 << 10
 }
@@ -64,7 +69,9 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if it names an llm, mcp server or worker it does not define, or
+    /// Refused if it names an llm, mcp server or worker it does not define,
+    /// or defines a remote executor of a built-in kind or a remote worker
+    /// named `default`, or
     /// gives an agent both `system` and `system_file`, or a field that is
     /// not a table of a worker's settings.
     pub fn parse(text: &str) -> Result<Self> {
@@ -89,6 +96,16 @@ impl Config {
             if system_file.is_some() && !agent.system.is_empty() {
                 bail!("agent {name} has both system and system_file");
             }
+        }
+        if let Some(kind) = config
+            .executor
+            .keys()
+            .find(|kind| BUILT_IN.contains(&kind.as_str()))
+        {
+            bail!("executor {kind} is built in, so it can't be remote");
+        }
+        if config.worker.contains_key("default") {
+            bail!("worker default is built in, so it can't be remote");
         }
         Ok(config)
     }

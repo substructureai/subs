@@ -1,0 +1,88 @@
+use std::sync::Arc;
+
+use actor_host::{Executor, Run};
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use substructure::{Action, Command, Decision};
+use tokio::time::Instant;
+
+use crate::error::say;
+use crate::remote::Client;
+use crate::{Base, Catalog, command};
+
+/// Runs each decision on the worker its branch's agent names: `default`,
+/// or a remote worker as the catalog has it now. A branch whose agent the
+/// catalog has not is the default worker's to refuse.
+pub struct DecideExecutor {
+    pub default: Arc<dyn Executor>,
+    pub catalog: Arc<dyn Catalog>,
+    pub client: Client,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    actions: Vec<Action>,
+    #[serde(default)]
+    state: Option<Value>,
+}
+
+impl DecideExecutor {
+    /// Asks the remote worker that decides for `run`, unless it is the
+    /// default. It is sent the session, the decision, the state and, with
+    /// base `default`, the default worker's proposal, whose state is the
+    /// one sent; else the branch's is. The reply's state replaces it, and
+    /// none keeps it.
+    async fn ask(&self, run: &Run) -> Result<Option<Command>, String> {
+        let decision: Decision = serde_json::from_value(run.body.clone()).map_err(say)?;
+        let branch = run.host.branch(&run.session, &decision.branch);
+        let branch = branch.map_err(say)?.ok_or("the branch is gone")?;
+        let Some(agent) = self.catalog.agent(&branch.worker).await? else {
+            return Ok(None);
+        };
+        if agent.worker == "default" {
+            return Ok(None);
+        }
+        let name = agent.worker;
+        let remote = self.catalog.worker(&name).await?;
+        let remote = remote.ok_or_else(|| format!("no worker is named {name}"))?;
+        let deadline = Instant::now() + remote.timeout;
+        let mut asked = json!({"session": run.session, "decision": run.body});
+        let mut state = branch.state;
+        if remote.base == Some(Base::Default) {
+            match self.default.run(run.clone()).await {
+                Command::Decide {
+                    actions,
+                    state: proposed,
+                    ..
+                } => {
+                    asked["proposal"] = json!(actions);
+                    state = proposed.or(state);
+                }
+                failed => return Ok(Some(failed)),
+            }
+        }
+        asked["state"] = json!(state);
+        let (url, headers, what) = (&remote.url, &remote.headers, format!("worker {name}"));
+        let reply = self
+            .client
+            .post::<Reply>(&what, url, headers, &asked, deadline);
+        let reply = reply.await.map_err(|(_, reason)| reason)?;
+        Ok(Some(Command::Decide {
+            call: run.call.id.clone(),
+            actions: reply.actions,
+            state: reply.state.or(state),
+        }))
+    }
+}
+
+#[async_trait]
+impl Executor for DecideExecutor {
+    async fn run(&self, run: Run) -> Command {
+        match self.ask(&run).await {
+            Ok(Some(decided)) => decided,
+            Ok(None) => self.default.run(run).await,
+            Err(reason) => command(&run, Err(reason)),
+        }
+    }
+}

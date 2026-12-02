@@ -102,6 +102,9 @@ fn the_example_parses() {
     let read_file = &config.executor["read_file"];
     assert_eq!(read_file.url, "https://my-app.example/read-file");
     assert_eq!(read_file.headers["authorization"], "Bearer executor");
+    assert_eq!(read_file.timeout, Duration::from_secs(600));
+    let shown = format!("{worker:?} {read_file:?}");
+    assert!(!shown.contains("Bearer"), "{shown}");
     let files = &config.mcp["files"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
     assert_eq!(files.headers["authorization"], "Bearer token");
@@ -223,4 +226,24 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
     assert_eq!(manifest.model("gpt", "gpt-5.1").await.unwrap(), None);
     let missing = manifest.llm("gpt").await.err().unwrap();
     assert_eq!(missing.to_string(), "the llm gpt needs OPENAI_API_KEY set");
+}
+
+#[test]
+fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refused() {
+    let refused = |table: &str| {
+        let text = format!(
+            "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
+             [llm.gpt]\nprovider = \"openai\"\n\
+             [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n\
+             [{table}]\nurl = \"http://localhost:1\"\n"
+        );
+        Config::parse(&text).err().unwrap().to_string()
+    };
+
+    for kind in ["model", "mcp", "files", "decide"] {
+        let built_in = format!("executor {kind} is built in, so it can't be remote");
+        assert_eq!(refused(&format!("executor.{kind}")), built_in);
+    }
+    let built_in = "worker default is built in, so it can't be remote";
+    assert_eq!(refused("worker.default"), built_in);
 }

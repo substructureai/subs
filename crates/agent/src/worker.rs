@@ -1,7 +1,7 @@
 use actor_host::{Executor, Run};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use substructure::Command;
 
 use crate::{
@@ -22,6 +22,10 @@ struct State {
     config: Config,
     /// The base64 bytes of the images and PDFs shown on the branch.
     shown: u64,
+    /// Others', such as a remote worker's built on this one, kept as they
+    /// are.
+    #[serde(flatten)]
+    other: Map<String, Value>,
 }
 
 impl Worker {

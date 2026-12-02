@@ -2,11 +2,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Blobs, Executor, Host, SqliteBlobs, Update, Updates};
+use actor_host::{Blobs, Executor, Executors, Host, Registry, SqliteBlobs, Update, Updates};
+use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
-use substructure_agent::{Catalog, McpExecutor, Message, Part, Profiles, Toolbox, executors};
+use substructure_agent::{
+    AgentExecutors, Catalog, McpExecutor, Message, Part, Profiles, Toolbox, executors,
+};
 
 use super::provider::Answer;
 use super::sse;
@@ -35,10 +38,23 @@ pub fn host_with(
     worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
     more: Vec<(&str, Arc<dyn Executor>)>,
 ) -> Arc<Host> {
-    let mut executors = executors(catalog, blobs(dir), MAX_TEXT_PART, worker);
+    let usual = executors(catalog, blobs(dir), MAX_TEXT_PART, MAX_BLOB, worker);
     let more = more.into_iter().map(|(kind, run)| (kind.to_owned(), run));
-    executors.local.extend(more);
+    let executors = Over(more.collect(), usual);
     Host::start(dir.join("sessions.db"), executors).unwrap()
+}
+
+/// Some executors over others.
+struct Over(Executors, AgentExecutors);
+
+#[async_trait]
+impl Registry for Over {
+    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
+        match self.0.get(kind) {
+            Some(executor) => Some(executor.clone()),
+            None => self.1.executor(kind).await,
+        }
+    }
 }
 
 /// Puts `bytes` in the blobs in `dir`, as a file of type `mime` named
