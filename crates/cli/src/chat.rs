@@ -13,21 +13,23 @@ use serde_json::{Value, json};
 use substructure::{
     Action, BRANCH, Branch, CallId, Close, Event, Fork, NewCall, Outcome, Position,
 };
-use substructure_agent::{MODEL, TOOL};
+use substructure_agent::{INTERRUPT, MODEL, TOOL};
 use uuid::Uuid;
 
 const MAIN: &str = "main";
 
 /// Chats with `main` in `session` on the server at `url`, forking it with
-/// `agent`, or `default`, if it is new. Each of `lines` is a turn, and what
-/// `main` does in it goes to `out`. Ctrl-C cancels a turn.
+/// `agent`, or `default`, if it is new. Each of `lines` is a turn, or the
+/// answer to a question, and what `main` does goes to `out`. Ctrl-C
+/// cancels a turn.
 pub async fn chat(
     url: &str,
     session: &str,
     agent: Option<&str>,
-    mut lines: impl Stream<Item = String> + Unpin,
+    lines: impl Stream<Item = String> + Unpin,
     mut out: impl Write,
 ) -> Result<()> {
+    let mut lines = lines.fuse();
     writeln!(out, "session {session}")?;
     let session = Session {
         http: Client::new(),
@@ -53,6 +55,12 @@ pub async fn chat(
                     };
                     if screen.show(update, &request, &mut out)? {
                         break;
+                    }
+                    if let Some(question) = screen.asked.take() {
+                        match lines.next().await {
+                            Some(line) => session.answer(question, &line).await?,
+                            None => session.cancel(&request).await?,
+                        }
                     }
                 }
                 _ = &mut interrupt, if !cancelled => {
@@ -106,6 +114,20 @@ impl Session {
             ..Default::default()
         });
         done(self.act(&send).await?).await
+    }
+
+    /// `y` or `yes` approves; anything else says no, and why.
+    async fn answer(&self, question: CallId, line: &str) -> Result<()> {
+        let line = line.trim();
+        let answer = match line.to_lowercase().as_str() {
+            "y" | "yes" => json!({"approve": true}),
+            _ => json!({"approve": false, "text": line}),
+        };
+        let close = Action::Close(Close {
+            body: Some(answer),
+            ..Close::new(question, Outcome::Ok)
+        });
+        done(self.act(&close).await?).await
     }
 
     async fn cancel(&self, id: &CallId) -> Result<()> {
@@ -196,6 +218,8 @@ impl Updates {
 struct Screen {
     models: HashSet<CallId>,
     tools: HashMap<CallId, String>,
+    /// A question that waits for a line.
+    asked: Option<CallId>,
     mid_line: bool,
 }
 
@@ -231,6 +255,10 @@ impl Screen {
                         let name = body["name"].as_str().unwrap_or_default().to_owned();
                         self.line(out, &format!("[{name}]"))?;
                         self.tools.insert(call.id, name);
+                    } else if call.kind == INTERRUPT {
+                        let name = body["tool"]["name"].as_str().unwrap_or_default();
+                        self.line(out, &format!("[{name}?] {}", body["ask"]))?;
+                        self.asked = Some(call.id);
                     }
                 }
                 Event::CallClosed { call, outcome, .. } => {
