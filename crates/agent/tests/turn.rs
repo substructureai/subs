@@ -1,6 +1,6 @@
 mod support;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, DECIDE, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, CatalogError, DefaultSettings, FILES, FilesExecutor, Llm, MCP, MODEL, Manifest,
+    Agent, Catalog, CatalogError, FILES, FilesExecutor, Llm, MCP, MODEL, Manifest, McpExecutor,
     McpServer, Message, ModelExecutor, Part, Provider, Role, Toolbox, Worker,
 };
 use support::host::*;
@@ -95,7 +95,7 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
         effort: call.effort,
         system: call.system,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
-        default: DefaultSettings::default(),
+        workers: Default::default(),
     }
 }
 
@@ -118,11 +118,12 @@ async fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Hos
 /// A host on `catalog`, whose `mcp` calls go to `tools`, or else to MCP
 /// servers.
 fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>) -> Arc<Host> {
-    let toolbox = Toolbox::new(catalog.clone(), blobs(dir));
+    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir)));
+    let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone());
     let model = Arc::new(ModelExecutor::new(catalog, blobs(dir)));
     let executors = HashMap::from([
         (MODEL.to_owned(), model as Arc<dyn Executor>),
-        (MCP.to_owned(), tools.unwrap_or(toolbox.mcp.clone())),
+        (MCP.to_owned(), tools.unwrap_or(mcp)),
         (FILES.to_owned(), Arc::new(FilesExecutor::new(blobs(dir)))),
         (DECIDE.to_owned(), Arc::new(Worker(toolbox))),
     ]);
@@ -170,6 +171,15 @@ async fn a_turn_calls_two_tools_and_answers() {
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);
+    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let keys = events.iter().filter_map(|event| match event {
+        Event::CallOpened { call, body, .. } if call.kind == MODEL => Some(&body["cache_key"]),
+        _ => None,
+    });
+    assert!(
+        keys.into_iter().all(|key| key == SESSION),
+        "the session is the cache key"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -637,12 +647,7 @@ async fn a_file_is_sized_by_the_store_and_named_unless_it_is_what_it_says() {
     let provider = serve(vec![answer("ok")]).await;
     let dir = tempdir().unwrap();
     let mut manifest = manifest(&provider.url);
-    manifest
-        .agents
-        .get_mut("default")
-        .unwrap()
-        .default
-        .max_inline = Some(10);
+    manifest.agents.get_mut("default").unwrap().workers = max_inline(10);
     manifest.llms.get_mut("claude").unwrap().max_image = Some(100);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
     let mut notes = attach(
@@ -719,12 +724,7 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
     ]);
     let provider = serve(vec![asks, answer("Two and three.")]).await;
     let mut manifest = manifest(&provider.url);
-    manifest
-        .agents
-        .get_mut("default")
-        .unwrap()
-        .default
-        .max_inline = Some(10);
+    manifest.agents.get_mut("default").unwrap().workers = max_inline(10);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
 
     let asked = asking("What do my notes say?", vec![notes, image]);
@@ -804,4 +804,9 @@ async fn a_request_that_is_not_text_and_files_fails_and_the_branch_goes_on() {
         let refused = refused_then_answered(body).await;
         assert_eq!(refused, (Outcome::Error, Some(reason.clone())));
     }
+}
+
+/// The default worker's settings with `max_inline`.
+fn max_inline(bytes: u64) -> BTreeMap<String, Value> {
+    BTreeMap::from([("default".into(), json!({ "max_inline": bytes }))])
 }

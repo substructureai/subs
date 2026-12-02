@@ -3,6 +3,7 @@ use std::fmt;
 
 use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::Provider;
@@ -19,8 +20,9 @@ pub trait Catalog: Send + Sync {
 #[error("{0}")]
 pub struct CatalogError(pub String);
 
+/// An agent: its model and what it may use. Any other field is one
+/// worker's settings, by the worker's name, which only that worker reads.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Agent {
     /// The model block it runs on.
     pub llm: String,
@@ -32,19 +34,9 @@ pub struct Agent {
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
-    /// Read only by the default worker.
-    #[serde(default)]
-    pub default: DefaultSettings,
-}
-
-/// The default worker's settings.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DefaultSettings {
-    /// The largest text file, in bytes, sent whole; a larger one is named,
-    /// and read with `read_attachment`.
-    #[serde(default)]
-    pub max_inline: Option<u64>,
+    /// Each worker's settings, by its name, such as `default`.
+    #[serde(flatten)]
+    pub workers: BTreeMap<String, Value>,
 }
 
 /// A model block.

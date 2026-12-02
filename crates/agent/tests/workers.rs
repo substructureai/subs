@@ -6,19 +6,26 @@ mod support;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use actor_host::{Blobs, Executor, Host, Run, Update};
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, CallId, Close, Command, DECIDE, Event, Outcome, Position};
+use substructure::{
+    Action, BRANCH, CallId, Close, Command, DECIDE, Event, Outcome, Position, Reset,
+};
 use substructure_agent::{
-    Actions, Agent, DefaultSettings, FILES, File, FilesExecutor, Kind, Llm, MCP, MODEL, Manifest,
-    McpServer, Message, ModelExecutor, Provider, Role, Tool, Toolbox, Turn, command, user,
+    Actions, Agent, Catalog, FILES, File, FilesExecutor, Kind, Llm, MCP, MODEL, Manifest,
+    McpExecutor, McpServer, Message, ModelCall, ModelExecutor, Provider, Role, Tool, Toolbox, Turn,
+    command, user,
 };
 use support::host::*;
-use support::provider::serve;
+use support::provider::{Answer, serve};
+use support::sse;
 use support::{mcp, model_call};
 use tempfile::tempdir;
+use tokio::sync::Notify;
 
 const INTERRUPT: &str = "interrupt";
 const NOTES: &[u8] = b"one\ntwo\nthree\nfour\n";
@@ -39,18 +46,22 @@ impl ShowAll {
         let agent = self.0.agent(&turn.branch.worker).await?;
         let call = self.0.model_call(&agent).await?;
         let mut actions = Actions::new(&turn);
-        if let Some(request) = turn.request.as_ref().filter(|_| !turn.started()) {
+        let Some(request) = &turn.request else {
+            return Ok(actions);
+        };
+        if !turn.model_asked() {
             actions.append(&user(request)?);
             actions.ask_model(&call);
         }
-        for closed in &turn.closed {
+        for closed in turn.closed.iter().filter(|_| !turn.reset) {
             match closed.answer() {
-                Ok(answer) => {
-                    actions.append(&answer);
-                    actions.finish(&answer);
-                }
-                Err(reason) => actions.fail(reason),
+                Some(Ok(answer)) => actions.follow(&answer, &call),
+                Some(Err(reason)) => actions.fail(reason),
+                None => {}
             }
+        }
+        if actions.idle() {
+            actions.ask_model(&call);
         }
         Ok(actions)
     }
@@ -77,28 +88,22 @@ impl SearchBig {
         let mut call = self.toolbox.model_call(&agent).await?;
         call.offer(search_file(self.kind))?;
         let mut actions = Actions::new(&turn);
-        if let Some(request) = turn.request.as_ref().filter(|_| !turn.started()) {
+        let Some(request) = &turn.request else {
+            return Ok(actions);
+        };
+        if !turn.model_asked() {
             actions.append(&self.toolbox.attach(user(request)?, &big).await?);
             actions.ask_model(&call);
         }
-        let mut answered = false;
-        for closed in &turn.closed {
-            if closed.call.kind != MODEL {
-                actions.append(&closed.tool_result());
-                answered = true;
-                continue;
-            }
-            let answer = closed.answer().map_err(|reason| reason.to_string())?;
-            actions.append(&answer);
-            if answer.tool_calls().is_empty() {
-                actions.finish(&answer);
-            }
-            for (id, name, arguments) in answer.tool_calls() {
-                let tool = call.tool(name).ok_or("no such tool")?;
-                actions.run_tool(tool, id, arguments);
+        for closed in turn.closed.iter().filter(|_| !turn.reset) {
+            match (closed.answer(), closed.tool_result()) {
+                (Some(Ok(answer)), _) => actions.follow(&answer, &call),
+                (Some(Err(reason)), _) => actions.fail(reason),
+                (None, Some(result)) => actions.append(&result),
+                (None, None) => {}
             }
         }
-        if answered && !actions.in_flight() {
+        if actions.idle() {
             actions.ask_model(&call);
         }
         Ok(actions)
@@ -143,8 +148,8 @@ impl Executor for Search {
     }
 }
 
-/// Asks a person before each tool call with an `interrupt`, and runs the
-/// tool once it closes `ok`.
+/// Asks a person before each tool call: it runs each first as an
+/// `interrupt`, and then as itself once that closes `ok`.
 struct AskFirst(Toolbox);
 
 #[async_trait]
@@ -159,44 +164,38 @@ impl AskFirst {
         let turn = Turn::read(run)?;
         let agent = self.0.agent(&turn.branch.worker).await?;
         let call = self.0.model_call(&agent).await?;
+        let asking = |tool: &Tool| Tool {
+            kind: INTERRUPT.into(),
+            ..tool.clone()
+        };
+        let ask = ModelCall {
+            tools: call.tools.iter().map(asking).collect(),
+            ..call.clone()
+        };
         let mut actions = Actions::new(&turn);
-        if let Some(request) = turn.request.as_ref().filter(|_| !turn.started()) {
+        let Some(request) = &turn.request else {
+            return Ok(actions);
+        };
+        if !turn.model_asked() {
             actions.append(&user(request)?);
             actions.ask_model(&call);
         }
-        let mut answered = false;
-        for closed in &turn.closed {
+        for closed in turn.closed.iter().filter(|_| !turn.reset) {
             let asked = &closed.body;
-            let id = asked["id"].as_str().unwrap_or_default();
-            match closed.call.kind.as_str() {
-                MODEL => {
-                    let answer = closed.answer().map_err(|reason| reason.to_string())?;
-                    actions.append(&answer);
-                    if answer.tool_calls().is_empty() {
-                        actions.finish(&answer);
-                    }
-                    for (id, name, arguments) in answer.tool_calls() {
-                        let question = format!("Run {name}?");
-                        let asked = json!({"question": question, "id": id, "name": name, "arguments": arguments});
-                        actions.call(INTERRUPT, asked);
-                    }
-                }
-                INTERRUPT if closed.outcome == Outcome::Ok => {
+            let id = asked["tool_call_id"].as_str().unwrap_or_default();
+            match (closed.answer(), closed.call.kind.as_str()) {
+                (Some(Ok(answer)), _) => actions.follow(&answer, &ask),
+                (Some(Err(reason)), _) => actions.fail(reason),
+                (None, INTERRUPT) if closed.outcome == Outcome::Ok => {
                     let name = asked["name"].as_str().unwrap_or_default();
                     let tool = call.tool(name).ok_or("no such tool")?;
                     actions.run_tool(tool, id, &asked["arguments"]);
                 }
-                INTERRUPT => {
-                    actions.append(&Message::failed(id, "The person said no."));
-                    answered = true;
-                }
-                _ => {
-                    actions.append(&closed.tool_result());
-                    answered = true;
-                }
+                (None, INTERRUPT) => actions.append(&Message::failed(id, "The person said no.")),
+                (None, _) => actions.append(&closed.tool_result().ok_or("not a tool call")?),
             }
         }
-        if answered && !actions.in_flight() {
+        if actions.idle() {
             actions.ask_model(&call);
         }
         Ok(actions)
@@ -213,9 +212,7 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
         effort: call.effort,
         system: call.system,
         mcp: mcp.iter().map(|_| "files".to_owned()).collect(),
-        default: DefaultSettings {
-            max_inline: Some(10),
-        },
+        workers: [("default".into(), json!({"max_inline": 10}))].into(),
     };
     let llm = Llm {
         provider: Provider::Anthropic,
@@ -236,18 +233,21 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
     }
 }
 
-/// A host in `dir` whose decisions `worker` makes from `toolbox`, with the
+/// A host in `dir` on `manifest`, whose decisions `worker` makes, with the
 /// executors of `more` beside the usual ones.
 fn host(
     dir: &Path,
-    toolbox: Toolbox,
+    manifest: Manifest,
     worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
     more: Vec<(&str, Arc<dyn Executor>)>,
 ) -> Arc<Host> {
-    let model = ModelExecutor::new(toolbox.catalog.clone(), toolbox.blobs.clone());
+    let catalog: Arc<dyn Catalog> = Arc::new(manifest);
+    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir)));
+    let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone());
+    let model = ModelExecutor::new(catalog, blobs(dir));
     let mut executors = HashMap::from([
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
-        (MCP.to_owned(), toolbox.mcp.clone()),
+        (MCP.to_owned(), mcp as Arc<dyn Executor>),
         (FILES.to_owned(), Arc::new(FilesExecutor::new(blobs(dir)))),
         (DECIDE.to_owned(), worker(toolbox)),
     ]);
@@ -266,8 +266,8 @@ fn sent(provider: &support::provider::Provider) -> Vec<Value> {
 async fn a_worker_that_shows_everything_sends_a_big_text_file_whole() {
     let provider = serve(vec![answer("Four lines.")]).await;
     let dir = tempdir().unwrap();
-    let toolbox = Toolbox::new(Arc::new(manifest(&provider.url, None)), blobs(dir.path()));
-    let host = host(dir.path(), toolbox, |t| Arc::new(ShowAll(t)), vec![]);
+    let manifest = manifest(&provider.url, None);
+    let host = host(dir.path(), manifest, |t| Arc::new(ShowAll(t)), vec![]);
     let notes = attach(dir.path(), NOTES, "text/plain", "notes.txt").await;
 
     let asked = asking("What do my notes say?", vec![notes]);
@@ -294,9 +294,8 @@ async fn search(kind: &'static str, searches: bool) -> (Vec<Value>, Value) {
     let search = json!({"blob": hash(&notes), "word": "thr"});
     let uses = [tool_use(0, "t1", "search_file", search)];
     let provider = serve(vec![asks(&uses), answer("Three.")]).await;
-    let toolbox = Toolbox::new(Arc::new(manifest(&provider.url, None)), blobs(dir.path()));
     let worker = |toolbox| Arc::new(SearchBig { toolbox, kind }) as Arc<dyn Executor>;
-    let host = host(dir.path(), toolbox, worker, more);
+    let host = host(dir.path(), manifest(&provider.url, None), worker, more);
 
     let asked = asking("What comes after two?", vec![notes]);
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
@@ -341,8 +340,7 @@ async fn a_worker_asks_before_each_tool_and_runs_only_those_allowed() {
     let provider = serve(vec![asks(&uses), answer("Read a.")]).await;
     let dir = tempdir().unwrap();
     let manifest = manifest(&provider.url, Some(mcp::serve().await));
-    let toolbox = Toolbox::new(Arc::new(manifest), blobs(dir.path()));
-    let host = host(dir.path(), toolbox, |t| Arc::new(AskFirst(t)), vec![]);
+    let host = host(dir.path(), manifest, |t| Arc::new(AskFirst(t)), vec![]);
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Read a and b.")).await;
     let mut asked: Vec<(CallId, Value)> = Vec::new();
@@ -380,4 +378,51 @@ async fn a_worker_asks_before_each_tool_and_runs_only_those_allowed() {
     let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
     let made = |event: &&Event| matches!(event, Event::CallOpened { call, .. } if call.kind == MCP);
     assert_eq!(events.iter().filter(made).count(), 1);
+}
+
+/// A turn that fails with the model, then one whose model call a reset
+/// cancels, which `worker` asks again.
+async fn survives(worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>) {
+    let failed = Answer::Status(StatusCode::BAD_REQUEST, "{}".into());
+    let started = sse(&[json!({"type": "message_start", "message": {"usage": {}}})]);
+    let hang = Answer::Hang(started, Arc::new(Notify::new()));
+    let provider = serve(vec![failed, hang, answer("Again.")]).await;
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), manifest(&provider.url, None), worker, vec![]);
+    let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
+
+    send(&host, SESSION, "again", json!("Hi again.")).await;
+    while provider.requests.lock().unwrap().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let main = "main".into();
+    let tip = host.branch(SESSION, &main).unwrap().unwrap().tip.unwrap();
+    let first = host.path(SESSION, &tip).unwrap()[0].id.clone();
+    let reset = Action::Reset(Reset {
+        branch: main.clone(),
+        tip: Some(first),
+    });
+    host.apply(SESSION, &main, Command::Act(reset))
+        .await
+        .unwrap();
+
+    let again = json!(Message::assistant("Again."));
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Ok, Some(again))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_worker_fails_with_the_model_and_asks_again_after_a_reset() {
+    survives(|t| Arc::new(ShowAll(t))).await;
+    survives(|toolbox| {
+        Arc::new(SearchBig {
+            toolbox,
+            kind: "search_file",
+        })
+    })
+    .await;
+    survives(|t| Arc::new(AskFirst(t))).await;
 }

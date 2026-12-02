@@ -31,15 +31,13 @@ pub struct LlmBlock {
     pub unknown: BTreeMap<String, toml::Value>,
 }
 
-/// An agent, whose system text may be in a file.
+/// An agent, whose system text may be in a file. A table it has that is
+/// not one of its fields is a worker's settings.
 #[derive(Debug, Deserialize)]
 pub struct AgentBlock {
     #[serde(flatten)]
     pub agent: Agent,
     pub system_file: Option<PathBuf>,
-    /// Fields neither of the above has, which are refused.
-    #[serde(flatten)]
-    pub unknown: BTreeMap<String, toml::Value>,
 }
 
 impl Config {
@@ -56,17 +54,19 @@ impl Config {
     /// gives an agent both `system` and `system_file`.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
-        let llms = config
-            .llm
-            .iter()
-            .map(|(name, llm)| ("llm", name, &llm.unknown));
-        let agents = config
-            .agent
-            .iter()
-            .map(|(name, a)| ("agent", name, &a.unknown));
-        for (kind, name, unknown) in llms.chain(agents) {
-            if let Some(field) = unknown.keys().next() {
-                bail!("{kind} {name} has an unknown field {field}");
+        let llms = config.llm.iter();
+        for (name, llm) in llms {
+            if let Some(field) = llm.unknown.keys().next() {
+                bail!("llm {name} has an unknown field {field}");
+            }
+        }
+        for (name, block) in &config.agent {
+            let workers = block.agent.workers.iter();
+            if let Some((field, _)) = workers
+                .into_iter()
+                .find(|(_, settings)| !settings.is_object())
+            {
+                bail!("agent {name} has an unknown field {field}");
             }
         }
         for (

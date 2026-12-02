@@ -51,10 +51,9 @@ impl ModelExecutor {
 
     /// Sends the call's request until it is answered, or fails for good.
     async fn call(&self, run: &Run) -> Result<Reply, String> {
-        let mut call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
+        let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await.map_err(say)?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
-        call.cache_key.get_or_insert_with(|| run.session.clone());
         let path = path(run)?;
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, llm.provider, &contents).map_err(say)?;

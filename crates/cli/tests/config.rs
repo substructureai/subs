@@ -50,7 +50,10 @@ fn the_example_parses() {
     assert_eq!(agent.llm, "claude");
     assert_eq!(agent.mcp, ["files"]);
     assert_eq!(agent.effort.as_deref(), Some("medium"));
-    assert_eq!(agent.default.max_inline, Some(4096));
+    assert_eq!(
+        agent.workers["default"],
+        serde_json::json!({"max_inline": 4096})
+    );
     let files = &config.mcp["files"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
     assert_eq!(files.headers["authorization"], "Bearer token");
@@ -79,9 +82,11 @@ fn a_name_that_is_not_defined_is_refused() {
         refused("effort", "efort"),
         "agent default has an unknown field efort"
     );
-    let refused = Config::parse(&EXAMPLE.replace("max_inline", "max_inlined"));
-    let refused = format!("{:#}", refused.err().unwrap());
-    assert!(refused.contains("unknown field `max_inlined`"), "{refused}");
+    let custom = EXAMPLE.to_owned() + "\n[agent.default.files]\nmax_lines = 100\n";
+    let custom = Config::parse(&custom).unwrap();
+    let workers = &custom.agent["default"].agent.workers;
+    assert_eq!(workers["files"], serde_json::json!({"max_lines": 100}));
+    assert!(!workers.contains_key("system_file"));
 }
 
 #[tokio::test]

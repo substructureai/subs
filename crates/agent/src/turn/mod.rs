@@ -1,3 +1,7 @@
+mod actions;
+
+pub use actions::{Actions, command};
+
 use actor_host::Run;
 use serde_json::Value;
 use substructure::{Branch, Call, CallId, DECIDE, Decision, Event, Outcome};
@@ -5,24 +9,25 @@ use substructure::{Branch, Call, CallId, DECIDE, Decision, Event, Outcome};
 use crate::error::say;
 use crate::{MODEL, Message, Part, Role};
 
-/// What a decision is about: its branch, its request, the calls made under
-/// the request, and those that closed in the decision's range.
+/// What a decision is about: its branch, its request, and the calls under
+/// the request that closed in the decision's range.
 pub struct Turn {
+    /// The branch as it is now. Its `worker` names the agent.
     pub branch: Branch,
-    pub id: CallId,
     /// The request's body, once it has opened.
     pub request: Option<Value>,
-    /// The calls made under the request, with their bodies.
-    pub made: Vec<(Call, Value)>,
-    pub ended: Vec<CallId>,
     /// The calls under the request that closed in the decision's range, in
     /// order. Each is new to this decision.
     pub closed: Vec<Closed>,
     /// The branch was reset in the decision's range, which cancelled the
     /// calls made from nodes it took off the path.
     pub reset: bool,
+    id: CallId,
+    made: Vec<(Call, Value)>,
+    ended: Vec<CallId>,
 }
 
+/// A call under the request that closed.
 pub struct Closed {
     pub call: Call,
     /// What it was made with.
@@ -30,6 +35,8 @@ pub struct Closed {
     pub outcome: Outcome,
     /// Its close body, or its outcome when it has none.
     pub result: Value,
+    /// Made from the branch's tip.
+    from_tip: bool,
 }
 
 impl Turn {
@@ -57,12 +64,12 @@ impl Turn {
     pub fn new(branch: Branch, id: CallId, context: &[Event], new: &[Event]) -> Self {
         let mut turn = Self {
             branch,
-            id,
             request: None,
-            made: Vec::new(),
-            ended: Vec::new(),
             closed: Vec::new(),
             reset: false,
+            id,
+            made: Vec::new(),
+            ended: Vec::new(),
         };
         for event in context {
             turn.see(event);
@@ -83,6 +90,7 @@ impl Turn {
                         body: made.map_or(Value::Null, |(_, body)| body.clone()),
                         outcome: *outcome,
                         result: body.clone().unwrap_or_else(outcome_json),
+                        from_tip: call.from == turn.branch.tip,
                     });
                 }
                 Event::BranchReset { branch, .. } if branch == &turn.branch.name => {
@@ -111,42 +119,48 @@ impl Turn {
         call.parent.as_ref() == Some(&self.id) && call.kind != DECIDE
     }
 
-    /// The model has been asked.
-    pub fn started(&self) -> bool {
+    /// The model has been asked for this request.
+    pub fn model_asked(&self) -> bool {
         self.made.iter().any(|(call, _)| call.kind == MODEL)
     }
 
-    pub fn in_flight(&self) -> bool {
+    fn in_flight(&self) -> bool {
         let mut made = self.made.iter();
         made.any(|(call, _)| !self.ended.contains(&call.id))
     }
 }
 
 impl Closed {
-    /// A model call's answer, or why there is none.
-    pub fn answer(&self) -> Result<Message, Value> {
+    /// A model call's answer, or why it has none. None for any other call,
+    /// and for one not made from the tip, which a reset left behind.
+    pub fn answer(&self) -> Option<Result<Message, Value>> {
+        if self.call.kind != MODEL || !self.from_tip {
+            return None;
+        }
         if self.outcome != Outcome::Ok {
-            return Err(self.result.clone());
+            return Some(Err(self.result.clone()));
         }
         let answer = serde_json::from_value(self.result.clone());
-        answer.map_err(|_| "the model's answer is unreadable".into())
+        Some(answer.map_err(|_| "the model's answer is unreadable".into()))
     }
 
-    /// A tool call's result: its parts, or its text, answering the
-    /// `tool_call_id` it was made with.
-    pub fn tool_result(&self) -> Message {
+    /// A tool call's result, answering the `tool_call_id` it was made
+    /// with: its parts, or its text. None for a call with no
+    /// `tool_call_id`.
+    pub fn tool_result(&self) -> Option<Message> {
+        let id = self.body["tool_call_id"].as_str()?;
         let content = match serde_json::from_value(self.result.clone()) {
             Ok(parts) => parts,
             Err(_) => vec![Part::Text {
                 text: text(&self.result),
             }],
         };
-        Message {
+        Some(Message {
             role: Role::Tool,
             content,
-            tool_call_id: self.body["tool_call_id"].as_str().map(str::to_owned),
+            tool_call_id: Some(id.to_owned()),
             error: self.outcome != Outcome::Ok,
-        }
+        })
     }
 }
 

@@ -69,6 +69,7 @@ pub fn inline(
             name: name.unwrap_or(hash).to_owned(),
             base64: STANDARD.encode(bytes),
         },
+        Kind::Text if bytes.is_empty() => return Err(Error::Unsendable("an empty file".into())),
         Kind::Text => Inline::Text {
             name: name.map(str::to_owned),
             text: String::from_utf8_lossy(bytes).into_owned(),

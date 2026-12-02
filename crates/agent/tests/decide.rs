@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    MCP, MODEL, Manifest, Message, Part, Provider, Rules, Toolbox, Turn, Worker,
+    FILES, MCP, MODEL, Manifest, McpExecutor, Message, Part, Provider, Rules, Toolbox, Turn, Worker,
 };
 use support::host::blobs;
 use support::*;
@@ -26,13 +26,16 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         image: 0,
         pdf: 0,
         text: None,
+        lines: 2000,
     };
     let call = model_call(Provider::Anthropic);
     worker.turn(&turn, &call, &rules).await.unwrap().list
 }
 
 fn worker(dir: &Path) -> Worker {
-    Worker(Toolbox::new(Arc::new(Manifest::default()), blobs(dir)))
+    let catalog = Arc::new(Manifest::default());
+    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir)));
+    Worker(Toolbox::new(catalog, blobs(dir), mcp))
 }
 
 fn call(id: &str, kind: &str, from: Option<&str>) -> Call {
@@ -190,7 +193,7 @@ async fn a_request_that_waited_starts_when_its_turn_comes() {
 }
 
 #[tokio::test]
-async fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_its_close_is_ignored() {
+async fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_once_it_closes_the_model_is_asked() {
     let question = call("i1", "interrupt", Some("asked"));
     let mut context = asked();
     context.push(opened(question.clone(), json!({"text": "Go on?"})));
@@ -218,7 +221,13 @@ async fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_its_close_is_ignored
     }
     let answered = closed(question, Outcome::Ok, json!({"choice": "yes"}));
     let actions = decide(&context, &[answered], &tip.0).await;
-    assert_eq!(actions, []);
+    let [Action::Call(model)] = &actions[..] else {
+        panic!("one call: {actions:?}");
+    };
+    assert_eq!(
+        (model.kind.as_str(), model.from.as_ref()),
+        (MODEL, Some(tip))
+    );
 }
 
 #[tokio::test]
@@ -241,4 +250,70 @@ async fn a_tool_the_agent_does_not_have_fails_and_the_model_is_asked_again() {
     let failed = Message::failed("t1", "no tool is named rm");
     assert_eq!(appends(&actions), [answer, failed]);
     assert!(matches!(&actions[2], Action::Call(model) if model.kind == MODEL));
+}
+
+#[tokio::test]
+async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
+    let answer = assistant(vec![Part::ToolCall {
+        id: "t1".into(),
+        name: "read_attachment".into(),
+        arguments: json!({"blob": "h"}),
+    }]);
+    let read = json!({"name": "read_attachment", "arguments": {"blob": "h"}, "tool_call_id": "t1"});
+    let context = [
+        opened(call("turn", BRANCH, None), json!("Read it.")),
+        appended("question", &Message::user("Read it.")),
+        opened(call("m1", MODEL, Some("question")), Value::Null),
+        closed(
+            call("m1", MODEL, Some("question")),
+            Outcome::Ok,
+            json!(answer),
+        ),
+        appended("asked", &answer),
+        opened(call("c1", FILES, Some("asked")), read),
+    ];
+    let new = [closed(
+        call("c1", FILES, Some("asked")),
+        Outcome::Ok,
+        json!("one"),
+    )];
+
+    let actions = decide(&context, &new, "asked").await;
+
+    assert_eq!(appends(&actions), [Message::tool("t1", "one")]);
+    assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
+}
+
+#[test]
+fn a_read_is_of_at_most_the_rules_lines() {
+    let rules = Rules {
+        image: 0,
+        pdf: 0,
+        text: Some(10),
+        lines: 100,
+    };
+    let read = |arguments: Value| {
+        let answer = assistant(vec![Part::ToolCall {
+            id: "t1".into(),
+            name: "read_attachment".into(),
+            arguments,
+        }]);
+        match &rules.clamp(answer).content[0] {
+            Part::ToolCall { arguments, .. } => (
+                arguments["start_line"].clone(),
+                arguments["end_line"].clone(),
+            ),
+            part => panic!("a tool call: {part:?}"),
+        }
+    };
+
+    assert_eq!(read(json!({"blob": "h"})), (json!(1), json!(100)));
+    assert_eq!(
+        read(json!({"blob": "h", "start_line": 50, "end_line": 500})),
+        (json!(50), json!(149))
+    );
+    assert_eq!(
+        read(json!({"blob": "h", "start_line": 2, "end_line": 3})),
+        (json!(2), json!(3))
+    );
 }

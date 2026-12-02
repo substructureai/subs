@@ -3,7 +3,9 @@ mod support;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use substructure_agent::{Delta, Error, Message, ModelCall, Part, Provider, Stop, Usage, render};
+use substructure_agent::{
+    Delta, Error, File, Message, ModelCall, Part, Provider, Rules, Stop, Usage, render,
+};
 use support::*;
 
 fn request(path: &[Message], call: &ModelCall) -> Value {
@@ -274,4 +276,34 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     assert_eq!(result["content"][1]["type"], "image");
     assert_eq!(result["content"][2]["type"], "document");
     assert_eq!(result["content"][2]["source"], notes);
+}
+
+#[test]
+fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
+    let (file, (hash, bytes)) = blob(b"", "text/plain", "empty.txt");
+    let mut message = Message::user("See the file.");
+    message.content.push(file);
+    let call = model_call(Provider::Anthropic);
+    let contents = HashMap::from([(hash.clone(), bytes)]);
+
+    let refused = render(&[message], &call, Provider::Anthropic, &contents);
+
+    assert_eq!(refused, Err(Error::Unsendable("an empty file".into())));
+    let rules = Rules {
+        image: 100,
+        pdf: 100,
+        text: None,
+        lines: 100,
+    };
+    let empty = File {
+        hash: &hash,
+        mime: "text/plain",
+        name: Some("empty.txt"),
+        bytes: &[],
+    };
+    let named = rules.not_shown(&empty);
+    assert_eq!(
+        named.as_deref(),
+        Some("File empty.txt (text/plain) is empty.")
+    );
 }

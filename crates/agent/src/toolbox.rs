@@ -7,20 +7,22 @@ use crate::error::say;
 use crate::{Agent, Catalog, Llm, McpExecutor, Message, ModelCall};
 
 /// What workers are built from: settings by name, MCP servers' tools, and
-/// the blobs. Its MCP executor is the one that runs `mcp` calls.
+/// the blobs.
 #[derive(Clone)]
 pub struct Toolbox {
-    pub catalog: Arc<dyn Catalog>,
-    pub mcp: Arc<McpExecutor>,
-    pub blobs: Arc<dyn Blobs>,
+    catalog: Arc<dyn Catalog>,
+    blobs: Arc<dyn Blobs>,
+    mcp: Arc<McpExecutor>,
 }
 
 impl Toolbox {
-    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>) -> Self {
+    /// `mcp` lists servers' tools, and is best the executor that runs
+    /// `mcp` calls, so they share connections.
+    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, mcp: Arc<McpExecutor>) -> Self {
         Self {
-            mcp: Arc::new(McpExecutor::new(catalog.clone(), blobs.clone())),
             catalog,
             blobs,
+            mcp,
         }
     }
 
@@ -35,7 +37,7 @@ impl Toolbox {
     }
 
     /// The model call `agent` makes, with its MCP servers' tools in the same
-    /// order every time.
+    /// order every time, and no cache key.
     pub async fn model_call(&self, agent: &Agent) -> Result<ModelCall, String> {
         let mut call = ModelCall {
             llm: agent.llm.clone(),
@@ -57,14 +59,14 @@ impl Toolbox {
         Ok(call)
     }
 
-    /// `message` with each file's size read from the blobs. A file `name`
-    /// gives text for is kept, not shown, and named by that text after it.
-    /// Refused if a file is not stored.
+    /// `message` with each file's size read from the blobs. A file
+    /// `not_shown` gives text for is kept, not shown, and named by that
+    /// text after it. Refused if a file is not stored.
     pub async fn attach(
         &self,
         message: Message,
-        name: &(dyn Fn(&File) -> Option<String> + Sync),
+        not_shown: &(dyn Fn(&File) -> Option<String> + Sync),
     ) -> Result<Message, String> {
-        attach(&*self.blobs, message, name).await
+        attach(&*self.blobs, message, not_shown).await
     }
 }

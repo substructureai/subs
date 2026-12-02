@@ -45,11 +45,6 @@ impl ModelCall {
     pub fn tool(&self, name: &str) -> Option<&Tool> {
         self.tools.iter().find(|tool| tool.name == name)
     }
-
-    /// Whether a tool it offers runs as a call of `kind`.
-    pub fn runs(&self, kind: &str) -> bool {
-        self.tools.iter().any(|tool| tool.kind == kind)
-    }
 }
 
 /// A tool, and how it runs. A model is sent only its name, description and

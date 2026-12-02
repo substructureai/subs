@@ -16,6 +16,7 @@ pub struct Actions {
     request: CallId,
     tip: Option<NodeId>,
     in_flight: bool,
+    closed: bool,
 }
 
 impl Actions {
@@ -27,16 +28,14 @@ impl Actions {
             request: turn.id.clone(),
             tip: turn.branch.tip.clone(),
             in_flight: turn.in_flight(),
+            closed: false,
         }
     }
 
-    pub fn tip(&self) -> Option<&NodeId> {
-        self.tip.as_ref()
-    }
-
-    /// A call under the request is open, or made here.
-    pub fn in_flight(&self) -> bool {
-        self.in_flight
+    /// The request is open and nothing under it is in flight: it waits for
+    /// the worker.
+    pub fn idle(&self) -> bool {
+        !self.in_flight && !self.closed
     }
 
     pub fn append(&mut self, message: &Message) {
@@ -53,7 +52,25 @@ impl Actions {
         self.call(MODEL, body);
     }
 
-    /// Runs `tool` for the model's tool call `id`.
+    /// Appends the model's `answer`, then runs each tool call with the tool
+    /// of that name in `call`, or gives it a failed result if there is
+    /// none. An answer with no tool calls finishes the request.
+    pub fn follow(&mut self, answer: &Message, call: &ModelCall) {
+        self.append(answer);
+        let tool_calls = answer.tool_calls();
+        if tool_calls.is_empty() {
+            return self.finish(answer);
+        }
+        for (id, name, arguments) in tool_calls {
+            match call.tool(name) {
+                Some(tool) => self.run_tool(tool, id, arguments),
+                None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
+            }
+        }
+    }
+
+    /// Runs `tool` for the model's tool call `id`, as a call of the tool's
+    /// kind.
     pub fn run_tool(&mut self, tool: &Tool, id: &str, arguments: &Value) {
         let mut body = json!({"name": tool.name, "arguments": arguments, "tool_call_id": id});
         if let Some(server) = &tool.server {
@@ -90,6 +107,7 @@ impl Actions {
             body: Some(body),
             ..Close::new(self.request.clone(), outcome)
         }));
+        self.closed = true;
     }
 }
 

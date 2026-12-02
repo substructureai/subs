@@ -7,16 +7,14 @@ use substructure::{Action, Close, Command, Outcome};
 
 use crate::error::say;
 use crate::model::path;
-use crate::{Kind, Part, READ_ATTACHMENT};
+use crate::{Kind, Part};
 
 /// Runs file tools.
 pub const FILES: &str = "files";
 
-/// The most lines one read returns.
-const MAX_LINES: usize = 2000;
-
 /// Runs `files` calls, each on a file its path holds, by the tool's name:
-/// `read_attachment`, lines of a text file.
+/// so far only `read_attachment`. A result is data, for the worker to
+/// write as it likes.
 pub struct FilesExecutor(Arc<dyn Blobs>);
 
 impl FilesExecutor {
@@ -24,10 +22,10 @@ impl FilesExecutor {
         Self(blobs)
     }
 
-    async fn run_tool(&self, run: &Run) -> Result<String, String> {
+    async fn run_tool(&self, run: &Run) -> Result<Value, String> {
         let name = run.body["name"].as_str().unwrap_or_default();
         let tool = match name {
-            READ_ATTACHMENT => read_lines,
+            "read_attachment" => read_lines,
             _ => return Err(format!("no file tool is named {name}")),
         };
         let arguments = &run.body["arguments"];
@@ -47,43 +45,37 @@ impl FilesExecutor {
     }
 }
 
-/// Lines count from 1, and `end_line` is read.
-fn read_lines(arguments: &Value, mime: &str, bytes: &[u8]) -> Result<String, String> {
+/// Lines `start_line` to `end_line` of a text file, counted from 1, as
+/// `{lines, from, to, total}`. The end is the file's unless given.
+fn read_lines(arguments: &Value, mime: &str, bytes: &[u8]) -> Result<Value, String> {
     if Kind::of(mime) != Some(Kind::Text) {
         return Err(format!("the file is {mime}, not text"));
-    }
-    let line = |key: &str| arguments[key].as_u64().map(|line| line as usize);
-    let (start, asked) = (line("start_line").unwrap_or(1).max(1), line("end_line"));
-    if asked.is_some_and(|end| start > end) {
-        return Err("start_line is after end_line".into());
     }
     let text = String::from_utf8_lossy(bytes);
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
-    if start > total.max(1) {
+    let line = |key: &str| arguments[key].as_u64().map(|line| line as usize);
+    let from = line("start_line").unwrap_or(1).max(1);
+    let to = line("end_line").unwrap_or(total).min(total);
+    if from > total.max(1) {
         return Err(format!("the file has {total} lines"));
     }
-    let asked = asked.unwrap_or(total).min(total);
-    let end = asked.min(start + MAX_LINES - 1);
-    let mut read = lines[start - 1..end].join("\n");
-    if end < asked {
-        read +=
-            &format!("\n[lines {start}-{end} of {total}; one read is at most {MAX_LINES} lines]");
-    } else if (start, end) != (1, total) {
-        read += &format!("\n[lines {start}-{end} of {total}]");
+    if from > to.max(1) {
+        return Err("start_line is after end_line".into());
     }
-    Ok(read)
+    let read = lines.get(from - 1..to).unwrap_or_default();
+    Ok(json!({"lines": read, "from": from, "to": to, "total": total}))
 }
 
 #[async_trait]
 impl Executor for FilesExecutor {
     async fn run(&self, run: Run) -> Command {
-        let (outcome, text) = match self.run_tool(&run).await {
-            Ok(text) => (Outcome::Ok, text),
-            Err(reason) => (Outcome::Error, reason),
+        let (outcome, body) = match self.run_tool(&run).await {
+            Ok(read) => (Outcome::Ok, read),
+            Err(reason) => (Outcome::Error, json!(reason)),
         };
         Command::Act(Action::Close(Close {
-            body: Some(json!(text)),
+            body: Some(body),
             ..Close::new(run.call.id, outcome)
         }))
     }

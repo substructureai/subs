@@ -5,12 +5,11 @@ use crate::blob::looks_like;
 use crate::error::say;
 use crate::{FILES, Kind, Message, Part, Tool};
 
-/// The tool that reads a text file only named in a message.
-pub const READ_ATTACHMENT: &str = "read_attachment";
-
+/// The tool that reads lines of a text file only named in a message, run
+/// by the `files` executor. It reads `start_line` to `end_line`, from 1.
 pub fn read_attachment() -> Tool {
     Tool {
-        name: READ_ATTACHMENT.into(),
+        name: "read_attachment".into(),
         description: "Read lines of an attached text file that is named but not shown.".into(),
         input_schema: json!({
             "type": "object",
@@ -45,13 +44,13 @@ impl File<'_> {
     }
 }
 
-/// `message` with each file's size read from `blobs`. A file `name` gives
-/// text for is kept, not shown, and named by that text after it. Refused
-/// if a file is not stored.
+/// `message` with each file's size read from `blobs`. A file `not_shown`
+/// gives text for is kept, not shown, and named by that text after it.
+/// Refused if a file is not stored.
 pub async fn attach(
     blobs: &dyn Blobs,
     message: Message,
-    name: &(dyn Fn(&File) -> Option<String> + Sync),
+    not_shown: &(dyn Fn(&File) -> Option<String> + Sync),
 ) -> Result<Message, String> {
     let mut content = Vec::with_capacity(message.content.len());
     for mut part in message.content {
@@ -60,7 +59,7 @@ pub async fn attach(
             hash,
             size,
             mime,
-            name: file_name,
+            name,
             shown,
         } = &mut part
         {
@@ -70,44 +69,14 @@ pub async fn attach(
             let file = File {
                 hash,
                 mime,
-                name: file_name.as_deref(),
+                name: name.as_deref(),
                 bytes: &bytes,
             };
-            named = name(&file).map(|text| Part::Text { text });
+            named = not_shown(&file).map(|text| Part::Text { text });
             *shown = named.is_none();
         }
         content.push(part);
         content.extend(named);
     }
     Ok(Message { content, ..message })
-}
-
-/// The largest files the default worker sends whole, in bytes.
-pub struct Rules {
-    pub image: u64,
-    pub pdf: u64,
-    /// None sends any text whole.
-    pub text: Option<u64>,
-}
-
-impl Rules {
-    /// None to show `file` whole; otherwise the text that names it.
-    pub fn name(&self, file: &File) -> Option<String> {
-        let size = file.bytes.len() as u64;
-        let shown = match file.kind() {
-            Some(Kind::Image) => size <= self.image && file.looks_right(),
-            Some(Kind::Pdf) => size <= self.pdf && file.looks_right(),
-            Some(Kind::Text) => self.text.is_none_or(|max| size <= max),
-            None => false,
-        };
-        if shown {
-            return None;
-        }
-        let (name, mime, hash) = (file.name.unwrap_or(file.hash), file.mime, file.hash);
-        let mut text = format!("File {name} ({mime}, {size} bytes) is not shown.");
-        if file.kind() == Some(Kind::Text) {
-            text += &format!(" Read it with {READ_ATTACHMENT}, blob {hash}.");
-        }
-        Some(text)
-    }
 }
