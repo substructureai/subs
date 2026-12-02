@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 use tokio::time::timeout;
 
+use crate::blob::unstored;
 use crate::error::say;
 use crate::{
     Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Profiles, Provider, Reply,
@@ -32,11 +33,22 @@ pub struct ModelExecutor {
     profiles: Arc<Profiles>,
 }
 
-/// Why a try failed, and how long to wait before the next, if one could
-/// succeed.
+/// Why a try failed, whether another could succeed, and how long the
+/// provider asked us to wait first.
 struct Failed {
     reason: String,
-    retry: Option<Duration>,
+    retry: bool,
+    after: Option<Duration>,
+}
+
+impl Failed {
+    fn new(reason: impl std::fmt::Display, retry: bool) -> Self {
+        Self {
+            reason: reason.to_string(),
+            retry,
+            after: None,
+        }
+    }
 }
 
 impl ModelExecutor {
@@ -52,7 +64,7 @@ impl ModelExecutor {
     /// Sends the call's request until it is answered, or fails for good.
     async fn call(&self, run: &Run) -> Result<Reply, String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
-        let llm = self.catalog.llm(&call.llm).await.map_err(say)?;
+        let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
         let settings = self.blobs.get(&call.settings).await.map_err(say)?;
         let settings =
@@ -75,16 +87,19 @@ impl ModelExecutor {
         let mut tried = 0;
         loop {
             tried += 1;
-            let doubled = 2u32.saturating_pow(tried - 1);
-            let backoff = Duration::from_millis(500).saturating_mul(doubled);
-            let backoff = backoff.min(llm.max_retry_wait);
-            match self.try_once(run, &llm, &body, backoff).await {
+            let mut streamed = false;
+            let failed = match self.try_once(run, &llm, &body, &mut streamed).await {
                 Ok(reply) => return Ok(reply),
-                Err(Failed {
-                    retry: Some(wait), ..
-                }) if tried <= llm.retries => tokio::time::sleep(wait).await,
+                Err(failed) if failed.retry && tried <= llm.retries => failed,
                 Err(failed) => return Err(failed.reason),
+            };
+            if streamed {
+                let restart = json!({"restart": true});
+                run.host.progress(&run.session, &run.call.id, restart);
             }
+            let backoff = Duration::from_millis(500).saturating_mul(2u32.saturating_pow(tried - 1));
+            let wait = failed.after.unwrap_or(backoff).min(llm.max_retry_wait);
+            tokio::time::sleep(wait).await;
         }
     }
 
@@ -100,37 +115,37 @@ impl ModelExecutor {
         for hash in hashes {
             if !contents.contains_key(hash) {
                 let found = self.blobs.get(hash).await.map_err(say)?;
-                let bytes = found.ok_or_else(|| say(Error::Unstored(hash.clone())))?;
+                let bytes = found.ok_or_else(|| say(unstored(hash)))?;
                 contents.insert(hash.clone(), bytes);
             }
         }
         Ok(contents)
     }
 
+    /// Sends the request once. `streamed` says whether it sent progress.
     async fn try_once(
         &self,
         run: &Run,
         llm: &Llm,
         body: &[u8],
-        backoff: Duration,
+        streamed: &mut bool,
     ) -> Result<Reply, Failed> {
-        let response = self.send(llm, body, backoff).await?;
+        let response = self.send(llm, body).await?;
         let status = response.status();
         if !status.is_success() {
             let busy = status == StatusCode::REQUEST_TIMEOUT
                 || status == StatusCode::TOO_MANY_REQUESTS
                 || status.is_server_error();
-            let wait = retry_after(&response).unwrap_or(backoff);
-            let wait = wait.min(llm.max_retry_wait);
+            let after = retry_after(&response);
             return Err(Failed {
-                reason: failure(response).await,
-                retry: busy.then_some(wait),
+                after,
+                ..Failed::new(failure(response).await, busy)
             });
         }
 
-        let failed = |error: Error| Failed {
-            retry: matches!(error, Error::Overloaded(_) | Error::Unfinished).then_some(backoff),
-            reason: say(error),
+        let failed = |error: Error| {
+            let retry = matches!(error, Error::Unfinished(_));
+            Failed::new(error, retry)
         };
         let mut parser = Parser::new(llm.provider);
         let mut line = |line: &[u8]| {
@@ -141,6 +156,7 @@ impl ModelExecutor {
             {
                 let delta = serde_json::to_value(delta).expect("plain data");
                 run.host.progress(&run.session, &run.call.id, delta);
+                *streamed = true;
             }
             Ok(())
         };
@@ -148,12 +164,9 @@ impl ModelExecutor {
         let mut buffer = Vec::new();
         while let Some(chunk) = timeout(llm.stream_timeout, stream.next())
             .await
-            .map_err(|_| silent(llm, backoff))?
+            .map_err(|_| silent(llm))?
         {
-            let chunk = chunk.map_err(|error| Failed {
-                reason: say(error.without_url()),
-                retry: Some(backoff),
-            })?;
+            let chunk = chunk.map_err(|error| Failed::new(error.without_url(), true))?;
             buffer.extend_from_slice(&chunk);
             while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                 let rest = buffer.split_off(end + 1);
@@ -165,7 +178,7 @@ impl ModelExecutor {
         parser.finish().map_err(failed)
     }
 
-    async fn send(&self, llm: &Llm, body: &[u8], backoff: Duration) -> Result<Response, Failed> {
+    async fn send(&self, llm: &Llm, body: &[u8]) -> Result<Response, Failed> {
         let path = match llm.provider {
             Provider::Anthropic => "/messages",
             Provider::Openai => "/chat/completions",
@@ -183,11 +196,11 @@ impl ModelExecutor {
             Provider::Openai => request.bearer_auth(&llm.key),
         };
         let sent = timeout(llm.stream_timeout, request.send()).await;
-        sent.map_err(|_| silent(llm, backoff))?
-            .map_err(|error| Failed {
-                retry: (!error.is_builder()).then_some(backoff),
-                reason: say(error.without_url()),
-            })
+        let sent = sent.map_err(|_| silent(llm))?;
+        sent.map_err(|error| {
+            let retry = !error.is_builder();
+            Failed::new(error.without_url(), retry)
+        })
     }
 }
 
@@ -230,11 +243,9 @@ pub fn path(run: &Run) -> Result<Vec<Message>, String> {
 }
 
 /// The provider sent nothing for the block's `stream_timeout`.
-fn silent(llm: &Llm, backoff: Duration) -> Failed {
-    Failed {
-        reason: format!("the provider sent nothing for {:?}", llm.stream_timeout),
-        retry: Some(backoff),
-    }
+fn silent(llm: &Llm) -> Failed {
+    let reason = format!("the provider sent nothing for {:?}", llm.stream_timeout);
+    Failed::new(reason, true)
 }
 
 fn retry_after(response: &Response) -> Option<Duration> {

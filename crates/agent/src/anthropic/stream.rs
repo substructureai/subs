@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::error::ended;
 use crate::reply::arguments;
 use crate::{Delta, Error, Message, Part, Provider, Reply, Role, Stop, Usage};
 
@@ -178,7 +179,7 @@ impl Stream {
             Event::Error { error } => {
                 let reason = format!("{}: {}", error.kind, error.message);
                 return Err(match error.kind.as_str() {
-                    "overloaded_error" | "api_error" => Error::Overloaded(reason),
+                    "overloaded_error" | "api_error" => Error::Unfinished(reason),
                     _ => Error::Stream(reason),
                 });
             }
@@ -199,7 +200,7 @@ impl Stream {
     }
 
     pub fn finish(self) -> Result<Reply, Error> {
-        let stop = self.stop.ok_or(Error::Unfinished)?;
+        let stop = self.stop.ok_or_else(ended)?;
         let reasoning = |block| Part::Reasoning {
             provider: Provider::Anthropic,
             block,

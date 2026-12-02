@@ -98,10 +98,10 @@ impl Profiles {
 
     /// The profile of `model` on model block `llm`.
     pub async fn profile(&self, llm: &str, model: &str) -> Result<Profile, String> {
-        let block = self.catalog.llm(llm).await.map_err(say)?;
+        let block = self.catalog.llm(llm).await?;
         let block = block.ok_or_else(|| format!("no llm is named {llm}"))?;
         let found = self.found(&block, model).await;
-        let given = self.catalog.model(llm, model).await.map_err(say)?;
+        let given = self.catalog.model(llm, model).await?;
         let profile = given.unwrap_or_default().or(found);
         Ok(Profile {
             model: model.to_owned(),

@@ -65,7 +65,7 @@ impl McpExecutor {
 
     /// Server `name`, connected with its settings in the catalog.
     async fn server(&self, name: &str) -> Result<Arc<Server>, String> {
-        let settings = self.catalog.mcp(name).await.map_err(say)?;
+        let settings = self.catalog.mcp(name).await?;
         let settings = settings.ok_or_else(|| format!("no mcp server is named {name}"))?;
         let kept = self.servers.lock().unwrap().get(name).cloned();
         if let Some(server) = kept.filter(|server| server.settings == settings) {

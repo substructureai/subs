@@ -58,9 +58,10 @@ pub fn inline(
     name: Option<&str>,
     contents: &Contents,
 ) -> Result<Inline, Error> {
-    let kind = Kind::of(mime).ok_or_else(|| Error::Unsendable(mime.to_owned()))?;
+    let kind = Kind::of(mime);
+    let kind = kind.ok_or_else(|| Error::Unsendable(format!("a model can't be sent {mime}")))?;
     let bytes = contents.get(hash);
-    let bytes = bytes.ok_or_else(|| Error::Unstored(hash.to_owned()))?;
+    let bytes = bytes.ok_or_else(|| unstored(hash))?;
     Ok(match kind {
         Kind::Image => Inline::Image {
             mime: essence(mime),
@@ -70,7 +71,11 @@ pub fn inline(
             name: name.unwrap_or(hash).to_owned(),
             base64: STANDARD.encode(bytes),
         },
-        Kind::Text if bytes.is_empty() => return Err(Error::Unsendable("an empty file".into())),
+        Kind::Text if bytes.is_empty() => {
+            return Err(Error::Unsendable(
+                "a model can't be sent an empty file".into(),
+            ));
+        }
         Kind::Text => Inline::Text {
             name: name.map(str::to_owned),
             text: String::from_utf8_lossy(bytes).into_owned(),
@@ -88,7 +93,7 @@ pub fn text<'a>(
         return Ok(Cow::Borrowed(text));
     };
     let bytes = contents.get(hash);
-    let bytes = bytes.ok_or_else(|| Error::Unstored(hash.to_owned()))?;
+    let bytes = bytes.ok_or_else(|| unstored(hash))?;
     Ok(String::from_utf8_lossy(bytes))
 }
 
@@ -96,4 +101,8 @@ pub fn text<'a>(
 fn essence(mime: &str) -> String {
     let essence = mime.split(';').next().unwrap_or_default();
     essence.trim().to_ascii_lowercase()
+}
+
+pub fn unstored(hash: &str) -> Error {
+    Error::Unsendable(format!("blob {hash} is not stored"))
 }

@@ -91,7 +91,7 @@ mod worker;
 pub use attachment::{File, read_attachment};
 pub use blob::{Contents, Kind};
 pub use call::{ModelCall, Provider, Settings, Tool};
-pub use catalog::{Agent, Catalog, CatalogError, Llm, Manifest, McpServer};
+pub use catalog::{Agent, Catalog, Llm, Manifest, McpServer};
 pub use config::Config;
 pub use error::Error;
 pub use files::{FILES, FilesExecutor};

@@ -276,6 +276,9 @@ impl Screen {
     fn show(&mut self, update: Update, request: &CallId, out: &mut impl Write) -> Result<bool> {
         match update {
             Update::Progress { call, body } if self.models.contains(&call) => {
+                if body["restart"] == true {
+                    self.end_line(out)?;
+                }
                 if let Some(text) = body["text"].as_str() {
                     write!(out, "{text}")?;
                     out.flush()?;

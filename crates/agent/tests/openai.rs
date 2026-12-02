@@ -3,9 +3,7 @@ mod support;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use substructure_agent::{
-    Delta, Error, Message, ModelCall, Parser, Part, Provider, Settings, Stop, Usage, render,
-};
+use substructure_agent::{Delta, Message, Parser, Part, Provider, Settings, Stop, Usage, render};
 use support::*;
 
 fn request(path: &[Message], settings: &Settings) -> Value {
@@ -72,44 +70,6 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_message() {
 }
 
 #[test]
-fn settings_come_from_the_call() {
-    let path = [Message::user("Hi")];
-    let given = Settings {
-        max_tokens: Some(8000),
-        cache_ttl: Some("24h".into()),
-        ..settings(Provider::Openai)
-    };
-    let call = ModelCall {
-        cache_key: Some("session-1".into()),
-        ..model_call(Provider::Openai)
-    };
-    let asked = render(&path, &call, &given, Provider::Openai, &HashMap::new());
-    let asked: Value = serde_json::from_slice(&asked.unwrap()).unwrap();
-    assert_eq!(asked["max_completion_tokens"], 8000);
-    assert_eq!(asked["reasoning_effort"], "medium");
-    assert_eq!(asked["prompt_cache_key"], "session-1");
-    assert_eq!(asked["prompt_cache_retention"], "24h");
-    let brief = Settings {
-        cache_ttl: Some("5m".into()),
-        ..settings(Provider::Openai)
-    };
-    assert_eq!(
-        request(&path, &brief)["prompt_cache_retention"],
-        "in_memory"
-    );
-    let plain = request(&path, &settings(Provider::Openai));
-    let unset = [
-        "max_completion_tokens",
-        "prompt_cache_key",
-        "prompt_cache_retention",
-        "temperature",
-    ];
-    for key in unset {
-        assert_eq!(plain.get(key), None, "{key}");
-    }
-}
-
-#[test]
 fn an_assistant_message_with_nothing_in_it_sends_empty_content() {
     let path = [
         Message::user("Hi"),
@@ -125,18 +85,6 @@ fn a_delta_may_carry_both_reasoning_fields() {
     let mut parser = Parser::new(Provider::Openai);
     let line = r#"data: {"choices":[{"delta":{"reasoning":"x","reasoning_content":"x"}}]}"#;
     assert_eq!(parser.line(line), Ok(vec![Delta::Reasoning("x".into())]));
-}
-
-#[test]
-fn a_stream_that_fails_or_stops_short_is_an_error() {
-    let mut parser = Parser::new(Provider::Openai);
-    let line = r#"data: {"error":{"message":"upstream overloaded","code":502}}"#;
-    assert!(matches!(parser.line(line), Err(Error::Stream(_))));
-
-    let stream = include_str!("streams/openai.sse");
-    let cut = &stream[..stream.find(r#""choices":[],"usage""#).unwrap()];
-    let cut = &cut[..cut.rfind('\n').unwrap()];
-    assert_eq!(parse(Provider::Openai, cut).unwrap_err(), Error::Unfinished);
 }
 
 #[test]

@@ -1,6 +1,4 @@
-use crate::{
-    Contents, Error, Message, ModelCall, Part, Provider, Role, Settings, anthropic, openai,
-};
+use crate::{Contents, Error, Message, ModelCall, Provider, Role, Settings, anthropic, openai};
 
 /// `provider`'s request body for `call` with `settings` from `path`,
 /// streaming. `contents` holds the bytes of the path's blobs, by hash.
@@ -25,23 +23,23 @@ fn check(path: &[Message]) -> Result<(), Error> {
         if message.role == Role::Tool {
             let id = message.tool_call_id.as_deref().unwrap_or_default();
             let at = open.iter().position(|o| *o == id);
-            open.remove(at.ok_or_else(|| Error::Unasked(id.to_string()))?);
+            let unasked = || Error::Unmatched(format!("tool result {id} answers no call"));
+            open.remove(at.ok_or_else(unasked)?);
             continue;
         }
-        if let Some(id) = open.first() {
-            return Err(Error::Unanswered(id.to_string()));
-        }
+        unanswered(&open)?;
         open = message
-            .content
-            .iter()
-            .filter_map(|part| match part {
-                Part::ToolCall { id, .. } => Some(id.as_str()),
-                _ => None,
-            })
+            .tool_calls()
+            .into_iter()
+            .map(|(id, ..)| id)
             .collect();
     }
+    unanswered(&open)
+}
+
+fn unanswered(open: &[&str]) -> Result<(), Error> {
     match open.first() {
-        Some(id) => Err(Error::Unanswered(id.to_string())),
+        Some(id) => Err(Error::Unmatched(format!("tool call {id} has no result"))),
         None => Ok(()),
     }
 }

@@ -75,10 +75,12 @@ async fn chat_once(url: &str, session: &str, line: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_typed_line_prints_the_models_answer() {
+async fn a_typed_line_prints_the_models_answer_and_a_retry_starts_a_new_line() {
     let reads = include_str!("../../agent/tests/streams/openai.sse")
         .replace(r#""name":"read""#, r#""name":"read_attachment""#);
+    let cut_off = json!({"choices": [{"index": 0, "delta": {"content": "I'll"}}]});
     let (provider, _) = provider(vec![
+        format!("data: {cut_off}\n\n"),
         reads,
         answer("It declares one module."),
         answer("You're welcome."),
@@ -92,7 +94,7 @@ async fn a_typed_line_prints_the_models_answer() {
 
     assert_eq!(
         first,
-        "session s1\nI'll read it.\n[read_attachment]\n[read_attachment error]\nIt declares one module.\n"
+        "session s1\nI'll\nI'll read it.\n[read_attachment]\n[read_attachment error]\nIt declares one module.\n"
     );
     assert_eq!(again, "session s1\nYou're welcome.\n");
     let other = chat(&url, "s1", Some("coder"), stream::empty(), Vec::new()).await;

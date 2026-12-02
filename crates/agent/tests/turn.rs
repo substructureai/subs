@@ -11,8 +11,8 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, DECIDE, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, CatalogError, FILES, FilesExecutor, Llm, MCP, MODEL, Manifest, McpExecutor,
-    McpServer, Message, ModelExecutor, Part, Profile, Provider, Role, Settings, Toolbox, Worker,
+    Agent, Catalog, FILES, FilesExecutor, Llm, MCP, MODEL, Manifest, McpExecutor, McpServer,
+    Message, ModelExecutor, Part, Profile, Provider, Role, Settings, Toolbox, Worker,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_models};
@@ -60,22 +60,22 @@ struct Changing(Mutex<Manifest>);
 
 #[async_trait]
 impl Catalog for Changing {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, CatalogError> {
+    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
         let manifest = self.0.lock().unwrap().clone();
         manifest.agent(name).await
     }
 
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, CatalogError> {
+    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
         let manifest = self.0.lock().unwrap().clone();
         manifest.llm(name).await
     }
 
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, CatalogError> {
+    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
         let manifest = self.0.lock().unwrap().clone();
         manifest.mcp(name).await
     }
 
-    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, CatalogError> {
+    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String> {
         let manifest = self.0.lock().unwrap().clone();
         manifest.model(llm, model).await
     }
@@ -180,28 +180,6 @@ async fn a_turn_calls_two_tools_and_answers() {
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_busy_provider_is_tried_again_within_one_attempt() {
-    let busy = Answer::Status(StatusCode::TOO_MANY_REQUESTS, String::new());
-    let provider = serve(vec![busy, answer("Hello.")]).await;
-    let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Files).await;
-
-    let mut updates = turn(&host, "Hi.").await;
-
-    assert_eq!(closed(&mut updates, MODEL).await.0, Outcome::Ok);
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
-    let attempts: Vec<u32> = events
-        .iter()
-        .filter_map(|event| match event {
-            Event::CallDispatched { call, attempt, .. } if call.kind == MODEL => Some(*attempt),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(attempts, [1]);
-    assert_eq!(provider.requests.lock().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -326,7 +304,8 @@ async fn after_a_reset_to_the_question_the_turn_asks_again_and_finishes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stream_that_is_overloaded_or_cut_off_is_tried_again() {
+async fn a_busy_overloaded_or_cut_off_provider_is_sent_the_same_request_again() {
+    let busy = Answer::Status(StatusCode::TOO_MANY_REQUESTS, String::new());
     let overloaded = Answer::Stream(sse(&[
         json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
         json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
@@ -334,19 +313,41 @@ async fn a_stream_that_is_overloaded_or_cut_off_is_tried_again() {
     let cut_off = Answer::Stream(sse(&[
         json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
         json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hel"}}),
     ]));
-    let provider = serve(vec![overloaded, cut_off, answer("Hello.")]).await;
+    let provider = serve(vec![busy, overloaded, cut_off, answer("Hello.")]).await;
     let dir = tempdir().unwrap();
     let host = start(dir.path(), &provider.url, Files).await;
 
     let mut updates = turn(&host, "Hi.").await;
 
-    let hello = serde_json::to_value(Message::assistant("Hello.")).unwrap();
-    assert_eq!(
-        closed(&mut updates, BRANCH).await,
-        (Outcome::Ok, Some(hello))
-    );
-    assert_eq!(provider.requests.lock().unwrap().len(), 3);
+    let mut progress = Vec::new();
+    loop {
+        match next(&mut updates).await {
+            Update::Progress { body, .. } => progress.push(body),
+            Update::Event { event, .. } => match *event {
+                Event::CallClosed { call, outcome, .. } if call.kind == MODEL => {
+                    assert_eq!(outcome, Outcome::Ok);
+                    break;
+                }
+                _ => {}
+            },
+        }
+    }
+    let restarted = [
+        json!({"text": "Hel"}),
+        json!({"restart": true}),
+        json!({"text": "Hello."}),
+    ];
+    assert_eq!(progress, restarted);
+    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let attempts = events
+        .iter()
+        .filter(|event| matches!(event, Event::CallDispatched { call, .. } if call.kind == MODEL));
+    assert_eq!(attempts.count(), 1);
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests.iter().all(|request| *request == requests[0]));
 }
 
 /// The model and effort of each request the provider was sent.

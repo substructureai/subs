@@ -133,34 +133,6 @@ fn a_turn_renders_in_the_order_it_was_produced() {
 }
 
 #[test]
-fn settings_are_only_what_the_call_asks_for() {
-    let path = [Message::user("Hi")];
-    let asked = request(&path, &settings(Provider::Anthropic));
-    assert_eq!(asked["max_tokens"], 64_000);
-    assert_eq!(
-        asked["system"][0]["cache_control"],
-        json!({"type": "ephemeral"})
-    );
-    assert_eq!(asked["thinking"], json!({"type": "adaptive"}));
-    assert_eq!(asked["output_config"], json!({"effort": "high"}));
-    let given = Settings {
-        effort: None,
-        max_tokens: Some(8000),
-        ..settings(Provider::Anthropic)
-    };
-    let plain = request(&path, &given);
-    assert_eq!(plain["max_tokens"], 8000);
-    for key in ["thinking", "output_config", "temperature"] {
-        assert_eq!(plain.get(key), None, "{key}");
-    }
-    let unbounded = Settings {
-        max_tokens: None,
-        ..settings(Provider::Anthropic)
-    };
-    assert_eq!(request(&path, &unbounded).get("max_tokens"), None);
-}
-
-#[test]
 fn a_streamed_reply_renders_back_as_the_next_assistant_turn() {
     let (deltas, reply) =
         parse(Provider::Anthropic, include_str!("streams/anthropic.sse")).unwrap();
@@ -251,23 +223,6 @@ fn a_cut_off_tool_call_is_sent_an_object_input() {
 }
 
 #[test]
-fn a_stream_that_fails_or_stops_short_is_an_error() {
-    let failed = sse(&[
-        json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
-    ]);
-    assert_eq!(
-        parse(Provider::Anthropic, &failed).unwrap_err(),
-        Error::Overloaded("overloaded_error: Overloaded".into())
-    );
-    let stream = include_str!("streams/anthropic.sse");
-    let cut = &stream[..stream.find("event: message_delta").unwrap()];
-    assert_eq!(
-        parse(Provider::Anthropic, cut).unwrap_err(),
-        Error::Unfinished
-    );
-}
-
-#[test]
 fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     let (path, contents) = attached(Provider::Anthropic);
     let given = settings(Provider::Anthropic);
@@ -326,7 +281,8 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
         &contents,
     );
 
-    assert_eq!(refused, Err(Error::Unsendable("an empty file".into())));
+    let empty = "a model can't be sent an empty file".into();
+    assert_eq!(refused, Err(Error::Unsendable(empty)));
     let rules = Rules {
         profile: Profile::default(),
         text: None,

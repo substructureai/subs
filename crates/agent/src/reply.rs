@@ -39,19 +39,17 @@ pub enum Delta {
 }
 
 /// Reads a streamed response one SSE line at a time.
-pub struct Parser(Stream);
-
-enum Stream {
+pub enum Parser {
     Anthropic(anthropic::Stream),
     Openai(openai::Stream),
 }
 
 impl Parser {
     pub fn new(provider: Provider) -> Self {
-        Self(match provider {
-            Provider::Anthropic => Stream::Anthropic(anthropic::Stream::default()),
-            Provider::Openai => Stream::Openai(openai::Stream::default()),
-        })
+        match provider {
+            Provider::Anthropic => Self::Anthropic(anthropic::Stream::default()),
+            Provider::Openai => Self::Openai(openai::Stream::default()),
+        }
     }
 
     pub fn line(&mut self, line: &str) -> Result<Vec<Delta>, Error> {
@@ -59,16 +57,16 @@ impl Parser {
             return Ok(Vec::new());
         };
         let data = data.strip_prefix(' ').unwrap_or(data);
-        match &mut self.0 {
-            Stream::Anthropic(stream) => stream.data(data),
-            Stream::Openai(stream) => stream.data(data),
+        match self {
+            Self::Anthropic(stream) => stream.data(data),
+            Self::Openai(stream) => stream.data(data),
         }
     }
 
     pub fn finish(self) -> Result<Reply, Error> {
-        match self.0 {
-            Stream::Anthropic(stream) => stream.finish(),
-            Stream::Openai(stream) => stream.finish(),
+        match self {
+            Self::Anthropic(stream) => stream.finish(),
+            Self::Openai(stream) => stream.finish(),
         }
     }
 }

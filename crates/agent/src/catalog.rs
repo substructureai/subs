@@ -5,7 +5,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
-use thiserror::Error;
 
 use crate::units::duration;
 use crate::{Profile, Provider};
@@ -13,16 +12,12 @@ use crate::{Profile, Provider};
 /// Where settings are looked up by name, when they are used.
 #[async_trait]
 pub trait Catalog: Send + Sync {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, CatalogError>;
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, CatalogError>;
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, CatalogError>;
+    async fn agent(&self, name: &str) -> Result<Option<Agent>, String>;
+    async fn llm(&self, name: &str) -> Result<Option<Llm>, String>;
+    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String>;
     /// What it says of `model` on model block `llm`, over what is found.
-    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, CatalogError>;
+    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String>;
 }
-
-#[derive(Debug, Error)]
-#[error("{0}")]
-pub struct CatalogError(pub String);
 
 /// An agent: its model and what it may use. Any other field is one
 /// worker's settings, by the worker's name, which only that worker reads.
@@ -151,23 +146,22 @@ pub struct Manifest {
 
 #[async_trait]
 impl Catalog for Manifest {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, CatalogError> {
+    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
         Ok(self.agents.get(name).cloned())
     }
 
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, CatalogError> {
+    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
         if let Some(variable) = self.unkeyed.get(name) {
-            let reason = format!("the llm {name} needs {variable} set");
-            return Err(CatalogError(reason));
+            return Err(format!("the llm {name} needs {variable} set"));
         }
         Ok(self.llms.get(name).cloned())
     }
 
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, CatalogError> {
+    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
         Ok(self.mcp.get(name).cloned())
     }
 
-    async fn model(&self, _llm: &str, model: &str) -> Result<Option<Profile>, CatalogError> {
+    async fn model(&self, _llm: &str, model: &str) -> Result<Option<Profile>, String> {
         Ok(self.models.get(model).cloned())
     }
 }

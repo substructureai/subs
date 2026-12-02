@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::error::ended;
 use crate::reply::arguments;
 use crate::{Delta, Error, Message, Part, Reply, Role, Stop, Usage};
 
@@ -78,7 +79,16 @@ impl Stream {
         }
         let chunk: Chunk = serde_json::from_str(data).map_err(|e| Error::Stream(e.to_string()))?;
         if let Some(error) = chunk.error {
-            return Err(Error::Stream(error.to_string()));
+            let code = &error["code"];
+            let busy = code.as_u64().is_some_and(|code| code >= 500)
+                || code == "server_error"
+                || error["type"] == "server_error";
+            let reason = error.to_string();
+            return Err(if busy {
+                Error::Unfinished(reason)
+            } else {
+                Error::Stream(reason)
+            });
         }
         if let Some(counts) = chunk.usage {
             let details = counts.prompt_tokens_details.unwrap_or_default();
@@ -136,7 +146,7 @@ impl Stream {
     /// Unfinished without a stop or the usage chunk asked for.
     pub fn finish(self) -> Result<Reply, Error> {
         let (Some(stop), Some(usage)) = (self.stop, self.usage) else {
-            return Err(Error::Unfinished);
+            return Err(ended());
         };
         let text = Some(self.text).filter(|t| !t.is_empty()).map(Part::text);
         let calls = self.calls.into_iter().map(|c| Part::ToolCall {

@@ -35,12 +35,12 @@ impl Toolbox {
     }
 
     pub async fn agent(&self, name: &str) -> Result<Agent, String> {
-        let agent = self.catalog.agent(name).await.map_err(say)?;
+        let agent = self.catalog.agent(name).await?;
         agent.ok_or_else(|| format!("no agent is named {name}"))
     }
 
     pub async fn llm(&self, name: &str) -> Result<Llm, String> {
-        let llm = self.catalog.llm(name).await.map_err(say)?;
+        let llm = self.catalog.llm(name).await?;
         llm.ok_or_else(|| format!("no llm is named {name}"))
     }
 
