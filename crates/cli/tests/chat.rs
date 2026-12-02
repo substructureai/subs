@@ -1,11 +1,12 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use actor_host::{Executor, Host, Run, SqliteBlobs, router};
 use async_trait::async_trait;
-use axum::Router;
 use axum::extract::State;
 use axum::routing::post;
+use axum::{Json, Router};
 use futures_util::stream;
 use serde_json::{Value, json};
 use subs_v2::{Config, chat, serve};
@@ -16,19 +17,42 @@ use tempfile::tempdir;
 use tokio::net::TcpListener;
 
 type Answers = Arc<Mutex<VecDeque<String>>>;
+type Requests = Arc<Mutex<Vec<Value>>>;
 
-/// A provider that streams `answers` in order, one per request.
-async fn provider(answers: Vec<String>) -> String {
+/// A provider that streams `answers` in order, one per request, and keeps
+/// the requests.
+async fn provider(answers: Vec<String>) -> (String, Requests) {
     let answers: Answers = Arc::new(Mutex::new(answers.into()));
-    let next = |State(answers): State<Answers>| async move {
+    let requests = Requests::default();
+    let next = |State((answers, requests)): State<(Answers, Requests)>,
+                Json(request): Json<Value>| async move {
+        requests.lock().unwrap().push(request);
         answers.lock().unwrap().pop_front().expect("an answer")
     };
     let app = Router::new()
         .route("/v1/chat/completions", post(next))
-        .with_state(answers);
+        .with_state((answers, requests.clone()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, requests)
+}
+
+/// Serves agent `default` on `provider`, with its database in `dir`.
+async fn served(provider: &str, dir: &Path) -> String {
+    let database = dir.join("sessions.db");
+    let config = Config::parse(&format!(
+        "database = {database:?}\nlisten = \"127.0.0.1:0\"\n\
+         [llm.gpt]\nprovider = \"openai\"\nbase_url = {provider:?}\n\
+         [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n"
+    ))
+    .unwrap();
+    let manifest = config
+        .manifest(|name| (name == "OPENAI_API_KEY").then(|| "key".into()))
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { serve(&config.database, Arc::new(manifest), listener).await });
     url
 }
 
@@ -51,26 +75,14 @@ async fn chat_once(url: &str, session: &str, line: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_typed_line_prints_the_models_answer() {
-    let provider = provider(vec![
+    let (provider, _) = provider(vec![
         include_str!("../../agent/tests/streams/openai.sse").to_owned(),
         answer("It declares one module."),
         answer("You're welcome."),
     ])
     .await;
     let dir = tempdir().unwrap();
-    let database = dir.path().join("sessions.db");
-    let config = Config::parse(&format!(
-        "database = {database:?}\nlisten = \"127.0.0.1:0\"\n\
-         [llm.gpt]\nprovider = \"openai\"\nbase_url = {provider:?}\n\
-         [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n"
-    ))
-    .unwrap();
-    let manifest = config
-        .manifest(|name| (name == "OPENAI_API_KEY").then(|| "key".into()))
-        .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { serve(&config.database, Arc::new(manifest), listener).await });
+    let url = served(&provider, dir.path()).await;
 
     let first = chat_once(&url, "s1", "What is in lib.rs?").await;
     let again = chat_once(&url, "s1", "Thanks").await;
@@ -159,4 +171,34 @@ async fn a_question_is_answered_with_the_next_line() {
         answers,
         [json!({"choice": "yes"}), json!({"text": "maybe later"})]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attached_file_goes_with_the_next_line() {
+    let (provider, requests) = provider(vec![answer("Read src first.")]).await;
+    let dir = tempdir().unwrap();
+    let url = served(&provider, dir.path()).await;
+    let notes = dir.path().join("notes.md");
+    std::fs::write(&notes, "# Notes\nRead src first.\n").unwrap();
+    let missing = dir.path().join("missing.md");
+    let lines = [
+        format!("/attach {}", notes.display()),
+        format!("/attach {}", missing.display()),
+        "What do they say?".to_owned(),
+    ];
+
+    let mut out = Vec::new();
+    chat(&url, "s1", None, stream::iter(lines), &mut out)
+        .await
+        .unwrap();
+
+    let out = String::from_utf8(out).unwrap();
+    let out: Vec<&str> = out.lines().collect();
+    assert_eq!(out[1], "[attached notes.md, text/markdown, 24 bytes]");
+    assert!(out[2].starts_with("[error] could not read "), "{}", out[2]);
+    assert_eq!(out[3], "Read src first.");
+    let sent = &requests.lock().unwrap()[0]["messages"][0]["content"];
+    let file = json!({"type": "text", "text": "File notes.md:\n# Notes\nRead src first.\n"});
+    let line = json!({"type": "text", "text": "What do they say?"});
+    assert_eq!(*sent, json!([file, line]));
 }

@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::mem;
+use std::path::Path;
 use std::pin::pin;
 
-use actor_host::Update;
-use anyhow::{Result, bail};
+use actor_host::{Blob, Update};
+use anyhow::{Context, Result, bail};
 use axum::body::Bytes;
 use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt};
@@ -13,7 +15,7 @@ use serde_json::{Value, json};
 use substructure::{
     Action, BRANCH, Branch, CallId, Close, Event, Fork, NewCall, Outcome, Position,
 };
-use substructure_agent::{MODEL, TOOL};
+use substructure_agent::{MODEL, Message, Part, TOOL};
 use uuid::Uuid;
 
 const MAIN: &str = "main";
@@ -23,8 +25,8 @@ const INTERRUPT: &str = "interrupt";
 
 /// Chats with `main` in `session` on the server at `url`, forking it with
 /// `agent`, or `default`, if it is new. Each of `lines` is a turn, or the
-/// answer to a question, and what `main` does goes to `out`. Ctrl-C
-/// cancels a turn.
+/// answer to a question, and what `main` does goes to `out`. `/attach PATH`
+/// attaches a file to the next turn. Ctrl-C cancels a turn.
 pub async fn chat(
     url: &str,
     session: &str,
@@ -34,19 +36,35 @@ pub async fn chat(
 ) -> Result<()> {
     let mut lines = lines.fuse();
     writeln!(out, "session {session}")?;
+    let url = url.trim_end_matches('/');
     let session = Session {
         http: Client::new(),
-        url: format!("{}/sessions/{session}", url.trim_end_matches('/')),
+        url: format!("{url}/sessions/{session}"),
+        blobs: format!("{url}/blobs"),
     };
     session.start(agent).await?;
+    let mut attached = Vec::new();
     while let Some(line) = lines.next().await {
         let text = line.trim();
         if text.is_empty() {
             continue;
         }
+        if let Some(path) = text.strip_prefix("/attach ") {
+            match session.attach(Path::new(path.trim())).await {
+                Ok((blob, name)) => {
+                    writeln!(out, "[attached {name}, {}, {} bytes]", blob.mime, blob.size)?;
+                    let name = Some(name);
+                    attached.push(Part::Blob { blob, name });
+                }
+                Err(error) => writeln!(out, "[error] {error:#}")?,
+            }
+            continue;
+        }
         let request = CallId(Uuid::new_v4().to_string());
         let mut updates = session.subscribe().await?;
-        session.send(&request, text).await?;
+        session
+            .send(&request, text, mem::take(&mut attached))
+            .await?;
         let mut screen = Screen::default();
         let mut interrupt = pin!(tokio::signal::ctrl_c());
         let mut cancelled = false;
@@ -79,6 +97,7 @@ pub async fn chat(
 struct Session {
     http: Client,
     url: String,
+    blobs: String,
 }
 
 impl Session {
@@ -108,12 +127,31 @@ impl Session {
         format!("{}/branches/{MAIN}", self.url)
     }
 
-    async fn send(&self, id: &CallId, text: &str) -> Result<()> {
+    /// Uploads the file at `path`, and names it.
+    async fn attach(&self, path: &Path) -> Result<(Blob, String)> {
+        let read = std::fs::read(path);
+        let bytes = read.with_context(|| format!("could not read {}", path.display()))?;
+        let mime = mime(path, &bytes);
+        let upload = self.http.post(&self.blobs).header("content-type", mime);
+        let uploaded = upload.body(bytes).send().await?.error_for_status()?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Ok((uploaded.json().await?, name.into_owned()))
+    }
+
+    /// Sends `text`, after the `attached` files if any.
+    async fn send(&self, id: &CallId, text: &str, attached: Vec<Part>) -> Result<()> {
+        let body = if attached.is_empty() {
+            json!(text)
+        } else {
+            let mut message = Message::user(text);
+            message.content.splice(0..0, attached);
+            json!(message)
+        };
         let send = Action::Send(NewCall {
             id: id.clone(),
             kind: BRANCH.into(),
             branch: MAIN.into(),
-            body: json!(text),
+            body,
             ..Default::default()
         });
         done(self.act(&send).await?).await
@@ -308,6 +346,26 @@ impl Screen {
             self.mid_line = false;
         }
         Ok(())
+    }
+}
+
+/// The type of the file at `path` by its extension, or else text if it is
+/// UTF-8.
+fn mime(path: &Path, bytes: &[u8]) -> &'static str {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match extension.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "yaml" | "yml" => "application/yaml",
+        "csv" => "text/csv",
+        "md" => "text/markdown",
+        _ if std::str::from_utf8(bytes).is_ok() => "text/plain",
+        _ => "application/octet-stream",
     }
 }
 
