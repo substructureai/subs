@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod provider;
+
 use serde_json::{Value, json};
 use substructure_agent::{
     Delta, Error, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool, render,
@@ -88,6 +90,11 @@ pub fn requests(path: &[Message], call: &ModelCall) -> Vec<Vec<u8>> {
         .filter(|&end| path[end - 1].role != Role::Assistant)
         .filter_map(|end| render(&path[..end], call).ok())
         .collect()
+}
+
+/// A stream of SSE data lines.
+pub fn sse(events: &[Value]) -> String {
+    events.iter().map(|e| format!("data: {e}\n")).collect()
 }
 
 /// Reads a whole stream, as the executor will line by line.

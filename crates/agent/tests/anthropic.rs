@@ -13,10 +13,6 @@ fn kinds(turn: &Value) -> Vec<&str> {
     blocks.iter().map(|b| b["type"].as_str().unwrap()).collect()
 }
 
-fn stream(events: &[Value]) -> String {
-    events.iter().map(|e| format!("data: {e}\n")).collect()
-}
-
 /// The last block of the last turn.
 fn tip(request: &Value) -> String {
     let turns = request["messages"].as_array().unwrap();
@@ -177,7 +173,7 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_turn() {
 
 #[test]
 fn thinking_between_tool_calls_comes_back_where_it_was() {
-    let sse = stream(&[
+    let sse = sse(&[
         json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"A"}}),
@@ -205,7 +201,7 @@ fn thinking_between_tool_calls_comes_back_where_it_was() {
 
 #[test]
 fn a_cut_off_tool_call_is_sent_an_object_input() {
-    let sse = stream(&[
+    let sse = sse(&[
         json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{}}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"src/li"}}),
@@ -226,7 +222,7 @@ fn a_cut_off_tool_call_is_sent_an_object_input() {
 
 #[test]
 fn a_stream_that_fails_or_stops_short_is_an_error() {
-    let failed = stream(&[
+    let failed = sse(&[
         json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
     ]);
     assert_eq!(

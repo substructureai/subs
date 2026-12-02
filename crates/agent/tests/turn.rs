@@ -1,0 +1,241 @@
+mod support;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use actor_host::{Executor, Host, Run, Update, Updates};
+use async_trait::async_trait;
+use axum::http::StatusCode;
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use substructure::{Action, BRANCH, Close, Command, Event, Fork, NewCall, Outcome, Position};
+use substructure_agent::{Api, MODEL, Message, ModelExecutor, Provider, Role, TOOL, Worker};
+use support::provider::{Answer, serve};
+use support::*;
+use tempfile::tempdir;
+use tokio::sync::Notify;
+
+const SESSION: &str = "session";
+
+/// Reads a file at once, except `a`, which waits for another tool to close
+/// first.
+struct Files;
+
+#[async_trait]
+impl Executor for Files {
+    async fn run(&self, run: Run) -> Command {
+        let path = run.body["arguments"]["path"].as_str().unwrap().to_owned();
+        if path == "a" {
+            let mut updates = run.host.subscribe(&run.session, 0).await.unwrap();
+            closed(&mut updates, TOOL).await;
+        }
+        Command::Act(Action::Close(Close {
+            body: Some(json!(format!("contents of {path}"))),
+            ..Close::new(run.call.id, Outcome::Ok)
+        }))
+    }
+}
+
+fn start(dir: &Path, url: &str) -> Arc<Host> {
+    let api = Api {
+        base_url: url.into(),
+        key: "key".into(),
+    };
+    let model = ModelExecutor::new(Some(api), None);
+    let executors = HashMap::from([
+        (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
+        (TOOL.to_owned(), Arc::new(Files) as Arc<dyn Executor>),
+    ]);
+    let worker = Worker {
+        template: model_call(Provider::Anthropic),
+    };
+    let workers = HashMap::from([("default".to_owned(), Arc::new(worker) as Arc<dyn Executor>)]);
+    Host::start(dir.join("sessions.db"), executors, workers).unwrap()
+}
+
+/// Starts `main` and sends it a turn.
+async fn turn(host: &Arc<Host>, text: &str) -> Updates {
+    let main = "main".into();
+    let fork = Action::Fork(Fork {
+        branch: "main".into(),
+        tip: None,
+        worker: "default".into(),
+    });
+    host.apply(SESSION, &main, Command::Act(fork))
+        .await
+        .unwrap();
+    let updates = host.subscribe(SESSION, 0).await.unwrap();
+    let send = Action::Send(NewCall {
+        id: "turn".into(),
+        kind: BRANCH.into(),
+        branch: main.clone(),
+        body: json!(text),
+        ..Default::default()
+    });
+    host.apply(SESSION, &main, Command::Act(send))
+        .await
+        .unwrap();
+    updates
+}
+
+async fn next(updates: &mut Updates) -> Update {
+    let next = tokio::time::timeout(Duration::from_secs(10), updates.next());
+    next.await
+        .expect("an update in time")
+        .expect("the stream goes on")
+}
+
+/// Waits for the next call of `kind` to close.
+async fn closed(updates: &mut Updates, kind: &str) -> (Outcome, Option<Value>) {
+    loop {
+        if let Update::Event { event, .. } = next(updates).await
+            && let Event::CallClosed {
+                call,
+                outcome,
+                body,
+                ..
+            } = *event
+            && call.kind == kind
+        {
+            return (outcome, body);
+        }
+    }
+}
+
+fn answer(text: &str) -> Answer {
+    Answer::Stream(sse(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+        json!({"type": "message_stop"}),
+    ]))
+}
+
+fn tool_use(index: usize, id: &str, path: &str) -> [Value; 2] {
+    let input = json!({ "path": path }).to_string();
+    [
+        json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": "read", "input": {}}}),
+        json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": input}}),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_calls_two_tools_and_answers() {
+    let [a, b] = [tool_use(0, "t1", "a"), tool_use(1, "t2", "b")];
+    let asks = sse(&[
+        &[json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}})][..],
+        &a,
+        &b,
+        &[json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}})],
+    ]
+    .concat());
+    let provider = serve(vec![Answer::Stream(asks), answer("Both are small.")]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url);
+
+    let mut updates = turn(&host, "Read a and b.").await;
+
+    let (outcome, body) = closed(&mut updates, BRANCH).await;
+    assert_eq!(outcome, Outcome::Ok);
+    assert_eq!(
+        body,
+        Some(serde_json::to_value(Message::assistant("Both are small.")).unwrap())
+    );
+    let tip = host
+        .branch(SESSION, &"main".into())
+        .unwrap()
+        .unwrap()
+        .tip
+        .unwrap();
+    let path: Vec<Message> = host
+        .path(SESSION, &tip)
+        .unwrap()
+        .into_iter()
+        .map(|node| serde_json::from_value(node.body).unwrap())
+        .collect();
+    let roles: Vec<Role> = path.iter().map(|m| m.role).collect();
+    use Role::*;
+    assert_eq!(roles, [User, Assistant, Tool, Tool, Assistant]);
+    assert_eq!(path[2], Message::tool("t1", "contents of a"));
+    assert_eq!(path[3], Message::tool("t2", "contents of b"));
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_extends(&requests[1], &requests[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_provider_is_tried_again_within_one_attempt() {
+    let busy = Answer::Status(StatusCode::TOO_MANY_REQUESTS, String::new());
+    let provider = serve(vec![busy, answer("Hello.")]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url);
+
+    let mut updates = turn(&host, "Hi.").await;
+
+    assert_eq!(closed(&mut updates, MODEL).await.0, Outcome::Ok);
+    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let attempts: Vec<u32> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::CallDispatched { call, attempt, .. } if call.kind == MODEL => Some(*attempt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attempts, [1]);
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_error_fails_the_model_call_and_the_turn() {
+    let error = json!({"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens is too large"}});
+    let provider = serve(vec![Answer::Status(
+        StatusCode::BAD_REQUEST,
+        error.to_string(),
+    )])
+    .await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url);
+
+    let mut updates = turn(&host, "Hi.").await;
+
+    let reason = json!("400 Bad Request: max_tokens is too large");
+    assert_eq!(
+        closed(&mut updates, MODEL).await,
+        (Outcome::Error, Some(reason.clone()))
+    );
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Error, Some(reason))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_turn_stops_the_model_mid_stream() {
+    let dropped = Arc::new(Notify::new());
+    let start_of = sse(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Once"}}),
+    ]);
+    let provider = serve(vec![Answer::Hang(start_of, dropped.clone())]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url);
+    let mut updates = turn(&host, "Tell me a story.").await;
+    loop {
+        if let Update::Progress { body, .. } = next(&mut updates).await {
+            assert_eq!(body, json!({"text": "Once"}));
+            break;
+        }
+    }
+
+    let cancel = Close::new("turn".into(), Outcome::Cancelled);
+    let cancel = Command::Act(Action::Close(cancel));
+    host.apply(SESSION, &"main".into(), cancel).await.unwrap();
+
+    assert_eq!(closed(&mut updates, MODEL).await.0, Outcome::Cancelled);
+    let stopped = tokio::time::timeout(Duration::from_secs(10), dropped.notified());
+    stopped.await.expect("the provider's stream is dropped");
+}

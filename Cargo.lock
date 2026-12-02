@@ -3465,9 +3465,17 @@ dependencies = [
 name = "substructure-agent"
 version = "0.1.0"
 dependencies = [
+ "actor-host",
+ "async-trait",
+ "axum",
+ "futures-util",
+ "reqwest",
  "serde",
  "serde_json",
+ "substructure",
+ "tempfile",
  "thiserror 2.0.18",
+ "tokio",
 ]
 
 [[package]]
