@@ -4,7 +4,7 @@ use serde_json::json;
 use substructure::Command;
 
 use crate::{
-    Actions, Config, File, ModelCall, Rules, Settings, Toolbox, Turn, command, read_attachment,
+    Actions, Config, FILES, ModelCall, Rules, Settings, Toolbox, Turn, command, read_attachment,
     user,
 };
 
@@ -60,17 +60,14 @@ impl Worker {
         rules: &Rules,
     ) -> Result<Actions, String> {
         let mut actions = Actions::new(turn);
-        let attach = async |message, whole: bool| {
-            let not_shown = |file: &File| rules.not_shown(file).filter(|_| !whole);
-            self.0.attach(message, &not_shown).await
-        };
+        let attach = async |message| self.0.attach(message, &|file| rules.not_shown(file)).await;
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
         if !turn.model_asked() {
             match user(request) {
                 Ok(message) => {
-                    actions.append(&attach(message, false).await?);
+                    actions.append(&attach(message).await?);
                     actions.ask_model(call);
                 }
                 Err(reason) => actions.fail(reason),
@@ -83,8 +80,9 @@ impl Worker {
                 Some(Err(reason)) => actions.fail(reason),
                 None => {
                     if let Some(result) = rules.tool_result(closed) {
-                        let whole = rules.shows_whole(closed);
-                        actions.append(&attach(result, whole).await?);
+                        let read = closed.call.kind == FILES;
+                        let result = if read { result } else { attach(result).await? };
+                        actions.append(&result);
                     }
                 }
             }

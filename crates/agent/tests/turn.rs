@@ -553,7 +553,7 @@ async fn an_mcp_result_is_kept_whole_and_the_worker_names_what_it_does_not_show(
         ("text/plain".into(), 8, Some("notes.txt".into()))
     );
     let link = json!({"type": "resource_link", "uri": "file:///big.log", "name": "big.log"});
-    let Part::Text { text } = &result[5] else {
+    let Part::Text { text, .. } = &result[5] else {
         panic!("text: {:?}", result[5]);
     };
     assert_eq!(serde_json::from_str::<Value>(text).unwrap(), link);
@@ -835,7 +835,7 @@ fn max_inline(bytes: u64) -> BTreeMap<String, Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_big_tool_result_is_kept_as_a_blob_named_and_read_with_read_attachment() {
+async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment() {
     let big = mcp::big();
     let hash = Blob::new(big.as_bytes()).unwrap().hash;
     let read = asks(&[
@@ -856,8 +856,8 @@ async fn a_big_tool_result_is_kept_as_a_blob_named_and_read_with_read_attachment
 
     let (_, body) = closed(&mut updates, MCP).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let blob = json!({"type": "blob", "hash": hash, "size": big.len(), "mime": "text/plain"});
-    assert_eq!(body, Some(json!([blob])));
+    let kept = json!({"type": "text", "blob": hash, "size": big.len()});
+    assert_eq!(body, Some(json!([kept])));
     let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
     let longest = events.iter().map(|event| json!(event).to_string().len());
     assert!(longest.max().unwrap() < MAX_TEXT_PART as usize);
@@ -878,10 +878,11 @@ async fn a_big_tool_result_is_kept_as_a_blob_named_and_read_with_read_attachment
         {"type": "text", "text": "[lines 2-3 of 2048]"},
     ]);
     assert_eq!(result("t2"), two);
-    let most = result("t3");
-    assert_eq!(most[0]["type"], "document");
-    assert_eq!(most[0]["source"]["data"], lines[..2000].join("\n"));
-    assert_eq!(most[1]["text"], "[lines 1-2000 of 2048]");
+    let most = json!([
+        {"type": "text", "text": lines[..2000].join("\n")},
+        {"type": "text", "text": "[lines 1-2000 of 2048]"},
+    ]);
+    assert_eq!(result("t3"), most);
 }
 
 /// A turn of an agent with a 20 KB prompt and 52 tools whose model calls

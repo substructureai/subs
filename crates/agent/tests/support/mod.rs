@@ -6,12 +6,38 @@ pub mod provider;
 
 use std::collections::HashMap;
 
-use actor_host::Blob;
+use std::sync::Mutex;
+
+use actor_host::{Blob, BlobError, Blobs};
+use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure_agent::{
     Contents, Delta, Error, MCP, Message, ModelCall, Parser, Part, Provider, Reply, Role, Settings,
     Tool, render,
 };
+
+/// Blobs in memory, which can be lost.
+#[derive(Default)]
+pub struct Memory(Mutex<HashMap<String, Vec<u8>>>);
+
+impl Memory {
+    pub fn wipe(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
+#[async_trait]
+impl Blobs for Memory {
+    async fn put(&self, bytes: Vec<u8>) -> Result<Blob, BlobError> {
+        let blob = Blob::new(&bytes)?;
+        self.0.lock().unwrap().insert(blob.hash.clone(), bytes);
+        Ok(blob)
+    }
+
+    async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
+        Ok(self.0.lock().unwrap().get(hash).cloned())
+    }
+}
 
 /// A current model.
 pub fn model(provider: Provider) -> &'static str {
@@ -84,9 +110,7 @@ pub fn conversation(provider: Provider) -> Vec<Message> {
         Message::user("What's in src?"),
         assistant(vec![
             thought(provider, "Look first."),
-            Part::Text {
-                text: "Let me look.".into(),
-            },
+            Part::text("Let me look."),
             call("c1", "src"),
             thought(provider, "And the readme."),
             call("c2", "README"),
@@ -130,9 +154,7 @@ pub fn attached(provider: Provider) -> (Vec<Message>, Contents) {
     if let Part::Blob { shown, .. } = &mut log {
         *shown = false;
     }
-    let named = Part::Text {
-        text: "File log.txt is not shown.".into(),
-    };
+    let named = Part::text("File log.txt is not shown.");
     let mut path = conversation(provider);
     path[0]
         .content

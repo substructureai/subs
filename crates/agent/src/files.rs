@@ -42,7 +42,8 @@ impl FilesExecutor {
         let path = path(run)?;
         let parts = path.iter().flat_map(|message| &message.content);
         let mime = parts.into_iter().find_map(|part| match part {
-            Part::Blob { hash: h, mime, .. } if h == hash => Some(mime),
+            Part::Blob { hash: h, mime, .. } if h == hash => Some(mime.as_str()),
+            Part::Text { blob: Some(h), .. } if h == hash => Some("text/plain"),
             _ => None,
         });
         let mime = mime.ok_or_else(|| format!("no file here has blob {hash}"))?;
@@ -81,7 +82,7 @@ impl Executor for FilesExecutor {
         let (id, blobs) = (run.call.id.clone(), &*self.blobs);
         let close = match self.run_tool(&run).await {
             Ok((text, range)) => {
-                let parts = vec![Part::Text { text }];
+                let parts = vec![Part::text(text)];
                 let close = close_with_parts(blobs, self.max_text_part, id, Outcome::Ok, parts);
                 Close {
                     attributes: Some(range),

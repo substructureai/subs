@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::blob::{Inline, inline};
+use crate::blob::{Inline, inline, text};
 use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role, Settings};
 
 const MAX_TOKENS: u64 = 64_000;
@@ -118,8 +118,14 @@ fn blocks(content: &[Part], contents: &Contents) -> Result<Vec<Value>, Error> {
     content
         .iter()
         .filter_map(|part| match part {
-            Part::Text { text } if text.is_empty() => None,
-            Part::Text { text } => Some(Ok(json!({"type": "text", "text": text}))),
+            Part::Text { shown: false, .. } => None,
+            Part::Text {
+                text: inline, blob, ..
+            } => match text(inline, blob.as_deref(), contents) {
+                Ok(text) if text.is_empty() => None,
+                Ok(text) => Some(Ok(json!({"type": "text", "text": text}))),
+                Err(error) => Some(Err(error)),
+            },
             Part::ToolCall {
                 id,
                 name,

@@ -3,10 +3,12 @@ mod support;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use actor_host::Blobs;
+
 use serde_json::Value;
 use substructure_agent::{Agent, Manifest, McpExecutor, McpServer, Settings, Tool, Toolbox};
 use support::host::{MAX_TEXT_PART, blobs};
-use support::mcp;
+use support::{Memory, mcp};
 use tempfile::tempdir;
 
 fn agent(mcp: &[&str]) -> Agent {
@@ -79,4 +81,21 @@ async fn equal_settings_have_one_hash_however_they_are_written() {
     };
     assert_eq!(written.bytes(), rewritten.bytes());
     assert_eq!(hash(&first, &written).await, hash(&first, &rewritten).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_are_stored_again_after_the_store_loses_them() {
+    let catalog = Arc::new(Manifest::default());
+    let blobs = Arc::new(Memory::default());
+    let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
+    let toolbox = Toolbox::new(catalog, blobs.clone(), Arc::new(mcp));
+    let agent = agent(&[]);
+    let settings = toolbox.settings(&agent).await.unwrap();
+
+    let first = toolbox.model_call(&agent, &settings).await.unwrap();
+    blobs.wipe();
+    let again = toolbox.model_call(&agent, &settings).await.unwrap();
+
+    assert_eq!(first.settings, again.settings);
+    assert!(blobs.get(&again.settings).await.unwrap().is_some());
 }

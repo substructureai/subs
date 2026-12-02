@@ -3,7 +3,7 @@ use std::mem;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::blob::{Inline, inline};
+use crate::blob::{Inline, inline, text};
 use crate::{Contents, Error, Message, ModelCall, Part, Role, Settings};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
@@ -81,7 +81,13 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
     let mut calls = Vec::new();
     for part in &message.content {
         match part {
-            Part::Text { text } => content.push(json!({"type": "text", "text": text})),
+            Part::Text { shown: false, .. } => {}
+            Part::Text {
+                text: inline, blob, ..
+            } => {
+                let text = text(inline, blob.as_deref(), contents)?;
+                content.push(json!({"type": "text", "text": text}));
+            }
             Part::Blob { shown: false, .. } => {}
             Part::Blob {
                 hash, mime, name, ..

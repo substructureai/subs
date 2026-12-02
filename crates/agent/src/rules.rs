@@ -88,15 +88,9 @@ impl Rules {
         let mut result = closed.tool_result()?;
         let range = closed.attributes.as_ref().filter(|_| reads(closed));
         if let Some(range) = range.and_then(lines) {
-            result.content.push(Part::Text { text: range });
+            result.content.push(Part::text(range));
         }
         Some(result)
-    }
-
-    /// A read's lines are shown whole: naming them would only ask for
-    /// another read.
-    pub fn shows_whole(&self, closed: &Closed) -> bool {
-        reads(closed)
     }
 }
 

@@ -208,7 +208,7 @@ impl Stream {
             .blocks
             .into_iter()
             .filter_map(|block| match block {
-                Block::Text(text) => Some(Part::Text { text }),
+                Block::Text(text) => Some(Part::text(text)),
                 Block::Thinking {
                     thinking,
                     signature,

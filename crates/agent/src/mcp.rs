@@ -118,7 +118,7 @@ impl McpExecutor {
         let mut parts = Vec::new();
         for block in result.content {
             parts.push(match block {
-                ContentBlock::Text(text) => Part::Text { text: text.text },
+                ContentBlock::Text(text) => Part::text(text.text),
                 ContentBlock::Image(image) => {
                     let bytes = decode(&image.data)?;
                     self.blob(bytes, image.mime_type, None).await?
@@ -227,7 +227,7 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
 
 fn json_text(value: &impl Serialize) -> Part {
     let text = serde_json::to_string(value).expect("plain data");
-    Part::Text { text }
+    Part::text(text)
 }
 
 fn decode(base64: &str) -> Result<Vec<u8>, String> {

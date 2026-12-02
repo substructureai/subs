@@ -138,9 +138,7 @@ impl Stream {
         let (Some(stop), Some(usage)) = (self.stop, self.usage) else {
             return Err(Error::Unfinished);
         };
-        let text = Some(self.text)
-            .filter(|t| !t.is_empty())
-            .map(|text| Part::Text { text });
+        let text = Some(self.text).filter(|t| !t.is_empty()).map(Part::text);
         let calls = self.calls.into_iter().map(|c| Part::ToolCall {
             id: c.id,
             name: c.name,

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use base64::Engine;
@@ -75,6 +76,20 @@ pub fn inline(
             text: String::from_utf8_lossy(bytes).into_owned(),
         },
     })
+}
+
+/// A text part's text: `text`, or the text kept in blob `hash`.
+pub fn text<'a>(
+    text: &'a str,
+    hash: Option<&str>,
+    contents: &'a Contents,
+) -> Result<Cow<'a, str>, Error> {
+    let Some(hash) = hash else {
+        return Ok(Cow::Borrowed(text));
+    };
+    let bytes = contents.get(hash);
+    let bytes = bytes.ok_or_else(|| Error::Unstored(hash.to_owned()))?;
+    Ok(String::from_utf8_lossy(bytes))
 }
 
 /// `image/png` of `Image/PNG; x=y`.

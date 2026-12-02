@@ -81,10 +81,13 @@ impl ModelExecutor {
     async fn contents(&self, path: &[Message]) -> Result<Contents, String> {
         let mut contents = Contents::new();
         let parts = path.iter().flat_map(|message| &message.content);
-        for part in parts {
-            if let Part::Blob { hash, .. } = part
-                && !contents.contains_key(hash)
-            {
+        let hashes = parts.filter_map(|part| match part {
+            Part::Blob { hash, .. } => Some(hash),
+            Part::Text { blob, .. } => blob.as_ref(),
+            _ => None,
+        });
+        for hash in hashes {
+            if !contents.contains_key(hash) {
                 let found = self.blobs.get(hash).await.map_err(say)?;
                 let bytes = found.ok_or_else(|| say(Error::Unstored(hash.clone())))?;
                 contents.insert(hash.clone(), bytes);

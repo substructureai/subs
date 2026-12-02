@@ -57,7 +57,7 @@ impl Message {
     fn new(role: Role, text: impl Into<String>) -> Self {
         Self {
             role,
-            content: vec![Part::Text { text: text.into() }],
+            content: vec![Part::text(text)],
             tool_call_id: None,
             error: false,
         }
@@ -75,8 +75,20 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Part {
+    /// Text, inline or kept in a blob, as a big tool output is. Kept text
+    /// means and renders the same as inline text.
     Text {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         text: String,
+        /// The hash of the blob that holds the text instead of `text`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blob: Option<String>,
+        /// The kept text's size in bytes.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        size: u64,
+        /// Sent to the model. Text not shown is named in a text part.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        shown: bool,
     },
     ToolCall {
         id: String,
@@ -85,10 +97,7 @@ pub enum Part {
     },
     /// One block of what the model thought, as `provider` sent it. It goes
     /// back only to that provider, unchanged: Anthropic checks signatures.
-    Reasoning {
-        provider: Provider,
-        block: Value,
-    },
+    Reasoning { provider: Provider, block: Value },
     /// A file: stored bytes, and what they are.
     Blob {
         hash: String,
@@ -102,10 +111,26 @@ pub enum Part {
     },
 }
 
+impl Part {
+    /// Inline text.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text {
+            text: text.into(),
+            blob: None,
+            size: 0,
+            shown: true,
+        }
+    }
+}
+
 fn yes() -> bool {
     true
 }
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }

@@ -155,9 +155,7 @@ impl Closed {
         let id = self.body["tool_call_id"].as_str()?;
         let content = match serde_json::from_value(self.result.clone()) {
             Ok(parts) => parts,
-            Err(_) => vec![Part::Text {
-                text: text(&self.result),
-            }],
+            Err(_) => vec![Part::text(text(&self.result))],
         };
         Some(Message {
             role: Role::Tool,

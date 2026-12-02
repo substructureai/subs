@@ -21,7 +21,7 @@
 //! A tool names the kind of call that runs it: `mcp` for MCP tools,
 //! `files` for file tools, or a custom worker's own kind and executor. An
 //! executor that returns parts can close with [`close_with_parts`], which
-//! keeps big text as a blob.
+//! keeps big text in a blob.
 //!
 //! ```ignore
 //! struct Echo(Toolbox);
