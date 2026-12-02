@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
-use substructure::Outcome;
+use substructure::{Action, Outcome};
 
 use crate::error::say;
 use crate::{Agent, Closed, FILES, File, Kind, Llm, Message, Part};
@@ -61,16 +61,16 @@ impl Rules {
         }
     }
 
-    /// `answer` with each `read_attachment` call's lines set, and at most
-    /// `lines` of them.
-    pub fn clamp(&self, mut answer: Message) -> Message {
-        for part in &mut answer.content {
-            if let Part::ToolCall {
-                name, arguments, ..
-            } = part
-                && name == "read_attachment"
-                && arguments.is_object()
+    /// Sets each `read_attachment` call's lines in `actions`, at most
+    /// `lines` of them. The model's answer keeps what it asked for.
+    pub fn clamp(&self, actions: &mut [Action]) {
+        for action in actions {
+            if let Action::Call(call) = action
+                && call.kind == FILES
+                && call.body["name"] == "read_attachment"
+                && call.body["arguments"].is_object()
             {
+                let arguments = &mut call.body["arguments"];
                 let line = |key: &str| arguments[key].as_u64();
                 let start = line("start_line").unwrap_or(1).max(1);
                 let most = start + self.lines - 1;
@@ -79,7 +79,6 @@ impl Rules {
                 arguments["end_line"] = json!(end);
             }
         }
-        answer
     }
 
     /// `closed`'s tool result, with what `read_attachment` read written as

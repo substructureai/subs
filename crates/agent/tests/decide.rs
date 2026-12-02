@@ -6,7 +6,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    FILES, MCP, MODEL, Manifest, McpExecutor, Message, Part, Provider, Rules, Toolbox, Turn, Worker,
+    FILES, MCP, MODEL, Manifest, McpExecutor, Message, Part, Provider, Rules, Toolbox, Turn,
+    Worker, read_attachment,
 };
 use support::host::blobs;
 use support::*;
@@ -28,7 +29,8 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         text: None,
         lines: 2000,
     };
-    let call = model_call(Provider::Anthropic);
+    let mut call = model_call(Provider::Anthropic);
+    call.tools.push(read_attachment());
     worker.turn(&turn, &call, &rules).await.unwrap().list
 }
 
@@ -284,36 +286,60 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
 }
 
-#[test]
-fn a_read_is_of_at_most_the_rules_lines() {
-    let rules = Rules {
-        image: 0,
-        pdf: 0,
-        text: Some(10),
-        lines: 100,
+#[tokio::test]
+async fn a_read_is_clamped_in_its_call_and_the_answer_is_stored_as_given() {
+    let read = |id: &str, arguments: Value| Part::ToolCall {
+        id: id.into(),
+        name: "read_attachment".into(),
+        arguments,
     };
-    let read = |arguments: Value| {
-        let answer = assistant(vec![Part::ToolCall {
-            id: "t1".into(),
-            name: "read_attachment".into(),
-            arguments,
-        }]);
-        match &rules.clamp(answer).content[0] {
-            Part::ToolCall { arguments, .. } => (
-                arguments["start_line"].clone(),
-                arguments["end_line"].clone(),
-            ),
-            part => panic!("a tool call: {part:?}"),
-        }
-    };
+    let answer = assistant(vec![
+        read("t1", json!({"blob": "h"})),
+        read(
+            "t2",
+            json!({"blob": "h", "start_line": 50, "end_line": 5000}),
+        ),
+        read("t3", json!({"blob": "h", "start_line": 2, "end_line": 3})),
+    ]);
+    let reply = serde_json::to_vec(&answer).unwrap();
+    let question = call("m1", MODEL, Some("question"));
+    let context = [
+        opened(call("turn", BRANCH, None), json!("Read it.")),
+        appended("question", &Message::user("Read it.")),
+        opened(question.clone(), Value::Null),
+    ];
+    let new = [closed(
+        question,
+        Outcome::Ok,
+        serde_json::from_slice(&reply).unwrap(),
+    )];
 
-    assert_eq!(read(json!({"blob": "h"})), (json!(1), json!(100)));
+    let actions = decide(&context, &new, "question").await;
+
+    let Action::Append { body, .. } = &actions[0] else {
+        panic!("the answer first: {actions:?}");
+    };
+    let stored: Message = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(serde_json::to_vec(&stored).unwrap(), reply);
+    let ranges: Vec<(Value, Value)> = actions[1..]
+        .iter()
+        .map(|action| match action {
+            Action::Call(call) if call.kind == FILES => {
+                let arguments = &call.body["arguments"];
+                (
+                    arguments["start_line"].clone(),
+                    arguments["end_line"].clone(),
+                )
+            }
+            action => panic!("a files call: {action:?}"),
+        })
+        .collect();
     assert_eq!(
-        read(json!({"blob": "h", "start_line": 50, "end_line": 500})),
-        (json!(50), json!(149))
-    );
-    assert_eq!(
-        read(json!({"blob": "h", "start_line": 2, "end_line": 3})),
-        (json!(2), json!(3))
+        ranges,
+        [
+            (json!(1), json!(2000)),
+            (json!(50), json!(2049)),
+            (json!(2), json!(3)),
+        ]
     );
 }

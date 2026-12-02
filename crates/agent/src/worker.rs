@@ -71,7 +71,7 @@ impl Worker {
         }
         for closed in turn.closed.iter().filter(|_| !turn.reset) {
             match closed.answer() {
-                Some(Ok(answer)) => actions.follow(&rules.clamp(answer), call),
+                Some(Ok(answer)) => actions.follow(&answer, call),
                 Some(Err(reason)) => actions.fail(reason),
                 None => {
                     if let Some(result) = rules.tool_result(closed) {
@@ -83,6 +83,7 @@ impl Worker {
         if (turn.reset || !turn.closed.is_empty()) && actions.idle() {
             actions.ask_model(call);
         }
+        rules.clamp(&mut actions.list);
         Ok(actions)
     }
 }
