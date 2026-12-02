@@ -4,7 +4,8 @@ use serde_json::json;
 use substructure::Command;
 
 use crate::{
-    Actions, Config, File, ModelCall, Rules, Toolbox, Turn, command, read_attachment, user,
+    Actions, Config, File, ModelCall, Rules, Settings, Toolbox, Turn, command, read_attachment,
+    user,
 };
 
 /// The default worker. Each decision runs the agent its branch names, as
@@ -35,12 +36,13 @@ impl Worker {
         } else if turn.request.is_some() {
             let agent = config.apply(self.0.agent(&turn.branch.worker).await?);
             let rules = Rules::of(&self.0.llm(&agent.llm).await?, &agent)?;
-            let mut call = self.0.model_call(&agent).await?;
-            call.cache_key = Some(run.session.clone());
+            let mut settings = self.0.settings(&agent).await?;
+            settings.cache_key = Some(run.session.clone());
             if rules.text.is_some() {
-                call.offer(read_attachment())?;
+                settings.offer(read_attachment())?;
             }
-            actions = self.turn(&turn, &call, &rules).await?;
+            let call = self.0.model_call(&agent, &settings).await?;
+            actions = self.turn(&turn, &call, &settings, &rules).await?;
         }
         actions.state = Some(json!({ "config": config }));
         Ok(actions)
@@ -54,6 +56,7 @@ impl Worker {
         &self,
         turn: &Turn,
         call: &ModelCall,
+        settings: &Settings,
         rules: &Rules,
     ) -> Result<Actions, String> {
         let mut actions = Actions::new(turn);
@@ -76,7 +79,7 @@ impl Worker {
         }
         for closed in turn.closed.iter().filter(|_| !turn.reset) {
             match closed.answer() {
-                Some(Ok(answer)) => actions.follow(&answer, call),
+                Some(Ok(answer)) => actions.follow(&answer, settings),
                 Some(Err(reason)) => actions.fail(reason),
                 None => {
                     if let Some(result) = rules.tool_result(closed) {

@@ -9,25 +9,29 @@ use std::collections::HashMap;
 use actor_host::Blob;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Contents, Delta, Error, MCP, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool,
+    Contents, Delta, Error, MCP, Message, Parser, Part, Provider, Reply, Role, Settings, Tool,
     render,
 };
 
-/// A current model with an effort, so thinking settings are in the bytes.
-pub fn model_call(provider: Provider) -> ModelCall {
-    let (llm, model, effort) = match provider {
-        Provider::Anthropic => ("claude", "claude-opus-5-5", "high"),
-        Provider::Openai => ("gpt", "gpt-5.1", "medium"),
+/// A current model.
+pub fn model(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Anthropic => "claude-opus-5-5",
+        Provider::Openai => "gpt-5.1",
+    }
+}
+
+/// Settings with an effort, so thinking settings are in the bytes.
+pub fn settings(provider: Provider) -> Settings {
+    let effort = match provider {
+        Provider::Anthropic => "high",
+        Provider::Openai => "medium",
     };
-    ModelCall {
-        llm: llm.into(),
-        model: model.into(),
+    Settings {
         system: "You are a careful engineer.".into(),
         tools: vec![tool("ls"), tool("read")],
-        max_tokens: None,
         effort: Some(effort.into()),
-        cache_key: None,
-        cache_ttl: None,
+        ..Settings::default()
     }
 }
 
@@ -136,14 +140,14 @@ pub fn cases(provider: Provider) -> [(Vec<Message>, Contents); 2] {
 /// the last of a run of tool results.
 pub fn requests(
     path: &[Message],
-    call: &ModelCall,
+    settings: &Settings,
     provider: Provider,
     contents: &Contents,
 ) -> Vec<Vec<u8>> {
     let last_of_run = |end: usize| path.get(end).is_none_or(|next| next.role != Role::Tool);
     (1..=path.len())
         .filter(|&end| path[end - 1].role != Role::Assistant && last_of_run(end))
-        .map(|end| render(&path[..end], call, provider, contents).unwrap())
+        .map(|end| render(&path[..end], model(provider), settings, provider, contents).unwrap())
         .collect()
 }
 

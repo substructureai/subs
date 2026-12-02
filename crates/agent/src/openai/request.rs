@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::blob::{Inline, inline};
-use crate::{Contents, Error, Message, ModelCall, Part, Role};
+use crate::{Contents, Error, Message, Part, Role, Settings};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
 #[derive(Serialize)]
@@ -23,17 +23,22 @@ struct Request<'a> {
     messages: Vec<Value>,
 }
 
-pub fn render(path: &[Message], call: &ModelCall, contents: &Contents) -> Result<Vec<u8>, Error> {
-    let system =
-        (!call.system.is_empty()).then(|| json!({"role": "system", "content": call.system}));
+pub fn render(
+    path: &[Message],
+    model: &str,
+    settings: &Settings,
+    contents: &Contents,
+) -> Result<Vec<u8>, Error> {
+    let system = (!settings.system.is_empty())
+        .then(|| json!({"role": "system", "content": settings.system}));
     let request = Request {
-        model: &call.model,
-        max_completion_tokens: call.max_tokens,
-        reasoning_effort: call.effort.as_deref(),
-        prompt_cache_key: call.cache_key.as_deref(),
+        model,
+        max_completion_tokens: settings.max_tokens,
+        reasoning_effort: settings.effort.as_deref(),
+        prompt_cache_key: settings.cache_key.as_deref(),
         stream: true,
         stream_options: json!({"include_usage": true}),
-        tools: call
+        tools: settings
             .tools
             .iter()
             .map(|t| {

@@ -17,13 +17,13 @@ use substructure::{
 };
 use substructure_agent::{
     Actions, Agent, Catalog, FILES, File, FilesExecutor, Kind, Llm, MCP, MODEL, Manifest,
-    McpExecutor, McpServer, Message, ModelCall, ModelExecutor, Provider, Role, Tool, Toolbox, Turn,
+    McpExecutor, McpServer, Message, ModelExecutor, Provider, Role, Settings, Tool, Toolbox, Turn,
     command, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve};
 use support::sse;
-use support::{mcp, model_call};
+use support::{mcp, model, settings};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -44,7 +44,8 @@ impl ShowAll {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run)?;
         let agent = self.0.agent(&turn.branch.worker).await?;
-        let call = self.0.model_call(&agent).await?;
+        let settings = self.0.settings(&agent).await?;
+        let call = self.0.model_call(&agent, &settings).await?;
         let mut actions = Actions::new(&turn);
         let Some(request) = &turn.request else {
             return Ok(actions);
@@ -55,7 +56,7 @@ impl ShowAll {
         }
         for closed in turn.closed.iter().filter(|_| !turn.reset) {
             match closed.answer() {
-                Some(Ok(answer)) => actions.follow(&answer, &call),
+                Some(Ok(answer)) => actions.follow(&answer, &settings),
                 Some(Err(reason)) => actions.fail(reason),
                 None => {}
             }
@@ -85,8 +86,9 @@ impl SearchBig {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run)?;
         let agent = self.toolbox.agent(&turn.branch.worker).await?;
-        let mut call = self.toolbox.model_call(&agent).await?;
-        call.offer(search_file(self.kind))?;
+        let mut settings = self.toolbox.settings(&agent).await?;
+        settings.offer(search_file(self.kind))?;
+        let call = self.toolbox.model_call(&agent, &settings).await?;
         let mut actions = Actions::new(&turn);
         let Some(request) = &turn.request else {
             return Ok(actions);
@@ -97,7 +99,7 @@ impl SearchBig {
         }
         for closed in turn.closed.iter().filter(|_| !turn.reset) {
             match (closed.answer(), closed.tool_result()) {
-                (Some(Ok(answer)), _) => actions.follow(&answer, &call),
+                (Some(Ok(answer)), _) => actions.follow(&answer, &settings),
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, Some(result)) => actions.append(&result),
                 (None, None) => {}
@@ -163,14 +165,15 @@ impl AskFirst {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run)?;
         let agent = self.0.agent(&turn.branch.worker).await?;
-        let call = self.0.model_call(&agent).await?;
+        let settings = self.0.settings(&agent).await?;
+        let call = self.0.model_call(&agent, &settings).await?;
         let asking = |tool: &Tool| Tool {
             kind: INTERRUPT.into(),
             ..tool.clone()
         };
-        let ask = ModelCall {
-            tools: call.tools.iter().map(asking).collect(),
-            ..call.clone()
+        let ask = Settings {
+            tools: settings.tools.iter().map(asking).collect(),
+            ..settings.clone()
         };
         let mut actions = Actions::new(&turn);
         let Some(request) = &turn.request else {
@@ -188,7 +191,7 @@ impl AskFirst {
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, INTERRUPT) if closed.outcome == Outcome::Ok => {
                     let name = asked["name"].as_str().unwrap_or_default();
-                    let tool = call.tool(name).ok_or("no such tool")?;
+                    let tool = settings.tool(name).ok_or("no such tool")?;
                     actions.run_tool(tool, id, &asked["arguments"]);
                 }
                 (None, INTERRUPT) => actions.append(&Message::failed(id, "The person said no.")),
@@ -205,12 +208,12 @@ impl AskFirst {
 /// Agent `default` on an Anthropic model block at `url`, with the tools of
 /// MCP server `mcp` if given, and the default worker's `max_inline` set.
 fn manifest(url: &str, mcp: Option<String>) -> Manifest {
-    let call = model_call(Provider::Anthropic);
+    let settings = settings(Provider::Anthropic);
     let agent = Agent {
         llm: "claude".into(),
-        model: call.model,
-        effort: call.effort,
-        system: call.system,
+        model: model(Provider::Anthropic).into(),
+        effort: settings.effort,
+        system: settings.system,
         mcp: mcp.iter().map(|_| "files".to_owned()).collect(),
         workers: [("default".into(), json!({"max_inline": 10}))].into(),
     };

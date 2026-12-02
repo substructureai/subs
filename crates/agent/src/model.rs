@@ -10,7 +10,8 @@ use substructure::{Action, Close, Command, Outcome};
 
 use crate::error::say;
 use crate::{
-    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Provider, Reply, render,
+    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Provider, Reply, Settings,
+    render,
 };
 
 /// Runs model calls.
@@ -24,8 +25,8 @@ const MOST_WAIT: Duration = Duration::from_secs(60);
 const SILENCE: Duration = Duration::from_secs(300);
 
 /// Runs `model` calls on the model blocks they name, as the catalog has
-/// them, with the blobs on their paths. OpenAI's API also serves
-/// OpenRouter.
+/// them, with their settings and the files on their paths from the blobs.
+/// OpenAI's API also serves OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
     catalog: Arc<dyn Catalog>,
@@ -54,9 +55,14 @@ impl ModelExecutor {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await.map_err(say)?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
+        let settings = self.blobs.get(&call.settings).await.map_err(say)?;
+        let settings =
+            settings.ok_or_else(|| format!("settings {} are not stored", call.settings))?;
+        let settings: Settings = serde_json::from_slice(&settings).map_err(say)?;
         let path = path(run)?;
         let contents = self.contents(&path).await?;
-        let body = render(&path, &call, llm.provider, &contents).map_err(say)?;
+        let body = render(&path, &call.model, &settings, llm.provider, &contents);
+        let body = body.map_err(say)?;
         let mut tried = 0;
         loop {
             tried += 1;

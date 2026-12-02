@@ -4,7 +4,7 @@ use actor_host::Blobs;
 
 use crate::attachment::{File, attach};
 use crate::error::say;
-use crate::{Agent, Catalog, Llm, McpExecutor, Message, ModelCall};
+use crate::{Agent, Catalog, Llm, McpExecutor, Message, ModelCall, Settings};
 
 /// What workers are built from: settings by name, MCP servers' tools, and
 /// the blobs.
@@ -36,27 +36,36 @@ impl Toolbox {
         llm.ok_or_else(|| format!("no llm is named {name}"))
     }
 
-    /// The model call `agent` makes, with its MCP servers' tools in the same
-    /// order every time, and no cache key.
-    pub async fn model_call(&self, agent: &Agent) -> Result<ModelCall, String> {
-        let mut call = ModelCall {
-            llm: agent.llm.clone(),
-            model: agent.model.clone(),
-            effort: agent.effort.clone(),
+    /// `agent`'s settings: its prompt, effort, and MCP servers' tools.
+    pub async fn settings(&self, agent: &Agent) -> Result<Settings, String> {
+        let mut settings = Settings {
             system: agent.system.clone(),
-            tools: Vec::new(),
-            max_tokens: None,
-            cache_key: None,
-            cache_ttl: None,
+            effort: agent.effort.clone(),
+            ..Settings::default()
         };
         let mut servers = agent.mcp.clone();
         servers.sort();
         for server in servers {
             for tool in self.mcp.tools(&server).await? {
-                call.offer(tool)?;
+                settings.offer(tool)?;
             }
         }
-        Ok(call)
+        Ok(settings)
+    }
+
+    /// A call of `agent`'s model with `settings`, which it stores: equal
+    /// settings have one hash.
+    pub async fn model_call(
+        &self,
+        agent: &Agent,
+        settings: &Settings,
+    ) -> Result<ModelCall, String> {
+        let stored = self.blobs.put(settings.bytes()).await.map_err(say)?;
+        Ok(ModelCall {
+            llm: agent.llm.clone(),
+            model: agent.model.clone(),
+            settings: stored.hash,
+        })
     }
 
     /// `message` with each file's size read from the blobs. A file

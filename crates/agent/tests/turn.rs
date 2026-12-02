@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, DECIDE, Event, Outcome, Position};
 use substructure_agent::{
     Agent, Catalog, CatalogError, FILES, FilesExecutor, Llm, MCP, MODEL, Manifest, McpExecutor,
-    McpServer, Message, ModelExecutor, Part, Provider, Role, Toolbox, Worker,
+    McpServer, Message, ModelExecutor, Part, Provider, Role, Settings, Toolbox, Worker,
 };
 use support::host::*;
 use support::provider::{Answer, serve};
@@ -88,12 +88,12 @@ fn llm(url: &str) -> Llm {
 
 /// An agent on model block `llm`, with the tools of servers `mcp`.
 fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
-    let call = model_call(Provider::Anthropic);
+    let settings = settings(Provider::Anthropic);
     Agent {
         llm: llm.into(),
         model: model.into(),
-        effort: call.effort,
-        system: call.system,
+        effort: settings.effort,
+        system: settings.system,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
         workers: Default::default(),
     }
@@ -174,15 +174,6 @@ async fn a_turn_calls_two_tools_and_answers() {
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
-    let keys = events.iter().filter_map(|event| match event {
-        Event::CallOpened { call, body, .. } if call.kind == MODEL => Some(&body["cache_key"]),
-        _ => None,
-    });
-    assert!(
-        keys.into_iter().all(|key| key == SESSION),
-        "the session is the cache key"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -864,4 +855,65 @@ async fn a_big_tool_result_is_kept_as_a_blob_named_and_read_with_read_attachment
     assert_eq!(most[0]["type"], "document");
     assert_eq!(most[0]["source"]["data"], lines[..2000].join("\n"));
     assert_eq!(most[1]["text"], "[lines 1-2000 of 2048]");
+}
+
+/// A turn of an agent with a 20 KB prompt and 52 tools whose model calls
+/// two of them: the bodies of its model calls in the log, the settings the
+/// first names, and the requests the provider was sent.
+async fn many_tools() -> (Vec<Value>, Settings, Vec<Vec<u8>>) {
+    let both = [reads_path(0, "t1", "a"), reads_path(1, "t2", "b")];
+    let provider = serve(vec![asks(&both), answer("Both.")]).await;
+    let names = (0..50).map(|n| format!("tool_{n:02}")).collect();
+    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
+    let many = McpServer {
+        url: mcp::serve_tools(names).await,
+        headers: Default::default(),
+    };
+    manifest.mcp.insert("many".into(), many);
+    let agent = manifest.agents.get_mut("default").unwrap();
+    agent.mcp.push("many".into());
+    agent.system = "You help. ".repeat(2000);
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), Arc::new(manifest), None);
+
+    let mut updates = turn(&host, "Read a and b.").await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let bodies = events.into_iter().filter_map(|event| match event {
+        Event::CallOpened { call, body, .. } if call.kind == MODEL => Some(body),
+        _ => None,
+    });
+    let bodies: Vec<Value> = bodies.collect();
+    let hash = bodies[0]["settings"].as_str().unwrap();
+    let settings = blobs(dir.path()).get(hash).await.unwrap().unwrap();
+    let requests = provider.requests.lock().unwrap();
+    let requests = requests.iter().map(|request| request.to_vec());
+    (
+        bodies,
+        serde_json::from_slice(&settings).unwrap(),
+        requests.collect(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_in_the_log_names_its_settings_and_is_small() {
+    let (bodies, settings, _) = many_tools().await;
+
+    assert_eq!(bodies.len(), 2);
+    for body in &bodies {
+        assert!(body.to_string().len() < 1024, "{body}");
+    }
+    assert_eq!(settings.system.len(), 20_000);
+    assert_eq!(settings.tools.len(), 52);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_calls_with_the_same_settings_share_a_hash_and_the_cache() {
+    let (bodies, settings, requests) = many_tools().await;
+
+    assert_eq!(bodies[0], bodies[1]);
+    assert_eq!(settings.cache_key.as_deref(), Some(SESSION));
+    assert_eq!(requests.len(), 2);
+    assert_extends(&requests[1], &requests[0]);
 }

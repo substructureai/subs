@@ -7,8 +7,9 @@
 //! them:
 //!
 //! - [`Toolbox`]: an agent and its model block by name, the agent's
-//!   [`ModelCall`] with its MCP tools, and [`Toolbox::attach`], which
-//!   decides which files a message shows.
+//!   [`Settings`] with its MCP tools, a [`ModelCall`] that stores them and
+//!   names them by hash, and [`Toolbox::attach`], which decides which files
+//!   a message shows.
 //! - [`Turn`]: the request, and the calls under it that closed, each a
 //!   [`Closed`] that gives the model's answer or a tool result.
 //! - [`user`]: a request as a user message.
@@ -36,7 +37,8 @@
 //!     async fn decide(&self, run: &Run) -> Result<Actions, String> {
 //!         let turn = Turn::read(run)?;
 //!         let agent = self.0.agent(&turn.branch.worker).await?;
-//!         let call = self.0.model_call(&agent).await?;
+//!         let settings = self.0.settings(&agent).await?;
+//!         let call = self.0.model_call(&agent, &settings).await?;
 //!         let mut actions = Actions::new(&turn);
 //!         let Some(request) = &turn.request else {
 //!             return Ok(actions);
@@ -47,7 +49,7 @@
 //!         }
 //!         for closed in &turn.closed {
 //!             match closed.answer() {
-//!                 Some(Ok(answer)) => actions.follow(&answer, &call),
+//!                 Some(Ok(answer)) => actions.follow(&answer, &settings),
 //!                 Some(Err(reason)) => actions.fail(reason),
 //!                 None => {
 //!                     if let Some(result) = closed.tool_result() {
@@ -86,7 +88,7 @@ mod worker;
 
 pub use attachment::{File, read_attachment};
 pub use blob::{Contents, Kind};
-pub use call::{ModelCall, Provider, Tool};
+pub use call::{ModelCall, Provider, Settings, Tool};
 pub use catalog::{Agent, Catalog, CatalogError, Llm, Manifest, McpServer};
 pub use config::Config;
 pub use error::Error;

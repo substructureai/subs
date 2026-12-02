@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use axum::Router;
-use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Resource, ServerCapabilities, ServerInfo};
+use rmcp::model::{CallToolResult, ContentBlock, Resource, ServerCapabilities, ServerInfo, Tool};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
@@ -61,15 +63,47 @@ impl ServerHandler for Files {
     }
 }
 
+/// Tools that answer nothing, by name.
+#[derive(Clone)]
+struct Named {
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Named {
+    fn get_info(&self) -> ServerInfo {
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    }
+}
+
 /// Serves `Files` on a local port, and returns its URL.
 pub async fn serve() -> String {
-    let files = || {
-        Ok(Files {
-            tool_router: Files::tool_router(),
-        })
-    };
-    let service: StreamableHttpService<Files, LocalSessionManager> = StreamableHttpService::new(
-        files,
+    on_a_port(|| Files {
+        tool_router: Files::tool_router(),
+    })
+    .await
+}
+
+/// Serves tools named `names` on a local port, and returns its URL.
+pub async fn serve_tools(names: Vec<String>) -> String {
+    on_a_port(move || {
+        let mut tool_router = ToolRouter::new();
+        for name in &names {
+            let schema = serde_json::json!({"type": "object"});
+            let schema = Arc::new(schema.as_object().unwrap().clone());
+            let tool = Tool::new(name.clone(), format!("Does {name}."), schema);
+            tool_router.add_route(ToolRoute::new(tool, String::new));
+        }
+        Named { tool_router }
+    })
+    .await
+}
+
+async fn on_a_port<S: ServerHandler + Clone>(
+    server: impl Fn() -> S + Send + Sync + 'static,
+) -> String {
+    let service: StreamableHttpService<S, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(server()),
         Default::default(),
         StreamableHttpServerConfig::default(),
     );

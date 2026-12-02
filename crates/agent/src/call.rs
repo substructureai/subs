@@ -14,6 +14,13 @@ pub struct ModelCall {
     /// The model block whose key and base URL it runs on.
     pub llm: String,
     pub model: String,
+    /// The hash of its [`Settings`], stored as a blob.
+    pub settings: String,
+}
+
+/// What a model call sends besides its model and path.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub system: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -30,7 +37,7 @@ pub struct ModelCall {
     pub cache_ttl: Option<String>,
 }
 
-impl ModelCall {
+impl Settings {
     /// Adds `tool`, unless a tool has its name.
     pub fn offer(&mut self, tool: Tool) -> Result<(), String> {
         if let Some(had) = self.tool(&tool.name) {
@@ -44,6 +51,15 @@ impl ModelCall {
 
     pub fn tool(&self, name: &str) -> Option<&Tool> {
         self.tools.iter().find(|tool| tool.name == name)
+    }
+
+    /// Its JSON, the same for equal settings: tools by name, and keys
+    /// sorted, as a `Value` keeps them.
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut settings = self.clone();
+        settings.tools.sort_by(|a, b| a.name.cmp(&b.name));
+        let value = serde_json::to_value(settings).expect("plain data");
+        serde_json::to_vec(&value).expect("plain data")
     }
 }
 

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    FILES, MCP, MODEL, Manifest, McpExecutor, Message, Part, Provider, Rules, Toolbox, Turn,
-    Worker, read_attachment,
+    FILES, MCP, MODEL, Manifest, McpExecutor, Message, ModelCall, Part, Provider, Rules, Toolbox,
+    Turn, Worker, read_attachment,
 };
 use support::host::{MAX_TEXT_PART, blobs};
 use support::*;
@@ -29,9 +29,15 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         text: None,
         lines: 2000,
     };
-    let mut call = model_call(Provider::Anthropic);
-    call.tools.push(read_attachment());
-    worker.turn(&turn, &call, &rules).await.unwrap().list
+    let mut settings = settings(Provider::Anthropic);
+    settings.offer(read_attachment()).unwrap();
+    let call = ModelCall {
+        llm: "claude".into(),
+        model: model(Provider::Anthropic).into(),
+        settings: "settings".into(),
+    };
+    let actions = worker.turn(&turn, &call, &settings, &rules).await;
+    actions.unwrap().list
 }
 
 fn worker(dir: &Path) -> Worker {

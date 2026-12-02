@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BranchName, CallId, Close, Command, NewCall, NodeId, Outcome};
 use uuid::Uuid;
 
-use crate::{MODEL, Message, ModelCall, Tool, Turn};
+use crate::{MODEL, Message, ModelCall, Settings, Tool, Turn};
 
 /// A decision's actions for its request, and the state to pass on. Each
 /// call is made from the branch's tip, as the appends before it move it.
@@ -53,16 +53,16 @@ impl Actions {
     }
 
     /// Appends the model's `answer`, then runs each tool call with the tool
-    /// of that name in `call`, or gives it a failed result if there is
+    /// of that name in `settings`, or gives it a failed result if there is
     /// none. An answer with no tool calls finishes the request.
-    pub fn follow(&mut self, answer: &Message, call: &ModelCall) {
+    pub fn follow(&mut self, answer: &Message, settings: &Settings) {
         self.append(answer);
         let tool_calls = answer.tool_calls();
         if tool_calls.is_empty() {
             return self.finish(answer);
         }
         for (id, name, arguments) in tool_calls {
-            match call.tool(name) {
+            match settings.tool(name) {
                 Some(tool) => self.run_tool(tool, id, arguments),
                 None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
             }

@@ -4,13 +4,22 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, File, Message, ModelCall, Part, Provider, Rules, Stop, Usage, render,
+    Delta, Error, File, Message, Part, Provider, Rules, Settings, Stop, Usage, render,
 };
 use support::*;
 
-fn request(path: &[Message], call: &ModelCall) -> Value {
-    serde_json::from_slice(&render(path, call, Provider::Anthropic, &HashMap::new()).unwrap())
-        .unwrap()
+fn request(path: &[Message], settings: &Settings) -> Value {
+    serde_json::from_slice(
+        &render(
+            path,
+            model(Provider::Anthropic),
+            settings,
+            Provider::Anthropic,
+            &HashMap::new(),
+        )
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 fn kinds(turn: &Value) -> Vec<&str> {
@@ -27,13 +36,13 @@ fn tip(request: &Value) -> String {
 
 #[test]
 fn breakpoints_sit_on_the_system_the_last_tool_and_the_last_two_user_turns() {
-    let call = ModelCall {
+    let given = Settings {
         cache_ttl: Some("1h".into()),
-        ..model_call(Provider::Anthropic)
+        ..settings(Provider::Anthropic)
     };
     for bytes in requests(
         &conversation(Provider::Anthropic),
-        &call,
+        &given,
         Provider::Anthropic,
         &HashMap::new(),
     ) {
@@ -85,7 +94,7 @@ fn breakpoints(value: &Value, at: String, found: &mut Vec<String>) {
 fn the_next_request_reads_back_what_the_last_one_wrote() {
     let requests = requests(
         &conversation(Provider::Anthropic),
-        &model_call(Provider::Anthropic),
+        &settings(Provider::Anthropic),
         Provider::Anthropic,
         &HashMap::new(),
     );
@@ -106,8 +115,8 @@ fn the_next_request_reads_back_what_the_last_one_wrote() {
 
 #[test]
 fn a_turn_renders_in_the_order_it_was_produced() {
-    let call = model_call(Provider::Anthropic);
-    let ours = request(&conversation(Provider::Anthropic), &call);
+    let given = settings(Provider::Anthropic);
+    let ours = request(&conversation(Provider::Anthropic), &given);
     assert_eq!(
         kinds(&ours["messages"][1]),
         ["thinking", "text", "tool_use", "thinking", "tool_use"]
@@ -116,7 +125,7 @@ fn a_turn_renders_in_the_order_it_was_produced() {
     assert_eq!(results[0].get("is_error"), None);
     assert_eq!(results[1]["is_error"], true);
 
-    let theirs = request(&conversation(Provider::Openai), &call);
+    let theirs = request(&conversation(Provider::Openai), &given);
     assert_eq!(
         kinds(&theirs["messages"][1]),
         ["text", "tool_use", "tool_use"]
@@ -126,16 +135,16 @@ fn a_turn_renders_in_the_order_it_was_produced() {
 #[test]
 fn settings_are_only_what_the_call_asks_for() {
     let path = [Message::user("Hi")];
-    let asked = request(&path, &model_call(Provider::Anthropic));
+    let asked = request(&path, &settings(Provider::Anthropic));
     assert_eq!(asked["max_tokens"], 64_000);
     assert_eq!(asked["thinking"], json!({"type": "adaptive"}));
     assert_eq!(asked["output_config"], json!({"effort": "high"}));
-    let call = ModelCall {
+    let given = Settings {
         effort: None,
         max_tokens: Some(8000),
-        ..model_call(Provider::Anthropic)
+        ..settings(Provider::Anthropic)
     };
-    let plain = request(&path, &call);
+    let plain = request(&path, &given);
     assert_eq!(plain["max_tokens"], 8000);
     for key in ["thinking", "output_config", "temperature"] {
         assert_eq!(plain.get(key), None, "{key}");
@@ -174,7 +183,7 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_turn() {
         Message::tool("toolu_01", "mod a;"),
     ];
     assert_eq!(
-        request(&path, &model_call(Provider::Anthropic))["messages"][1],
+        request(&path, &settings(Provider::Anthropic))["messages"][1],
         json!({"role": "assistant", "content": [
             {"type": "thinking", "thinking": "The user wants the file.", "signature": "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds"},
             {"type": "text", "text": "I'll read it."},
@@ -204,7 +213,7 @@ fn thinking_between_tool_calls_comes_back_where_it_was() {
         Message::tool("t1", "A"),
         Message::tool("t2", "B"),
     ];
-    let request = request(&path, &model_call(Provider::Anthropic));
+    let request = request(&path, &settings(Provider::Anthropic));
     assert_eq!(
         kinds(&request["messages"][1]),
         ["thinking", "tool_use", "thinking", "tool_use"]
@@ -228,7 +237,7 @@ fn a_cut_off_tool_call_is_sent_an_object_input() {
         reply.message,
         Message::tool("t1", "error: truncated"),
     ];
-    let request = request(&path, &model_call(Provider::Anthropic));
+    let request = request(&path, &settings(Provider::Anthropic));
     assert_eq!(request["messages"][1]["content"][0]["input"], json!({}));
 }
 
@@ -252,8 +261,15 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
 #[test]
 fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     let (path, contents) = attached(Provider::Anthropic);
-    let call = model_call(Provider::Anthropic);
-    let bytes = render(&path[..1], &call, Provider::Anthropic, &contents).unwrap();
+    let given = settings(Provider::Anthropic);
+    let bytes = render(
+        &path[..1],
+        model(Provider::Anthropic),
+        &given,
+        Provider::Anthropic,
+        &contents,
+    )
+    .unwrap();
     let request: Value = serde_json::from_slice(&bytes).unwrap();
 
     let content = &request["messages"][0]["content"];
@@ -269,7 +285,14 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     assert_eq!(content[4]["text"], "File log.txt is not shown.");
     assert_eq!(content.as_array().unwrap().len(), 5);
 
-    let bytes = render(&path[..4], &call, Provider::Anthropic, &contents).unwrap();
+    let bytes = render(
+        &path[..4],
+        model(Provider::Anthropic),
+        &given,
+        Provider::Anthropic,
+        &contents,
+    )
+    .unwrap();
     let request: Value = serde_json::from_slice(&bytes).unwrap();
     let result = &request["messages"][2]["content"][0];
     assert_eq!(result["type"], "tool_result");
@@ -283,10 +306,16 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
     let (file, (hash, bytes)) = blob(b"", "text/plain", "empty.txt");
     let mut message = Message::user("See the file.");
     message.content.push(file);
-    let call = model_call(Provider::Anthropic);
+    let given = settings(Provider::Anthropic);
     let contents = HashMap::from([(hash.clone(), bytes)]);
 
-    let refused = render(&[message], &call, Provider::Anthropic, &contents);
+    let refused = render(
+        &[message],
+        model(Provider::Anthropic),
+        &given,
+        Provider::Anthropic,
+        &contents,
+    );
 
     assert_eq!(refused, Err(Error::Unsendable("an empty file".into())));
     let rules = Rules {

@@ -4,12 +4,22 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, Message, ModelCall, Parser, Part, Provider, Stop, Usage, render,
+    Delta, Error, Message, Parser, Part, Provider, Settings, Stop, Usage, render,
 };
 use support::*;
 
-fn request(path: &[Message], call: &ModelCall) -> Value {
-    serde_json::from_slice(&render(path, call, Provider::Openai, &HashMap::new()).unwrap()).unwrap()
+fn request(path: &[Message], settings: &Settings) -> Value {
+    serde_json::from_slice(
+        &render(
+            path,
+            model(Provider::Openai),
+            settings,
+            Provider::Openai,
+            &HashMap::new(),
+        )
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -48,7 +58,7 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_message() {
         stored,
         Message::tool("call_01", "mod a;"),
     ];
-    let request = request(&path, &model_call(Provider::Openai));
+    let request = request(&path, &settings(Provider::Openai));
     assert_eq!(
         request["messages"][2],
         json!({"role": "assistant", "content": [{"type": "text", "text": "I'll read it."}],
@@ -64,16 +74,16 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_message() {
 #[test]
 fn settings_come_from_the_call() {
     let path = [Message::user("Hi")];
-    let call = ModelCall {
+    let given = Settings {
         max_tokens: Some(8000),
         cache_key: Some("session-1".into()),
-        ..model_call(Provider::Openai)
+        ..settings(Provider::Openai)
     };
-    let asked = request(&path, &call);
+    let asked = request(&path, &given);
     assert_eq!(asked["max_completion_tokens"], 8000);
     assert_eq!(asked["reasoning_effort"], "medium");
     assert_eq!(asked["prompt_cache_key"], "session-1");
-    let plain = request(&path, &model_call(Provider::Openai));
+    let plain = request(&path, &settings(Provider::Openai));
     for key in ["max_completion_tokens", "prompt_cache_key", "temperature"] {
         assert_eq!(plain.get(key), None, "{key}");
     }
@@ -86,7 +96,7 @@ fn an_assistant_message_with_nothing_in_it_sends_empty_content() {
         assistant(Vec::new()),
         Message::user("Again"),
     ];
-    let request = request(&path, &model_call(Provider::Openai));
+    let request = request(&path, &settings(Provider::Openai));
     assert_eq!(request["messages"][2]["content"], "");
 }
 
@@ -112,8 +122,15 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
 #[test]
 fn a_tool_results_images_follow_the_tool_results_as_a_user_message() {
     let (path, contents) = attached(Provider::Openai);
-    let call = model_call(Provider::Openai);
-    let bytes = render(&path[..4], &call, Provider::Openai, &contents).unwrap();
+    let given = settings(Provider::Openai);
+    let bytes = render(
+        &path[..4],
+        model(Provider::Openai),
+        &given,
+        Provider::Openai,
+        &contents,
+    )
+    .unwrap();
     let request: Value = serde_json::from_slice(&bytes).unwrap();
 
     let messages = request["messages"].as_array().unwrap();

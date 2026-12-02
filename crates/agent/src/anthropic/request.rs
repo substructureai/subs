@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::blob::{Inline, inline};
-use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role};
+use crate::{Contents, Error, Message, Part, Provider, Role, Settings};
 
 const MAX_TOKENS: u64 = 64_000;
 
@@ -29,19 +29,24 @@ struct Turn {
     content: Vec<Value>,
 }
 
-pub fn render(path: &[Message], call: &ModelCall, contents: &Contents) -> Result<Vec<u8>, Error> {
-    let mut system: Vec<Value> = match call.system.as_str() {
+pub fn render(
+    path: &[Message],
+    model: &str,
+    settings: &Settings,
+    contents: &Contents,
+) -> Result<Vec<u8>, Error> {
+    let mut system: Vec<Value> = match settings.system.as_str() {
         "" => Vec::new(),
         text => vec![json!({"type": "text", "text": text})],
     };
-    let mut tools: Vec<Value> = call
+    let mut tools: Vec<Value> = settings
         .tools
         .iter()
         .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.input_schema}))
         .collect();
     let mut messages = turns(path, contents)?;
 
-    let cache = match &call.cache_ttl {
+    let cache = match &settings.cache_ttl {
         Some(ttl) => json!({"type": "ephemeral", "ttl": ttl}),
         None => json!({"type": "ephemeral"}),
     };
@@ -55,10 +60,13 @@ pub fn render(path: &[Message], call: &ModelCall, contents: &Contents) -> Result
     breakpoint(tools.last_mut(), &cache);
 
     let request = Request {
-        model: &call.model,
-        max_tokens: call.max_tokens.unwrap_or(MAX_TOKENS),
-        thinking: call.effort.as_ref().map(|_| json!({"type": "adaptive"})),
-        output_config: call
+        model,
+        max_tokens: settings.max_tokens.unwrap_or(MAX_TOKENS),
+        thinking: settings
+            .effort
+            .as_ref()
+            .map(|_| json!({"type": "adaptive"})),
+        output_config: settings
             .effort
             .as_ref()
             .map(|effort| json!({ "effort": effort })),

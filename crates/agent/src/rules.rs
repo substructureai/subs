@@ -21,7 +21,7 @@ pub struct Rules {
 /// The default worker's settings: `[agent.NAME.default]`.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Settings {
+struct WorkerSettings {
     max_inline: Option<u64>,
 }
 
@@ -30,7 +30,8 @@ impl Rules {
     pub fn of(llm: &Llm, agent: &Agent) -> Result<Self, String> {
         let settings = agent.workers.get("default").cloned();
         let settings = serde_json::from_value(settings.unwrap_or(json!({})));
-        let Settings { max_inline } = settings.map_err(|e| format!("[default] {}", say(e)))?;
+        let WorkerSettings { max_inline } =
+            settings.map_err(|e| format!("[default] {}", say(e)))?;
         let (image, pdf) = llm.limits();
         Ok(Self {
             image,
