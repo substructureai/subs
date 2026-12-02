@@ -15,6 +15,7 @@ use rmcp::model::{
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use serde::Serialize;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 use tokio::time::timeout;
@@ -29,8 +30,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// Runs `tool` calls on the MCP server each names. It connects to a server
 /// when it is first used, and again when its settings in the catalog
-/// change. A result closes with its parts, with images and other binary
-/// content put in `blobs`.
+/// change. A result closes with all its parts, each file put in `blobs`.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
@@ -98,7 +98,8 @@ impl McpExecutor {
         self.server(server).await?.call(params).await
     }
 
-    /// Text, and files put in the blobs. Audio is named only.
+    /// Text, and files put in the blobs with their types. What is neither
+    /// is its JSON, as the server sent it.
     async fn parts(&self, result: CallToolResult) -> Result<Vec<Part>, String> {
         let mut parts = Vec::new();
         for block in result.content {
@@ -108,9 +109,10 @@ impl McpExecutor {
                     let bytes = decode(&image.data)?;
                     self.blob(bytes, image.mime_type, None).await?
                 }
-                ContentBlock::Audio(audio) => Part::Text {
-                    text: format!("An audio clip ({}) is not shown.", audio.mime_type),
-                },
+                ContentBlock::Audio(audio) => {
+                    let bytes = decode(&audio.data)?;
+                    self.blob(bytes, audio.mime_type, None).await?
+                }
                 ContentBlock::Resource(resource) => match resource.resource {
                     ResourceContents::TextResourceContents {
                         uri,
@@ -130,16 +132,9 @@ impl McpExecutor {
                         let mime = mime_type.unwrap_or_else(|| "application/octet-stream".into());
                         self.blob(decode(&blob)?, mime, file_name(&uri)).await?
                     }
-                    _ => Part::Text {
-                        text: "[resource]".into(),
-                    },
+                    other => json_text(&other),
                 },
-                ContentBlock::ResourceLink(link) => Part::Text {
-                    text: format!("[resource {}]", link.uri),
-                },
-                _ => Part::Text {
-                    text: "[content]".into(),
-                },
+                other => json_text(&other),
             });
         }
         Ok(parts)
@@ -221,6 +216,11 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
     };
     let session = ClientInfo::default().serve_with_lifecycle(transport, lifecycle);
     timeout(WAIT, session).await.map_err(say)?.map_err(say)
+}
+
+fn json_text(value: &impl Serialize) -> Part {
+    let text = serde_json::to_string(value).expect("plain data");
+    Part::Text { text }
 }
 
 fn decode(base64: &str) -> Result<Vec<u8>, String> {

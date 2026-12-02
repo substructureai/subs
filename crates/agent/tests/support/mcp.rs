@@ -1,7 +1,7 @@
 use axum::Router;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerInfo};
+use rmcp::model::{CallToolResult, ContentBlock, Resource, ServerCapabilities, ServerInfo};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
@@ -11,7 +11,8 @@ struct Path {
     path: String,
 }
 
-/// `ls` and `read`; reading `missing` is an error.
+/// `ls` and `read`; reading `missing` is an error, and reading `all` gives
+/// one block of each kind.
 #[derive(Clone)]
 struct Files {
     tool_router: ToolRouter<Self>,
@@ -31,7 +32,16 @@ impl Files {
         }
         let text = ContentBlock::text(format!("contents of {path}"));
         let png = ContentBlock::image("iVBORw0KGgo=", "image/png");
-        CallToolResult::success(vec![text, png])
+        if path != "all" {
+            return CallToolResult::success(vec![text, png]);
+        }
+        CallToolResult::success(vec![
+            text,
+            png,
+            ContentBlock::audio("SUQz", "audio/mpeg"),
+            ContentBlock::embedded_text("file:///notes.txt", "one\ntwo\n"),
+            ContentBlock::resource_link(Resource::new("file:///big.log", "big.log")),
+        ])
     }
 }
 

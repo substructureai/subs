@@ -599,6 +599,44 @@ async fn a_turn_uses_a_tool_from_an_mcp_server_and_sees_its_image() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_result_is_kept_whole_and_the_worker_names_what_it_does_not_show() {
+    let (outcome, path, second) = read_over_mcp("all").await;
+
+    assert_eq!(outcome, Outcome::Ok);
+    let blob = |part: &Part| match part {
+        Part::Blob {
+            mime, size, name, ..
+        } => (mime.clone(), *size, name.clone()),
+        part => panic!("a blob: {part:?}"),
+    };
+    let result = &path[2].content;
+    assert_eq!(blob(&result[2]), ("audio/mpeg".into(), 3, None));
+    assert_eq!(
+        blob(&result[4]),
+        ("text/plain".into(), 8, Some("notes.txt".into()))
+    );
+    let link = json!({"type": "resource_link", "uri": "file:///big.log", "name": "big.log"});
+    let Part::Text { text } = &result[5] else {
+        panic!("text: {:?}", result[5]);
+    };
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), link);
+    let sent = &second["messages"][2]["content"][0]["content"];
+    let types: Vec<&str> = sent
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["text", "image", "text", "document", "text"]);
+    let named = sent[2]["text"].as_str().unwrap();
+    assert!(
+        named.ends_with(" (audio/mpeg, 3 bytes) is not shown."),
+        "{named}"
+    );
+    assert_eq!(sent[3]["source"]["data"], "one\ntwo\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_tool_error_fails_its_call() {
     let (outcome, path, _) = read_over_mcp("missing").await;
 
