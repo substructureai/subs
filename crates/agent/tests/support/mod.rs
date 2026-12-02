@@ -31,6 +31,7 @@ fn tool(name: &str) -> Tool {
         name: name.into(),
         description: format!("{name} a path"),
         input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        server: None,
     }
 }
 
