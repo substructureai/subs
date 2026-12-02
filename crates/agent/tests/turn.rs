@@ -11,7 +11,10 @@ use axum::http::StatusCode;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Fork, NewCall, Outcome, Position};
-use substructure_agent::{Api, MODEL, Message, ModelExecutor, Provider, Role, TOOL, Worker};
+use substructure_agent::{
+    Api, Connection, Error, MODEL, McpExecutor, Message, ModelExecutor, Provider, Role, TOOL,
+    Worker,
+};
 use support::provider::{Answer, serve};
 use support::*;
 use tempfile::tempdir;
@@ -268,10 +271,10 @@ async fn cancelling_a_turn_stops_the_model_mid_stream() {
     stopped.await.expect("the provider's stream is dropped");
 }
 
-fn asks_a_tool() -> Answer {
+fn asks_to_read(path: &str) -> Answer {
     Answer::Stream(sse(&[
         &[json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}})][..],
-        &tool_use(0, "t1", "a"),
+        &tool_use(0, "t1", path),
         &[json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}})],
     ]
     .concat()))
@@ -279,7 +282,7 @@ fn asks_a_tool() -> Answer {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_sent_during_a_turn_runs_after_it() {
-    let provider = serve(vec![asks_a_tool(), answer("one"), answer("two")]).await;
+    let provider = serve(vec![asks_to_read("a"), answer("one"), answer("two")]).await;
     let dir = tempdir().unwrap();
     let gate = Arc::new(Notify::new());
     let host = start(dir.path(), &provider.url, Gate(gate.clone()));
@@ -298,7 +301,7 @@ async fn a_request_sent_during_a_turn_runs_after_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_reset_to_the_question_the_turn_asks_again_and_finishes() {
-    let provider = serve(vec![asks_a_tool(), answer("Again.")]).await;
+    let provider = serve(vec![asks_to_read("a"), answer("Again.")]).await;
     let dir = tempdir().unwrap();
     let host = start(dir.path(), &provider.url, Gate(Arc::new(Notify::new())));
     let mut updates = turn(&host, "Read a.").await;
@@ -359,4 +362,76 @@ async fn a_stream_that_is_overloaded_or_cut_off_is_tried_again() {
         (Outcome::Ok, Some(hello))
     );
     assert_eq!(provider.requests.lock().unwrap().len(), 3);
+}
+
+fn connection(name: &str, url: &str) -> Connection {
+    Connection {
+        name: name.into(),
+        url: url.into(),
+        headers: vec![("authorization".into(), "Bearer secret".into())],
+    }
+}
+
+/// A turn that reads `path` with the MCP server's `read`, and the path it
+/// leaves.
+async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>) {
+    let (mcp, tools) = McpExecutor::connect(vec![connection("files", &mcp::serve().await)])
+        .await
+        .unwrap();
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["ls", "read"]);
+    assert_eq!(
+        tools[1].input_schema["properties"]["path"]["type"],
+        "string"
+    );
+    let provider = serve(vec![asks_to_read(path), answer("Done.")]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url, mcp);
+
+    let mut updates = turn(&host, "Read it.").await;
+
+    let (outcome, _) = closed(&mut updates, TOOL).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
+    let path = host.path(SESSION, &tip.unwrap()).unwrap().into_iter();
+    let path = path.map(|node| serde_json::from_value(node.body).unwrap());
+    (outcome, path.collect())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_uses_a_tool_from_an_mcp_server() {
+    let (outcome, path) = read_over_mcp("a").await;
+
+    assert_eq!(outcome, Outcome::Ok);
+    assert_eq!(path.len(), 4);
+    assert_eq!(path[2], Message::tool("t1", "contents of a\n[image]"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_tool_error_fails_its_call() {
+    let (outcome, path) = read_over_mcp("missing").await;
+
+    assert_eq!(outcome, Outcome::Error);
+    let failed = Message {
+        error: true,
+        ..Message::tool("t1", "no such file")
+    };
+    assert_eq!(path[2], failed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_connections_offering_one_tool_fail_to_connect() {
+    let url = mcp::serve().await;
+    let connections = vec![connection("one", &url), connection("two", &url)];
+
+    let error = McpExecutor::connect(connections).await.err().unwrap();
+
+    assert_eq!(
+        error,
+        Error::SameTool {
+            tool: "ls".into(),
+            first: "one".into(),
+            second: "two".into(),
+        }
+    );
 }

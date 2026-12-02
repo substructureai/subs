@@ -13,4 +13,12 @@ pub enum Error {
     Overloaded(String),
     #[error("the stream ended before the message did")]
     Unfinished,
+    #[error("{connection}: {reason}")]
+    Connection { connection: String, reason: String },
+    #[error("{first} and {second} both offer tool {tool}")]
+    SameTool {
+        tool: String,
+        first: String,
+        second: String,
+    },
 }

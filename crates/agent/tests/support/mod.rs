@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod mcp;
 pub mod provider;
 
 use serde_json::{Value, json};
