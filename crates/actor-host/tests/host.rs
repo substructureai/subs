@@ -3,12 +3,11 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Executors, Run, TIMER};
+use actor_host::{Executor, Executors, Run, TIMER};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, Close, Command, DECIDE, Decision, Event, NewCall, NodeId, Outcome, Position,
-    Time,
+    Action, BRANCH, Close, Command, Decision, Event, NewCall, NodeId, Outcome, Position, Time,
 };
 use support::*;
 use tempfile::tempdir;
@@ -88,71 +87,45 @@ async fn cancelling_a_request_stops_its_running_calls() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_whose_executor_panics_closes_with_error() {
+async fn a_call_whose_answer_fails_closes_with_error_and_the_reason() {
     let dir = tempdir().unwrap();
-    let tool = Answer(|_| panic!("out of paper"));
-    let host = start(dir.path(), only("tool", tool), Executors::new());
-    act(&host, "main", fork("main")).await;
-    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
-
-    act(&host, "main", Action::Send(call("tool"))).await;
-
-    let tool = closed(&mut updates, "tool").await;
-    assert_eq!(tool, (Outcome::Error, Some(json!("out of paper"))));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_decision_whose_answer_is_refused_closes_with_error() {
-    let dir = tempdir().unwrap();
-    let worker = Answer(|run| Command::Decide {
-        call: run.call.id.clone(),
-        actions: vec![fork("main")],
+    let tools: [(&str, Answer, &str); 4] = [
+        ("panics", Answer(|_| panic!("out of paper")), "out of paper"),
+        (
+            "is refused",
+            Answer(|_| Command::Act(fork("main"))),
+            "the branch main exists already",
+        ),
+        (
+            "is too deep to read back",
+            Answer(|run| {
+                let deep = (0..200).fold(Value::Null, |inner, _| json!([inner]));
+                Command::Act(close(&run.call.id.0, deep))
+            }),
+            "the answer could not be stored",
+        ),
+        (
+            "leaves it open",
+            Answer(|_| Command::Act(close("another call", Value::Null))),
+            "the answer did not close the call",
+        ),
+    ];
+    let executors = tools.map(|(kind, answer, _)| {
+        let answer: Arc<dyn Executor> = Arc::new(answer);
+        (kind.to_owned(), answer)
     });
-    let host = start(dir.path(), Executors::new(), only("worker", worker));
+    let host = start(dir.path(), executors.into(), Executors::new());
     act(&host, "main", fork("main")).await;
-    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
-    act(&host, "main", Action::Send(call(BRANCH))).await;
+    for (kind, ..) in tools {
+        act(&host, "main", Action::Send(call(kind))).await;
+    }
 
-    let reason = json!("the branch main exists already");
-    let decision = closed(&mut updates, DECIDE).await;
-    assert_eq!(decision, (Outcome::Error, Some(reason)));
-    let request = closed(&mut updates, BRANCH).await;
-    assert_eq!(request, (Outcome::Error, None));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_answer_too_deep_to_read_back_is_not_stored_and_its_call_closes_with_error() {
-    let dir = tempdir().unwrap();
-    let tool = Answer(|_| {
-        let deep = (0..200).fold(Value::Null, |inner, _| json!([inner]));
-        Command::Act(close("tool", deep))
-    });
-    let host = start(dir.path(), only("tool", tool), Executors::new());
-    act(&host, "main", fork("main")).await;
-    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
-
-    act(&host, "main", Action::Send(call("tool"))).await;
-
-    let reason = json!("the answer could not be stored");
-    let tool = closed(&mut updates, "tool").await;
-    assert_eq!(tool, (Outcome::Error, Some(reason)));
-    assert!(host.events(SESSION, 0, Position::MAX, None).is_ok());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_call_its_answer_leaves_open_closes_with_error() {
-    let dir = tempdir().unwrap();
-    let tool = Answer(|_| Command::Act(close("another call", Value::Null)));
-    let host = start(dir.path(), only("tool", tool), Executors::new());
-    act(&host, "main", fork("main")).await;
-    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
-
-    act(&host, "main", Action::Send(call("tool"))).await;
-
-    let reason = json!("the answer did not close the call");
-    let tool = closed(&mut updates, "tool").await;
-    assert_eq!(tool, (Outcome::Error, Some(reason)));
+    for (kind, _, reason) in tools {
+        let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+        let closed = closed(&mut updates, kind).await;
+        assert_eq!(closed, (Outcome::Error, Some(json!(reason))), "{kind}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

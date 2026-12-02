@@ -6,6 +6,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::FutureExt;
+use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
 use substructure::{
     Action, Actor, BRANCH, Branch, BranchName, Call, CallId, Close, Command, DECIDE, Event, Node,
@@ -15,7 +16,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio::task::{AbortHandle, block_in_place};
 
-use crate::stream::{self, PAGE, Page, Subscribers};
+use crate::stream::{PAGE, Page, Subscribers, numbered};
 use crate::{Database, Executors, Run, StoreError, Update, Updates};
 
 /// The kind of call that closes `ok` at its deadline.
@@ -32,6 +33,12 @@ pub struct Host {
     runtime: Handle,
     state: Mutex<State>,
     subscribers: std::sync::Mutex<Subscribers>,
+}
+
+/// Where a stream's catch-up is: a page read, or where to read the next.
+enum CatchUp {
+    Read(Page),
+    From(Position),
 }
 
 struct State {
@@ -102,14 +109,10 @@ impl Host {
         self.read(|db| db.session(session).branch(name))
     }
 
-    /// The nodes from the root to `tip`, root first, or none if there is no
-    /// such node.
     pub fn path(&self, session: &str, tip: &NodeId) -> Result<Vec<Node>, StoreError> {
         self.read(|db| db.session(session).path(tip))
     }
 
-    /// The events from `since` up to `until`, or only those that concern
-    /// `branch`.
     pub fn events(
         &self,
         session: &str,
@@ -131,12 +134,30 @@ impl Host {
         let first = self.page(session, since).await?;
         let host = self.clone();
         let session = session.to_owned();
-        let read = move |since| {
+        let pages = stream::unfold(Some(CatchUp::Read(first)), move |next| {
             let host = host.clone();
             let session = session.clone();
-            async move { host.page(&session, since).await }.boxed()
-        };
-        Ok(stream::catch_up(first, read))
+            async move {
+                let page = match next? {
+                    CatchUp::Read(page) => page,
+                    CatchUp::From(since) => match host.page(&session, since).await {
+                        Ok(page) => page,
+                        Err(error) => {
+                            tracing::error!(%error, session, "a stream could not read the store");
+                            return None;
+                        }
+                    },
+                };
+                match page {
+                    Page::Stored(updates, next) => {
+                        let updates = stream::iter(updates).boxed();
+                        Some((updates, Some(CatchUp::From(next))))
+                    }
+                    Page::Live(updates) => Some((updates, None)),
+                }
+            }
+        });
+        Ok(pages.flatten().boxed())
     }
 
     /// The stored events from `since`. A short page is the last: what was
@@ -146,12 +167,12 @@ impl Host {
         let until = since.saturating_add(PAGE);
         let page = self.events(session, since, until, None)?;
         if page.len() == PAGE {
-            return Ok(Page::Stored(stream::numbered(since, page), until));
+            return Ok(Page::Stored(numbered(since, page), until));
         }
         let state = self.state.lock().await;
         let rest = since + page.len();
         let rest = block_in_place(|| state.db.session(session).events(rest, Position::MAX, None))?;
-        let stored = stream::numbered(since, page.into_iter().chain(rest));
+        let stored = numbered(since, page.into_iter().chain(rest));
         Ok(Page::Live(self.subscribers().add(session, since, stored)))
     }
 
@@ -245,6 +266,7 @@ impl Host {
         });
         let reason = match AssertUnwindSafe(answer).catch_unwind().await {
             Ok(answer) => match self.apply(session, &call.branch, answer).await {
+                Ok(events) if closes(&events, &call.id) => return Ok(()),
                 Ok(_) => "the answer did not close the call".to_owned(),
                 Err(Error::Refused(refused)) => refused.to_string(),
                 Err(Error::Store(error)) => {
@@ -254,7 +276,6 @@ impl Host {
             },
             Err(panic) => panic_message(panic),
         };
-        // Does nothing if the answer closed the call.
         let reason = Some(reason.into());
         self.close(session, call, Outcome::Error, reason).await
     }
@@ -302,6 +323,11 @@ impl Host {
         }
         Ok(())
     }
+}
+
+fn closes(events: &[Event], id: &CallId) -> bool {
+    let closes = |event: &Event| matches!(event, Event::CallClosed { call, .. } if &call.id == id);
+    events.iter().any(closes)
 }
 
 fn now() -> Time {

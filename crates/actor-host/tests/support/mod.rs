@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 pub const SESSION: &str = "session";
 
 /// Answers each call with its function.
+#[derive(Clone, Copy)]
 pub struct Answer(pub fn(&Run) -> Command);
 
 #[async_trait]
@@ -74,10 +75,7 @@ pub fn call(kind: &str) -> NewCall {
         id: kind.into(),
         kind: kind.into(),
         branch: "main".into(),
-        from: None,
-        trace: None,
-        body: Value::Null,
-        deadline: None,
+        ..Default::default()
     }
 }
 

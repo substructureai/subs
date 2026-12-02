@@ -83,7 +83,6 @@ impl Database {
     }
 }
 
-/// One session's store.
 pub struct SessionStore<'a> {
     db: &'a Connection,
     id: String,
@@ -263,7 +262,6 @@ impl Store for SessionStore<'_> {
     }
 }
 
-/// The node `event` appended, if it is a `node.appended`.
 fn appended(event: Event) -> Option<Node> {
     match event {
         Event::NodeAppended { node, .. } => Some(node),
