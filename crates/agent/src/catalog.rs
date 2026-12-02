@@ -3,7 +3,7 @@ use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::units::duration;
@@ -21,7 +21,7 @@ pub trait Catalog: Send + Sync {
 
 /// An agent: its model and what it may use. Any other field is one
 /// worker's settings, by the worker's name, which only that worker reads.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
     /// The model block it runs on.
     pub llm: String,
@@ -63,6 +63,9 @@ pub struct Llm {
     /// How long a stream may go without a byte.
     #[serde(default = "stream_timeout", deserialize_with = "duration")]
     pub stream_timeout: Duration,
+    /// The variable that holds its key, if not the provider's usual one.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]
     pub key: String,
@@ -89,6 +92,7 @@ impl Llm {
             retries: retries(),
             max_retry_wait: max_retry_wait(),
             stream_timeout: stream_timeout(),
+            api_key_env: None,
             key: String::new(),
         }
     }
@@ -111,6 +115,7 @@ impl fmt::Debug for Llm {
         llm.field("retries", &self.retries);
         llm.field("max_retry_wait", &self.max_retry_wait);
         llm.field("stream_timeout", &self.stream_timeout);
+        llm.field("api_key_env", &self.api_key_env);
         llm.field("key", &"***").finish()
     }
 }

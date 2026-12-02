@@ -78,8 +78,8 @@ const RETRY: Duration = Duration::from_secs(60);
 pub struct Profiles {
     catalog: Arc<dyn Catalog>,
     http: reqwest::Client,
-    found: Mutex<HashMap<(String, String), Profile>>,
-    failed: Mutex<HashMap<(String, String), Instant>>,
+    /// What each provider said of each model, or when asking last failed.
+    found: Mutex<HashMap<(String, String), Result<Profile, Instant>>>,
 }
 
 impl Profiles {
@@ -88,7 +88,6 @@ impl Profiles {
             catalog,
             http,
             found: Mutex::default(),
-            failed: Mutex::default(),
         }
     }
 
@@ -103,28 +102,21 @@ impl Profiles {
 
     async fn found(&self, llm: &Llm, model: &str) -> Profile {
         let key = (llm.url().to_owned(), model.to_owned());
-        if let Some(found) = self.found.lock().unwrap().get(&key) {
-            return found.clone();
-        }
         let defaults = defaults(llm.provider);
-        let failed = self.failed.lock().unwrap().get(&key).copied();
-        if failed.is_some_and(|at| at.elapsed() < RETRY) {
-            return defaults;
+        match self.found.lock().unwrap().get(&key) {
+            Some(Ok(found)) => return found.clone(),
+            Some(Err(failed)) if failed.elapsed() < RETRY => return defaults,
+            _ => {}
         }
-        match self.look_up(llm, model, &defaults).await {
-            Ok(found) => {
-                let found = found.or(defaults);
-                self.failed.lock().unwrap().remove(&key);
-                self.found.lock().unwrap().insert(key, found.clone());
-                found
-            }
-            Err(reason) => {
-                let url = llm.url();
-                tracing::warn!(model, url, "could not look the model up: {reason}");
-                self.failed.lock().unwrap().insert(key, Instant::now());
-                defaults
-            }
-        }
+        let found = self.look_up(llm, model, &defaults).await;
+        let found = found.map(|found| found.or(defaults.clone()));
+        let found = found.map_err(|reason| {
+            let url = llm.url();
+            tracing::warn!(model, url, "could not look the model up: {reason}");
+            Instant::now()
+        });
+        self.found.lock().unwrap().insert(key, found.clone());
+        found.unwrap_or(defaults)
     }
 
     /// What the provider says of `model`: Anthropic and OpenRouter say,

@@ -62,7 +62,7 @@ fn the_example_parses() {
         (config.max_text_part, config.max_blob),
         (32 << 10, 64 << 20)
     );
-    let claude = &config.llm["claude"].llm;
+    let claude = &config.llm["claude"];
     assert_eq!(claude.provider, Provider::Anthropic);
     assert_eq!(claude.retries, 5);
     assert_eq!(claude.max_retry_wait, Duration::from_secs(120));
@@ -105,7 +105,7 @@ fn unwritten_settings_are_the_usual_ones() {
     .unwrap();
 
     assert_eq!((plain.max_text_part, plain.max_blob), (16 << 10, 32 << 20));
-    let gpt = &plain.llm["gpt"].llm;
+    let gpt = &plain.llm["gpt"];
     let usual = (3, Duration::from_secs(60), Duration::from_secs(300));
     assert_eq!((gpt.retries, gpt.max_retry_wait, gpt.stream_timeout), usual);
     assert_eq!(plain.mcp["files"].timeout, Duration::from_secs(10));
@@ -130,6 +130,8 @@ fn a_size_or_duration_must_say_its_unit() {
     );
     let field = refused("cache = ", "caches = ");
     assert!(field.contains("unknown field `caches`"), "{field}");
+    let field = refused("retries", "retry");
+    assert!(field.contains("unknown field `retry`"), "{field}");
 }
 
 #[test]

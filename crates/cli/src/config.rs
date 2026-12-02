@@ -18,7 +18,7 @@ pub struct Config {
     #[serde(default = "max_blob", deserialize_with = "size")]
     pub max_blob: u64,
     #[serde(default)]
-    pub llm: BTreeMap<String, LlmBlock>,
+    pub llm: BTreeMap<String, Llm>,
     pub agent: BTreeMap<String, AgentBlock>,
     #[serde(default)]
     pub mcp: BTreeMap<String, McpServer>,
@@ -36,17 +36,6 @@ fn max_text_part() -> u64 {
 
 fn max_blob() -> u64 {
     32 << 20
-}
-
-/// A model block, and the variable that holds its key.
-#[derive(Debug, Deserialize)]
-pub struct LlmBlock {
-    #[serde(flatten)]
-    pub llm: Llm,
-    pub api_key_env: Option<String>,
-    /// Fields neither of the above has, which are refused.
-    #[serde(flatten)]
-    pub unknown: BTreeMap<String, toml::Value>,
 }
 
 /// An agent, whose system text may be in a file. A table it has that is
@@ -69,31 +58,15 @@ impl Config {
     }
 
     /// Refused if it names an llm or mcp server it does not define, or
-    /// gives an agent both `system` and `system_file`.
+    /// gives an agent both `system` and `system_file`, or a field that is
+    /// not a table of a worker's settings.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
-        let llms = config.llm.iter();
-        for (name, llm) in llms {
-            if let Some(field) = llm.unknown.keys().next() {
-                bail!("llm {name} has an unknown field {field}");
-            }
-        }
-        for (name, block) in &config.agent {
-            let workers = block.agent.workers.iter();
-            if let Some((field, _)) = workers
-                .into_iter()
-                .find(|(_, settings)| !settings.is_object())
-            {
+        for (name, AgentBlock { agent, system_file }) in &config.agent {
+            let mut workers = agent.workers.iter();
+            if let Some((field, _)) = workers.find(|(_, settings)| !settings.is_object()) {
                 bail!("agent {name} has an unknown field {field}");
             }
-        }
-        for (
-            name,
-            AgentBlock {
-                agent, system_file, ..
-            },
-        ) in &config.agent
-        {
             if !config.llm.contains_key(&agent.llm) {
                 bail!("agent {name} uses llm {}, which is not defined", agent.llm);
             }
@@ -115,14 +88,8 @@ impl Config {
             models: self.model.clone().into_iter().collect(),
             ..Manifest::default()
         };
-        for (
-            name,
-            LlmBlock {
-                llm, api_key_env, ..
-            },
-        ) in &self.llm
-        {
-            let variable = api_key_env.as_deref().unwrap_or(match llm.provider {
+        for (name, llm) in &self.llm {
+            let variable = llm.api_key_env.as_deref().unwrap_or(match llm.provider {
                 Provider::Anthropic => "ANTHROPIC_API_KEY",
                 Provider::Openai => "OPENAI_API_KEY",
             });
@@ -133,13 +100,7 @@ impl Config {
                 manifest.unkeyed.insert(name.clone(), variable.to_owned());
             }
         }
-        for (
-            name,
-            AgentBlock {
-                agent, system_file, ..
-            },
-        ) in &self.agent
-        {
+        for (name, AgentBlock { agent, system_file }) in &self.agent {
             let mut agent = agent.clone();
             if let Some(file) = system_file {
                 let path = self.dir.join(file);

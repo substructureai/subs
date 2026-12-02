@@ -46,7 +46,9 @@ impl Worker {
                 Err(reason) => actions.fail(reason),
             }
         } else if turn.request.is_some() {
-            let agent = state.config.apply(self.0.agent(&turn.branch.worker).await?);
+            let agent = state
+                .config
+                .apply(self.0.agent(&turn.branch.worker).await?)?;
             let profile = self.0.profile(&agent).await?;
             let mut rules = Rules::of(&profile, &agent, state.shown)?;
             let mut settings = self.0.settings(&agent).await?;

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::Agent;
+use crate::error::say;
 
 /// The settings a session may change.
 const SETTINGS: [&str; 4] = ["llm", "model", "effort", "system"];
@@ -34,14 +35,10 @@ impl Config {
     }
 
     /// `agent` as this changes it.
-    pub fn apply(&self, agent: Agent) -> Agent {
-        let set = |key: &str| self.0.get(key).and_then(Value::as_str).map(str::to_owned);
-        Agent {
-            llm: set("llm").unwrap_or(agent.llm),
-            model: set("model").unwrap_or(agent.model),
-            effort: set("effort").or(agent.effort),
-            system: set("system").unwrap_or(agent.system),
-            ..agent
-        }
+    pub fn apply(&self, agent: Agent) -> Result<Agent, String> {
+        let mut agent = serde_json::to_value(agent).expect("plain data");
+        let fields = agent.as_object_mut().expect("an agent is an object");
+        fields.extend(self.0.clone());
+        serde_json::from_value(agent).map_err(say)
     }
 }
