@@ -1,0 +1,260 @@
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::pin::pin;
+
+use actor_host::Update;
+use anyhow::{Result, bail};
+use axum::body::Bytes;
+use futures_util::stream::BoxStream;
+use futures_util::{Stream, StreamExt};
+use reqwest::{Client, Response, StatusCode};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use substructure::{Action, BRANCH, CallId, Close, Event, Fork, NewCall, Outcome, Position};
+use substructure_agent::{MODEL, TOOL};
+use uuid::Uuid;
+
+const MAIN: &str = "main";
+
+/// Chats with `main` in `session` on the server at `url`. Each of `lines`
+/// is a turn, and what `main` does in it goes to `out`. Ctrl-C cancels a
+/// turn.
+pub async fn chat(
+    url: &str,
+    session: &str,
+    mut lines: impl Stream<Item = String> + Unpin,
+    mut out: impl Write,
+) -> Result<()> {
+    writeln!(out, "session {session}")?;
+    let session = Session {
+        http: Client::new(),
+        url: format!("{}/sessions/{session}", url.trim_end_matches('/')),
+    };
+    session.fork().await?;
+    while let Some(line) = lines.next().await {
+        let text = line.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let request = CallId(Uuid::new_v4().to_string());
+        let mut updates = session.subscribe().await?;
+        session.send(&request, text).await?;
+        let mut screen = Screen::default();
+        let mut interrupt = pin!(tokio::signal::ctrl_c());
+        let mut cancelled = false;
+        loop {
+            tokio::select! {
+                update = updates.next() => {
+                    let Some(update) = update? else {
+                        bail!("the server ended the stream");
+                    };
+                    if screen.show(update, &request, &mut out)? {
+                        break;
+                    }
+                }
+                _ = &mut interrupt, if !cancelled => {
+                    session.cancel(&request).await?;
+                    cancelled = true;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Session {
+    http: Client,
+    url: String,
+}
+
+impl Session {
+    async fn fork(&self) -> Result<()> {
+        let fork = Action::Fork(Fork {
+            branch: MAIN.into(),
+            tip: None,
+            worker: "default".into(),
+        });
+        let response = self.act(&fork).await?;
+        // Refused only when main exists.
+        if response.status() == StatusCode::BAD_REQUEST {
+            return Ok(());
+        }
+        done(response).await
+    }
+
+    async fn send(&self, id: &CallId, text: &str) -> Result<()> {
+        let send = Action::Send(NewCall {
+            id: id.clone(),
+            kind: BRANCH.into(),
+            branch: MAIN.into(),
+            body: json!(text),
+            ..Default::default()
+        });
+        done(self.act(&send).await?).await
+    }
+
+    async fn cancel(&self, id: &CallId) -> Result<()> {
+        let close = Action::Close(Close::new(id.clone(), Outcome::Cancelled));
+        done(self.act(&close).await?).await
+    }
+
+    async fn act(&self, action: &Action) -> Result<Response> {
+        let url = format!("{}/branches/{MAIN}", self.url);
+        Ok(self.http.post(url).json(action).send().await?)
+    }
+
+    /// What happens from the session's head on.
+    async fn subscribe(&self) -> Result<Updates> {
+        let head = self.http.get(format!("{}/head", self.url)).send().await?;
+        let head: Position = head.error_for_status()?.json().await?;
+        let url = format!("{}/stream?since={head}", self.url);
+        let stream = self.http.get(url).send().await?.error_for_status()?;
+        Ok(Updates {
+            body: stream.bytes_stream().boxed(),
+            buffer: Vec::new(),
+        })
+    }
+}
+
+async fn done(response: Response) -> Result<()> {
+    let status = response.status();
+    if !status.is_success() {
+        bail!("{status}: {}", response.text().await?);
+    }
+    Ok(())
+}
+
+/// Server-sent updates, read one at a time.
+struct Updates {
+    body: BoxStream<'static, reqwest::Result<Bytes>>,
+    buffer: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct Progress {
+    call: CallId,
+    body: Value,
+}
+
+impl Updates {
+    async fn next(&mut self) -> Result<Option<Update>> {
+        let (mut kind, mut id, mut data) = (String::new(), String::new(), String::new());
+        while let Some(line) = self.line().await? {
+            if line.is_empty() && !data.is_empty() {
+                return Ok(Some(if kind == "progress" {
+                    let Progress { call, body } = serde_json::from_str(&data)?;
+                    Update::Progress { call, body }
+                } else {
+                    let position = id.parse()?;
+                    let event = serde_json::from_str(&data)?;
+                    Update::Event { position, event }
+                }));
+            }
+            let (field, value) = line.split_once(':').unwrap_or((&line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match field {
+                "event" => kind = value.to_owned(),
+                "id" => id = value.to_owned(),
+                "data" => data.push_str(value),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    async fn line(&mut self) -> Result<Option<String>> {
+        loop {
+            if let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = self.buffer.drain(..=end).collect();
+                let line = String::from_utf8_lossy(&line);
+                return Ok(Some(line.trim_end_matches(['\r', '\n']).to_owned()));
+            }
+            match self.body.next().await {
+                Some(chunk) => self.buffer.extend_from_slice(&chunk?),
+                None => return Ok(None),
+            }
+        }
+    }
+}
+
+/// What a turn on `main` has shown so far.
+#[derive(Default)]
+struct Screen {
+    models: HashSet<CallId>,
+    tools: HashMap<CallId, String>,
+    mid_line: bool,
+}
+
+impl Screen {
+    /// Shows `update`, and says whether it closed `request`.
+    fn show(&mut self, update: Update, request: &CallId, out: &mut impl Write) -> Result<bool> {
+        match update {
+            Update::Progress { call, body } if self.models.contains(&call) => {
+                if let Some(text) = body["text"].as_str() {
+                    write!(out, "{text}")?;
+                    out.flush()?;
+                    self.mid_line = !text.ends_with('\n');
+                }
+            }
+            Update::Event { event, .. } => match *event {
+                Event::CallClosed {
+                    call,
+                    outcome,
+                    body,
+                    ..
+                } if &call.id == request => {
+                    match outcome {
+                        Outcome::Ok => self.end_line(out)?,
+                        Outcome::Cancelled => self.line(out, "[cancelled]")?,
+                        _ => self.line(out, &format!("[error] {}", said(body)))?,
+                    }
+                    return Ok(true);
+                }
+                Event::CallOpened { call, body, .. } if call.branch.0 == MAIN => {
+                    if call.kind == MODEL {
+                        self.models.insert(call.id);
+                    } else if call.kind == TOOL {
+                        let name = body["name"].as_str().unwrap_or_default().to_owned();
+                        self.line(out, &format!("[{name}]"))?;
+                        self.tools.insert(call.id, name);
+                    }
+                }
+                Event::CallClosed { call, outcome, .. } => {
+                    if let Some(name) = self.tools.remove(&call.id) {
+                        let outcome = if outcome == Outcome::Ok {
+                            "ok"
+                        } else {
+                            "error"
+                        };
+                        self.line(out, &format!("[{name} {outcome}]"))?;
+                    }
+                }
+                _ => {}
+            },
+            Update::Progress { .. } => {}
+        }
+        Ok(false)
+    }
+
+    fn line(&mut self, out: &mut impl Write, text: &str) -> Result<()> {
+        self.end_line(out)?;
+        writeln!(out, "{text}")?;
+        Ok(())
+    }
+
+    fn end_line(&mut self, out: &mut impl Write) -> Result<()> {
+        if self.mid_line {
+            writeln!(out)?;
+            self.mid_line = false;
+        }
+        Ok(())
+    }
+}
+
+fn said(body: Option<Value>) -> String {
+    match body {
+        Some(Value::String(text)) => text,
+        Some(body) => body.to_string(),
+        None => String::new(),
+    }
+}

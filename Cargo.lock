@@ -3521,7 +3521,11 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "futures-util",
+ "reqwest",
+ "rustyline",
  "serde",
+ "serde_json",
  "substructure",
  "substructure-agent",
  "tempfile",
@@ -3529,6 +3533,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
