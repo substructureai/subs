@@ -2,7 +2,7 @@ mod support;
 
 use std::collections::HashMap;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use substructure_agent::{Error, Message, ModelCall, Provider, Settings, render};
 use support::*;
 
@@ -14,19 +14,34 @@ fn request(provider: Provider, call: &ModelCall, settings: &Settings) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+/// Every request setting either provider has.
+const SETTINGS: [&str; 8] = [
+    "max_tokens",
+    "max_completion_tokens",
+    "thinking",
+    "output_config",
+    "reasoning_effort",
+    "prompt_cache_key",
+    "prompt_cache_retention",
+    "temperature",
+];
+
 #[test]
 fn settings_are_only_what_the_call_asks_for() {
+    let plain = Settings::default();
+    let given = Settings {
+        max_tokens: Some(8000),
+        effort: Some("high".into()),
+        cache_ttl: Some("24h".into()),
+        ..Settings::default()
+    };
+    let set = |request: Value| -> Map<String, Value> {
+        let set = SETTINGS
+            .iter()
+            .filter_map(|key| Some((key.to_string(), request.get(key)?.clone())));
+        set.collect()
+    };
     for provider in PROVIDERS {
-        let plain = Settings {
-            system: "You help.".into(),
-            ..Settings::default()
-        };
-        let given = Settings {
-            max_tokens: Some(8000),
-            effort: Some("high".into()),
-            cache_ttl: Some("24h".into()),
-            ..plain.clone()
-        };
         let call = ModelCall {
             cache_key: Some("session-1".into()),
             ..model_call(provider)
@@ -45,31 +60,15 @@ fn settings_are_only_what_the_call_asks_for() {
             }),
         };
 
-        let asked = request(provider, &call, &given);
-        let unasked = request(provider, &model_call(provider), &plain);
-
-        let asked = asked.as_object().unwrap();
-        for (key, value) in expected.as_object().unwrap() {
-            assert_eq!(asked[key], *value, "{key}");
-        }
-        let settings = [
-            "max_tokens",
-            "max_completion_tokens",
-            "thinking",
-            "output_config",
-            "reasoning_effort",
-            "prompt_cache_key",
-            "prompt_cache_retention",
-            "temperature",
-        ];
-        for key in settings {
-            assert_eq!(asked.contains_key(key), expected.get(key).is_some());
-            assert_eq!(unasked.get(key), None, "{key}");
-        }
+        assert_eq!(json!(set(request(provider, &call, &given))), expected);
+        assert_eq!(
+            set(request(provider, &model_call(provider), &plain)),
+            Map::new()
+        );
     }
     let brief = Settings {
         cache_ttl: Some("5m".into()),
-        ..settings(Provider::Openai)
+        ..plain
     };
     let brief = request(Provider::Openai, &model_call(Provider::Openai), &brief);
     assert_eq!(brief["prompt_cache_retention"], "in_memory");
@@ -91,11 +90,8 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
     let openai = |code: Value| json!({"error": {"code": code, "message": "No."}});
     let failures = [
         (Provider::Anthropic, anthropic("overloaded_error"), true),
-        (
-            Provider::Anthropic,
-            anthropic("invalid_request_error"),
-            false,
-        ),
+        (Provider::Anthropic, anthropic("api_error"), true),
+        (Provider::Anthropic, anthropic("rate_limit_error"), false),
         (Provider::Openai, openai(json!(502)), true),
         (Provider::Openai, openai(json!("server_error")), true),
         (Provider::Openai, openai(json!(400)), false),
