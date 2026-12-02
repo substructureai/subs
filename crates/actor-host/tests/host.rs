@@ -208,3 +208,17 @@ async fn an_overdue_call_that_fails_to_close_does_not_block_the_next() {
 
     assert_eq!(closed(&mut updates, TIMER).await.0, Outcome::Ok);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_reads_back_as_the_event_that_opened_it_and_where() {
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), Executors::new(), Executors::new());
+    act(&host, "main", fork("main")).await;
+    act(&host, "main", Action::Send(call("tool"))).await;
+
+    let (position, opened) = host.opened(SESSION, &"tool".into()).unwrap().unwrap();
+    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    assert_eq!(events[position], opened);
+    assert!(matches!(opened, Event::CallOpened { call, .. } if call.id == "tool".into()));
+    assert_eq!(host.opened(SESSION, &"other".into()).unwrap(), None);
+}

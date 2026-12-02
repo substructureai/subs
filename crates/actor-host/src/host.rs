@@ -117,6 +117,15 @@ impl Host {
         self.read(|db| db.session(session).events(since, until, branch))
     }
 
+    /// The event that opened `call`, and its position.
+    pub fn opened(
+        &self,
+        session: &str,
+        call: &CallId,
+    ) -> Result<Option<(Position, Event)>, StoreError> {
+        self.read(|db| db.session(session).opened(call))
+    }
+
     /// The stored events from `since`, then events and progress as they
     /// happen. The stream ends if its reader falls too far behind, or if
     /// the store fails while it catches up.

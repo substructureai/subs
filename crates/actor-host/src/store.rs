@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, Params, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Params, Transaction, TransactionBehavior, params,
+};
 use serde::de::DeserializeOwned;
 use substructure::{
     Branch, BranchName, CallId, Commit, Event, Fenced, Id, Node, NodeId, Position, Store, Time,
@@ -97,6 +99,20 @@ impl SessionStore<'_> {
             |row| row.get(0),
         )?;
         Ok(attempts)
+    }
+
+    /// The event that opened `call`, and its position.
+    pub fn opened(&self, call: &CallId) -> Result<Option<(Position, Event)>, StoreError> {
+        let found = self.db.query_row(
+            "SELECT position, event FROM calls JOIN events USING (session, position)
+             WHERE session = ?1 AND id = ?2",
+            params![self.id, call.0],
+            |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
+        );
+        match found.optional()? {
+            Some((position, event)) => Ok(Some((position, serde_json::from_str(&event)?))),
+            None => Ok(None),
+        }
     }
 
     /// Reads a query's one column of JSON.
