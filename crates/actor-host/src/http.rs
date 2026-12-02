@@ -41,8 +41,7 @@ async fn branch(
     State(host): State<Arc<Host>>,
     Path((session, branch)): Path<(String, BranchName)>,
 ) -> Result<Json<Branch>, StatusCode> {
-    let branch = host.branch(&session, &branch).await;
-    let branch = branch.map_err(store_failed)?;
+    let branch = host.branch(&session, &branch).map_err(store_failed)?;
     branch.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
@@ -50,7 +49,7 @@ async fn path(
     State(host): State<Arc<Host>>,
     Path((session, node)): Path<(String, NodeId)>,
 ) -> Result<Json<Vec<Node>>, StatusCode> {
-    let path = host.path(&session, &node).await.map_err(store_failed)?;
+    let path = host.path(&session, &node).map_err(store_failed)?;
     if path.is_empty() {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -72,7 +71,7 @@ async fn events(
     let since = query.since.unwrap_or(0);
     let until = query.until.unwrap_or(Position::MAX);
     let events = host.events(&session, since, until, query.branch.as_ref());
-    events.await.map(Json).map_err(store_failed)
+    events.map(Json).map_err(store_failed)
 }
 
 #[derive(Deserialize)]

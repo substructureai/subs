@@ -34,10 +34,10 @@ async fn read<T: DeserializeOwned>(app: &Router, path: &str) -> T {
     serde_json::from_slice(&body).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_session_starts_takes_a_send_and_reads_back_over_http() {
     let dir = tempdir().unwrap();
-    let app = router(start(dir.path(), Executors::new(), Executors::new()).await);
+    let app = router(start(dir.path(), Executors::new(), Executors::new()));
     let main = "/sessions/session/branches/main";
 
     let (forked, _) = post(&app, main, &fork("main")).await;
@@ -73,10 +73,10 @@ async fn stream_ids(app: &Router, request: Request<Body>, count: usize) -> Vec<S
     ids(&text).map(str::to_owned).collect()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_stream_ids_events_by_position_and_resumes_after_the_last_event_id() {
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), Executors::new(), Executors::new()).await;
+    let host = start(dir.path(), Executors::new(), Executors::new());
     for branch in ["a", "b", "c"] {
         act(&host, branch, fork(branch)).await;
     }

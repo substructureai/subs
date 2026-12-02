@@ -2,20 +2,20 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::FutureExt;
-use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
 use substructure::{
     Action, Actor, BRANCH, Branch, BranchName, Call, CallId, Close, Command, DECIDE, Event, Node,
     NodeId, Outcome, Position, Store, Time,
 };
 use tokio::runtime::Handle;
-use tokio::task::AbortHandle;
+use tokio::sync::Mutex;
+use tokio::task::{AbortHandle, block_in_place};
 
-use crate::stream::Subscribers;
+use crate::stream::{self, PAGE, Page, Subscribers};
 use crate::{Database, Executors, Run, StoreError, Update, Updates};
 
 /// The kind of call that closes `ok` at its deadline.
@@ -24,14 +24,14 @@ pub const TIMER: &str = "timer";
 pub type Error = substructure::Error<StoreError>;
 
 /// Runs every session in one database, until its tokio runtime shuts down.
+/// It needs tokio's multi-thread runtime.
 pub struct Host {
     path: PathBuf,
     executors: Executors,
     workers: Executors,
     runtime: Handle,
     state: Mutex<State>,
-    /// Taken after `state` when both are held.
-    subscribers: Mutex<Subscribers>,
+    subscribers: std::sync::Mutex<Subscribers>,
 }
 
 struct State {
@@ -39,121 +39,85 @@ struct State {
     tasks: HashMap<(String, CallId), AbortHandle>,
 }
 
-/// How many stored events a stream reads at a time.
-const PAGE: usize = 500;
-
 impl Host {
     /// Runs the open calls in the database at `path`, and every call that
     /// opens from now on. `executors` are by kind of call, and `workers` by
     /// name. Must be called in a tokio runtime, which every call then runs
     /// on.
-    pub async fn start(
+    pub fn start(
         path: impl Into<PathBuf>,
         executors: Executors,
         workers: Executors,
     ) -> Result<Arc<Self>, StoreError> {
         let path = path.into();
-        let runtime = Handle::current();
-        let starting = runtime.clone();
-        let host = blocking(&runtime, move || {
-            let db = Database::open(&path)?;
-            let open = db.open_calls()?;
-            let host = Arc::new(Self {
-                path,
-                executors,
-                workers,
-                runtime: starting,
-                state: Mutex::new(State {
-                    db,
-                    tasks: HashMap::new(),
-                }),
-                subscribers: Mutex::default(),
-            });
-            let mut state = host.lock();
-            for (session, opened) in &open {
-                host.start_or_stop_task(&mut state, session, opened);
-            }
-            drop(state);
-            Ok::<_, StoreError>(host)
+        let db = block_in_place(|| Database::open(&path))?;
+        let open = block_in_place(|| db.open_calls())?;
+        let host = Arc::new(Self {
+            path,
+            executors,
+            workers,
+            runtime: Handle::current(),
+            state: Mutex::new(State {
+                db,
+                tasks: HashMap::new(),
+            }),
+            subscribers: Default::default(),
         });
-        let host = host.await?;
-        tokio::spawn(host.clone().watch_deadlines());
+        let mut state = host.state.try_lock().expect("no one else has the host yet");
+        for (session, opened) in &open {
+            host.start_or_stop_task(&mut state, session, opened);
+        }
+        drop(state);
+        host.runtime.spawn(host.clone().watch_deadlines());
         Ok(host)
     }
 
-    /// The only way to change a session.
+    /// The only way to change a session. An abort can only land while it
+    /// waits for the lock; after that it runs to the end.
     pub async fn apply(
         self: &Arc<Self>,
         session: &str,
         branch: &BranchName,
         command: Command,
     ) -> Result<Vec<Event>, Error> {
-        let host = self.clone();
-        let session = session.to_owned();
-        let branch = branch.clone();
-        let apply = move || host.apply_now(&session, &branch, command);
-        blocking(&self.runtime, apply).await
+        let mut state = self.state.lock().await;
+        block_in_place(|| {
+            let mut actor = Actor::open(state.db.session(session)).map_err(Error::Store)?;
+            let at = actor.head();
+            let events = actor.apply(now(), branch, command)?;
+            let mut subscribers = self.subscribers();
+            for (position, event) in (at..).zip(events.iter().cloned()) {
+                let event = event.into();
+                subscribers.publish(session, Update::Event { position, event });
+            }
+            drop(subscribers);
+            for event in &events {
+                self.start_or_stop_task(&mut state, session, event);
+            }
+            Ok(events)
+        })
     }
 
-    /// A call's task closes the call through here, which aborts that same
-    /// task. This runs to the end on a blocking thread all the same.
-    fn apply_now(
-        self: &Arc<Self>,
-        session: &str,
-        branch: &BranchName,
-        command: Command,
-    ) -> Result<Vec<Event>, Error> {
-        let mut state = self.lock();
-        let mut actor = Actor::open(state.db.session(session)).map_err(Error::Store)?;
-        let at = actor.head();
-        let events = actor.apply(now(), branch, command)?;
-        let mut subscribers = self.subscribers();
-        for (position, event) in (at..).zip(events.iter().cloned()) {
-            let event = event.into();
-            subscribers.publish(session, Update::Event { position, event });
-        }
-        drop(subscribers);
-        for event in &events {
-            self.start_or_stop_task(&mut state, session, event);
-        }
-        Ok(events)
-    }
-
-    pub async fn branch(
-        &self,
-        session: &str,
-        name: &BranchName,
-    ) -> Result<Option<Branch>, StoreError> {
-        let session = session.to_owned();
-        let name = name.clone();
-        self.read(move |db| db.session(&session).branch(&name))
-            .await
+    pub fn branch(&self, session: &str, name: &BranchName) -> Result<Option<Branch>, StoreError> {
+        self.read(|db| db.session(session).branch(name))
     }
 
     /// The nodes from the root to `tip`, root first, or none if there is no
     /// such node.
-    pub async fn path(&self, session: &str, tip: &NodeId) -> Result<Vec<Node>, StoreError> {
-        let session = session.to_owned();
-        let tip = tip.clone();
-        self.read(move |db| db.session(&session).path(&tip)).await
+    pub fn path(&self, session: &str, tip: &NodeId) -> Result<Vec<Node>, StoreError> {
+        self.read(|db| db.session(session).path(tip))
     }
 
     /// The events from `since` up to `until`, or only those that concern
     /// `branch`.
-    pub async fn events(
+    pub fn events(
         &self,
         session: &str,
         since: Position,
         until: Position,
         branch: Option<&BranchName>,
     ) -> Result<Vec<Event>, StoreError> {
-        let session = session.to_owned();
-        let branch = branch.cloned();
-        let read = move |db: &Database| {
-            let store = db.session(&session);
-            store.events(since, until, branch.as_ref())
-        };
-        self.read(read).await
+        self.read(|db| db.session(session).events(since, until, branch))
     }
 
     /// The stored events from `since`, then events and progress as they
@@ -164,56 +128,31 @@ impl Host {
         session: &str,
         since: Position,
     ) -> Result<Updates, StoreError> {
-        let (first, next) = self.page(session, since).await?;
+        let first = self.page(session, since).await?;
         let host = self.clone();
         let session = session.to_owned();
-        let rest = stream::unfold(next, move |next| {
+        let read = move |since| {
             let host = host.clone();
             let session = session.clone();
-            async move {
-                match host.page(&session, next?).await {
-                    Ok(page) => Some(page),
-                    Err(error) => {
-                        tracing::error!(%error, session, "a stream could not read the store");
-                        None
-                    }
-                }
-            }
-        });
-        Ok(first.chain(rest.flatten()).boxed())
+            async move { host.page(&session, since).await }.boxed()
+        };
+        Ok(stream::catch_up(first, read))
     }
 
-    /// The stored events from `since`, a page at a time, and where the next
-    /// page starts. A short page is the last: what was stored after it is
-    /// read, and the live feed joined, under the lock commits publish under.
-    async fn page(
-        self: &Arc<Self>,
-        session: &str,
-        since: Position,
-    ) -> Result<(Updates, Option<Position>), StoreError> {
-        let host = self.clone();
-        let session = session.to_owned();
-        blocking(&self.runtime, move || host.read_page(&session, since)).await
-    }
-
-    fn read_page(
-        &self,
-        session: &str,
-        since: Position,
-    ) -> Result<(Updates, Option<Position>), StoreError> {
+    /// The stored events from `since`. A short page is the last: what was
+    /// stored after it is read, and the live feed joined, under the lock
+    /// commits publish under.
+    async fn page(&self, session: &str, since: Position) -> Result<Page, StoreError> {
         let until = since.saturating_add(PAGE);
-        let reader = Database::open_read_only(&self.path)?;
-        let page = reader.session(session).events(since, until, None)?;
+        let page = self.events(session, since, until, None)?;
         if page.len() == PAGE {
-            let page = stream::iter(numbered(since, page));
-            return Ok((page.boxed(), Some(until)));
+            return Ok(Page::Stored(stream::numbered(since, page), until));
         }
-        let state = self.lock();
-        let store = state.db.session(session);
-        let rest = store.events(since + page.len(), Position::MAX, None)?;
-        let stored = numbered(since, page.into_iter().chain(rest)).collect();
-        let live = self.subscribers().add(session, since, stored);
-        Ok((live, None))
+        let state = self.state.lock().await;
+        let rest = since + page.len();
+        let rest = block_in_place(|| state.db.session(session).events(rest, Position::MAX, None))?;
+        let stored = stream::numbered(since, page.into_iter().chain(rest));
+        Ok(Page::Live(self.subscribers().add(session, since, stored)))
     }
 
     /// Shows `body` to the session's subscribers. It is not stored.
@@ -223,22 +162,17 @@ impl Host {
         self.subscribers().publish(session, update);
     }
 
-    /// Runs `read` on a connection of its own, on a blocking thread.
-    async fn read<T: Send + 'static>(
+    /// Runs `read` on a connection of its own.
+    fn read<T>(
         &self,
-        read: impl FnOnce(&Database) -> Result<T, StoreError> + Send + 'static,
+        read: impl FnOnce(&Database) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let path = self.path.clone();
-        let read = move || read(&Database::open_read_only(path)?);
-        blocking(&self.runtime, read).await
-    }
-
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap()
+        block_in_place(|| read(&Database::open_read_only(&self.path)?))
     }
 
     fn subscribers(&self) -> MutexGuard<'_, Subscribers> {
-        self.subscribers.lock().unwrap()
+        let subscribers = self.subscribers.lock();
+        subscribers.unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Starts a task for a call that opened, and stops a closed call's.
@@ -275,8 +209,7 @@ impl Host {
         body: Value,
     ) -> Result<(), Error> {
         let (executors, name) = if call.kind == DECIDE {
-            let branch = self.branch(session, &call.branch).await;
-            let branch = branch.map_err(Error::Store)?;
+            let branch = self.branch(session, &call.branch).map_err(Error::Store)?;
             let Some(branch) = branch else {
                 return Ok(());
             };
@@ -288,10 +221,8 @@ impl Host {
             return Ok(());
         };
 
-        let reading = session.to_owned();
-        let id = call.id.clone();
-        let attempts = self.read(move |db| db.session(&reading).attempts(&id));
-        let attempt = attempts.await.map_err(Error::Store)? + 1;
+        let attempts = self.read(|db| db.session(session).attempts(&call.id));
+        let attempt = attempts.map_err(Error::Store)? + 1;
         let dispatched = Command::Dispatched {
             call: call.id.clone(),
             attempt,
@@ -355,7 +286,7 @@ impl Host {
     }
 
     async fn close_overdue_calls(self: &Arc<Self>) -> Result<(), StoreError> {
-        let overdue = self.read(|db| db.overdue_calls(now())).await?;
+        let overdue = self.read(|db| db.overdue_calls(now()))?;
         for (session, opened) in overdue {
             let Event::CallOpened { call, .. } = opened else {
                 continue;
@@ -371,29 +302,6 @@ impl Host {
         }
         Ok(())
     }
-}
-
-/// Runs `work` on the runtime's blocking threads, which an abort can't stop.
-async fn blocking<T: Send + 'static>(
-    runtime: &Handle,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    match runtime.spawn_blocking(work).await {
-        Ok(done) => done,
-        Err(failed) => std::panic::resume_unwind(failed.into_panic()),
-    }
-}
-
-/// Numbers `events` with their positions, from `since`.
-fn numbered(
-    since: Position,
-    events: impl IntoIterator<Item = Event>,
-) -> impl Iterator<Item = Update> {
-    let numbered = (since..).zip(events);
-    numbered.map(|(position, event)| Update::Event {
-        position,
-        event: event.into(),
-    })
 }
 
 fn now() -> Time {

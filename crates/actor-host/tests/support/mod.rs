@@ -51,9 +51,8 @@ pub fn only(name: &str, executor: impl Executor + 'static) -> Executors {
 }
 
 /// A host on the database in `dir`.
-pub async fn start(dir: &Path, executors: Executors, workers: Executors) -> Arc<Host> {
-    let host = Host::start(dir.join("sessions.db"), executors, workers);
-    host.await.unwrap()
+pub fn start(dir: &Path, executors: Executors, workers: Executors) -> Arc<Host> {
+    Host::start(dir.join("sessions.db"), executors, workers).unwrap()
 }
 
 pub async fn act(host: &Arc<Host>, branch: &str, action: Action) -> Vec<Event> {
