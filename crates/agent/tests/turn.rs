@@ -297,8 +297,8 @@ async fn a_request_sent_during_a_turn_runs_after_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reset_does_not_replay_an_old_answer() {
-    let provider = serve(vec![asks_a_tool()]).await;
+async fn after_a_reset_to_the_question_the_turn_asks_again_and_finishes() {
+    let provider = serve(vec![asks_a_tool(), answer("Again.")]).await;
     let dir = tempdir().unwrap();
     let host = start(dir.path(), &provider.url, Gate(Arc::new(Notify::new())));
     let mut updates = turn(&host, "Read a.").await;
@@ -315,15 +315,26 @@ async fn a_reset_does_not_replay_an_old_answer() {
         .await
         .unwrap();
 
-    assert_eq!(closed(&mut updates, TOOL).await.0, Outcome::Cancelled);
-    closed(&mut updates, substructure::DECIDE).await;
+    let again = serde_json::to_value(Message::assistant("Again.")).unwrap();
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Ok, Some(again))
+    );
+    let tip = host.branch(SESSION, &main).unwrap().unwrap().tip.unwrap();
+    let roles: Vec<Value> = host
+        .path(SESSION, &tip)
+        .unwrap()
+        .into_iter()
+        .map(|node| node.body["role"].clone())
+        .collect();
+    assert_eq!(roles, [json!("user"), json!("assistant")]);
     let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
     let made = |kind: &str| {
         let opens =
             |event: &&Event| matches!(event, Event::CallOpened { call, .. } if call.kind == kind);
         events.iter().filter(opens).count()
     };
-    assert_eq!((made(TOOL), made(MODEL)), (1, 1));
+    assert_eq!((made(TOOL), made(MODEL)), (1, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -4,14 +4,15 @@ use substructure::{
 };
 use uuid::Uuid;
 
-use crate::{Message, ModelCall, Part, Role};
+use crate::{Message, ModelCall, Part};
 
 pub const MODEL: &str = "model";
 pub const TOOL: &str = "tool";
 
 /// What the default worker does for request `current`. `new` is the
 /// decision's range, and each close in it is acted on here and never
-/// again; `context` is the turn before it.
+/// again; `context` is the turn before it. The model is asked only when
+/// nothing is in flight, so one round of tool calls is open at most.
 pub fn decide(
     context: &[Event],
     new: &[Event],
@@ -32,44 +33,41 @@ pub fn decide(
         return act.ask(Message::user(text(body.clone())));
     }
 
-    let closes: Vec<_> = new.iter().filter_map(|event| turn.closed(event)).collect();
-    for (call, outcome, body) in closes.iter().filter(|(call, ..)| call.kind == MODEL) {
-        if *outcome != Outcome::Ok {
-            return vec![act.close(Outcome::Error, reason(*outcome, body))];
-        }
-        if call.from.as_ref() == tip {
-            return match Option::clone(body).map(serde_json::from_value) {
-                Some(Ok(answer)) => act.answer(answer),
-                _ => vec![act.close(Outcome::Error, json!("the model's answer is unreadable"))],
-            };
-        }
+    // A reset cancelled the calls made from nodes it took off the path.
+    let reset = |event: &Event| matches!(event, Event::BranchReset { branch, .. } if branch == &request.branch);
+    if new.iter().any(reset) {
+        return match tip {
+            Some(tip) if !turn.in_flight() => vec![act.call(MODEL, tip, act.template())],
+            _ => Vec::new(),
+        };
     }
 
-    let Some(round) = turn.round(tip) else {
-        return Vec::new();
-    };
     let mut actions = Vec::new();
     let mut tip = tip.cloned();
-    for (call, outcome, body) in &closes {
-        if call.kind != TOOL || call.from.as_ref() != Some(round) {
-            continue;
+    for (call, outcome, body) in new.iter().filter_map(|event| turn.closed(event)) {
+        if call.kind == MODEL {
+            if outcome != Outcome::Ok {
+                return vec![act.close(Outcome::Error, reason(outcome, body))];
+            }
+            if call.from == tip {
+                return match Option::clone(body).map(serde_json::from_value) {
+                    Some(Ok(answer)) => act.answer(answer),
+                    _ => vec![act.close(Outcome::Error, json!("the model's answer is unreadable"))],
+                };
+            }
+        } else if call.kind == TOOL {
+            let id = turn.body(&call.id)["id"].as_str().unwrap_or_default();
+            let result = Message {
+                error: outcome != Outcome::Ok,
+                ..Message::tool(id, text(reason(outcome, body)))
+            };
+            let node = new_id();
+            actions.push(append(&node, &result));
+            tip = Some(node);
         }
-        let id = turn.body(&call.id)["id"].as_str().unwrap_or_default();
-        let result = Message {
-            error: *outcome != Outcome::Ok,
-            ..Message::tool(id, text(reason(*outcome, body)))
-        };
-        let node = new_id();
-        actions.push(append(&node, &result));
-        tip = Some(node);
     }
-    let mut round_calls = turn
-        .made
-        .iter()
-        .filter(|(call, _)| call.kind == TOOL && call.from.as_ref() == Some(round));
-    let done = round_calls.all(|(call, _)| turn.ended.contains(&&call.id));
-    if done
-        && !actions.is_empty()
+    if !actions.is_empty()
+        && !turn.in_flight()
         && let Some(tip) = tip
     {
         actions.push(act.call(MODEL, &tip, act.template()));
@@ -77,14 +75,13 @@ pub fn decide(
     actions
 }
 
-/// What a turn's events say: the request, the calls made for it, which
-/// have closed, and the nodes appended since it opened.
+/// What a turn's events say: the request, and the calls made for it and
+/// which of them have ended.
 struct Turn<'a> {
     current: &'a CallId,
     request: Option<(&'a Call, &'a Value)>,
     made: Vec<(&'a Call, &'a Value)>,
     ended: Vec<&'a CallId>,
-    appended: Vec<(&'a NodeId, Option<Role>)>,
 }
 
 impl<'a> Turn<'a> {
@@ -94,7 +91,6 @@ impl<'a> Turn<'a> {
             request: None,
             made: Vec::new(),
             ended: Vec::new(),
-            appended: Vec::new(),
         };
         for event in events {
             match event {
@@ -105,11 +101,6 @@ impl<'a> Turn<'a> {
                     turn.made.push((call, body))
                 }
                 Event::CallClosed { call, .. } if turn.under(call) => turn.ended.push(&call.id),
-                Event::NodeAppended { node, .. } => {
-                    let role = node.body.get("role").cloned();
-                    let role = role.and_then(|role| serde_json::from_value(role).ok());
-                    turn.appended.push((&node.id, role));
-                }
                 _ => {}
             }
         }
@@ -118,6 +109,11 @@ impl<'a> Turn<'a> {
 
     fn under(&self, call: &Call) -> bool {
         call.parent.as_ref() == Some(self.current) && call.kind != DECIDE
+    }
+
+    fn in_flight(&self) -> bool {
+        let mut made = self.made.iter();
+        made.any(|(call, _)| !self.ended.contains(&&call.id))
     }
 
     fn closed(&self, event: &'a Event) -> Option<(&'a Call, Outcome, &'a Option<Value>)> {
@@ -135,21 +131,6 @@ impl<'a> Turn<'a> {
     fn body(&self, id: &CallId) -> &Value {
         let made = self.made.iter().find(|(call, _)| &call.id == id);
         made.map_or(&Value::Null, |(_, body)| body)
-    }
-
-    /// The last answer appended, while the tip is it or a result after it.
-    /// Otherwise a reset moved the branch.
-    fn round(&self, tip: Option<&NodeId>) -> Option<&'a NodeId> {
-        let at = self
-            .appended
-            .iter()
-            .rposition(|(_, role)| *role == Some(Role::Assistant))?;
-        let since = &self.appended[at..];
-        let answer = since[0].0;
-        since
-            .iter()
-            .any(|(node, _)| Some(*node) == tip)
-            .then_some(answer)
     }
 }
 

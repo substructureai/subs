@@ -129,21 +129,41 @@ fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
 }
 
 #[test]
-fn a_close_from_before_a_reset_is_ignored() {
+fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
     let template = model_call(Provider::Anthropic);
-    let cancelled = closed(
-        call("c1", TOOL, Some("asked")),
-        Outcome::Cancelled,
-        Value::Null,
-    );
+    let reset = Event::BranchReset {
+        at: Time(0),
+        branch: "main".into(),
+        tip: Some("question".into()),
+        by: None,
+    };
+    let cancelled = |id: &str| {
+        closed(
+            call(id, TOOL, Some("asked")),
+            Outcome::Cancelled,
+            Value::Null,
+        )
+    };
+    let question = "question".into();
     let actions = decide(
         &asked(),
-        &[cancelled],
-        Some(&"question".into()),
+        &[reset.clone(), cancelled("c1")],
+        Some(&question),
         &"turn".into(),
         &template,
     );
-    assert_eq!(actions, []);
+    assert_eq!(actions, [], "c2 is still in flight");
+
+    let new = [reset, cancelled("c1"), cancelled("c2")];
+    let actions = decide(&asked(), &new, Some(&question), &"turn".into(), &template);
+    assert_eq!(appends(&actions), []);
+    let [Action::Call(model)] = &actions[..] else {
+        panic!("one call");
+    };
+    assert_eq!(
+        (model.kind.as_str(), model.from.as_ref()),
+        (MODEL, Some(&question))
+    );
 }
 
 #[test]
