@@ -157,15 +157,7 @@ fn settings_are_only_what_the_call_asks_for() {
         max_tokens: None,
         ..settings(Provider::Anthropic)
     };
-    let call = model_call(Provider::Anthropic);
-    let refused = render(
-        &path,
-        &call,
-        &unbounded,
-        Provider::Anthropic,
-        &HashMap::new(),
-    );
-    assert_eq!(refused, Err(Error::NoMaxTokens));
+    assert_eq!(request(&path, &unbounded).get("max_tokens"), None);
 }
 
 #[test]

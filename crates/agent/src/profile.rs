@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::{RequestBuilder, Url};
 use serde::Deserialize;
@@ -71,15 +71,19 @@ impl Profile {
 
 /// The longest looking a model up may take.
 const LOOKUP: Duration = Duration::from_secs(10);
+/// How long after a failed lookup a model is looked up again.
+const RETRY: Duration = Duration::from_secs(60);
 
 /// Models' profiles. Each is its provider's defaults, under what the
 /// provider says of the model, under the catalog's overrides. A provider is
-/// asked the first time a model is used, and its answer kept; a failed
-/// lookup is logged, and kept as no answer.
+/// asked the first time a model is used, and its answer kept. A failed
+/// lookup is logged, and tried again when the model is next used, at most
+/// once a minute.
 pub struct Profiles {
     catalog: Arc<dyn Catalog>,
     http: reqwest::Client,
     found: Mutex<HashMap<(String, String), Profile>>,
+    failed: Mutex<HashMap<(String, String), Instant>>,
 }
 
 impl Profiles {
@@ -88,6 +92,7 @@ impl Profiles {
             catalog,
             http,
             found: Mutex::default(),
+            failed: Mutex::default(),
         }
     }
 
@@ -110,19 +115,24 @@ impl Profiles {
             return found.clone();
         }
         let defaults = defaults(llm.provider);
-        let found = match self.look_up(llm, model, &defaults).await {
-            Ok(found) => found.or(defaults),
+        let failed = self.failed.lock().unwrap().get(&key).copied();
+        if failed.is_some_and(|at| at.elapsed() < RETRY) {
+            return defaults;
+        }
+        match self.look_up(llm, model, &defaults).await {
+            Ok(found) => {
+                let found = found.or(defaults);
+                self.failed.lock().unwrap().remove(&key);
+                self.found.lock().unwrap().insert(key, found.clone());
+                found
+            }
             Err(reason) => {
-                tracing::warn!(
-                    model,
-                    url = llm.url(),
-                    "could not look the model up: {reason}"
-                );
+                let url = llm.url();
+                tracing::warn!(model, url, "could not look the model up: {reason}");
+                self.failed.lock().unwrap().insert(key, Instant::now());
                 defaults
             }
-        };
-        self.found.lock().unwrap().insert(key, found.clone());
-        found
+        }
     }
 
     /// What the provider says of `model`: Anthropic and OpenRouter say,
@@ -154,6 +164,7 @@ fn defaults(provider: Provider) -> Profile {
     use Input::*;
     match provider {
         Provider::Anthropic => Profile {
+            max_output: Some(64_000),
             inputs: Some(vec![Text, Image, Pdf]),
             max_request: Some(32 << 20),
             cache: Some(vec!["5m".into(), "1h".into()]),

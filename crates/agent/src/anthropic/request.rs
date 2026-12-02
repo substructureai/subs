@@ -8,7 +8,8 @@ use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role, Settings}
 #[derive(Serialize)]
 struct Request<'a> {
     model: &'a str,
-    max_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,7 +60,7 @@ pub fn render(
 
     let request = Request {
         model: &call.model,
-        max_tokens: settings.max_tokens.ok_or(Error::NoMaxTokens)?,
+        max_tokens: settings.max_tokens,
         thinking: settings
             .effort
             .as_ref()

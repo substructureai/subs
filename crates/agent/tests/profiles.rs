@@ -96,7 +96,8 @@ async fn a_profile_is_what_the_provider_says_under_the_catalogs_overrides() {
         (Some(vec![Text, Image, Pdf]), None)
     );
     let lost = profile("lost", "claude-old").await;
-    assert_eq!((lost.context, lost.max_request), (None, Some(32 << 20)));
+    let usual = (None, Some(64_000), Some(32 << 20));
+    assert_eq!((lost.context, lost.max_output, lost.max_request), usual);
 
     profile("claude", "claude-opus-5-5").await;
     profile("lost", "claude-old").await;

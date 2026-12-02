@@ -8,8 +8,6 @@ pub enum Error {
     Unasked(String),
     #[error("a model can't be sent {0}")]
     Unsendable(String),
-    #[error("an Anthropic request needs max_tokens: set the agent's, or the model's max_output")]
-    NoMaxTokens,
     #[error("blob {0} is not stored")]
     Unstored(String),
     #[error("stream: {0}")]
