@@ -2,11 +2,13 @@ mod support;
 
 use std::sync::Arc;
 
+use actor_host::Blob;
+
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    FILES, MCP, MODEL, Manifest, Message, ModelCall, Part, Profile, Provider, Rules, Turn, Worker,
-    read_attachment,
+    FILES, MCP, MODEL, Manifest, Message, ModelCall, Part, Profile, Provider, Rules, Settings,
+    Turn, Worker, read_attachment,
 };
 use support::host::{blobs, toolbox};
 use support::*;
@@ -27,16 +29,26 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         text: None,
         shown: 0,
     };
+    blobs(dir.path()).put(offered().bytes()).await.unwrap();
+    let actions = worker.turn(&turn, &model_call(), &mut rules).await;
+    actions.unwrap().list
+}
+
+/// The settings the model is asked with.
+fn offered() -> Settings {
     let mut settings = settings(Provider::Anthropic);
     settings.offer(read_attachment()).unwrap();
-    let call = ModelCall {
+    settings
+}
+
+/// A call of the model with `offered`, stored.
+fn model_call() -> ModelCall {
+    ModelCall {
         llm: "claude".into(),
         model: model(Provider::Anthropic).into(),
-        settings: "settings".into(),
+        settings: Blob::new(&offered().bytes()).hash,
         cache_key: None,
-    };
-    let actions = worker.turn(&turn, &call, &settings, &mut rules).await;
-    actions.unwrap().list
+    }
 }
 
 fn call(id: &str, kind: &str, from: Option<&str>) -> Call {
@@ -106,7 +118,7 @@ fn asked() -> Vec<Event> {
     vec![
         opened(call("turn", BRANCH, None), json!("Read a and b.")),
         appended("question", &Message::user("Read a and b.")),
-        opened(call("m1", MODEL, Some("question")), Value::Null),
+        opened(call("m1", MODEL, Some("question")), json!(model_call())),
         closed(
             call("m1", MODEL, Some("question")),
             Outcome::Ok,
@@ -118,7 +130,7 @@ fn asked() -> Vec<Event> {
     ]
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
     let second = closed(
         call("c2", MCP, Some("asked")),
@@ -154,7 +166,7 @@ async fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight() {
     let reset = Event::BranchReset {
         at: Time(0),
@@ -185,7 +197,7 @@ async fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_waited_starts_when_its_turn_comes() {
     let waited = [opened(call("turn", BRANCH, None), json!("And then?"))];
     let actions = decide(&waited, &[], "before").await;
@@ -193,7 +205,7 @@ async fn a_request_that_waited_starts_when_its_turn_comes() {
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_once_it_closes_the_model_is_asked() {
     let question = call("i1", "interrupt", Some("asked"));
     let mut context = asked();
@@ -231,8 +243,8 @@ async fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_once_it_closes_the_m
     );
 }
 
-#[tokio::test]
-async fn a_tool_the_agent_does_not_have_fails_and_the_model_is_asked_again() {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_the_model_was_not_offered_fails_and_the_model_is_asked_again() {
     let answer = assistant(vec![Part::ToolCall {
         id: "t1".into(),
         name: "rm".into(),
@@ -242,7 +254,7 @@ async fn a_tool_the_agent_does_not_have_fails_and_the_model_is_asked_again() {
     let context = [
         opened(call("turn", BRANCH, None), json!("Clean up.")),
         appended("question", &Message::user("Clean up.")),
-        opened(question.clone(), Value::Null),
+        opened(question.clone(), json!(model_call())),
     ];
     let new = [closed(question, Outcome::Ok, json!(answer))];
 
@@ -253,7 +265,7 @@ async fn a_tool_the_agent_does_not_have_fails_and_the_model_is_asked_again() {
     assert!(matches!(&actions[2], Action::Call(model) if model.kind == MODEL));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     let answer = assistant(vec![Part::ToolCall {
         id: "t1".into(),
@@ -264,7 +276,7 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     let context = [
         opened(call("turn", BRANCH, None), json!("Read it.")),
         appended("question", &Message::user("Read it.")),
-        opened(call("m1", MODEL, Some("question")), Value::Null),
+        opened(call("m1", MODEL, Some("question")), json!(model_call())),
         closed(
             call("m1", MODEL, Some("question")),
             Outcome::Ok,

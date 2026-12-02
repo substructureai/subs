@@ -5,8 +5,7 @@ use serde_json::json;
 use substructure::Command;
 
 use crate::{
-    Actions, Config, FILES, ModelCall, Rules, Settings, Toolbox, Turn, command, read_attachment,
-    user,
+    Actions, Config, FILES, ModelCall, Rules, Toolbox, Turn, command, read_attachment, user,
 };
 
 /// The default worker. Each decision runs the agent its branch names, as
@@ -56,21 +55,21 @@ impl Worker {
             }
             let session = Some(run.session.clone());
             let call = self.0.model_call(&agent, &settings, session).await?;
-            actions = self.turn(&turn, &call, &settings, &mut rules).await?;
+            actions = self.turn(&turn, &call, &mut rules).await?;
             state.shown = rules.shown;
         }
         actions.state = Some(json!(state));
         Ok(actions)
     }
 
-    /// Appends the request and asks the model; appends each tool result as
-    /// it closes; follows the model's answer; and asks the model again
-    /// whenever the request is left idle.
+    /// Appends the request and asks the model with `call`; appends each
+    /// tool result as it closes; follows the model's answer with the tools
+    /// it was offered; and asks the model again whenever the request is
+    /// left idle.
     pub async fn turn(
         &self,
         turn: &Turn,
         call: &ModelCall,
-        settings: &Settings,
         rules: &mut Rules,
     ) -> Result<Actions, String> {
         let mut actions = Actions::new(turn);
@@ -89,7 +88,7 @@ impl Worker {
         }
         for closed in &turn.closed {
             match (closed.answer(), rules.tool_result(closed)) {
-                (Some(Ok(answer)), _) => actions.follow(&answer, settings),
+                (Some(Ok(answer)), _) => actions.follow(&answer, &self.0.offered(closed).await?),
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
                 (None, Some(result)) => {

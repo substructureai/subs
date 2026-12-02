@@ -5,7 +5,8 @@ use actor_host::Blobs;
 use crate::attachment::{File, file, output};
 use crate::error::say;
 use crate::{
-    Agent, Catalog, McpExecutor, Message, ModelCall, Part, Profile, Profiles, Role, Settings,
+    Agent, Catalog, Closed, McpExecutor, Message, ModelCall, Part, Profile, Profiles, Role,
+    Settings,
 };
 
 /// What workers are built from: settings by name, models' profiles, MCP
@@ -90,6 +91,13 @@ impl Toolbox {
             settings: stored.hash,
             cache_key,
         })
+    }
+
+    /// The settings the model call `closed` was made with: the tools its
+    /// answer may call, and how each runs.
+    pub async fn offered(&self, closed: &Closed) -> Result<Settings, String> {
+        let call: ModelCall = serde_json::from_value(closed.body.clone()).map_err(say)?;
+        Settings::load(&*self.blobs, &call.settings).await
     }
 
     /// `message` with each file's size read from the blobs. A file

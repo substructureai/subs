@@ -14,9 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{Value, json};
-use substructure::{
-    Action, BRANCH, BranchName, CallId, Close, Command, DECIDE, Event, NewCall, Node, Outcome,
-};
+use substructure::{Action, BRANCH, CallId, Close, Command, DECIDE, Event, Node, Outcome};
 use substructure_agent::{
     Actions, Agent, Base, Llm, MODEL, Manifest, Message, Part, Provider, RemoteExecutor,
     RemoteWorker, Role, Settings, Tool, Turn, Worker, command,
@@ -91,53 +89,28 @@ fn read_file() -> Tool {
 }
 
 /// Built on the default worker: names big text files its own way, and
-/// reads them with its own `read_file`, which it runs as calls of that
-/// kind in place of the default's failed results and its next model call.
+/// offers its own `read_file` in place of `read_attachment`.
 async fn files_worker(State(remote): State<Remote>, Json(asked): Json<Value>) -> Json<Value> {
     remote.asked.lock().unwrap().push(asked.clone());
-    let branch: BranchName = serde_json::from_value(asked["decision"]["branch"].clone()).unwrap();
     let proposal: Vec<Action> = serde_json::from_value(asked["proposal"].clone()).unwrap();
     let mut actions = Vec::new();
-    let mut reading: Vec<String> = Vec::new();
     for action in proposal {
-        match action {
+        actions.push(match action {
             Action::Append { node, body } => {
                 let mut message: Message = serde_json::from_value(body).unwrap();
-                let id = message.tool_call_id.as_ref();
-                if id.is_some_and(|id| reading.contains(id)) {
-                    continue;
-                }
                 if message.role == Role::User {
                     message.content = message.content.into_iter().flat_map(hide).collect();
                 }
-                let mut reads = Vec::new();
-                for (id, name, arguments) in message.tool_calls() {
-                    if name == "read_file" {
-                        reading.push(id.to_owned());
-                        reads.push(Action::Call(NewCall {
-                            id: CallId(format!("read-{id}")),
-                            kind: "read_file".into(),
-                            branch: branch.clone(),
-                            from: Some(node.clone()),
-                            body: json!({"name": name, "arguments": arguments, "tool_call_id": id}),
-                            ..Default::default()
-                        }));
-                    }
-                }
-                actions.push(Action::Append {
-                    node,
-                    body: json!(message),
-                });
-                actions.extend(reads);
+                let body = json!(message);
+                Action::Append { node, body }
             }
-            Action::Call(call) if call.kind == MODEL && !reading.is_empty() => {}
             Action::Call(mut call) if call.kind == MODEL => {
                 let settings = call.body["settings"].as_str().unwrap().to_owned();
                 call.body["settings"] = json!(remote.with_read_file(&settings).await);
-                actions.push(Action::Call(call));
+                Action::Call(call)
             }
-            action => actions.push(action),
-        }
+            action => action,
+        });
     }
     Json(json!({ "actions": actions }))
 }

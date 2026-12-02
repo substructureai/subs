@@ -10,8 +10,9 @@
 //!
 //! - [`Toolbox`]: an agent by name, its model's [`Profile`], the agent's
 //!   [`Settings`] with its MCP tools, a [`ModelCall`] that stores them and
-//!   names them by hash, and [`Toolbox::attach`], which decides which
-//!   files a message shows.
+//!   names them by hash, [`Toolbox::offered`], the settings a model call
+//!   was made with, and [`Toolbox::attach`], which decides which files a
+//!   message shows.
 //! - [`Turn`]: the request, and the calls under it that closed since the
 //!   last decision, each a [`Closed`] that gives the model's answer or a
 //!   tool result. Calls made before a reset are left out.
@@ -59,7 +60,9 @@
 //!         }
 //!         for closed in &turn.closed {
 //!             match (closed.answer(), rules.tool_result(closed)) {
-//!                 (Some(Ok(answer)), _) => actions.follow(&answer, &settings),
+//!                 (Some(Ok(answer)), _) => {
+//!                     actions.follow(&answer, &self.0.offered(closed).await?)
+//!                 }
 //!                 (Some(Err(reason)), _) => actions.fail(reason),
 //!                 (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
 //!                 (None, Some(result)) => {

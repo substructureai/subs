@@ -66,10 +66,7 @@ impl ModelExecutor {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
-        let settings = self.blobs.get(&call.settings).await.map_err(say)?;
-        let settings =
-            settings.ok_or_else(|| format!("settings {} are not stored", call.settings))?;
-        let settings: Settings = serde_json::from_slice(&settings).map_err(say)?;
+        let settings = Settings::load(&*self.blobs, &call.settings).await?;
         let path = path(run)?;
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, &settings, llm.provider, &contents);
