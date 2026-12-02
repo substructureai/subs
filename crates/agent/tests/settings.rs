@@ -18,11 +18,13 @@ fn agent(mcp: &[&str]) -> Agent {
     Agent {
         llm: "claude".into(),
         model: "claude-opus-5-5".into(),
+        description: None,
         effort: None,
         system: "You help.".into(),
         max_tokens: None,
         cache_ttl: None,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
+        subagents: Vec::new(),
         worker: "default".into(),
         workers: Default::default(),
     }
@@ -59,6 +61,7 @@ fn tool(name: &str, schema: &str) -> Tool {
         input_schema: serde_json::from_str::<Value>(schema).unwrap(),
         kind: "custom".into(),
         server: None,
+        context: None,
     }
 }
 

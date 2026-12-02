@@ -3,6 +3,7 @@ mod actions;
 pub use actions::{Actions, command};
 
 use actor_host::Run;
+use serde::Deserialize;
 use serde_json::Value;
 use substructure::{Branch, Call, CallId, DECIDE, Decision, Event, Outcome};
 
@@ -118,6 +119,16 @@ impl Turn {
         self.made.iter().any(|(call, _)| call.kind == MODEL)
     }
 
+    /// How deep the branch is: the `depth` its request was called with,
+    /// as a subagent's is, or 0.
+    pub fn depth(&self) -> u64 {
+        let depth = self
+            .request
+            .as_ref()
+            .and_then(|request| request["depth"].as_u64());
+        depth.unwrap_or(0)
+    }
+
     fn in_flight(&self) -> bool {
         let mut made = self.made.iter();
         made.any(|(call, _)| !self.ended.contains(&call.id))
@@ -138,14 +149,19 @@ impl Closed {
     }
 
     /// A tool call's result, answering the `tool_call_id` it was made
-    /// with: its parts, or its text. None for a call with no
-    /// `tool_call_id`.
+    /// with: its parts, the text parts of a message such as a subagent's
+    /// answer, or its text. None for a call with no `tool_call_id`.
     pub fn tool_result(&self) -> Option<Message> {
         let id = self.body["tool_call_id"].as_str()?;
-        let content = match serde_json::from_value(self.result.clone()) {
-            Ok(parts) => parts,
-            Err(_) => vec![Part::text(text(&self.result))],
+        let text_parts = |answer: Message| {
+            let parts = answer.content.into_iter();
+            parts
+                .filter(|part| matches!(part, Part::Text { .. }))
+                .collect()
         };
+        let content = Vec::<Part>::deserialize(&self.result)
+            .or_else(|_| Message::deserialize(&self.result).map(text_parts))
+            .unwrap_or_else(|_| vec![Part::text(text(&self.result))]);
         Some(Message {
             role: Role::Tool,
             content,
@@ -155,11 +171,15 @@ impl Closed {
     }
 }
 
-/// A request as a user message: its text, or a user message of text and
-/// files.
+/// A request as a user message: its text, a subagent call's task, or a
+/// user message of text and files.
 pub fn user(request: &Value) -> Result<Message, String> {
     if let Value::String(text) = request {
         return Ok(Message::user(text));
+    }
+    if request.get("tool_call_id").is_some() {
+        let task = request["arguments"]["task"].as_str();
+        return task.map(Message::user).ok_or("a task is text".into());
     }
     let allowed = |part: &Part| matches!(part, Part::Text { .. } | Part::Blob { .. });
     match serde_json::from_value::<Message>(request.clone()) {

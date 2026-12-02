@@ -86,6 +86,7 @@ fn read_file() -> Tool {
         }),
         kind: "read_file".into(),
         server: None,
+        context: None,
     }
 }
 
@@ -240,11 +241,13 @@ fn manifest(llm: &str, worker: &str) -> Manifest {
     let agent = Agent {
         llm: "claude".into(),
         model: model(Provider::Anthropic).into(),
+        description: None,
         effort: None,
         system: "You read files.".into(),
         max_tokens: None,
         cache_ttl: None,
         mcp: Vec::new(),
+        subagents: Vec::new(),
         worker: worker.into(),
         workers: [("default".into(), json!({"max_inline": 1 << 20}))].into(),
     };

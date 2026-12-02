@@ -11,21 +11,23 @@
 //! - [`Toolbox`]: an agent by name, its model's [`Profile`], the agent's
 //!   [`Settings`] with its MCP tools, a [`ModelCall`] that stores them and
 //!   names them by hash, [`Toolbox::offered`], the settings a model call
-//!   was made with, and [`Toolbox::attach`], which decides which files a
+//!   was made with, [`Toolbox::subagents`], the tools that call an agent's
+//!   [`Subagent`]s, and [`Toolbox::attach`], which decides which files a
 //!   message shows.
 //! - [`Turn`]: the request, and the calls under it that closed since the
 //!   last decision, each a [`Closed`] that gives the model's answer or a
 //!   tool result. Calls made before a reset are left out.
-//! - [`user`]: a request as a user message.
+//! - [`user`]: a request as a user message, a subagent's task included.
 //! - [`Actions`]: append messages, ask the model, follow its answer, run
-//!   tools, make other calls such as an `interrupt`, and finish or fail.
+//!   tools, call subagents on branches of their own, make other calls such
+//!   as an `interrupt`, and finish or fail.
 //! - [`Rules`] and [`read_attachment`]: the default worker's own choices,
 //!   from its settings, `[agent.NAME.default]`.
 //!
 //! A tool names the kind of call that runs it: `mcp` for MCP tools,
-//! `files` for file tools, or a custom worker's own kind and executor. An
-//! executor that returns parts can close with [`close_with_parts`], which
-//! keeps big text in a blob.
+//! `files` for file tools, `branch` for subagents, or a custom worker's
+//! own kind and executor. An executor that returns parts can close with
+//! [`close_with_parts`], which keeps big text in a blob.
 //!
 //! The default worker's turn, less its config requests and the count of
 //! files shown it keeps in the branch's state:
@@ -47,6 +49,11 @@
 //!         let mut rules = Rules::of(&self.0.profile(&agent).await?, &agent, 0)?;
 //!         let mut settings = self.0.settings(&agent).await?;
 //!         settings.offer(read_attachment())?;
+//!         if turn.depth() < rules.max_depth {
+//!             for tool in self.0.subagents(&agent).await? {
+//!                 settings.offer(tool)?;
+//!             }
+//!         }
 //!         let session = Some(run.session.clone());
 //!         let call = self.0.model_call(&agent, &settings, session).await?;
 //!         let mut actions = Actions::new(&turn);
@@ -99,6 +106,7 @@ mod remote;
 mod render;
 mod reply;
 mod rules;
+mod subagent;
 mod toolbox;
 mod turn;
 mod units;
@@ -120,6 +128,7 @@ pub use profile::{Input, Profile, Profiles};
 pub use render::render;
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;
+pub use subagent::{Context, Subagent};
 pub use toolbox::Toolbox;
 pub use turn::{Actions, Closed, Turn, command, user};
 pub use units::size;

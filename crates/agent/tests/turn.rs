@@ -69,11 +69,13 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
     Agent {
         llm: llm.into(),
         model: model.into(),
+        description: None,
         effort: settings.effort,
         system: settings.system,
         max_tokens: settings.max_tokens,
         cache_ttl: None,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
+        subagents: Vec::new(),
         worker: "default".into(),
         workers: Default::default(),
     }

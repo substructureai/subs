@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::units::duration;
-use crate::{Profile, Provider};
+use crate::{Profile, Provider, Subagent};
 
 /// Where settings are looked up by name, when they are used.
 #[async_trait]
@@ -29,6 +29,9 @@ pub struct Agent {
     /// The model block it runs on.
     pub llm: String,
     pub model: String,
+    /// What other agents' models are told of it.
+    #[serde(default)]
+    pub description: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
@@ -42,6 +45,9 @@ pub struct Agent {
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
+    /// The agents it may call.
+    #[serde(default)]
+    pub subagents: Vec<Subagent>,
     /// The worker that decides for it: `default`, or a remote worker.
     #[serde(default = "default")]
     pub worker: String,

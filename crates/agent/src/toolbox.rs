@@ -6,7 +6,7 @@ use crate::attachment::{File, file, output};
 use crate::error::say;
 use crate::{
     Agent, Catalog, Closed, McpExecutor, Message, ModelCall, Part, Profile, Profiles, Role,
-    Settings,
+    Settings, Tool,
 };
 
 /// What workers are built from: settings by name, models' profiles, MCP
@@ -73,6 +73,16 @@ impl Toolbox {
             }
         }
         Ok(settings)
+    }
+
+    /// The tools that call `agent`'s subagents. Refused if one is not an
+    /// agent.
+    pub async fn subagents(&self, agent: &Agent) -> Result<Vec<Tool>, String> {
+        let mut tools = Vec::new();
+        for subagent in &agent.subagents {
+            tools.push(subagent.tool(&self.agent(&subagent.agent).await?));
+        }
+        Ok(tools)
     }
 
     /// A call of `agent`'s model with `settings`, which it stores: equal

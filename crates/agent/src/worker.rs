@@ -10,8 +10,9 @@ use crate::{
 
 /// The default worker. Each decision runs the agent its branch names, as
 /// the catalog has it now, with the branch's changes to its settings. An
-/// agent whose text has a limit always offers `read_attachment`, so its
-/// tools stay the same through a session.
+/// agent whose text has a limit always offers `read_attachment`, and on a
+/// branch less deep than `max_depth` its subagents, so its tools stay the
+/// same through a session.
 pub struct Worker(pub Toolbox);
 
 /// The default worker's state on a branch.
@@ -56,6 +57,11 @@ impl Worker {
             let mut settings = self.0.settings(&agent).await?;
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;
+            }
+            if turn.depth() < rules.max_depth {
+                for tool in self.0.subagents(&agent).await? {
+                    settings.offer(tool)?;
+                }
             }
             let session = Some(run.session.clone());
             let call = self.0.model_call(&agent, &settings, session).await?;

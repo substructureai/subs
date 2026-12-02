@@ -22,6 +22,7 @@ pub fn read_attachment() -> Tool {
         }),
         kind: FILES.into(),
         server: None,
+        context: None,
     }
 }
 

@@ -117,6 +117,7 @@ fn tool(name: &str) -> Tool {
         input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
         kind: MCP.into(),
         server: Some("files".into()),
+        context: None,
     }
 }
 

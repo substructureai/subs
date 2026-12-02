@@ -1,10 +1,12 @@
 use actor_host::Run;
 use serde::Serialize;
 use serde_json::{Value, json};
-use substructure::{Action, BranchName, CallId, Close, Command, NewCall, NodeId, Outcome};
+use substructure::{
+    Action, BRANCH, BranchName, CallId, Close, Command, Fork, NewCall, NodeId, Outcome,
+};
 use uuid::Uuid;
 
-use crate::{MODEL, Message, ModelCall, Settings, Tool, Turn};
+use crate::{Context, MODEL, Message, ModelCall, Settings, Tool, Turn};
 
 /// A decision's actions for its request, and the state to pass on. Each
 /// call is made from the branch's tip, as the appends before it move it.
@@ -15,6 +17,7 @@ pub struct Actions {
     branch: BranchName,
     request: CallId,
     tip: Option<NodeId>,
+    depth: u64,
     in_flight: bool,
     closed: bool,
 }
@@ -27,6 +30,7 @@ impl Actions {
             branch: turn.branch.name.clone(),
             request: turn.id.clone(),
             tip: turn.branch.tip.clone(),
+            depth: turn.depth(),
             in_flight: turn.in_flight(),
             closed: false,
         }
@@ -57,8 +61,10 @@ impl Actions {
 
     /// Appends the model's `answer`, then runs each tool call with the tool
     /// of that name in `settings`, or gives it a failed result if there is
-    /// none. An answer with no tool calls finishes the request.
+    /// none. A forked subagent starts at the node before the answer. An
+    /// answer with no tool calls finishes the request.
     pub fn follow(&mut self, answer: &Message, settings: &Settings) {
+        let before = self.tip.clone();
         self.append(answer);
         let tool_calls = answer.tool_calls();
         if tool_calls.is_empty() {
@@ -66,6 +72,9 @@ impl Actions {
         }
         for (id, name, arguments) in tool_calls {
             match settings.tool(name) {
+                Some(tool) if tool.kind == BRANCH => {
+                    self.call_subagent(tool, id, arguments, before.clone())
+                }
                 Some(tool) => self.run_tool(tool, id, arguments),
                 None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
             }
@@ -82,12 +91,37 @@ impl Actions {
         self.call(&tool.kind, body);
     }
 
+    /// Calls subagent `tool`, the agent it is named after, for the model's
+    /// tool call `id`, on a new branch: an empty root, or for a forked one,
+    /// at node `at`. It is called with the tool call and its depth, one
+    /// below this branch's.
+    pub fn call_subagent(&mut self, tool: &Tool, id: &str, arguments: &Value, at: Option<NodeId>) {
+        let branch = BranchName(Uuid::new_v4().to_string());
+        let tip = at.filter(|_| tool.context == Some(Context::Fork));
+        self.list.push(Action::Fork(Fork {
+            branch: branch.clone(),
+            tip,
+            worker: tool.name.clone(),
+        }));
+        let body = json!({
+            "name": tool.name,
+            "arguments": arguments,
+            "tool_call_id": id,
+            "depth": self.depth + 1,
+        });
+        self.call_on(branch, BRANCH, body);
+    }
+
     /// Makes a call of `kind`, such as an `interrupt`.
     pub fn call(&mut self, kind: &str, body: Value) {
+        self.call_on(self.branch.clone(), kind, body);
+    }
+
+    fn call_on(&mut self, branch: BranchName, kind: &str, body: Value) {
         self.list.push(Action::Call(NewCall {
             id: CallId(Uuid::new_v4().to_string()),
             kind: kind.into(),
-            branch: self.branch.clone(),
+            branch,
             from: self.tip.clone(),
             body,
             ..Default::default()

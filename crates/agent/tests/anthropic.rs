@@ -287,6 +287,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
         profile: Profile::default(),
         text: None,
         shown: 0,
+        max_depth: 2,
     };
     let empty = File {
         hash: &hash,

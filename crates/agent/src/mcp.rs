@@ -82,6 +82,7 @@ impl McpExecutor {
             input_schema: Value::Object((*tool.input_schema).clone()),
             kind: MCP.into(),
             server: Some(name.to_owned()),
+            context: None,
         });
         let server = Arc::new(Server {
             settings,

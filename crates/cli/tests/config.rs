@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use subs_v2::Config;
-use substructure_agent::{Base, Catalog, Input, Profile, Provider};
+use substructure_agent::{Base, Catalog, Context, Input, Profile, Provider, Subagent};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
@@ -27,11 +27,14 @@ max_tokens = 16000
 cache_ttl = "1h"
 system_file = "prompt.md"
 mcp = ["files"]
+subagents = [{agent = "researcher"}, {agent = "default", description = "Works on a part.", context = "fork"}]
 
 [agent.default.default]
 max_inline = 4096
+max_depth = 3
 
 [agent.researcher]
+description = "Finds and summarises sources."
 llm = "claude"
 model = "claude-opus-5-5"
 worker = "files"
@@ -90,10 +93,21 @@ fn the_example_parses() {
     assert_eq!(agent.cache_ttl.as_deref(), Some("1h"));
     assert_eq!(
         agent.workers["default"],
-        serde_json::json!({"max_inline": 4096})
+        serde_json::json!({"max_inline": 4096, "max_depth": 3})
     );
     assert_eq!(agent.worker, "default");
-    assert_eq!(config.agent["researcher"].agent.worker, "files");
+    let fork = Subagent {
+        agent: "default".into(),
+        description: Some("Works on a part.".into()),
+        context: Context::Fork,
+    };
+    assert_eq!(agent.subagents[1], fork);
+    let researcher = &config.agent["researcher"].agent;
+    assert_eq!(researcher.worker, "files");
+    assert_eq!(
+        researcher.description.as_deref(),
+        Some("Finds and summarises sources.")
+    );
     let worker = &config.worker["files"];
     assert_eq!(worker.url, "https://my-app.example/worker");
     assert_eq!(worker.base, Some(Base::Default));
@@ -138,7 +152,12 @@ fn unwritten_settings_are_the_usual_ones() {
     let usual = (3, Duration::from_secs(60), Duration::from_secs(300));
     assert_eq!((gpt.retries, gpt.max_retry_wait, gpt.stream_timeout), usual);
     assert_eq!(plain.mcp["files"].timeout, Duration::from_secs(10));
-    assert_eq!(plain.agent["default"].agent.worker, "default");
+    let agent = &plain.agent["default"].agent;
+    assert_eq!(
+        (agent.worker.as_str(), agent.description.as_ref()),
+        ("default", None)
+    );
+    assert!(agent.subagents.is_empty());
     let files = &plain.worker["files"];
     assert_eq!((files.base, files.timeout), (None, Duration::from_secs(60)));
 }
@@ -166,6 +185,8 @@ fn a_size_or_duration_must_say_its_unit() {
     assert!(field.contains("unknown field `retry`"), "{field}");
     let base = refused("base = \"default\"", "base = \"plain\"");
     assert!(base.contains("unknown variant `plain`"), "{base}");
+    let context = refused("\"fork\"", "\"copy\"");
+    assert!(context.contains("unknown variant `copy`"), "{context}");
 }
 
 #[test]
@@ -186,6 +207,10 @@ fn a_name_that_is_not_defined_is_refused() {
     assert_eq!(
         refused("worker = \"files\"", "worker = \"web\""),
         "agent researcher uses worker web, which is not defined"
+    );
+    assert_eq!(
+        refused("{agent = \"researcher\"}", "{agent = \"critic\"}"),
+        "agent default uses subagent critic, which is not defined"
     );
     assert_eq!(
         refused("effort", "system = \"You help.\"\neffort"),

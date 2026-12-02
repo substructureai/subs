@@ -20,6 +20,10 @@ pub struct Rules {
     pub text: Option<u64>,
     /// The base64 bytes of the images and PDFs shown on the branch so far.
     pub shown: u64,
+    /// Subagents are offered on a branch less deep than this. A branch
+    /// asked from outside is at depth 0, and a subagent one below its
+    /// caller.
+    pub max_depth: u64,
 }
 
 /// The default worker's settings: `[agent.NAME.default]`.
@@ -27,23 +31,27 @@ pub struct Rules {
 #[serde(deny_unknown_fields)]
 struct WorkerSettings {
     max_inline: Option<u64>,
+    max_depth: Option<u64>,
 }
 
 impl Rules {
     /// The rules for `agent` on its model, `profile`, on a branch that has
     /// shown `shown` bytes of base64. Text is sent whole up to
     /// `max_inline`, by default a tenth of the model's context at about 4
-    /// bytes a token.
+    /// bytes a token. `max_depth` is 2 unless given.
     pub fn of(profile: &Profile, agent: &Agent, shown: u64) -> Result<Self, String> {
         let settings = agent.workers.get("default").cloned();
         let settings = serde_json::from_value(settings.unwrap_or(json!({})));
-        let WorkerSettings { max_inline } =
-            settings.map_err(|e| format!("[default] {}", say(e)))?;
+        let WorkerSettings {
+            max_inline,
+            max_depth,
+        } = settings.map_err(|e| format!("[default] {}", say(e)))?;
         let tenth = profile.context.map(|tokens| tokens / 10 * 4);
         Ok(Self {
             profile: profile.clone(),
             text: max_inline.or(tenth),
             shown,
+            max_depth: max_depth.unwrap_or(2),
         })
     }
 

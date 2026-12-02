@@ -69,9 +69,9 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if it names an llm, mcp server or worker it does not define,
-    /// or defines a remote executor of a built-in kind or a remote worker
-    /// named `default`, or
+    /// Refused if it names an llm, mcp server, worker or subagent it does
+    /// not define, or defines a remote executor of a built-in kind or a
+    /// remote worker named `default`, or
     /// gives an agent both `system` and `system_file`, or a field that is
     /// not a table of a worker's settings.
     pub fn parse(text: &str) -> Result<Self> {
@@ -86,6 +86,13 @@ impl Config {
             }
             if let Some(mcp) = agent.mcp.iter().find(|mcp| !config.mcp.contains_key(*mcp)) {
                 bail!("agent {name} uses mcp {mcp}, which is not defined");
+            }
+            let mut subagents = agent.subagents.iter();
+            if let Some(subagent) = subagents.find(|sub| !config.agent.contains_key(&sub.agent)) {
+                bail!(
+                    "agent {name} uses subagent {}, which is not defined",
+                    subagent.agent
+                );
             }
             if agent.worker != "default" && !config.worker.contains_key(&agent.worker) {
                 bail!(

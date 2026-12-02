@@ -126,6 +126,7 @@ fn search_file(kind: &str) -> Tool {
         }),
         kind: kind.into(),
         server: None,
+        context: None,
     }
 }
 
@@ -211,11 +212,13 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
     let agent = Agent {
         llm: "claude".into(),
         model: model(Provider::Anthropic).into(),
+        description: None,
         effort: settings.effort,
         system: settings.system,
         max_tokens: settings.max_tokens,
         cache_ttl: None,
         mcp: mcp.iter().map(|_| "files".to_owned()).collect(),
+        subagents: Vec::new(),
         worker: "default".into(),
         workers: [("default".into(), json!({"max_inline": 10}))].into(),
     };
