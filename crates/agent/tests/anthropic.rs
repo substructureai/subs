@@ -248,7 +248,7 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
 }
 
 #[test]
-fn files_render_as_their_blocks_and_a_pdf_keeps_its_name() {
+fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     let (path, contents) = attached(Provider::Anthropic);
     let call = model_call(Provider::Anthropic);
     let bytes = render(&path[..1], &call, Provider::Anthropic, &contents).unwrap();
@@ -263,4 +263,6 @@ fn files_render_as_their_blocks_and_a_pdf_keeps_its_name() {
     assert_eq!(content[3]["type"], "document");
     assert_eq!(content[3]["title"], "spec.pdf");
     assert_eq!(content[3]["source"]["data"], "JVBERi0xLjc=");
+    assert_eq!(content[4]["text"], "File log.txt is not shown.");
+    assert_eq!(content.as_array().unwrap().len(), 5);
 }

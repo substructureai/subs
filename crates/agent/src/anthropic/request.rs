@@ -129,7 +129,7 @@ fn blocks(content: &[Part], contents: &Contents) -> Result<Vec<Value>, Error> {
                 provider: Provider::Anthropic,
                 block,
             } => Some(Ok(block.clone())),
-            Part::Reasoning { .. } => None,
+            Part::Reasoning { .. } | Part::Blob { shown: false, .. } => None,
             Part::Blob {
                 hash, mime, name, ..
             } => Some(inline(hash, mime, name.as_deref(), contents).map(block)),

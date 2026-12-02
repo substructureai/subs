@@ -146,6 +146,7 @@ impl Session {
             size: blob.size,
             mime,
             name,
+            shown: true,
         })
     }
 

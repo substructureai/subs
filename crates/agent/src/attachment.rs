@@ -41,56 +41,53 @@ pub fn read_attachment() -> Tool {
 }
 
 /// `message` with each file's size read from `blobs`, and each file a model
-/// is not sent whole named in a text part instead. Refused if a file is not
-/// stored.
+/// is not sent whole kept, not shown, and named in a text part after it.
+/// Refused if a file is not stored.
 pub async fn attach(
     blobs: &dyn Blobs,
-    mut message: Message,
+    message: Message,
     limits: &Limits,
 ) -> Result<Message, String> {
-    for part in &mut message.content {
-        let Part::Blob {
+    let mut content = Vec::with_capacity(message.content.len());
+    for mut part in message.content {
+        let mut named = None;
+        if let Part::Blob {
             hash,
             size,
             mime,
             name,
-        } = part
-        else {
-            continue;
-        };
-        let bytes = blobs.get(hash).await.map_err(say)?;
-        let bytes = bytes.ok_or_else(|| format!("blob {hash} is not stored"))?;
-        *size = bytes.len() as u64;
-        let whole = match Kind::of(mime) {
-            Some(Kind::Image) => *size <= limits.image && looks_like(mime, &bytes),
-            Some(Kind::Pdf) => *size <= limits.pdf && looks_like(mime, &bytes),
-            Some(Kind::Text) => limits.text.is_none_or(|max| *size <= max),
-            None => false,
-        };
-        if !whole {
-            let name = name.as_deref().unwrap_or(hash);
-            let mut text = format!("File {name} ({mime}, {size} bytes) is not shown.");
-            if Kind::of(mime) == Some(Kind::Text) {
-                text += &format!(" {}", readable(hash));
+            shown,
+        } = &mut part
+        {
+            let bytes = blobs.get(hash).await.map_err(say)?;
+            let bytes = bytes.ok_or_else(|| format!("blob {hash} is not stored"))?;
+            *size = bytes.len() as u64;
+            *shown = match Kind::of(mime) {
+                Some(Kind::Image) => *size <= limits.image && looks_like(mime, &bytes),
+                Some(Kind::Pdf) => *size <= limits.pdf && looks_like(mime, &bytes),
+                Some(Kind::Text) => limits.text.is_none_or(|max| *size <= max),
+                None => false,
+            };
+            if !*shown {
+                let name = name.as_deref().unwrap_or(hash);
+                let mut text = format!("File {name} ({mime}, {size} bytes) is not shown.");
+                if Kind::of(mime) == Some(Kind::Text) {
+                    text += &format!(" Read it with {READ_ATTACHMENT}, blob {hash}.");
+                }
+                named = Some(Part::Text { text });
             }
-            *part = Part::Text { text };
         }
+        content.push(part);
+        content.extend(named);
     }
-    Ok(message)
+    Ok(Message { content, ..message })
 }
 
-/// How a named text file is shown to be read.
-fn readable(hash: &str) -> String {
-    format!("Read it with {READ_ATTACHMENT}, blob {hash}.")
-}
-
-/// Whether `path` holds blob `hash` as a text file, whole or named.
+/// Whether `path` holds blob `hash` as a text file.
 fn names_text(path: &[Message], hash: &str) -> bool {
     let parts = path.iter().flat_map(|message| &message.content);
-    parts.into_iter().any(|part| match part {
-        Part::Blob { hash: h, mime, .. } => h == hash && Kind::of(mime) == Some(Kind::Text),
-        Part::Text { text } => text.ends_with(&readable(hash)),
-        _ => false,
+    parts.into_iter().any(|part| {
+        matches!(part, Part::Blob { hash: h, mime, .. } if h == hash && Kind::of(mime) == Some(Kind::Text))
     })
 }
 

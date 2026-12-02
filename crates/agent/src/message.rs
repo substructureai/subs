@@ -75,5 +75,16 @@ pub enum Part {
         mime: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Sent to the model. A file not shown is named in a text part.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        shown: bool,
     },
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }

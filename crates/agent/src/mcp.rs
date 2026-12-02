@@ -157,6 +157,7 @@ impl McpExecutor {
             size: blob.size,
             mime,
             name,
+            shown: true,
         })
     }
 }

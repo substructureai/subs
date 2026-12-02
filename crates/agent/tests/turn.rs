@@ -669,6 +669,7 @@ async fn attach(dir: &Path, bytes: &[u8], mime: &str, name: &str) -> Part {
         size: blob.size,
         mime: mime.into(),
         name: Some(name.into()),
+        shown: true,
     }
 }
 
@@ -806,6 +807,11 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
     let sent = sent(&provider);
     let named = sent[0][0]["content"][1]["text"].as_str().unwrap();
     assert!(named.ends_with(&format!("read_attachment, blob {notes_hash}.")));
+    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
+    let first = host.path(SESSION, &tip.unwrap()).unwrap()[0].body.clone();
+    assert_eq!(first["content"][1]["hash"], json!(notes_hash));
+    assert_eq!(first["content"][1]["shown"], json!(false));
+    assert_eq!(first["content"][2]["text"], json!(named));
     let results = sent[1][2]["content"].as_array().unwrap().iter();
     let results = results.map(|result| {
         (
@@ -853,6 +859,7 @@ async fn a_request_naming_an_unstored_blob_fails_and_the_branch_goes_on() {
         size: 3,
         mime: "text/plain".into(),
         name: None,
+        shown: true,
     };
 
     let refused = refused_then_answered(asking("Read it.", vec![unstored])).await;

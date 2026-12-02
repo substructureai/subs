@@ -96,18 +96,28 @@ pub fn blob(bytes: &[u8], mime: &str, name: &str) -> (Part, (String, Vec<u8>)) {
         size,
         mime: mime.into(),
         name: Some(name.into()),
+        shown: true,
     };
     (part, contents)
 }
 
-/// The conversation with an image, a text file and a PDF attached to its
-/// first message, and an image in its first tool result.
+/// The conversation with an image, a text file, a PDF and a file not shown
+/// attached to its first message, and an image in its first tool result.
 pub fn attached(provider: Provider) -> (Vec<Message>, Contents) {
     let (image, png) = blob(b"\x89PNG", "image/png", "shot.png");
     let (notes, md) = blob(b"# Notes\nRead src first.\n", "text/markdown", "notes.md");
     let (spec, pdf) = blob(b"%PDF-1.7", "application/pdf", "spec.pdf");
+    let (mut log, _) = blob(b"a long log", "text/plain", "log.txt");
+    if let Part::Blob { shown, .. } = &mut log {
+        *shown = false;
+    }
+    let named = Part::Text {
+        text: "File log.txt is not shown.".into(),
+    };
     let mut path = conversation(provider);
-    path[0].content.extend([image.clone(), notes, spec]);
+    path[0]
+        .content
+        .extend([image.clone(), notes, spec, log, named]);
     path[2].content.push(image);
     (path, HashMap::from([png, md, pdf]))
 }
