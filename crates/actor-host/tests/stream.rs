@@ -19,7 +19,7 @@ fn position(update: &Update) -> Position {
 async fn a_catch_up_longer_than_a_page_sees_every_event_once_and_in_order_as_commits_land() {
     const FORKS: usize = 1500;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), Executors::new(), Executors::new());
+    let host = start(dir.path(), Executors::new());
     let mut first = host.subscribe(SESSION, 0).await.unwrap();
     let writer = host.clone();
     let writer = tokio::spawn(async move {
@@ -50,7 +50,7 @@ async fn a_catch_up_longer_than_a_page_sees_every_event_once_and_in_order_as_com
 async fn a_subscriber_that_never_reads_is_ended_and_the_rest_carry_on() {
     const FORKS: usize = 1100;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), Executors::new(), Executors::new());
+    let host = start(dir.path(), Executors::new());
     act(&host, "main", fork("main")).await;
     let idle = host.subscribe(SESSION, 0).await.unwrap();
     let mut reading = host.subscribe(SESSION, 0).await.unwrap();

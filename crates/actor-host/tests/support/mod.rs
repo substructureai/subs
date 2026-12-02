@@ -9,7 +9,7 @@ use actor_host::{Executor, Executors, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use substructure::{Action, Close, Command, Event, Fork, NewCall, Outcome, Time};
+use substructure::{Action, Close, Command, DECIDE, Event, Fork, NewCall, Outcome, Time};
 use tokio::sync::Notify;
 
 pub const SESSION: &str = "session";
@@ -51,9 +51,19 @@ pub fn only(name: &str, executor: impl Executor + 'static) -> Executors {
     HashMap::from([(name.to_owned(), Arc::new(executor) as Arc<dyn Executor>)])
 }
 
+/// `tool` for kind `tool`, and `worker` for decisions.
+pub fn tool_and_worker(
+    tool: impl Executor + 'static,
+    worker: impl Executor + 'static,
+) -> Executors {
+    let mut executors = only("tool", tool);
+    executors.insert(DECIDE.to_owned(), Arc::new(worker));
+    executors
+}
+
 /// A host on the database in `dir`.
-pub fn start(dir: &Path, executors: Executors, workers: Executors) -> Arc<Host> {
-    Host::start(dir.join("sessions.db"), executors, workers).unwrap()
+pub fn start(dir: &Path, executors: Executors) -> Arc<Host> {
+    Host::start(dir.join("sessions.db"), executors).unwrap()
 }
 
 pub async fn act(host: &Arc<Host>, branch: &str, action: Action) -> Vec<Event> {

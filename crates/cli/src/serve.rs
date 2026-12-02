@@ -1,39 +1,28 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use actor_host::{Executor, Host, router};
 use anyhow::Result;
-use substructure_agent::{Llm, MODEL, McpExecutor, ModelExecutor, TOOL, Worker};
+use substructure::DECIDE;
+use substructure_agent::{Catalog, MODEL, McpExecutor, ModelExecutor, TOOL, Worker};
 use tokio::net::TcpListener;
 
-use crate::Config;
-
-/// Runs the sessions in the config's database on the model blocks `llms`,
-/// and serves them on `listener` until it fails. Each agent is the worker
-/// of its name.
+/// Runs the sessions in `database` with the settings in `catalog`, and
+/// serves them on `listener` until it fails.
 pub async fn serve(
-    config: Config,
-    llms: HashMap<String, Llm>,
+    database: &Path,
+    catalog: Arc<dyn Catalog>,
     listener: TcpListener,
 ) -> Result<()> {
-    let (mcp, tools) = McpExecutor::connect(config.connections()).await?;
-    let mut workers = HashMap::new();
-    for (name, agent) in &config.agent {
-        let servers = agent
-            .mcp
-            .iter()
-            .map(|mcp| (mcp.clone(), tools[mcp].clone()));
-        let worker = Worker::new(config.template(name)?, servers.collect())?;
-        workers.insert(name.clone(), Arc::new(worker) as Arc<dyn Executor>);
-    }
+    let mcp = Arc::new(McpExecutor::new(catalog.clone()));
+    let model = Arc::new(ModelExecutor::new(catalog.clone()));
     let executors = HashMap::from([
-        (
-            MODEL.to_owned(),
-            Arc::new(ModelExecutor::new(llms)) as Arc<dyn Executor>,
-        ),
-        (TOOL.to_owned(), Arc::new(mcp) as Arc<dyn Executor>),
+        (MODEL.to_owned(), model as Arc<dyn Executor>),
+        (TOOL.to_owned(), mcp.clone()),
+        (DECIDE.to_owned(), Arc::new(Worker::new(catalog, mcp))),
     ]);
-    let host = Host::start(&config.database, executors, workers)?;
+    let host = Host::start(database, executors)?;
     tracing::info!(address = %listener.local_addr()?, "serving");
     axum::serve(listener, router(host)).await?;
     Ok(())

@@ -62,12 +62,12 @@ async fn a_typed_line_prints_the_models_answer() {
          [agent.assistant]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n"
     ))
     .unwrap();
-    let llms = config
-        .llms(|name| (name == "OPENAI_API_KEY").then(|| "key".into()))
+    let manifest = config
+        .manifest(|name| (name == "OPENAI_API_KEY").then(|| "key".into()))
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(serve(config, llms, listener));
+    tokio::spawn(async move { serve(&config.database, Arc::new(manifest), listener).await });
 
     let first = chat_once(&url, "s1", "What is in lib.rs?").await;
     let again = chat_once(&url, "s1", "Thanks").await;

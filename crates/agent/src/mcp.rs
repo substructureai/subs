@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use actor_host::{Executor, Run};
@@ -14,72 +14,75 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 
-use crate::{Error, Tool};
+use crate::{Catalog, McpServer, Tool};
 
 const PREFERRED: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
-/// An MCP server over streamable HTTP. `headers` go with every request,
-/// such as `authorization`.
-#[derive(Clone, Debug)]
-pub struct Connection {
-    pub name: String,
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-}
-
-/// Runs `tool` calls on the MCP server each names.
+/// Runs `tool` calls on the MCP server each names. It connects to a server
+/// when it is first used, and again when its settings in the catalog
+/// change.
 pub struct McpExecutor {
-    servers: HashMap<String, Server>,
+    catalog: Arc<dyn Catalog>,
+    servers: Mutex<HashMap<String, Arc<Server>>>,
 }
 
 struct Server {
-    connection: Connection,
+    settings: McpServer,
     session: Mutex<Arc<Session>>,
+    /// Its tools, as listed when it connected.
+    tools: Vec<Tool>,
 }
 
 type Session = RunningService<RoleClient, ClientInfo>;
 
 impl McpExecutor {
-    /// Opens every connection and lists its tools, by server.
-    pub async fn connect(
-        connections: Vec<Connection>,
-    ) -> Result<(Self, BTreeMap<String, Vec<Tool>>), Error> {
-        let mut servers = HashMap::new();
-        let mut tools = BTreeMap::new();
-        for connection in connections {
-            let failed = |reason| Error::Connection {
-                connection: connection.name.clone(),
-                reason,
-            };
-            let session = open(&connection).await.map_err(failed)?;
-            let listed = session.list_all_tools().await.map_err(|e| failed(say(e)))?;
-            let listed = listed.into_iter().map(|tool| Tool {
-                name: tool.name.into_owned(),
-                description: tool.description.unwrap_or_default().into_owned(),
-                input_schema: Value::Object((*tool.input_schema).clone()),
-            });
-            tools.insert(connection.name.clone(), listed.collect());
-            let server = Server {
-                connection,
-                session: Mutex::new(Arc::new(session)),
-            };
-            servers.insert(server.connection.name.clone(), server);
+    pub fn new(catalog: Arc<dyn Catalog>) -> Self {
+        Self {
+            catalog,
+            servers: Mutex::default(),
         }
-        Ok((Self { servers }, tools))
+    }
+
+    /// The tools of server `name`.
+    pub async fn tools(&self, name: &str) -> Result<Vec<Tool>, String> {
+        Ok(self.server(name).await?.tools.clone())
+    }
+
+    /// Server `name`, connected with its settings in the catalog.
+    async fn server(&self, name: &str) -> Result<Arc<Server>, String> {
+        let settings = self.catalog.mcp(name).await.map_err(say)?;
+        let settings = settings.ok_or_else(|| format!("no mcp server is named {name}"))?;
+        let kept = self.servers.lock().unwrap().get(name).cloned();
+        if let Some(server) = kept.filter(|server| server.settings == settings) {
+            return Ok(server);
+        }
+        let failed = |reason| format!("{name}: {reason}");
+        let session = open(&settings).await.map_err(failed)?;
+        let listed = session.list_all_tools().await.map_err(|e| failed(say(e)))?;
+        let tools = listed.into_iter().map(|tool| Tool {
+            name: tool.name.into_owned(),
+            description: tool.description.unwrap_or_default().into_owned(),
+            input_schema: Value::Object((*tool.input_schema).clone()),
+        });
+        let server = Arc::new(Server {
+            settings,
+            session: Mutex::new(Arc::new(session)),
+            tools: tools.collect(),
+        });
+        let mut servers = self.servers.lock().unwrap();
+        servers.insert(name.to_owned(), server.clone());
+        Ok(server)
     }
 
     async fn call(&self, body: &Value) -> Result<CallToolResult, String> {
         let name = body["name"].as_str().unwrap_or_default();
-        let server = body["server"]
-            .as_str()
-            .and_then(|name| self.servers.get(name));
-        let Some(server) = server else {
+        let Some(server) = body["server"].as_str() else {
             return Err(format!("no server offers {name}"));
         };
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = body["arguments"].as_object().cloned();
-        server.call(params).await
+        self.server(server).await?.call(params).await
     }
 }
 
@@ -104,7 +107,7 @@ impl Server {
         let session = self.session.lock().unwrap().clone();
         match session.call_tool(params.clone()).await {
             Err(ServiceError::TransportClosed | ServiceError::TransportSend(_)) => {
-                let session = Arc::new(open(&self.connection).await?);
+                let session = Arc::new(open(&self.settings).await?);
                 *self.session.lock().unwrap() = session.clone();
                 session.call_tool(params).await.map_err(say)
             }
@@ -113,9 +116,9 @@ impl Server {
     }
 }
 
-async fn open(connection: &Connection) -> Result<Session, String> {
+async fn open(settings: &McpServer) -> Result<Session, String> {
     let mut headers = HashMap::new();
-    for (name, value) in &connection.headers {
+    for (name, value) in &settings.headers {
         let name = HeaderName::try_from(name);
         let value = HeaderValue::try_from(value);
         let (Ok(name), Ok(mut value)) = (name, value) else {
@@ -124,7 +127,7 @@ async fn open(connection: &Connection) -> Result<Session, String> {
         value.set_sensitive(true);
         headers.insert(name, value);
     }
-    let config = StreamableHttpClientTransportConfig::with_uri(connection.url.as_str())
+    let config = StreamableHttpClientTransportConfig::with_uri(settings.url.as_str())
         .custom_headers(headers);
     let transport = StreamableHttpClientTransport::from_config(config);
     let lifecycle = ClientLifecycleMode::Auto {

@@ -5,7 +5,7 @@ pub mod provider;
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool, Worker, render,
+    Delta, Error, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool, render,
 };
 
 /// A current model with an effort, so thinking settings are in the bytes.
@@ -25,12 +25,6 @@ pub fn model_call(provider: Provider) -> ModelCall {
         cache_key: None,
         cache_ttl: None,
     }
-}
-
-/// An agent whose tools are on server `files`.
-pub fn worker(mut template: ModelCall) -> Worker {
-    let tools = std::mem::take(&mut template.tools);
-    Worker::new(template, vec![("files".into(), tools)]).unwrap()
 }
 
 fn tool(name: &str) -> Tool {

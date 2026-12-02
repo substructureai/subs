@@ -40,7 +40,7 @@ async fn path(host: &Arc<Host>, tip: &NodeId) -> Vec<NodeId> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deep_path_reads_back_and_a_small_branch_grows_beside_a_long_history() {
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), Executors::new(), Executors::new());
+    let host = start(dir.path(), Executors::new());
     let deep: Vec<NodeId> = (0..3000).map(|n| n.to_string().as_str().into()).collect();
     act(&host, "main", fork("main")).await;
     turn(&host, "main", &deep).await;

@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use substructure_agent::{Connection, ModelCall, Provider};
+use substructure_agent::{Manifest, McpServer, Provider};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,13 +72,11 @@ impl Config {
         Ok(config)
     }
 
-    /// The model blocks some agent uses, with their keys from `env`.
-    pub fn llms(
-        &self,
-        env: impl Fn(&str) -> Option<String>,
-    ) -> Result<HashMap<String, substructure_agent::Llm>> {
-        let mut llms = HashMap::new();
-        for agent in self.agent.values() {
+    /// The settings, with system files read and the keys of the model
+    /// blocks some agent uses from `env`.
+    pub fn manifest(&self, env: impl Fn(&str) -> Option<String>) -> Result<Manifest> {
+        let mut manifest = Manifest::default();
+        for (name, agent) in &self.agent {
             let llm = &self.llm[&agent.llm];
             let (key, base_url) = match llm.provider {
                 Provider::Anthropic => ("ANTHROPIC_API_KEY", "https://api.anthropic.com/v1"),
@@ -88,39 +86,29 @@ impl Config {
             let Some(key) = env(key) else {
                 bail!("llm {} needs {key} set", agent.llm);
             };
-            let llm = substructure_agent::Llm {
+            let block = substructure_agent::Llm {
                 provider: llm.provider,
                 base_url: llm.base_url.clone().unwrap_or_else(|| base_url.into()),
                 key,
             };
-            llms.insert(agent.llm.clone(), llm);
+            manifest.llms.insert(agent.llm.clone(), block);
+            let settings = substructure_agent::Agent {
+                llm: agent.llm.clone(),
+                model: agent.model.clone(),
+                effort: agent.effort.clone(),
+                system: agent.system()?,
+                mcp: agent.mcp.clone(),
+            };
+            manifest.agents.insert(name.clone(), settings);
         }
-        Ok(llms)
-    }
-
-    pub fn connections(&self) -> Vec<Connection> {
-        let connections = self.mcp.iter().map(|(name, mcp)| Connection {
-            name: name.clone(),
-            url: mcp.url.clone(),
-            headers: mcp.headers.clone().into_iter().collect(),
-        });
-        connections.collect()
-    }
-
-    /// The model call agent `name` makes, before its tools.
-    pub fn template(&self, name: &str) -> Result<ModelCall> {
-        let agent = &self.agent[name];
-        Ok(ModelCall {
-            llm: agent.llm.clone(),
-            provider: self.llm[&agent.llm].provider,
-            model: agent.model.clone(),
-            system: agent.system()?,
-            tools: Vec::new(),
-            max_tokens: None,
-            effort: agent.effort.clone(),
-            cache_key: None,
-            cache_ttl: None,
-        })
+        for (name, mcp) in &self.mcp {
+            let server = McpServer {
+                url: mcp.url.clone(),
+                headers: mcp.headers.clone(),
+            };
+            manifest.mcp.insert(name.clone(), server);
+        }
+        Ok(manifest)
     }
 }
 

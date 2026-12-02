@@ -2,7 +2,7 @@ mod support;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use actor_host::{Executor, Host, Run, Update, Updates};
@@ -10,10 +10,12 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Close, Command, Event, Fork, NewCall, Outcome, Position};
+use substructure::{
+    Action, BRANCH, Close, Command, DECIDE, Event, Fork, NewCall, Outcome, Position,
+};
 use substructure_agent::{
-    Connection, Error, Llm, MODEL, McpExecutor, Message, ModelCall, ModelExecutor, Provider, Role,
-    TOOL, Worker,
+    Agent, Catalog, CatalogError, Llm, MODEL, Manifest, McpExecutor, McpServer, Message,
+    ModelExecutor, Provider, Role, TOOL, Worker,
 };
 use support::provider::{Answer, serve};
 use support::*;
@@ -55,37 +57,71 @@ impl Executor for Gate {
     }
 }
 
-fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
-    let agent = ("default", model_call(Provider::Anthropic));
-    host(dir, &[("claude", url)], vec![agent], tools)
+/// A catalog whose settings may change while it is used.
+struct Changing(Mutex<Manifest>);
+
+#[async_trait]
+impl Catalog for Changing {
+    async fn agent(&self, name: &str) -> Result<Option<Agent>, CatalogError> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.agent(name).await
+    }
+
+    async fn llm(&self, name: &str) -> Result<Option<Llm>, CatalogError> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.llm(name).await
+    }
+
+    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, CatalogError> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.mcp(name).await
+    }
 }
 
-/// A host with an Anthropic model block at each of `llms`, and each of
-/// `agents`.
-fn host(
-    dir: &Path,
-    llms: &[(&str, &str)],
-    agents: Vec<(&str, ModelCall)>,
-    tools: impl Executor + 'static,
-) -> Arc<Host> {
-    let llms = llms.iter().map(|(name, url)| {
-        let llm = Llm {
-            provider: Provider::Anthropic,
-            base_url: url.to_string(),
-            key: "key".into(),
-        };
-        (name.to_string(), llm)
-    });
-    let model = ModelExecutor::new(llms.collect());
+fn llm(url: &str) -> Llm {
+    Llm {
+        provider: Provider::Anthropic,
+        base_url: url.into(),
+        key: "key".into(),
+    }
+}
+
+/// An agent on model block `llm`, with the tools of servers `mcp`.
+fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
+    let call = model_call(Provider::Anthropic);
+    Agent {
+        llm: llm.into(),
+        model: model.into(),
+        effort: call.effort,
+        system: call.system,
+        mcp: mcp.iter().map(|name| name.to_string()).collect(),
+    }
+}
+
+/// Agent `default` on an Anthropic model block at `url`.
+fn manifest(url: &str) -> Manifest {
+    Manifest {
+        agents: HashMap::from([("default".into(), agent("claude", "claude-opus-5-5", &[]))]),
+        llms: HashMap::from([("claude".into(), llm(url))]),
+        mcp: HashMap::new(),
+    }
+}
+
+fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
+    host(dir, Arc::new(manifest(url)), Some(Arc::new(tools)))
+}
+
+/// A host on `catalog`, whose tool calls go to `tools`, or else to MCP
+/// servers.
+fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>) -> Arc<Host> {
+    let mcp = Arc::new(McpExecutor::new(catalog.clone()));
+    let model = Arc::new(ModelExecutor::new(catalog.clone()));
     let executors = HashMap::from([
-        (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
-        (TOOL.to_owned(), Arc::new(tools) as Arc<dyn Executor>),
+        (MODEL.to_owned(), model as Arc<dyn Executor>),
+        (TOOL.to_owned(), tools.unwrap_or_else(|| mcp.clone())),
+        (DECIDE.to_owned(), Arc::new(Worker::new(catalog, mcp))),
     ]);
-    let workers = agents.into_iter().map(|(name, template)| {
-        let worker = Arc::new(worker(template)) as Arc<dyn Executor>;
-        (name.to_owned(), worker)
-    });
-    Host::start(dir.join("sessions.db"), executors, workers.collect()).unwrap()
+    Host::start(dir.join("sessions.db"), executors).unwrap()
 }
 
 /// Starts `main` and sends it a turn.
@@ -405,17 +441,15 @@ async fn each_agent_runs_on_its_own_model_block() {
         serve(vec![answer("Two.")]).await,
     );
     let dir = tempdir().unwrap();
-    let agent = |llm: &str, model: &str| ModelCall {
-        llm: llm.into(),
-        model: model.into(),
-        ..model_call(Provider::Anthropic)
+    let manifest = Manifest {
+        agents: HashMap::from([
+            ("first".into(), agent("one", "claude-opus-5-5", &[])),
+            ("second".into(), agent("two", "claude-sonnet-5", &[])),
+        ]),
+        llms: HashMap::from([("one".into(), llm(&one.url)), ("two".into(), llm(&two.url))]),
+        mcp: HashMap::new(),
     };
-    let llms = [("one", one.url.as_str()), ("two", two.url.as_str())];
-    let agents = vec![
-        ("first", agent("one", "claude-opus-5-5")),
-        ("second", agent("two", "claude-sonnet-5")),
-    ];
-    let host = host(dir.path(), &llms, agents, Files);
+    let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
 
     for (session, agent) in [("a", "first"), ("b", "second")] {
         let mut updates = turn_in(&host, session, agent, "Hi.").await;
@@ -460,35 +494,70 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     );
 }
 
-fn connection(name: &str, url: &str) -> Connection {
-    Connection {
-        name: name.into(),
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_changed_in_the_catalog_runs_as_changed_from_the_next_turn() {
+    let provider = serve(vec![answer("One."), answer("Two.")]).await;
+    let dir = tempdir().unwrap();
+    let catalog = Arc::new(Changing(Mutex::new(manifest(&provider.url))));
+    let host = host(dir.path(), catalog.clone(), Some(Arc::new(Files)));
+    let mut updates = turn(&host, "Hi.").await;
+    closed(&mut updates, BRANCH).await;
+
+    let sonnet = agent("claude", "claude-sonnet-5", &[]);
+    catalog
+        .0
+        .lock()
+        .unwrap()
+        .agents
+        .insert("default".into(), sonnet);
+    send(&host, SESSION, "next", json!("Hi again.")).await;
+    closed(&mut updates, BRANCH).await;
+
+    assert_eq!(
+        asked_for(&provider),
+        [
+            (json!("claude-opus-5-5"), json!("high")),
+            (json!("claude-sonnet-5"), json!("high")),
+        ]
+    );
+}
+
+/// The MCP server at `url` as each of `names`, and agent `default` with the
+/// tools of all of them.
+fn on_mcp(provider: &str, url: &str, names: &[&str]) -> Manifest {
+    let server = McpServer {
         url: url.into(),
-        headers: vec![("authorization".into(), "Bearer secret".into())],
+        headers: [("authorization".into(), "Bearer secret".into())].into(),
+    };
+    let mcp = names.iter().map(|name| (name.to_string(), server.clone()));
+    let agent = agent("claude", "claude-opus-5-5", names);
+    Manifest {
+        agents: HashMap::from([("default".into(), agent)]),
+        mcp: mcp.collect(),
+        ..manifest(provider)
     }
 }
 
 /// A turn that reads `path` with the MCP server's `read`, and the path it
 /// leaves.
 async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>) {
-    let (mcp, tools) = McpExecutor::connect(vec![connection("files", &mcp::serve().await)])
-        .await
-        .unwrap();
-    let tools = &tools["files"];
-    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(names, ["ls", "read"]);
-    assert_eq!(
-        tools[1].input_schema["properties"]["path"]["type"],
-        "string"
-    );
     let provider = serve(vec![asks_to_read(path), answer("Done.")]).await;
+    let manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, mcp);
+    let host = host(dir.path(), Arc::new(manifest), None);
 
     let mut updates = turn(&host, "Read it.").await;
 
     let (outcome, _) = closed(&mut updates, TOOL).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let first = &provider.requests.lock().unwrap()[0];
+    let tools = serde_json::from_slice::<Value>(first).unwrap()["tools"].take();
+    assert_eq!(tools[0]["name"], "ls");
+    assert_eq!(tools[1]["name"], "read");
+    assert_eq!(
+        tools[1]["input_schema"]["properties"]["path"]["type"],
+        "string"
+    );
     let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
     let path = host.path(SESSION, &tip.unwrap()).unwrap().into_iter();
     let path = path.map(|node| serde_json::from_value(node.body).unwrap());
@@ -518,29 +587,16 @@ async fn an_mcp_tool_error_fails_its_call() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_servers_of_one_agent_may_not_offer_one_tool() {
-    let url = mcp::serve().await;
-    let connections = vec![connection("one", &url), connection("two", &url)];
-    let (_, tools) = McpExecutor::connect(connections).await.unwrap();
-    let agent = |servers: &[&str]| {
-        let servers = servers
-            .iter()
-            .map(|name| (name.to_string(), tools[*name].clone()));
-        let template = ModelCall {
-            tools: Vec::new(),
-            ..model_call(Provider::Anthropic)
-        };
-        Worker::new(template, servers.collect())
-    };
+    let manifest = on_mcp("", &mcp::serve().await, &["two", "one"]);
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), Arc::new(manifest), None);
 
-    assert!(agent(&["one"]).is_ok() && agent(&["two"]).is_ok());
-    let error = agent(&["one", "two"]).err().unwrap();
+    let mut updates = turn(&host, "Hi.").await;
 
+    let refused = json!("one and two both offer tool ls");
     assert_eq!(
-        error,
-        Error::SameTool {
-            tool: "ls".into(),
-            first: "one".into(),
-            second: "two".into(),
-        }
+        closed(&mut updates, DECIDE).await,
+        (Outcome::Error, Some(refused))
     );
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
 }

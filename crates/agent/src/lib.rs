@@ -1,5 +1,6 @@
 mod anthropic;
 mod call;
+mod catalog;
 mod config;
 mod decide;
 mod error;
@@ -12,11 +13,12 @@ mod reply;
 mod worker;
 
 pub use call::{ModelCall, Provider, Tool};
+pub use catalog::{Agent, Catalog, CatalogError, Llm, Manifest, McpServer};
 pub use decide::{MODEL, TOOL, decide};
 pub use error::Error;
-pub use mcp::{Connection, McpExecutor};
+pub use mcp::McpExecutor;
 pub use message::{Message, Part, Role};
-pub use model::{Llm, ModelExecutor};
+pub use model::ModelExecutor;
 pub use render::render;
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use worker::Worker;

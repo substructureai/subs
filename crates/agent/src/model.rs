@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use actor_host::{Executor, Run};
@@ -8,7 +8,7 @@ use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 
-use crate::{Error, Message, ModelCall, Parser, Provider, Reply, render};
+use crate::{Catalog, Error, Llm, Message, ModelCall, Parser, Provider, Reply, render};
 
 /// Tries per call, when the provider is busy, unreachable or cut off.
 const TRIES: u32 = 4;
@@ -17,19 +17,11 @@ const MOST_WAIT: Duration = Duration::from_secs(60);
 /// How long a stream may go without a byte.
 const SILENCE: Duration = Duration::from_secs(300);
 
-/// A model block: the provider its API speaks, its base URL, such as
-/// `https://api.anthropic.com/v1`, and key.
-pub struct Llm {
-    pub provider: Provider,
-    pub base_url: String,
-    pub key: String,
-}
-
-/// Runs `model` calls on the model blocks they name. OpenAI's API also
-/// serves OpenRouter.
+/// Runs `model` calls on the model blocks they name, as the catalog has
+/// them. OpenAI's API also serves OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
-    llms: HashMap<String, Llm>,
+    catalog: Arc<dyn Catalog>,
 }
 
 /// Why a try failed, and how long to wait before the next, if one could
@@ -40,20 +32,19 @@ struct Failed {
 }
 
 impl ModelExecutor {
-    pub fn new(llms: HashMap<String, Llm>) -> Self {
+    pub fn new(catalog: Arc<dyn Catalog>) -> Self {
         let http = reqwest::Client::builder().read_timeout(SILENCE).build();
         Self {
             http: http.expect("an HTTP client"),
-            llms,
+            catalog,
         }
     }
 
     /// Sends the call's request until it is answered, or fails for good.
     async fn call(&self, run: &Run) -> Result<Reply, String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
-        let Some(llm) = self.llms.get(&call.llm) else {
-            return Err(format!("no llm is named {}", call.llm));
-        };
+        let llm = self.catalog.llm(&call.llm).await.map_err(say)?;
+        let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
         if llm.provider != call.provider {
             return Err(format!("llm {} is not {:?}", call.llm, call.provider));
         }
@@ -62,7 +53,7 @@ impl ModelExecutor {
         loop {
             tried += 1;
             let backoff = Duration::from_millis(500 << (tried - 1));
-            match self.try_once(run, llm, &body, backoff).await {
+            match self.try_once(run, &llm, &body, backoff).await {
                 Ok(reply) => return Ok(reply),
                 Err(Failed {
                     retry: Some(wait), ..

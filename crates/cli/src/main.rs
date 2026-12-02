@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Parser;
@@ -40,10 +41,10 @@ async fn main() -> Result<()> {
             let logs = tracing_subscriber::fmt().with_env_filter(filter);
             logs.with_writer(std::io::stderr).init();
             let config = Config::read(&config)?;
-            let llms = config.llms(|name| std::env::var(name).ok())?;
+            let manifest = config.manifest(|name| std::env::var(name).ok())?;
             let listener = TcpListener::bind(&config.listen).await?;
             tokio::select! {
-                served = serve(config, llms, listener) => served,
+                served = serve(&config.database, Arc::new(manifest), listener) => served,
                 _ = tokio::signal::ctrl_c() => Ok(()),
             }
         }

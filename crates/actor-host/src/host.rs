@@ -9,8 +9,8 @@ use futures_util::FutureExt;
 use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
 use substructure::{
-    Action, Actor, BRANCH, Branch, BranchName, Call, CallId, Close, Command, DECIDE, Event, Node,
-    NodeId, Outcome, Position, Store, Time,
+    Action, Actor, BRANCH, Branch, BranchName, Call, CallId, Close, Command, Event, Node, NodeId,
+    Outcome, Position, Store, Time,
 };
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
@@ -29,7 +29,6 @@ pub type Error = substructure::Error<StoreError>;
 pub struct Host {
     path: PathBuf,
     executors: Executors,
-    workers: Executors,
     runtime: Handle,
     state: Mutex<State>,
     subscribers: std::sync::Mutex<Subscribers>,
@@ -42,21 +41,15 @@ struct State {
 
 impl Host {
     /// Runs the open calls in the database at `path`, and every call that
-    /// opens from now on. `executors` are by kind of call, and `workers` by
-    /// name. Must be called in a tokio runtime, which every call then runs
-    /// on.
-    pub fn start(
-        path: impl Into<PathBuf>,
-        executors: Executors,
-        workers: Executors,
-    ) -> Result<Arc<Self>, StoreError> {
+    /// opens from now on, by the executor for its kind. Must be called in a
+    /// tokio runtime, which every call then runs on.
+    pub fn start(path: impl Into<PathBuf>, executors: Executors) -> Result<Arc<Self>, StoreError> {
         let path = path.into();
         let db = block_in_place(|| Database::open(&path))?;
         let open = block_in_place(|| db.open_calls())?;
         let host = Arc::new(Self {
             path,
             executors,
-            workers,
             runtime: Handle::current(),
             state: Mutex::new(State {
                 db,
@@ -232,16 +225,7 @@ impl Host {
         call: &Call,
         body: Value,
     ) -> Result<(), Error> {
-        let (executors, name) = if call.kind == DECIDE {
-            let branch = self.branch(session, &call.branch).map_err(Error::Store)?;
-            let Some(branch) = branch else {
-                return Ok(());
-            };
-            (&self.workers, branch.worker)
-        } else {
-            (&self.executors, call.kind.clone())
-        };
-        let Some(executor) = executors.get(&name) else {
+        let Some(executor) = self.executors.get(&call.kind) else {
             return Ok(());
         };
 
@@ -250,7 +234,7 @@ impl Host {
         let dispatched = Command::Dispatched {
             call: call.id.clone(),
             attempt,
-            executor: name,
+            executor: call.kind.clone(),
         };
         let closed = self
             .apply(session, &call.branch, dispatched)

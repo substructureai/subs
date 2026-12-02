@@ -36,13 +36,9 @@ fn the_example_parses() {
     assert_eq!(agent.llm, "claude");
     assert_eq!(agent.mcp, ["files"]);
     assert_eq!(agent.effort.as_deref(), Some("medium"));
-    let connections = config.connections();
-    assert_eq!(connections[0].name, "files");
-    assert_eq!(connections[0].url, "http://localhost:8931/mcp");
-    assert_eq!(
-        connections[0].headers,
-        [("authorization".to_owned(), "Bearer token".to_owned())]
-    );
+    let files = &config.mcp["files"];
+    assert_eq!(files.url, "http://localhost:8931/mcp");
+    assert_eq!(files.headers["authorization"], "Bearer token");
 }
 
 #[test]
@@ -68,18 +64,23 @@ fn a_name_that_is_not_defined_is_refused() {
 
 #[test]
 fn only_the_llms_an_agent_uses_need_a_key() {
-    let config = Config::parse(EXAMPLE).unwrap();
+    let example = EXAMPLE.replace("system_file = \"prompt.md\"", "system = \"Be careful.\"");
+    let config = Config::parse(&example).unwrap();
     let openai = |name: &str| (name == "OPENAI_API_KEY").then(|| "key".to_owned());
     let anthropic = |name: &str| (name == "ANTHROPIC_API_KEY").then(|| "key".to_owned());
 
-    let Err(missing) = config.llms(openai) else {
+    let Err(missing) = config.manifest(openai) else {
         panic!("a key for the wrong provider");
     };
     assert_eq!(
         missing.to_string(),
         "llm claude needs ANTHROPIC_API_KEY set"
     );
-    let llms = config.llms(anthropic).unwrap();
-    assert_eq!(llms.keys().collect::<Vec<_>>(), ["claude"]);
-    assert_eq!(llms["claude"].base_url, "https://api.anthropic.com/v1");
+    let manifest = config.manifest(anthropic).unwrap();
+    assert_eq!(manifest.llms.keys().collect::<Vec<_>>(), ["claude"]);
+    assert_eq!(
+        manifest.llms["claude"].base_url,
+        "https://api.anthropic.com/v1"
+    );
+    assert_eq!(manifest.agents["assistant"].system, "Be careful.");
 }

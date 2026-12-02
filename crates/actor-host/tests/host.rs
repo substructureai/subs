@@ -43,7 +43,7 @@ async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
     let dir = tempdir().unwrap();
     let tool = Answer(|_| Command::Act(close("tool", json!(42))));
     let worker = Answer(calls_a_tool);
-    let host = start(dir.path(), only("tool", tool), only("worker", worker));
+    let host = start(dir.path(), tool_and_worker(tool, worker));
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
@@ -63,7 +63,7 @@ async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
         _ => None,
     });
     let dispatched: Vec<(&str, u32)> = dispatched.collect();
-    assert_eq!(dispatched, [("worker", 1), ("tool", 1), ("worker", 1)]);
+    assert_eq!(dispatched, [("decide", 1), ("tool", 1), ("decide", 1)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -72,7 +72,7 @@ async fn cancelling_a_request_stops_its_running_calls() {
     let stopped = Arc::new(Notify::new());
     let tool = Hang(stopped.clone());
     let worker = Answer(calls_a_tool);
-    let host = start(dir.path(), only("tool", tool), only("worker", worker));
+    let host = start(dir.path(), tool_and_worker(tool, worker));
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
     act(&host, "main", Action::Send(call(BRANCH))).await;
@@ -115,7 +115,7 @@ async fn a_call_whose_answer_fails_closes_with_error_and_the_reason() {
         let answer: Arc<dyn Executor> = Arc::new(answer);
         (kind.to_owned(), answer)
     });
-    let host = start(dir.path(), executors.into(), Executors::new());
+    let host = start(dir.path(), executors.into());
     act(&host, "main", fork("main")).await;
 
     for (kind, ..) in tools {
@@ -133,7 +133,7 @@ async fn a_call_whose_answer_fails_closes_with_error_and_the_reason() {
 async fn a_command_applied_outside_the_runtime_runs_its_calls() {
     let dir = tempdir().unwrap();
     let tool = Answer(|_| Command::Act(close("tool", Value::Null)));
-    let host = start(dir.path(), only("tool", tool), Executors::new());
+    let host = start(dir.path(), only("tool", tool));
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
@@ -152,7 +152,7 @@ fn a_restart_runs_an_open_call_again() {
     let first = Runtime::new().unwrap();
     first.block_on(async {
         let tool = only("tool", Hang::default());
-        let host = start(dir.path(), tool, Executors::new());
+        let host = start(dir.path(), tool);
         act(&host, "main", fork("main")).await;
         let mut updates = host.subscribe(SESSION, 0).await.unwrap();
         act(&host, "main", Action::Send(call("tool"))).await;
@@ -162,7 +162,7 @@ fn a_restart_runs_an_open_call_again() {
 
     Runtime::new().unwrap().block_on(async {
         let tool = Answer(|run| Command::Act(close("tool", json!(run.attempt))));
-        let host = start(dir.path(), only("tool", tool), Executors::new());
+        let host = start(dir.path(), only("tool", tool));
         let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
         let tool = closed(&mut updates, "tool").await;
@@ -173,7 +173,7 @@ fn a_restart_runs_an_open_call_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn at_its_deadline_a_timer_closes_ok_and_another_call_times_out() {
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), Executors::new(), Executors::new());
+    let host = start(dir.path(), Executors::new());
     act(&host, "main", fork("main")).await;
     let mut timers = host.subscribe(SESSION, 0).await.unwrap();
     let mut approvals = host.subscribe(SESSION, 0).await.unwrap();
@@ -190,7 +190,7 @@ async fn at_its_deadline_a_timer_closes_ok_and_another_call_times_out() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_overdue_call_that_fails_to_close_does_not_block_the_next() {
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), Executors::new(), Executors::new());
+    let host = start(dir.path(), Executors::new());
     for (session, deadline) in [("broken", 1), (SESSION, 2)] {
         let timer = NewCall {
             deadline: Some(Time(deadline)),
@@ -213,7 +213,7 @@ async fn an_overdue_call_that_fails_to_close_does_not_block_the_next() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_reads_back_as_the_event_that_opened_it_and_where() {
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), Executors::new(), Executors::new());
+    let host = start(dir.path(), Executors::new());
     act(&host, "main", fork("main")).await;
     act(&host, "main", Action::Send(call("tool"))).await;
 

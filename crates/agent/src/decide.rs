@@ -7,12 +7,13 @@ use substructure::{
 use uuid::Uuid;
 
 use crate::config::{self, Config};
-use crate::{Message, Part, Worker};
+use crate::{Message, ModelCall, Part};
 
 pub const MODEL: &str = "model";
 pub const TOOL: &str = "tool";
 
-/// What `worker` does for request `current`, and the state it passes on.
+/// What an agent with model call `template`, whose tools are offered by
+/// `servers`, does for request `current`, and the state it passes on.
 /// `new` is the decision's range, and each close in it is acted on here
 /// and never again; `context` is the turn before it. The model is asked
 /// only when nothing is in flight, so one round of tool calls is open at
@@ -22,10 +23,11 @@ pub fn decide(
     new: &[Event],
     tip: Option<&NodeId>,
     current: &CallId,
-    worker: &Worker,
+    template: &ModelCall,
+    servers: &HashMap<String, String>,
 ) -> (Vec<Action>, Value) {
     let mut config = config::passed_on(new);
-    let actions = actions(context, new, tip, current, worker, &mut config);
+    let actions = actions(context, new, tip, current, template, servers, &mut config);
     (actions, json!({ "config": config }))
 }
 
@@ -34,7 +36,8 @@ fn actions(
     new: &[Event],
     tip: Option<&NodeId>,
     current: &CallId,
-    worker: &Worker,
+    template: &ModelCall,
+    servers: &HashMap<String, String>,
     config: &mut Config,
 ) -> Vec<Action> {
     let turn = Turn::read(context.iter().chain(new), current);
@@ -44,12 +47,12 @@ fn actions(
     let act = Act {
         branch: &request.branch,
         current,
-        template: config::apply(&worker.template, config),
-        servers: &worker.servers,
+        template: config::apply(template, config),
+        servers,
     };
     if !turn.made.iter().any(|(call, _)| call.kind == MODEL) {
         if let Some(change) = body.get("config") {
-            return vec![match config::merge(&worker.template, config, change) {
+            return vec![match config::merge(template, config, change) {
                 Ok(merged) => {
                     *config = merged;
                     act.close(Outcome::Ok, Value::Object(config.clone()))
