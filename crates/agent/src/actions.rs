@@ -55,22 +55,17 @@ impl Actions {
 
     /// Runs `tool` for the model's tool call `id`.
     pub fn run_tool(&mut self, tool: &Tool, id: &str, arguments: &Value) {
-        let mut body = json!({"name": tool.name, "arguments": arguments});
+        let mut body = json!({"name": tool.name, "arguments": arguments, "tool_call_id": id});
         if let Some(server) = &tool.server {
             body["server"] = json!(server);
         }
-        let call = CallId(format!("{}:{id}", Uuid::new_v4()));
-        self.make(call, &tool.kind, body);
+        self.call(&tool.kind, body);
     }
 
     /// Makes a call of `kind`, such as an `interrupt`.
     pub fn call(&mut self, kind: &str, body: Value) {
-        self.make(CallId(Uuid::new_v4().to_string()), kind, body);
-    }
-
-    fn make(&mut self, id: CallId, kind: &str, body: Value) {
         self.list.push(Action::Call(NewCall {
-            id,
+            id: CallId(Uuid::new_v4().to_string()),
             kind: kind.into(),
             branch: self.branch.clone(),
             from: self.tip.clone(),
@@ -96,11 +91,6 @@ impl Actions {
             ..Close::new(self.request.clone(), outcome)
         }));
     }
-}
-
-/// The model's id for the tool call that call `id` runs.
-pub fn tool_call_id(id: &CallId) -> &str {
-    id.0.split_once(':').map_or("", |(_, id)| id)
 }
 
 /// What a worker answers the decision `run` asks for: `decided`'s actions,

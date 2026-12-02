@@ -91,8 +91,8 @@ fn appends(actions: &[Action]) -> Vec<Message> {
     bodies.collect()
 }
 
-fn read(path: &str) -> Value {
-    json!({"name": "read", "arguments": {"path": path}, "server": "files"})
+fn read(id: &str, path: &str) -> Value {
+    json!({"name": "read", "arguments": {"path": path}, "tool_call_id": id, "server": "files"})
 }
 
 /// A turn whose model asked for tools `t1` and `t2`, made as `c1` and `c2`
@@ -109,15 +109,15 @@ fn asked() -> Vec<Event> {
             serde_json::to_value(&answer).unwrap(),
         ),
         appended("asked", &answer),
-        opened(call("c1:t1", MCP, Some("asked")), read("a")),
-        opened(call("c2:t2", MCP, Some("asked")), read("b")),
+        opened(call("c1", MCP, Some("asked")), read("t1", "a")),
+        opened(call("c2", MCP, Some("asked")), read("t2", "b")),
     ]
 }
 
 #[tokio::test]
 async fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
     let second = closed(
-        call("c2:t2", MCP, Some("asked")),
+        call("c2", MCP, Some("asked")),
         Outcome::Error,
         json!("denied"),
     );
@@ -134,7 +134,7 @@ async fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
         appended(&node.0, &serde_json::from_value(body.clone()).unwrap()),
     ]);
     let first = closed(
-        call("c1:t1", MCP, Some("asked")),
+        call("c1", MCP, Some("asked")),
         Outcome::Ok,
         json!({"size": 1}),
     );
@@ -166,10 +166,10 @@ async fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight
         )
     };
     let question = NodeId::from("question");
-    let actions = decide(&asked(), &[reset.clone(), cancelled("c1:t1")], "question").await;
+    let actions = decide(&asked(), &[reset.clone(), cancelled("c1")], "question").await;
     assert_eq!(actions, [], "c2 is still in flight");
 
-    let new = [reset, cancelled("c1:t1"), cancelled("c2:t2")];
+    let new = [reset, cancelled("c1"), cancelled("c2")];
     let actions = decide(&asked(), &new, "question").await;
     assert_eq!(appends(&actions), []);
     let [Action::Call(model)] = &actions[..] else {
@@ -195,8 +195,8 @@ async fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_its_close_is_ignored
     let mut context = asked();
     context.push(opened(question.clone(), json!({"text": "Go on?"})));
     let results = [
-        closed(call("c1:t1", MCP, Some("asked")), Outcome::Ok, json!("a")),
-        closed(call("c2:t2", MCP, Some("asked")), Outcome::Ok, json!("b")),
+        closed(call("c1", MCP, Some("asked")), Outcome::Ok, json!("a")),
+        closed(call("c2", MCP, Some("asked")), Outcome::Ok, json!("b")),
     ];
     let actions = decide(&context, &results, "asked").await;
     assert_eq!(appends(&actions).len(), 2);

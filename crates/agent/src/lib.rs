@@ -17,7 +17,7 @@ mod toolbox;
 mod turn;
 mod worker;
 
-pub use actions::{Actions, command, tool_call_id};
+pub use actions::{Actions, command};
 pub use attachment::{File, READ_ATTACHMENT, Rules, read_attachment};
 pub use blob::{Contents, Kind};
 pub use call::{ModelCall, Provider, Tool};

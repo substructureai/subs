@@ -3,7 +3,7 @@ use serde_json::Value;
 use substructure::{Branch, Call, CallId, DECIDE, Decision, Event, Outcome};
 
 use crate::error::say;
-use crate::{MODEL, Message, Part, Role, tool_call_id};
+use crate::{MODEL, Message, Part, Role};
 
 /// What a decision is about: its branch, its request, the calls made under
 /// the request, and those that closed in the decision's range.
@@ -132,7 +132,8 @@ impl Closed {
         answer.map_err(|_| "the model's answer is unreadable".into())
     }
 
-    /// A tool call's result: its parts, or its text.
+    /// A tool call's result: its parts, or its text, answering the
+    /// `tool_call_id` it was made with.
     pub fn tool_result(&self) -> Message {
         let content = match serde_json::from_value(self.result.clone()) {
             Ok(parts) => parts,
@@ -143,7 +144,7 @@ impl Closed {
         Message {
             role: Role::Tool,
             content,
-            tool_call_id: Some(tool_call_id(&self.call.id).to_owned()),
+            tool_call_id: self.body["tool_call_id"].as_str().map(str::to_owned),
             error: self.outcome != Outcome::Ok,
         }
     }
