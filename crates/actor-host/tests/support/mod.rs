@@ -51,13 +51,14 @@ pub fn only(name: &str, executor: impl Executor + 'static) -> Executors {
 }
 
 /// A host on the database in `dir`.
-pub fn start(dir: &Path, executors: Executors, workers: Executors) -> Arc<Host> {
-    Host::start(dir.join("sessions.db"), executors, workers).unwrap()
+pub async fn start(dir: &Path, executors: Executors, workers: Executors) -> Arc<Host> {
+    let host = Host::start(dir.join("sessions.db"), executors, workers);
+    host.await.unwrap()
 }
 
-pub fn act(host: &Arc<Host>, branch: &str, action: Action) -> Vec<Event> {
+pub async fn act(host: &Arc<Host>, branch: &str, action: Action) -> Vec<Event> {
     let command = Command::Act(action);
-    host.apply(SESSION, &branch.into(), command).unwrap()
+    host.apply(SESSION, &branch.into(), command).await.unwrap()
 }
 
 pub fn fork(branch: &str) -> Action {

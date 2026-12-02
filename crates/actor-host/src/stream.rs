@@ -27,16 +27,19 @@ pub struct Subscribers(Vec<Subscriber>);
 
 struct Subscriber {
     session: String,
+    since: Position,
     updates: mpsc::Sender<Update>,
 }
 
 impl Subscribers {
-    /// A stream of `stored`, then of what is published to `session`.
-    pub fn add(&mut self, session: &str, stored: Vec<Update>) -> Updates {
+    /// A stream of `stored`, then of what is published to `session`,
+    /// without events before `since`.
+    pub fn add(&mut self, session: &str, since: Position, stored: Vec<Update>) -> Updates {
         let (updates, live) = mpsc::channel(MAX_BEHIND);
         self.0.retain(|subscriber| !subscriber.updates.is_closed());
         self.0.push(Subscriber {
             session: session.to_owned(),
+            since,
             updates,
         });
         stream::iter(stored)
@@ -47,8 +50,11 @@ impl Subscribers {
     /// Drops a subscriber that is gone or too far behind, which ends its
     /// stream.
     pub fn publish(&mut self, session: &str, update: Update) {
+        let before = |since| matches!(update, Update::Event { position, .. } if position < since);
         self.0.retain(|subscriber| {
-            subscriber.session != session || subscriber.updates.try_send(update.clone()).is_ok()
+            subscriber.session != session
+                || before(subscriber.since)
+                || subscriber.updates.try_send(update.clone()).is_ok()
         });
     }
 }

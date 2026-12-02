@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{self, Sse};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -30,7 +30,7 @@ async fn act(
     Path((session, branch)): Path<(String, BranchName)>,
     Json(action): Json<Action>,
 ) -> Result<Json<Vec<Event>>, (StatusCode, String)> {
-    match host.apply(&session, &branch, Command::Act(action)) {
+    match host.apply(&session, &branch, Command::Act(action)).await {
         Ok(events) => Ok(Json(events)),
         Err(Error::Refused(refused)) => Err((StatusCode::BAD_REQUEST, refused.to_string())),
         Err(Error::Store(error)) => Err((store_failed(error), String::new())),
@@ -41,7 +41,8 @@ async fn branch(
     State(host): State<Arc<Host>>,
     Path((session, branch)): Path<(String, BranchName)>,
 ) -> Result<Json<Branch>, StatusCode> {
-    let branch = host.branch(&session, &branch).map_err(store_failed)?;
+    let branch = host.branch(&session, &branch).await;
+    let branch = branch.map_err(store_failed)?;
     branch.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
@@ -49,7 +50,7 @@ async fn path(
     State(host): State<Arc<Host>>,
     Path((session, node)): Path<(String, NodeId)>,
 ) -> Result<Json<Vec<Node>>, StatusCode> {
-    let path = host.path(&session, &node).map_err(store_failed)?;
+    let path = host.path(&session, &node).await.map_err(store_failed)?;
     if path.is_empty() {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -71,7 +72,7 @@ async fn events(
     let since = query.since.unwrap_or(0);
     let until = query.until.unwrap_or(Position::MAX);
     let events = host.events(&session, since, until, query.branch.as_ref());
-    events.map(Json).map_err(store_failed)
+    events.await.map(Json).map_err(store_failed)
 }
 
 #[derive(Deserialize)]
@@ -79,12 +80,22 @@ struct StreamQuery {
     since: Option<Position>,
 }
 
+/// `Last-Event-ID` is the last position read, and wins over `since`.
 async fn stream(
     State(host): State<Arc<Host>>,
     Path(session): Path<String>,
     Query(query): Query<StreamQuery>,
+    headers: HeaderMap,
 ) -> Result<Sse<impl Stream<Item = Result<sse::Event, axum::Error>>>, StatusCode> {
-    let updates = host.subscribe(&session, query.since.unwrap_or(0));
+    let since = match headers.get("last-event-id") {
+        Some(last) => {
+            let last = last.to_str().ok().and_then(|last| last.parse().ok());
+            let last: Position = last.ok_or(StatusCode::BAD_REQUEST)?;
+            last.saturating_add(1)
+        }
+        None => query.since.unwrap_or(0),
+    };
+    let updates = host.subscribe(&session, since).await;
     Ok(Sse::new(updates.map_err(store_failed)?.map(server_sent)))
 }
 
