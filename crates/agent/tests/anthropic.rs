@@ -227,7 +227,7 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
     ]);
     assert_eq!(
         parse(Provider::Anthropic, &failed).unwrap_err(),
-        Error::Stream("overloaded_error: Overloaded".into())
+        Error::Overloaded("overloaded_error: Overloaded".into())
     );
     let stream = include_str!("streams/anthropic.sse");
     let cut = &stream[..stream.find("event: message_delta").unwrap()];

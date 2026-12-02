@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
+use substructure::{Action, BRANCH, Call, Event, Node, Outcome, Time};
 use substructure_agent::{MODEL, Message, Provider, TOOL, decide};
 use support::*;
 
@@ -20,11 +20,11 @@ fn call(id: &str, kind: &str, from: Option<&str>) -> Call {
     }
 }
 
-fn opened(call: Call) -> Event {
+fn opened(call: Call, body: Value) -> Event {
     Event::CallOpened {
         at: Time(0),
         call,
-        body: Value::Null,
+        body,
     }
 }
 
@@ -53,16 +53,6 @@ fn appended(id: &str, message: &Message) -> Event {
     }
 }
 
-fn main_at(tip: &str) -> Branch {
-    Branch {
-        name: "main".into(),
-        tip: Some(NodeId::from(tip)),
-        worker: "default".into(),
-        current: Some(call("turn", BRANCH, None)),
-        ..Branch::default()
-    }
-}
-
 fn appends(actions: &[Action]) -> Vec<Message> {
     let bodies = actions.iter().filter_map(|action| match action {
         Action::Append { body, .. } => Some(serde_json::from_value(body.clone()).unwrap()),
@@ -71,42 +61,66 @@ fn appends(actions: &[Action]) -> Vec<Message> {
     bodies.collect()
 }
 
-#[test]
-fn tool_results_wait_for_every_call_and_go_in_call_order() {
-    let template = model_call(Provider::Anthropic);
-    let asked = assistant(vec![call_part("t1"), call_part("t2")]);
-    let mut events = vec![
-        appended("asked", &asked),
-        opened(call("c1", TOOL, Some("asked"))),
-        opened(call("c2", TOOL, Some("asked"))),
+/// A turn whose model asked for tools `t1` and `t2`, made as `c1` and `c2`
+/// from node `asked`.
+fn asked() -> Vec<Event> {
+    let answer = assistant(vec![support::call("t1", "a"), support::call("t2", "b")]);
+    vec![
+        opened(call("turn", BRANCH, None), json!("Read a and b.")),
+        appended("question", &Message::user("Read a and b.")),
+        opened(call("m1", MODEL, Some("question")), Value::Null),
         closed(
-            call("c2", TOOL, Some("asked")),
-            Outcome::Error,
-            json!("denied"),
+            call("m1", MODEL, Some("question")),
+            Outcome::Ok,
+            serde_json::to_value(&answer).unwrap(),
         ),
-    ];
-    assert_eq!(decide(&events, &main_at("asked"), &template), []);
+        appended("asked", &answer),
+        opened(call("c1", TOOL, Some("asked")), json!({"id": "t1"})),
+        opened(call("c2", TOOL, Some("asked")), json!({"id": "t2"})),
+    ]
+}
 
-    events.push(closed(
-        call("c1", TOOL, Some("asked")),
-        Outcome::Ok,
-        json!({"size": 1}),
-    ));
-    let actions = decide(&events, &main_at("asked"), &template);
-
+#[test]
+fn results_go_in_as_they_close_and_the_model_is_asked_after_the_last() {
+    let template = model_call(Provider::Anthropic);
+    let turn = "turn".into();
+    let second = closed(
+        call("c2", TOOL, Some("asked")),
+        Outcome::Error,
+        json!("denied"),
+    );
+    let actions = decide(
+        &asked(),
+        std::slice::from_ref(&second),
+        Some(&"asked".into()),
+        &turn,
+        &template,
+    );
     let failed = Message {
         error: true,
         ..Message::tool("t2", "denied")
     };
-    assert_eq!(
-        appends(&actions),
-        [Message::tool("t1", r#"{"size":1}"#), failed]
-    );
-    let Some(Action::Call(model)) = actions.last() else {
-        panic!("the model is called last");
+    assert_eq!(appends(&actions), [failed]);
+    assert_eq!(actions.len(), 1);
+
+    let Action::Append { node, body } = &actions[0] else {
+        panic!("an append");
     };
-    let Action::Append { node, .. } = &actions[1] else {
-        panic!("the second result is appended second");
+    let mut context = asked();
+    context.extend([
+        second,
+        appended(&node.0, &serde_json::from_value(body.clone()).unwrap()),
+    ]);
+    let first = closed(
+        call("c1", TOOL, Some("asked")),
+        Outcome::Ok,
+        json!({"size": 1}),
+    );
+    let actions = decide(&context, &[first], Some(node), &turn, &template);
+
+    assert_eq!(appends(&actions), [Message::tool("t1", r#"{"size":1}"#)]);
+    let (Action::Append { node, .. }, Action::Call(model)) = (&actions[0], &actions[1]) else {
+        panic!("the result, then the model");
     };
     assert_eq!(
         (model.kind.as_str(), model.from.as_ref()),
@@ -115,24 +129,34 @@ fn tool_results_wait_for_every_call_and_go_in_call_order() {
 }
 
 #[test]
-fn events_the_tip_has_caught_up_with_change_nothing() {
+fn a_close_from_before_a_reset_is_ignored() {
     let template = model_call(Provider::Anthropic);
-    let asked = assistant(vec![call_part("t1")]);
-    let events = [
-        opened(call("turn", BRANCH, None)),
-        opened(call("m1", MODEL, Some("question"))),
-        closed(
-            call("m1", MODEL, Some("question")),
-            Outcome::Ok,
-            serde_json::to_value(&asked).unwrap(),
-        ),
-        appended("asked", &asked),
-        opened(call("c1", TOOL, Some("asked"))),
-        closed(call("c1", TOOL, Some("asked")), Outcome::Ok, json!("a")),
-    ];
-    assert_eq!(decide(&events, &main_at("result"), &template), []);
+    let cancelled = closed(
+        call("c1", TOOL, Some("asked")),
+        Outcome::Cancelled,
+        Value::Null,
+    );
+    let actions = decide(
+        &asked(),
+        &[cancelled],
+        Some(&"question".into()),
+        &"turn".into(),
+        &template,
+    );
+    assert_eq!(actions, []);
 }
 
-fn call_part(id: &str) -> substructure_agent::Part {
-    support::call(id, "a")
+#[test]
+fn a_request_that_waited_starts_when_its_turn_comes() {
+    let template = model_call(Provider::Anthropic);
+    let waited = [opened(call("turn", BRANCH, None), json!("And then?"))];
+    let actions = decide(
+        &waited,
+        &[],
+        Some(&"before".into()),
+        &"turn".into(),
+        &template,
+    );
+    assert_eq!(appends(&actions), [Message::user("And then?")]);
+    assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
 }

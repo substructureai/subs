@@ -1,74 +1,114 @@
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
-
 use serde_json::{Value, json};
-use substructure::{Action, Branch, Call, CallId, Close, DECIDE, Event, NewCall, NodeId, Outcome};
+use substructure::{
+    Action, BranchName, Call, CallId, Close, DECIDE, Event, NewCall, NodeId, Outcome,
+};
+use uuid::Uuid;
 
-use crate::{Message, ModelCall, Part};
+use crate::{Message, ModelCall, Part, Role};
 
 pub const MODEL: &str = "model";
 pub const TOOL: &str = "tool";
 
-/// What the default worker does about `events` on `branch`. It acts only
-/// on what the branch's tip has not caught up with, so events it acted on
-/// before change nothing.
-pub fn decide(events: &[Event], branch: &Branch, template: &ModelCall) -> Vec<Action> {
-    let Some(current) = &branch.current else {
+/// What the default worker does for request `current`. `new` is the
+/// decision's range, and each close in it is acted on here and never
+/// again; `context` is the turn before it.
+pub fn decide(
+    context: &[Event],
+    new: &[Event],
+    tip: Option<&NodeId>,
+    current: &CallId,
+    template: &ModelCall,
+) -> Vec<Action> {
+    let turn = Turn::read(context.iter().chain(new), current);
+    let Some((request, body)) = turn.request else {
         return Vec::new();
     };
-    let turn = Turn::read(events, branch, current, template);
-    let actions = turn
-        .start()
-        .or_else(|| turn.answered())
-        .or_else(|| turn.results());
-    actions.unwrap_or_default()
+    let act = Act {
+        branch: &request.branch,
+        current,
+        template,
+    };
+    if !turn.made.iter().any(|(call, _)| call.kind == MODEL) {
+        return act.ask(Message::user(text(body.clone())));
+    }
+
+    let closes: Vec<_> = new.iter().filter_map(|event| turn.closed(event)).collect();
+    for (call, outcome, body) in closes.iter().filter(|(call, ..)| call.kind == MODEL) {
+        if *outcome != Outcome::Ok {
+            return vec![act.close(Outcome::Error, reason(*outcome, body))];
+        }
+        if call.from.as_ref() == tip {
+            return match Option::clone(body).map(serde_json::from_value) {
+                Some(Ok(answer)) => act.answer(answer),
+                _ => vec![act.close(Outcome::Error, json!("the model's answer is unreadable"))],
+            };
+        }
+    }
+
+    let Some(round) = turn.round(tip) else {
+        return Vec::new();
+    };
+    let mut actions = Vec::new();
+    let mut tip = tip.cloned();
+    for (call, outcome, body) in &closes {
+        if call.kind != TOOL || call.from.as_ref() != Some(round) {
+            continue;
+        }
+        let id = turn.body(&call.id)["id"].as_str().unwrap_or_default();
+        let result = Message {
+            error: *outcome != Outcome::Ok,
+            ..Message::tool(id, text(reason(*outcome, body)))
+        };
+        let node = new_id();
+        actions.push(append(&node, &result));
+        tip = Some(node);
+    }
+    let mut round_calls = turn
+        .made
+        .iter()
+        .filter(|(call, _)| call.kind == TOOL && call.from.as_ref() == Some(round));
+    let done = round_calls.all(|(call, _)| turn.ended.contains(&&call.id));
+    if done
+        && !actions.is_empty()
+        && let Some(tip) = tip
+    {
+        actions.push(act.call(MODEL, &tip, act.template()));
+    }
+    actions
 }
 
-/// The current request's events.
+/// What a turn's events say: the request, the calls made for it, which
+/// have closed, and the nodes appended since it opened.
 struct Turn<'a> {
-    branch: &'a Branch,
-    current: &'a Call,
-    template: &'a ModelCall,
-    /// The request's body, if it opened in these events.
-    request: Option<&'a Value>,
-    /// The model and tool calls made for it, in order.
-    opened: Vec<&'a Call>,
-    closed: Vec<(&'a Call, Outcome, &'a Option<Value>)>,
-    /// The message at the tip, if it was appended in these events.
-    tip: Option<Message>,
+    current: &'a CallId,
+    request: Option<(&'a Call, &'a Value)>,
+    made: Vec<(&'a Call, &'a Value)>,
+    ended: Vec<&'a CallId>,
+    appended: Vec<(&'a NodeId, Option<Role>)>,
 }
 
 impl<'a> Turn<'a> {
-    fn read(
-        events: &'a [Event],
-        branch: &'a Branch,
-        current: &'a Call,
-        template: &'a ModelCall,
-    ) -> Self {
+    fn read(events: impl Iterator<Item = &'a Event>, current: &'a CallId) -> Self {
         let mut turn = Self {
-            branch,
             current,
-            template,
             request: None,
-            opened: Vec::new(),
-            closed: Vec::new(),
-            tip: None,
+            made: Vec::new(),
+            ended: Vec::new(),
+            appended: Vec::new(),
         };
-        let under = |call: &Call| call.parent.as_ref() == Some(&current.id) && call.kind != DECIDE;
         for event in events {
             match event {
-                Event::CallOpened { call, body, .. } if call.id == current.id => {
-                    turn.request = Some(body)
+                Event::CallOpened { call, body, .. } if &call.id == current => {
+                    turn.request = Some((call, body))
                 }
-                Event::CallOpened { call, .. } if under(call) => turn.opened.push(call),
-                Event::CallClosed {
-                    call,
-                    outcome,
-                    body,
-                    ..
-                } if under(call) => turn.closed.push((call, *outcome, body)),
-                Event::NodeAppended { node, .. } if Some(&node.id) == branch.tip.as_ref() => {
-                    turn.tip = serde_json::from_value(node.body.clone()).ok()
+                Event::CallOpened { call, body, .. } if turn.under(call) => {
+                    turn.made.push((call, body))
+                }
+                Event::CallClosed { call, .. } if turn.under(call) => turn.ended.push(&call.id),
+                Event::NodeAppended { node, .. } => {
+                    let role = node.body.get("role").cloned();
+                    let role = role.and_then(|role| serde_json::from_value(role).ok());
+                    turn.appended.push((&node.id, role));
                 }
                 _ => {}
             }
@@ -76,87 +116,76 @@ impl<'a> Turn<'a> {
         turn
     }
 
-    /// A new request: append it and call the model.
-    fn start(&self) -> Option<Vec<Action>> {
-        let request = self.request.filter(|_| self.opened.is_empty())?;
-        Some(self.ask(Message::user(text(request.clone()))))
+    fn under(&self, call: &Call) -> bool {
+        call.parent.as_ref() == Some(self.current) && call.kind != DECIDE
     }
 
-    /// A model call closed. A failure fails the request. An answer from the
-    /// tip is appended, then its tools are called, or it closes the request.
-    fn answered(&self) -> Option<Vec<Action>> {
-        let models = self.closed.iter().filter(|(call, ..)| call.kind == MODEL);
-        for (call, outcome, body) in models {
-            if *outcome != Outcome::Ok {
-                return Some(vec![self.close(Outcome::Error, reason(*outcome, body))]);
-            }
-            if call.from == self.branch.tip {
-                let answer = body
-                    .as_ref()
-                    .map(|body| serde_json::from_value(body.clone()));
-                return Some(match answer {
-                    Some(Ok(answer)) => self.answer(answer),
-                    _ => {
-                        vec![self.close(Outcome::Error, json!("the model's answer is unreadable"))]
-                    }
-                });
-            }
+    fn closed(&self, event: &'a Event) -> Option<(&'a Call, Outcome, &'a Option<Value>)> {
+        match event {
+            Event::CallClosed {
+                call,
+                outcome,
+                body,
+                ..
+            } if self.under(call) => Some((call, *outcome, body)),
+            _ => None,
         }
-        None
     }
 
-    /// Every tool call from the tip closed: append the results in call
-    /// order and call the model.
-    fn results(&self) -> Option<Vec<Action>> {
-        let asked = self
-            .tip
-            .as_ref()?
-            .content
+    fn body(&self, id: &CallId) -> &Value {
+        let made = self.made.iter().find(|(call, _)| &call.id == id);
+        made.map_or(&Value::Null, |(_, body)| body)
+    }
+
+    /// The last answer appended, while the tip is it or a result after it.
+    /// Otherwise a reset moved the branch.
+    fn round(&self, tip: Option<&NodeId>) -> Option<&'a NodeId> {
+        let at = self
+            .appended
             .iter()
-            .filter_map(|part| match part {
-                Part::ToolCall { id, .. } => Some(id),
-                _ => None,
-            });
-        let round = self
-            .opened
+            .rposition(|(_, role)| *role == Some(Role::Assistant))?;
+        let since = &self.appended[at..];
+        let answer = since[0].0;
+        since
             .iter()
-            .filter(|call| call.kind == TOOL && call.from == self.branch.tip);
-        let mut results = Vec::new();
-        for (call, id) in round.zip(asked) {
-            let (_, outcome, body) = self
-                .closed
-                .iter()
-                .find(|(closed, ..)| closed.id == call.id)?;
-            results.push(Message {
-                error: *outcome != Outcome::Ok,
-                ..Message::tool(id.clone(), text(reason(*outcome, body)))
-            });
-        }
-        let last = results.pop()?;
-        let mut actions: Vec<Action> = results
-            .iter()
-            .map(|result| append(&NodeId(new_id()), result))
-            .collect();
-        actions.extend(self.ask(last));
-        Some(actions)
+            .any(|(node, _)| Some(*node) == tip)
+            .then_some(answer)
+    }
+}
+
+struct Act<'a> {
+    branch: &'a BranchName,
+    current: &'a CallId,
+    template: &'a ModelCall,
+}
+
+impl Act<'_> {
+    fn template(&self) -> Value {
+        serde_json::to_value(self.template).expect("plain data")
     }
 
     /// Appends `message` and calls the model from it.
     fn ask(&self, message: Message) -> Vec<Action> {
-        let node = NodeId(new_id());
-        let body = serde_json::to_value(self.template).expect("plain data");
-        vec![append(&node, &message), self.call(MODEL, &node, body)]
+        let node = new_id();
+        vec![
+            append(&node, &message),
+            self.call(MODEL, &node, self.template()),
+        ]
     }
 
+    /// Appends the model's answer, then calls its tools, or closes the
+    /// request with it.
     fn answer(&self, answer: Message) -> Vec<Action> {
-        let node = NodeId(new_id());
+        let node = new_id();
         let mut actions = vec![append(&node, &answer)];
         for part in &answer.content {
             if let Part::ToolCall {
-                name, arguments, ..
+                id,
+                name,
+                arguments,
             } = part
             {
-                let body = json!({"name": name, "arguments": arguments});
+                let body = json!({"id": id, "name": name, "arguments": arguments});
                 actions.push(self.call(TOOL, &node, body));
             }
         }
@@ -169,9 +198,9 @@ impl<'a> Turn<'a> {
 
     fn call(&self, kind: &str, from: &NodeId, body: Value) -> Action {
         Action::Call(NewCall {
-            id: CallId(new_id()),
+            id: CallId(Uuid::new_v4().to_string()),
             kind: kind.into(),
-            branch: self.branch.name.clone(),
+            branch: self.branch.clone(),
             from: Some(from.clone()),
             body,
             ..Default::default()
@@ -181,7 +210,7 @@ impl<'a> Turn<'a> {
     fn close(&self, outcome: Outcome, body: Value) -> Action {
         Action::Close(Close {
             body: Some(body),
-            ..Close::new(self.current.id.clone(), outcome)
+            ..Close::new(self.current.clone(), outcome)
         })
     }
 }
@@ -191,6 +220,10 @@ fn append(node: &NodeId, message: &Message) -> Action {
         node: node.clone(),
         body: serde_json::to_value(message).expect("plain data"),
     }
+}
+
+fn new_id() -> NodeId {
+    NodeId(Uuid::new_v4().to_string())
 }
 
 /// A closed call's body, or its outcome when it has none.
@@ -204,10 +237,4 @@ fn text(value: Value) -> String {
         Value::String(text) => text,
         value => value.to_string(),
     }
-}
-
-/// 128 random bits, from the keys std seeds its hashers with.
-fn new_id() -> String {
-    let random = || RandomState::new().build_hasher().finish();
-    format!("{:016x}{:016x}", random(), random())
 }

@@ -7,10 +7,14 @@ use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 
-use crate::{Message, ModelCall, Parser, Provider, Reply, render};
+use crate::{Error, Message, ModelCall, Parser, Provider, Reply, render};
 
-/// Tries per request, when the provider is busy or unreachable.
+/// Tries per call, when the provider is busy, unreachable or cut off.
 const TRIES: u32 = 4;
+/// The longest a provider may ask us to wait.
+const MOST_WAIT: Duration = Duration::from_secs(60);
+/// How long a stream may go without a byte.
+const SILENCE: Duration = Duration::from_secs(300);
 
 /// A provider's API: its base URL, such as `https://api.anthropic.com/v1`,
 /// and key.
@@ -26,36 +30,85 @@ pub struct ModelExecutor {
     openai: Option<Api>,
 }
 
+/// Why a try failed, and how long to wait before the next, if one could
+/// succeed.
+struct Failed {
+    reason: String,
+    retry: Option<Duration>,
+}
+
 impl ModelExecutor {
     pub fn new(anthropic: Option<Api>, openai: Option<Api>) -> Self {
+        let http = reqwest::Client::builder().read_timeout(SILENCE).build();
         Self {
-            http: reqwest::Client::new(),
+            http: http.expect("an HTTP client"),
             anthropic,
             openai,
         }
     }
 
+    /// Sends the call's request until it is answered, or fails for good.
     async fn call(&self, run: &Run) -> Result<Reply, String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let body = render(&path(run)?, &call).map_err(say)?;
-        let response = self.send(call.provider, body).await?;
+        let mut tried = 0;
+        loop {
+            tried += 1;
+            let backoff = Duration::from_millis(500 << (tried - 1));
+            match self.try_once(run, &call, &body, backoff).await {
+                Ok(reply) => return Ok(reply),
+                Err(Failed {
+                    retry: Some(wait), ..
+                }) if tried < TRIES => tokio::time::sleep(wait).await,
+                Err(failed) => return Err(failed.reason),
+            }
+        }
+    }
 
+    async fn try_once(
+        &self,
+        run: &Run,
+        call: &ModelCall,
+        body: &[u8],
+        backoff: Duration,
+    ) -> Result<Reply, Failed> {
+        let response = self.send(call.provider, body, backoff).await?;
+        let status = response.status();
+        if !status.is_success() {
+            let busy = status == StatusCode::REQUEST_TIMEOUT
+                || status == StatusCode::TOO_MANY_REQUESTS
+                || status.is_server_error();
+            let wait = retry_after(&response).unwrap_or(backoff).min(MOST_WAIT);
+            return Err(Failed {
+                reason: failure(response).await,
+                retry: busy.then_some(wait),
+            });
+        }
+
+        let failed = |error: Error| Failed {
+            retry: matches!(error, Error::Overloaded(_) | Error::Unfinished).then_some(backoff),
+            reason: say(error),
+        };
         let mut parser = Parser::new(call.provider);
         let mut line = |line: &[u8]| {
             let line = String::from_utf8_lossy(line);
             for delta in parser
                 .line(line.trim_end_matches(['\r', '\n']))
-                .map_err(say)?
+                .map_err(failed)?
             {
                 let delta = serde_json::to_value(delta).expect("plain data");
                 run.host.progress(&run.session, &run.call.id, delta);
             }
-            Ok::<_, String>(())
+            Ok(())
         };
         let mut stream = response.bytes_stream();
         let mut buffer = Vec::new();
         while let Some(chunk) = stream.next().await {
-            buffer.extend_from_slice(&chunk.map_err(|e| say(e.without_url()))?);
+            let chunk = chunk.map_err(|error| Failed {
+                reason: say(error.without_url()),
+                retry: Some(backoff),
+            })?;
+            buffer.extend_from_slice(&chunk);
             while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                 let rest = buffer.split_off(end + 1);
                 line(&buffer)?;
@@ -63,43 +116,39 @@ impl ModelExecutor {
             }
         }
         line(&buffer)?;
-        parser.finish().map_err(say)
+        parser.finish().map_err(failed)
     }
 
-    /// Posts `body`, trying again on 429, 5xx and failed connections.
-    async fn send(&self, provider: Provider, body: Vec<u8>) -> Result<Response, String> {
+    async fn send(
+        &self,
+        provider: Provider,
+        body: &[u8],
+        backoff: Duration,
+    ) -> Result<Response, Failed> {
         let (api, path) = match provider {
             Provider::Anthropic => (&self.anthropic, "/messages"),
             Provider::Openai => (&self.openai, "/chat/completions"),
         };
-        let api = api.as_ref().ok_or(format!("no API for {provider:?}"))?;
+        let api = api.as_ref().ok_or_else(|| Failed {
+            reason: format!("no API for {provider:?}"),
+            retry: None,
+        })?;
         let url = format!("{}{path}", api.base_url.trim_end_matches('/'));
-        let mut tried = 0;
-        loop {
-            tried += 1;
-            let request = self
-                .http
-                .post(&url)
-                .header("content-type", "application/json")
-                .body(body.clone());
-            let request = match provider {
-                Provider::Anthropic => request
-                    .header("x-api-key", &api.key)
-                    .header("anthropic-version", "2023-06-01"),
-                Provider::Openai => request.bearer_auth(&api.key),
-            };
-            let backoff = Duration::from_secs(1 << (tried - 1));
-            let wait = match request.send().await {
-                Ok(response) if response.status().is_success() => return Ok(response),
-                Ok(response) if busy(response.status()) && tried < TRIES => {
-                    retry_after(&response).unwrap_or(backoff)
-                }
-                Ok(response) => return Err(failure(response).await),
-                Err(_) if tried < TRIES => backoff,
-                Err(error) => return Err(say(error.without_url())),
-            };
-            tokio::time::sleep(wait).await;
-        }
+        let request = self
+            .http
+            .post(url)
+            .header("content-type", "application/json")
+            .body(body.to_vec());
+        let request = match provider {
+            Provider::Anthropic => request
+                .header("x-api-key", &api.key)
+                .header("anthropic-version", "2023-06-01"),
+            Provider::Openai => request.bearer_auth(&api.key),
+        };
+        request.send().await.map_err(|error| Failed {
+            retry: (!error.is_builder()).then_some(backoff),
+            reason: say(error.without_url()),
+        })
     }
 }
 
@@ -143,10 +192,6 @@ fn path(run: &Run) -> Result<Vec<Message>, String> {
 
 fn say(error: impl std::fmt::Display) -> String {
     error.to_string()
-}
-
-fn busy(status: StatusCode) -> bool {
-    status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
 fn retry_after(response: &Response) -> Option<Duration> {

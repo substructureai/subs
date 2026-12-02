@@ -8,6 +8,9 @@ pub enum Error {
     Unasked(String),
     #[error("stream: {0}")]
     Stream(String),
+    /// The provider is busy for now.
+    #[error("overloaded: {0}")]
+    Overloaded(String),
     #[error("the stream ended before the message did")]
     Unfinished,
 }

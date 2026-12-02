@@ -38,7 +38,21 @@ impl Executor for Files {
     }
 }
 
-fn start(dir: &Path, url: &str) -> Arc<Host> {
+/// Answers once it is let through.
+struct Gate(Arc<Notify>);
+
+#[async_trait]
+impl Executor for Gate {
+    async fn run(&self, run: Run) -> Command {
+        self.0.notified().await;
+        Command::Act(Action::Close(Close {
+            body: Some(json!("done")),
+            ..Close::new(run.call.id, Outcome::Ok)
+        }))
+    }
+}
+
+fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
     let api = Api {
         base_url: url.into(),
         key: "key".into(),
@@ -46,7 +60,7 @@ fn start(dir: &Path, url: &str) -> Arc<Host> {
     let model = ModelExecutor::new(Some(api), None);
     let executors = HashMap::from([
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
-        (TOOL.to_owned(), Arc::new(Files) as Arc<dyn Executor>),
+        (TOOL.to_owned(), Arc::new(tools) as Arc<dyn Executor>),
     ]);
     let worker = Worker {
         template: model_call(Provider::Anthropic),
@@ -57,27 +71,41 @@ fn start(dir: &Path, url: &str) -> Arc<Host> {
 
 /// Starts `main` and sends it a turn.
 async fn turn(host: &Arc<Host>, text: &str) -> Updates {
-    let main = "main".into();
     let fork = Action::Fork(Fork {
         branch: "main".into(),
         tip: None,
         worker: "default".into(),
     });
-    host.apply(SESSION, &main, Command::Act(fork))
+    host.apply(SESSION, &"main".into(), Command::Act(fork))
         .await
         .unwrap();
     let updates = host.subscribe(SESSION, 0).await.unwrap();
+    send(host, "turn", text).await;
+    updates
+}
+
+async fn send(host: &Arc<Host>, id: &str, text: &str) {
     let send = Action::Send(NewCall {
-        id: "turn".into(),
+        id: id.into(),
         kind: BRANCH.into(),
-        branch: main.clone(),
+        branch: "main".into(),
         body: json!(text),
         ..Default::default()
     });
-    host.apply(SESSION, &main, Command::Act(send))
-        .await
-        .unwrap();
-    updates
+    let send = Command::Act(send);
+    host.apply(SESSION, &"main".into(), send).await.unwrap();
+}
+
+/// Waits for a call of `kind` to be dispatched.
+async fn dispatched(updates: &mut Updates, kind: &str) {
+    loop {
+        if let Update::Event { event, .. } = next(updates).await
+            && let Event::CallDispatched { call, .. } = *event
+            && call.kind == kind
+        {
+            return;
+        }
+    }
 }
 
 async fn next(updates: &mut Updates) -> Update {
@@ -134,7 +162,7 @@ async fn a_turn_calls_two_tools_and_answers() {
     .concat());
     let provider = serve(vec![Answer::Stream(asks), answer("Both are small.")]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url);
+    let host = start(dir.path(), &provider.url, Files);
 
     let mut updates = turn(&host, "Read a and b.").await;
 
@@ -159,8 +187,8 @@ async fn a_turn_calls_two_tools_and_answers() {
     let roles: Vec<Role> = path.iter().map(|m| m.role).collect();
     use Role::*;
     assert_eq!(roles, [User, Assistant, Tool, Tool, Assistant]);
-    assert_eq!(path[2], Message::tool("t1", "contents of a"));
-    assert_eq!(path[3], Message::tool("t2", "contents of b"));
+    assert_eq!(path[2], Message::tool("t2", "contents of b"));
+    assert_eq!(path[3], Message::tool("t1", "contents of a"));
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);
@@ -171,7 +199,7 @@ async fn a_busy_provider_is_tried_again_within_one_attempt() {
     let busy = Answer::Status(StatusCode::TOO_MANY_REQUESTS, String::new());
     let provider = serve(vec![busy, answer("Hello.")]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url);
+    let host = start(dir.path(), &provider.url, Files);
 
     let mut updates = turn(&host, "Hi.").await;
 
@@ -197,7 +225,7 @@ async fn a_provider_error_fails_the_model_call_and_the_turn() {
     )])
     .await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url);
+    let host = start(dir.path(), &provider.url, Files);
 
     let mut updates = turn(&host, "Hi.").await;
 
@@ -222,7 +250,7 @@ async fn cancelling_a_turn_stops_the_model_mid_stream() {
     ]);
     let provider = serve(vec![Answer::Hang(start_of, dropped.clone())]).await;
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url);
+    let host = start(dir.path(), &provider.url, Files);
     let mut updates = turn(&host, "Tell me a story.").await;
     loop {
         if let Update::Progress { body, .. } = next(&mut updates).await {
@@ -238,4 +266,86 @@ async fn cancelling_a_turn_stops_the_model_mid_stream() {
     assert_eq!(closed(&mut updates, MODEL).await.0, Outcome::Cancelled);
     let stopped = tokio::time::timeout(Duration::from_secs(10), dropped.notified());
     stopped.await.expect("the provider's stream is dropped");
+}
+
+fn asks_a_tool() -> Answer {
+    Answer::Stream(sse(&[
+        &[json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}})][..],
+        &tool_use(0, "t1", "a"),
+        &[json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}})],
+    ]
+    .concat()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_sent_during_a_turn_runs_after_it() {
+    let provider = serve(vec![asks_a_tool(), answer("one"), answer("two")]).await;
+    let dir = tempdir().unwrap();
+    let gate = Arc::new(Notify::new());
+    let host = start(dir.path(), &provider.url, Gate(gate.clone()));
+    let mut updates = turn(&host, "Read a.").await;
+    dispatched(&mut updates, TOOL).await;
+
+    send(&host, "second", "And then?").await;
+    closed(&mut updates, substructure::DECIDE).await;
+    gate.notify_one();
+
+    let one = serde_json::to_value(Message::assistant("one")).unwrap();
+    let two = serde_json::to_value(Message::assistant("two")).unwrap();
+    assert_eq!(closed(&mut updates, BRANCH).await, (Outcome::Ok, Some(one)));
+    assert_eq!(closed(&mut updates, BRANCH).await, (Outcome::Ok, Some(two)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_does_not_replay_an_old_answer() {
+    let provider = serve(vec![asks_a_tool()]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url, Gate(Arc::new(Notify::new())));
+    let mut updates = turn(&host, "Read a.").await;
+    dispatched(&mut updates, TOOL).await;
+    let main = "main".into();
+    let tip = host.branch(SESSION, &main).unwrap().unwrap().tip.unwrap();
+    let question = host.path(SESSION, &tip).unwrap()[0].id.clone();
+
+    let reset = substructure::Reset {
+        branch: main.clone(),
+        tip: Some(question),
+    };
+    host.apply(SESSION, &main, Command::Act(Action::Reset(reset)))
+        .await
+        .unwrap();
+
+    assert_eq!(closed(&mut updates, TOOL).await.0, Outcome::Cancelled);
+    closed(&mut updates, substructure::DECIDE).await;
+    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let made = |kind: &str| {
+        let opens =
+            |event: &&Event| matches!(event, Event::CallOpened { call, .. } if call.kind == kind);
+        events.iter().filter(opens).count()
+    };
+    assert_eq!((made(TOOL), made(MODEL)), (1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_is_overloaded_or_cut_off_is_tried_again() {
+    let overloaded = Answer::Stream(sse(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
+        json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+    ]));
+    let cut_off = Answer::Stream(sse(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+    ]));
+    let provider = serve(vec![overloaded, cut_off, answer("Hello.")]).await;
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), &provider.url, Files);
+
+    let mut updates = turn(&host, "Hi.").await;
+
+    let hello = serde_json::to_value(Message::assistant("Hello.")).unwrap();
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Ok, Some(hello))
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 3);
 }

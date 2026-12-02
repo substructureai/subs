@@ -176,7 +176,11 @@ impl Stream {
                 None
             }
             Event::Error { error } => {
-                return Err(Error::Stream(format!("{}: {}", error.kind, error.message)));
+                let reason = format!("{}: {}", error.kind, error.message);
+                return Err(match error.kind.as_str() {
+                    "overloaded_error" | "api_error" => Error::Overloaded(reason),
+                    _ => Error::Stream(reason),
+                });
             }
             Event::Other => None,
         };
