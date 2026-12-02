@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -23,6 +24,7 @@ pub type Error = substructure::Error<StoreError>;
 
 /// Runs every session in one database, until its tokio runtime shuts down.
 pub struct Host {
+    path: PathBuf,
     executors: Executors,
     workers: Executors,
     runtime: Handle,
@@ -36,16 +38,19 @@ struct State {
 }
 
 impl Host {
-    /// Runs the open calls in `db`, and every call that opens from now on.
-    /// `executors` are by kind of call, and `workers` by name. Must be
-    /// called in a tokio runtime, which every call then runs on.
+    /// Runs the open calls in the database at `path`, and every call that
+    /// opens from now on. `executors` are by kind of call, and `workers` by
+    /// name. Must be called in a tokio runtime, which every call then runs
+    /// on.
     pub fn start(
-        db: Database,
+        path: impl AsRef<Path>,
         executors: Executors,
         workers: Executors,
     ) -> Result<Arc<Self>, StoreError> {
+        let db = Database::open(&path)?;
         let open = db.open_calls()?;
         let host = Arc::new(Self {
+            path: path.as_ref().to_owned(),
             executors,
             workers,
             runtime: Handle::current(),
@@ -89,13 +94,13 @@ impl Host {
     }
 
     pub fn branch(&self, session: &str, name: &BranchName) -> Result<Option<Branch>, StoreError> {
-        self.lock().db.session(session).branch(name)
+        self.reader()?.session(session).branch(name)
     }
 
     /// The nodes from the root to `tip`, root first, or none if there is no
     /// such node.
     pub fn path(&self, session: &str, tip: &NodeId) -> Result<Vec<Node>, StoreError> {
-        self.lock().db.session(session).path(tip)
+        self.reader()?.session(session).path(tip)
     }
 
     /// The events from `since` up to `until`, or only those that concern
@@ -107,8 +112,7 @@ impl Host {
         until: Position,
         branch: Option<&BranchName>,
     ) -> Result<Vec<Event>, StoreError> {
-        let state = self.lock();
-        state.db.session(session).events(since, until, branch)
+        self.reader()?.session(session).events(since, until, branch)
     }
 
     /// The stored events from `since`, then events and progress as they
@@ -129,6 +133,11 @@ impl Host {
         let call = call.clone();
         let update = Update::Progress { call, body };
         self.lock().subscribers.publish(session, update);
+    }
+
+    /// A connection that reads while the host writes.
+    fn reader(&self) -> Result<Database, StoreError> {
+        Database::open_read_only(&self.path)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -181,7 +190,8 @@ impl Host {
             return Ok(());
         };
 
-        let attempts = self.lock().db.session(session).attempts(&call.id);
+        let reader = self.reader().map_err(Error::Store)?;
+        let attempts = reader.session(session).attempts(&call.id);
         let attempt = attempts.map_err(Error::Store)? + 1;
         let dispatched = Command::Dispatched {
             call: call.id.clone(),
@@ -241,7 +251,7 @@ impl Host {
     }
 
     fn close_overdue_calls(self: &Arc<Self>) -> Result<(), Error> {
-        let overdue = self.lock().db.overdue_calls(now());
+        let overdue = self.reader().and_then(|reader| reader.overdue_calls(now()));
         for (session, opened) in overdue.map_err(Error::Store)? {
             let Event::CallOpened { call, .. } = opened else {
                 continue;

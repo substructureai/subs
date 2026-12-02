@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS events (
+CREATE TABLE events (
     session TEXT NOT NULL,
     position INTEGER NOT NULL,
     event TEXT NOT NULL,
@@ -6,30 +6,32 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 -- Which events concern a branch.
-CREATE TABLE IF NOT EXISTS event_branches (
+CREATE TABLE event_branches (
     session TEXT NOT NULL,
     branch TEXT NOT NULL,
     position INTEGER NOT NULL,
     PRIMARY KEY (session, branch, position)
 );
 
-CREATE TABLE IF NOT EXISTS branches (
+CREATE TABLE branches (
     session TEXT NOT NULL,
     name TEXT NOT NULL,
     branch TEXT NOT NULL,
     PRIMARY KEY (session, name)
 );
 
-CREATE TABLE IF NOT EXISTS nodes (
+-- A node is read from the event at `position` that appended it.
+CREATE TABLE nodes (
     session TEXT NOT NULL,
     id TEXT NOT NULL,
-    node TEXT NOT NULL,
+    parent TEXT,
+    position INTEGER NOT NULL,
     PRIMARY KEY (session, id)
 );
 
 -- Closed calls keep their row, so their ids stay taken. `position` is where
 -- the call opened.
-CREATE TABLE IF NOT EXISTS calls (
+CREATE TABLE calls (
     session TEXT NOT NULL,
     id TEXT NOT NULL,
     position INTEGER NOT NULL,
@@ -39,4 +41,4 @@ CREATE TABLE IF NOT EXISTS calls (
     PRIMARY KEY (session, id)
 );
 
-CREATE INDEX IF NOT EXISTS open_calls ON calls (deadline) WHERE open;
+CREATE INDEX open_calls ON calls (deadline) WHERE open;

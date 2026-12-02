@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Database, Executor, Executors, Host, Run, Update, Updates};
+use actor_host::{Executor, Executors, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -52,8 +52,7 @@ pub fn only(name: &str, executor: impl Executor + 'static) -> Executors {
 
 /// A host on the database in `dir`.
 pub fn start(dir: &Path, executors: Executors, workers: Executors) -> Arc<Host> {
-    let db = Database::open(dir.join("sessions.db")).unwrap();
-    Host::start(db, executors, workers).unwrap()
+    Host::start(dir.join("sessions.db"), executors, workers).unwrap()
 }
 
 pub fn act(host: &Arc<Host>, branch: &str, action: Action) -> Vec<Event> {

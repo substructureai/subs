@@ -1,6 +1,7 @@
 use std::path::Path;
+use std::time::Duration;
 
-use rusqlite::{Connection, Params, params};
+use rusqlite::{Connection, OpenFlags, Params, params};
 use serde::de::DeserializeOwned;
 use substructure::{
     Branch, BranchName, CallId, Commit, Event, Fenced, Id, Node, NodeId, Position, Store, Time,
@@ -20,11 +21,35 @@ pub enum StoreError {
     Fenced(#[from] Fenced),
 }
 
+/// The schema's versions, oldest first. `PRAGMA user_version` counts those
+/// applied.
+const VERSIONS: [&str; 1] = [include_str!("schema.sql")];
+
+/// How long a connection waits for another's lock.
+const BUSY: Duration = Duration::from_secs(5);
+
 impl Database {
-    /// Opens the file at `path`, or creates it.
+    /// Opens the file at `path`, or creates it, and brings its schema up to
+    /// date.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-        let db = Connection::open(path)?;
-        db.execute_batch(include_str!("schema.sql"))?;
+        let mut db = Connection::open(path)?;
+        db.busy_timeout(BUSY)?;
+        db.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        let version: usize = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        for (script, version) in VERSIONS.iter().zip(1_usize..).skip(version) {
+            let update = db.transaction()?;
+            update.execute_batch(script)?;
+            update.pragma_update(None, "user_version", version)?;
+            update.commit()?;
+        }
+        Ok(Self(db))
+    }
+
+    /// Opens the file at `path` to read, while another connection writes.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(path, flags)?;
+        db.busy_timeout(BUSY)?;
         Ok(Self(db))
     }
 
@@ -121,6 +146,13 @@ impl SessionStore<'_> {
                     params![self.id, call.id.0],
                 )?;
             }
+            Event::NodeAppended { node, .. } => {
+                let parent = node.parent.as_ref().map(|parent| &parent.0);
+                self.db.execute(
+                    "INSERT INTO nodes (session, id, parent, position) VALUES (?1, ?2, ?3, ?4)",
+                    params![self.id, node.id.0, parent, position],
+                )?;
+            }
             _ => {}
         }
         Ok(())
@@ -148,26 +180,40 @@ impl Store for SessionStore<'_> {
     }
 
     fn node(&self, id: &NodeId) -> Result<Option<Node>, StoreError> {
-        let mut found = self.read(
-            "SELECT node FROM nodes WHERE session = ?1 AND id = ?2",
+        let found = self.read(
+            "SELECT event FROM nodes JOIN events USING (session, position)
+             WHERE session = ?1 AND id = ?2",
             params![self.id, id.0],
         )?;
-        Ok(found.pop())
+        Ok(found.into_iter().find_map(appended))
+    }
+
+    fn path(&self, tip: &NodeId) -> Result<Vec<Node>, StoreError> {
+        let found = self.read(
+            "WITH RECURSIVE path (parent, position) AS (
+                 SELECT parent, position FROM nodes WHERE session = ?1 AND id = ?2
+                 UNION ALL
+                 SELECT nodes.parent, nodes.position FROM nodes JOIN path
+                 ON nodes.session = ?1 AND nodes.id = path.parent
+             )
+             SELECT event FROM path JOIN events
+             ON events.session = ?1 AND events.position = path.position
+             ORDER BY path.position",
+            params![self.id, tip.0],
+        )?;
+        Ok(found.into_iter().filter_map(appended).collect())
     }
 
     fn existing(&self, ids: &[Id]) -> Result<Vec<Id>, StoreError> {
         let mut query = self.db.prepare(
-            "SELECT 1 FROM calls WHERE session = ?1 AND id = ?2
-             UNION ALL
-             SELECT 1 FROM nodes WHERE session = ?1 AND id = ?2",
+            "SELECT ids.value FROM json_each(?2) AS ids
+             WHERE EXISTS (SELECT 1 FROM calls WHERE session = ?1 AND id = ids.value)
+             OR EXISTS (SELECT 1 FROM nodes WHERE session = ?1 AND id = ids.value)",
         )?;
-        let mut existing = Vec::new();
-        for id in ids {
-            if query.exists(params![self.id, id.0])? {
-                existing.push(id.clone());
-            }
-        }
-        Ok(existing)
+        let ids = serde_json::to_string(ids)?;
+        let rows = query.query_map(params![self.id, ids], |row| row.get(0))?;
+        let existing = rows.map(|id| Ok(Id(id?)));
+        existing.collect()
     }
 
     fn events(
@@ -211,14 +257,16 @@ impl Store for SessionStore<'_> {
                 params![self.id, branch.name.0, serde_json::to_string(branch)?],
             )?;
         }
-        for node in &commit.nodes {
-            self.db.execute(
-                "INSERT INTO nodes (session, id, node) VALUES (?1, ?2, ?3)",
-                params![self.id, node.id.0, serde_json::to_string(node)?],
-            )?;
-        }
         transaction.commit()?;
         Ok(())
+    }
+}
+
+/// The node `event` appended, if it is a `node.appended`.
+fn appended(event: Event) -> Option<Node> {
+    match event {
+        Event::NodeAppended { node, .. } => Some(node),
+        _ => None,
     }
 }
 
