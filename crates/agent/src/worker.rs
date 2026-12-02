@@ -81,7 +81,7 @@ impl Worker {
             match user(request) {
                 Ok(message) => {
                     let message = self.0.attach(message, |file| rules.not_shown(file)).await?;
-                    actions.append(&message);
+                    actions.append(&rules.name_pdfs(message));
                     actions.ask_model(call);
                 }
                 Err(reason) => actions.fail(reason),
@@ -94,7 +94,7 @@ impl Worker {
                 (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
                 (None, Some(result)) => {
                     let result = self.0.attach(result, |file| rules.not_shown(file)).await?;
-                    actions.append(&result);
+                    actions.append(&rules.name_pdfs(result));
                 }
                 (None, None) => {}
             }

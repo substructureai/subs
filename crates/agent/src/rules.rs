@@ -102,6 +102,24 @@ impl Rules {
         }
     }
 
+    /// `message` with each PDF it shows that has no name named
+    /// `document.pdf`, as OpenAI needs a name.
+    pub fn name_pdfs(&self, mut message: Message) -> Message {
+        for part in &mut message.content {
+            if let Part::Blob {
+                mime,
+                name: name @ None,
+                shown: true,
+                ..
+            } = part
+                && Kind::of(mime) == Some(Kind::Pdf)
+            {
+                *name = Some("document.pdf".into());
+            }
+        }
+        message
+    }
+
     /// `closed`'s tool result, with which lines `read_attachment` read
     /// after them unless they are all.
     pub fn tool_result(&self, closed: &Closed) -> Option<Message> {

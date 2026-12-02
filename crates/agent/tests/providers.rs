@@ -3,7 +3,7 @@ mod support;
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
-use substructure_agent::{Error, Message, ModelCall, Provider, Settings, render};
+use substructure_agent::{Error, Message, ModelCall, Part, Provider, Settings, render};
 use support::*;
 
 const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
@@ -100,4 +100,31 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
         let failed = parse(provider, &sse(&[event])).unwrap_err();
         assert_eq!(matches!(failed, Error::Unfinished(_)), retried, "{failed}");
     }
+}
+
+#[test]
+fn a_pdf_with_no_name_has_no_title_and_is_refused_by_openai() {
+    let (mut pdf, (hash, bytes)) = blob(b"%PDF-1.7", "application/pdf", "spec.pdf");
+    if let Part::Blob { name, .. } = &mut pdf {
+        *name = None;
+    }
+    let mut message = Message::user("Read it.");
+    message.content.push(pdf);
+    let contents = HashMap::from([(hash, bytes)]);
+    let render = |provider| {
+        let settings = settings(provider);
+        render(
+            &[message.clone()],
+            &model_call(provider),
+            &settings,
+            provider,
+            &contents,
+        )
+    };
+
+    let sent: Value = serde_json::from_slice(&render(Provider::Anthropic).unwrap()).unwrap();
+    assert_eq!(sent["messages"][0]["content"][1]["type"], "document");
+    assert_eq!(sent["messages"][0]["content"][1].get("title"), None);
+    let refused = Error::Unsendable("OpenAI needs a PDF's name".into());
+    assert_eq!(render(Provider::Openai), Err(refused));
 }

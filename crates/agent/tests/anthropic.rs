@@ -244,7 +244,7 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     assert_eq!(content[2]["source"], notes);
     assert_eq!(content[2]["title"], "notes.md");
     assert_eq!(content[3]["type"], "document");
-    assert_eq!(content[3].get("title"), None);
+    assert_eq!(content[3]["title"], "spec.pdf");
     assert_eq!(content[3]["source"]["data"], "JVBERi0xLjc=");
     assert_eq!(content[4]["text"], "File log.txt is not shown.");
     assert_eq!(content.as_array().unwrap().len(), 5);

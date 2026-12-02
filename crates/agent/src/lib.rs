@@ -53,7 +53,7 @@
 //!         };
 //!         if !turn.model_asked() {
 //!             let message = self.0.attach(user(request)?, |file| rules.not_shown(file));
-//!             actions.append(&message.await?);
+//!             actions.append(&rules.name_pdfs(message.await?));
 //!             actions.ask_model(&call);
 //!         }
 //!         for closed in &turn.closed {
@@ -63,7 +63,7 @@
 //!                 (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
 //!                 (None, Some(result)) => {
 //!                     let result = self.0.attach(result, |file| rules.not_shown(file));
-//!                     actions.append(&result.await?);
+//!                     actions.append(&rules.name_pdfs(result.await?));
 //!                 }
 //!                 (None, None) => {}
 //!             }

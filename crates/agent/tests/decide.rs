@@ -284,3 +284,28 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     assert_eq!(appends(&actions), [Message::tool("t1", "one")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
 }
+
+#[test]
+fn the_default_worker_names_a_pdf_it_shows_that_has_no_name() {
+    let pdf = |name: Option<&str>, shown| Part::Blob {
+        hash: "h".into(),
+        size: 8,
+        mime: "application/pdf".into(),
+        name: name.map(Into::into),
+        shown,
+    };
+    let mut message = Message::user("Read them.");
+    message
+        .content
+        .extend([pdf(None, true), pdf(None, false), pdf(Some("a.pdf"), true)]);
+    let rules = Rules {
+        profile: Profile::default(),
+        text: None,
+        shown: 0,
+    };
+
+    let named = rules.name_pdfs(message.clone());
+
+    message.content[1] = pdf(Some("document.pdf"), true);
+    assert_eq!(named, message);
+}

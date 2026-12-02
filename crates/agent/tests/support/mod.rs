@@ -145,16 +145,13 @@ pub fn blob(bytes: &[u8], mime: &str, name: &str) -> (Part, (String, Vec<u8>)) {
     (part, contents)
 }
 
-/// The conversation with an image, a text file, a PDF with no name and a
-/// file not shown attached to its first message, and an image and the text
-/// file in its first tool result.
+/// The conversation with an image, a text file, a PDF and a file not shown
+/// attached to its first message, and an image and the text file in its
+/// first tool result.
 pub fn attached(provider: Provider) -> (Vec<Message>, Contents) {
     let (image, png) = blob(b"\x89PNG", "image/png", "shot.png");
     let (notes, md) = blob(b"# Notes\nRead src first.\n", "text/markdown", "notes.md");
-    let (mut spec, pdf) = blob(b"%PDF-1.7", "application/pdf", "spec.pdf");
-    if let Part::Blob { name, .. } = &mut spec {
-        *name = None;
-    }
+    let (spec, pdf) = blob(b"%PDF-1.7", "application/pdf", "spec.pdf");
     let (mut log, _) = blob(b"a long log", "text/plain", "log.txt");
     if let Part::Blob { shown, .. } = &mut log {
         *shown = false;

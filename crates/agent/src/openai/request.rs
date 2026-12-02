@@ -95,11 +95,9 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
                 content.push(json!({"type": "image_url", "image_url": {"url": url}}));
             }
             Sent::Pdf { name, base64 } => {
-                let mut file =
-                    json!({"file_data": format!("data:application/pdf;base64,{base64}")});
-                if let Some(name) = name {
-                    file["filename"] = json!(name);
-                }
+                let unnamed = || Error::Unsendable("OpenAI needs a PDF's name".into());
+                let data = format!("data:application/pdf;base64,{base64}");
+                let file = json!({"filename": name.ok_or_else(unnamed)?, "file_data": data});
                 content.push(json!({"type": "file", "file": file}));
             }
             Sent::ToolCall {
