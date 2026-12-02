@@ -3,7 +3,7 @@ mod support;
 use substructure_agent::{Message, Provider, render};
 use support::*;
 
-const PROVIDERS: [Provider; 1] = [Provider::Anthropic];
+const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
 
 #[test]
 fn the_same_path_and_call_render_the_same_bytes() {

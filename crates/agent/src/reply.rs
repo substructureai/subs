@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Error, Message, Provider, anthropic};
+use crate::{Error, Message, Provider, anthropic, openai};
 
 /// A model's answer, read from its stream.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,13 +43,14 @@ pub struct Parser(Stream);
 
 enum Stream {
     Anthropic(anthropic::Stream),
+    Openai(openai::Stream),
 }
 
 impl Parser {
     pub fn new(provider: Provider) -> Self {
         Self(match provider {
             Provider::Anthropic => Stream::Anthropic(anthropic::Stream::default()),
-            Provider::Openai => todo!(),
+            Provider::Openai => Stream::Openai(openai::Stream::default()),
         })
     }
 
@@ -60,12 +61,14 @@ impl Parser {
         let data = data.strip_prefix(' ').unwrap_or(data);
         match &mut self.0 {
             Stream::Anthropic(stream) => stream.data(data),
+            Stream::Openai(stream) => stream.data(data),
         }
     }
 
     pub fn finish(self) -> Result<Reply, Error> {
         match self.0 {
             Stream::Anthropic(stream) => stream.finish(),
+            Stream::Openai(stream) => stream.finish(),
         }
     }
 }

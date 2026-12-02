@@ -2,6 +2,7 @@ mod anthropic;
 mod call;
 mod error;
 mod message;
+mod openai;
 mod render;
 mod reply;
 
