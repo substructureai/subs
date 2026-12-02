@@ -25,12 +25,11 @@ const MAX_BEHIND: usize = 1000;
 /// How many stored events a stream reads at a time.
 pub const PAGE: usize = 500;
 
-/// One step of a stream's catch-up.
-pub enum Page {
-    /// A full page of stored events, and where the next page starts.
-    Stored(Vec<Update>, Position),
-    /// The last stored events, then the live feed.
-    Live(Updates),
+/// Stored events, then the next page's start, or none once the live feed
+/// is joined.
+pub struct Page {
+    pub updates: Updates,
+    pub next: Option<Position>,
 }
 
 pub fn numbered(since: Position, events: impl IntoIterator<Item = Event>) -> Vec<Update> {

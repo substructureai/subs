@@ -35,12 +35,6 @@ pub struct Host {
     subscribers: std::sync::Mutex<Subscribers>,
 }
 
-/// Where a stream's catch-up is: a page read, or where to read the next.
-enum CatchUp {
-    Read(Page),
-    From(Position),
-}
-
 struct State {
     db: Database,
     tasks: HashMap<(String, CallId), AbortHandle>,
@@ -134,30 +128,19 @@ impl Host {
         let first = self.page(session, since).await?;
         let host = self.clone();
         let session = session.to_owned();
-        let pages = stream::unfold(Some(CatchUp::Read(first)), move |next| {
+        let rest = stream::unfold(first.next, move |next| {
             let host = host.clone();
             let session = session.clone();
             async move {
-                let page = match next? {
-                    CatchUp::Read(page) => page,
-                    CatchUp::From(since) => match host.page(&session, since).await {
-                        Ok(page) => page,
-                        Err(error) => {
-                            tracing::error!(%error, session, "a stream could not read the store");
-                            return None;
-                        }
-                    },
-                };
-                match page {
-                    Page::Stored(updates, next) => {
-                        let updates = stream::iter(updates).boxed();
-                        Some((updates, Some(CatchUp::From(next))))
-                    }
-                    Page::Live(updates) => Some((updates, None)),
-                }
+                let page = host.page(&session, next?).await;
+                let page = page.inspect_err(|error| {
+                    tracing::error!(%error, session, "a stream could not read the store");
+                });
+                let page = page.ok()?;
+                Some((page.updates, page.next))
             }
         });
-        Ok(pages.flatten().boxed())
+        Ok(first.updates.chain(rest.flatten()).boxed())
     }
 
     /// The stored events from `since`. A short page is the last: what was
@@ -167,13 +150,19 @@ impl Host {
         let until = since.saturating_add(PAGE);
         let page = self.events(session, since, until, None)?;
         if page.len() == PAGE {
-            return Ok(Page::Stored(numbered(since, page), until));
+            let updates = stream::iter(numbered(since, page)).boxed();
+            let next = Some(until);
+            return Ok(Page { updates, next });
         }
         let state = self.state.lock().await;
         let rest = since + page.len();
         let rest = block_in_place(|| state.db.session(session).events(rest, Position::MAX, None))?;
         let stored = numbered(since, page.into_iter().chain(rest));
-        Ok(Page::Live(self.subscribers().add(session, since, stored)))
+        let updates = self.subscribers().add(session, since, stored);
+        Ok(Page {
+            updates,
+            next: None,
+        })
     }
 
     /// Shows `body` to the session's subscribers. It is not stored.
