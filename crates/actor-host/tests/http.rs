@@ -48,6 +48,9 @@ async fn a_session_starts_takes_a_send_and_reads_back_over_http() {
     let sent: Vec<Event> = serde_json::from_slice(&body).unwrap();
     let events: Vec<Event> = read(&app, "/sessions/session/events?since=1&branch=main").await;
     assert_eq!(events, sent);
+    let all: Vec<Event> = read(&app, "/sessions/session/events").await;
+    let head: usize = read(&app, "/sessions/session/head").await;
+    assert_eq!(head, all.len());
     let branch: Branch = read(&app, main).await;
     assert_eq!(branch.current.map(|call| call.id), Some(BRANCH.into()));
     assert_eq!(refused, StatusCode::BAD_REQUEST);

@@ -99,6 +99,11 @@ impl Host {
         })
     }
 
+    /// Where the session's next event will go.
+    pub fn head(&self, session: &str) -> Result<Position, StoreError> {
+        self.read(|db| db.session(session).head())
+    }
+
     pub fn branch(&self, session: &str, name: &BranchName) -> Result<Option<Branch>, StoreError> {
         self.read(|db| db.session(session).branch(name))
     }

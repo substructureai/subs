@@ -19,6 +19,7 @@ pub fn router(host: Arc<Host>) -> Router {
             "/sessions/{session}/branches/{branch}",
             get(branch).post(act),
         )
+        .route("/sessions/{session}/head", get(head))
         .route("/sessions/{session}/nodes/{node}/path", get(path))
         .route("/sessions/{session}/events", get(events))
         .route("/sessions/{session}/stream", get(stream))
@@ -43,6 +44,13 @@ async fn branch(
 ) -> Result<Json<Branch>, StatusCode> {
     let branch = host.branch(&session, &branch).map_err(store_failed)?;
     branch.map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn head(
+    State(host): State<Arc<Host>>,
+    Path(session): Path<String>,
+) -> Result<Json<Position>, StatusCode> {
+    host.head(&session).map(Json).map_err(store_failed)
 }
 
 async fn path(
