@@ -147,8 +147,8 @@ async fn a_question_is_answered_with_the_next_line() {
     let host = Host::start(dir.path().join("sessions.db"), executors).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let blobs = SqliteBlobs::open(dir.path().join("sessions.db")).unwrap();
-    let app = router(host.clone(), Arc::new(blobs));
+    let blobs = SqliteBlobs::open(dir.path().join("sessions.db"), 1 << 20).unwrap();
+    let app = router(host.clone(), Arc::new(blobs), 1 << 20);
     tokio::spawn(async move { axum::serve(listener, app).await });
 
     let lines = ["Start.", "yes", "Again.", " maybe later "].map(str::to_owned);

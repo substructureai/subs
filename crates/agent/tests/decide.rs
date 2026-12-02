@@ -6,10 +6,10 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    FILES, MCP, MODEL, Manifest, McpExecutor, Message, ModelCall, Part, Provider, Rules, Toolbox,
-    Turn, Worker, read_attachment,
+    FILES, MCP, MODEL, Manifest, McpExecutor, Message, ModelCall, Part, Profile, Provider, Rules,
+    Toolbox, Turn, Worker, read_attachment,
 };
-use support::host::{MAX_TEXT_PART, blobs};
+use support::host::{MAX_TEXT_PART, blobs, profiles};
 use support::*;
 use tempfile::tempdir;
 
@@ -24,8 +24,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     };
     let turn = Turn::new(branch, "turn".into(), context, new);
     let rules = Rules {
-        image: 0,
-        pdf: 0,
+        profile: Profile::default(),
         text: None,
         lines: 2000,
     };
@@ -44,7 +43,12 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
 fn worker(dir: &Path) -> Worker {
     let catalog = Arc::new(Manifest::default());
     let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
-    Worker(Toolbox::new(catalog, blobs(dir), mcp))
+    Worker(Toolbox::new(
+        catalog.clone(),
+        blobs(dir),
+        mcp,
+        profiles(catalog),
+    ))
 }
 
 fn call(id: &str, kind: &str, from: Option<&str>) -> Call {

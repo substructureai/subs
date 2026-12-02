@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, DECIDE, Event, Outcome, Position};
 use substructure_agent::{
     Agent, Catalog, CatalogError, FILES, FilesExecutor, Llm, MCP, MODEL, Manifest, McpExecutor,
-    McpServer, Message, ModelExecutor, Part, Provider, Role, Settings, Toolbox, Worker,
+    McpServer, Message, ModelExecutor, Part, Profile, Provider, Role, Settings, Toolbox, Worker,
 };
 use support::host::*;
-use support::provider::{Answer, serve};
+use support::provider::{Answer, serve, serve_models};
 use support::*;
 use tempfile::tempdir;
 use tokio::sync::Notify;
@@ -74,15 +74,18 @@ impl Catalog for Changing {
         let manifest = self.0.lock().unwrap().clone();
         manifest.mcp(name).await
     }
+
+    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, CatalogError> {
+        let manifest = self.0.lock().unwrap().clone();
+        manifest.model(llm, model).await
+    }
 }
 
 fn llm(url: &str) -> Llm {
     Llm {
-        provider: Provider::Anthropic,
         base_url: Some(url.into()),
-        max_image: None,
-        max_pdf: None,
         key: "key".into(),
+        ..Llm::new(Provider::Anthropic)
     }
 }
 
@@ -94,6 +97,8 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
         model: model.into(),
         effort: settings.effort,
         system: settings.system,
+        max_tokens: settings.max_tokens,
+        cache_ttl: None,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
         workers: Default::default(),
     }
@@ -119,8 +124,9 @@ async fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Hos
 /// servers.
 fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>) -> Arc<Host> {
     let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
-    let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone());
-    let model = Arc::new(ModelExecutor::new(catalog, blobs(dir)));
+    let profiles = profiles(catalog.clone());
+    let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone(), profiles.clone());
+    let model = Arc::new(ModelExecutor::new(catalog, blobs(dir), profiles));
     let executors = HashMap::from([
         (MODEL.to_owned(), model as Arc<dyn Executor>),
         (MCP.to_owned(), tools.unwrap_or(mcp)),
@@ -482,6 +488,7 @@ fn on_mcp(provider: &str, url: &str, names: &[&str]) -> Manifest {
     let server = McpServer {
         url: url.into(),
         headers: [("authorization".into(), "Bearer secret".into())].into(),
+        timeout: Duration::from_secs(10),
     };
     let mcp = names.iter().map(|name| (name.to_string(), server.clone()));
     let agent = agent("claude", "claude-opus-5-5", names);
@@ -669,7 +676,11 @@ async fn a_file_is_sized_by_the_store_and_named_unless_it_is_what_it_says() {
     let dir = tempdir().unwrap();
     let mut manifest = manifest(&provider.url);
     manifest.agents.get_mut("default").unwrap().workers = max_inline(10);
-    manifest.llms.get_mut("claude").unwrap().max_image = Some(100);
+    let small = Profile {
+        max_image: Some(100),
+        ..Profile::default()
+    };
+    manifest.models.insert("claude-opus-5-5".into(), small);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
     let mut notes = attach(
         dir.path(),
@@ -711,6 +722,69 @@ async fn a_file_is_sized_by_the_store_and_named_unless_it_is_what_it_says() {
             "File song.mp3 (audio/mpeg, 3 bytes) is not shown.".to_owned(),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_model_is_sent_follows_its_profile() {
+    let opus = json!({"id": "claude-opus-5-5", "max_input_tokens": 100, "max_tokens": 128_000,
+        "capabilities": {"image_input": {"supported": false}}});
+    let provider = serve_models(vec![answer("ok")], vec![opus]).await;
+    let dir = tempdir().unwrap();
+    let mut manifest = manifest(&provider.url);
+    manifest.agents.get_mut("default").unwrap().max_tokens = None;
+    let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
+    let shot = attach(dir.path(), PNG, "image/png", "shot.png").await;
+    let short = attach(dir.path(), b"one line", "text/plain", "short.txt").await;
+    let long = "a line of the log\n".repeat(3);
+    let long = attach(dir.path(), long.as_bytes(), "text/plain", "long.txt").await;
+    let asked = asking("What are these?", vec![shot, short, long.clone()]);
+
+    let mut updates = turn_in(&host, SESSION, "default", asked).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let request: Value = serde_json::from_slice(&provider.requests.lock().unwrap()[0]).unwrap();
+    assert_eq!(request["max_tokens"], 128_000);
+    let tools = request["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|tool| tool["name"] == "read_attachment"));
+    let content = &request["messages"][0]["content"];
+    let long = hash(&long);
+    assert_eq!(
+        content[1]["text"],
+        "File shot.png (image/png, 8 bytes) is not shown."
+    );
+    assert_eq!(content[2]["source"]["data"], "one line");
+    assert_eq!(
+        content[3]["text"],
+        format!(
+            "File long.txt (text/plain, 54 bytes) is not shown. Read it with read_attachment, blob {long}."
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_over_what_the_model_takes_is_refused_unsent() {
+    let provider = serve(Vec::new()).await;
+    let dir = tempdir().unwrap();
+    let mut manifest = manifest(&provider.url);
+    let small = Profile {
+        max_request: Some(100),
+        ..Profile::default()
+    };
+    manifest.models.insert("claude-opus-5-5".into(), small);
+    let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
+
+    let mut updates = turn(&host, "Hi.").await;
+
+    let (outcome, reason) = closed(&mut updates, MODEL).await;
+    assert_eq!(outcome, Outcome::Error);
+    let reason = reason.unwrap();
+    let reason = reason.as_str().unwrap();
+    assert!(reason.starts_with("the request is "), "{reason}");
+    assert!(
+        reason.ends_with(" bytes, and claude-opus-5-5 takes at most 100"),
+        "{reason}"
+    );
+    assert!(provider.requests.lock().unwrap().is_empty());
 }
 
 /// A tool call reading `arguments`, as the `index`th block.
@@ -837,7 +911,7 @@ fn max_inline(bytes: u64) -> BTreeMap<String, Value> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment() {
     let big = mcp::big();
-    let hash = Blob::new(big.as_bytes()).unwrap().hash;
+    let hash = Blob::new(big.as_bytes()).hash;
     let read = asks(&[
         reads(
             0,
@@ -896,6 +970,7 @@ async fn many_tools() -> (Vec<Value>, Settings, Vec<Vec<u8>>) {
     let many = McpServer {
         url: mcp::serve_tools(names).await,
         headers: Default::default(),
+        timeout: Duration::from_secs(10),
     };
     manifest.mcp.insert("many".into(), many);
     let agent = manifest.agents.get_mut("default").unwrap();

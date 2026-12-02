@@ -11,16 +11,14 @@ use serde::Deserialize;
 use serde_json::json;
 use substructure::{Action, Branch, BranchName, Command, Event, Node, NodeId, Position};
 
-use crate::{Blob, BlobError, Blobs, Error, Host, MAX_BLOB, StoreError, Update};
+use crate::{Blob, BlobError, Blobs, Error, Host, StoreError, Update};
 
-/// The sessions and blobs over HTTP. It has no auth, so whoever mounts it
-/// adds that.
-pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>) -> Router {
+/// The sessions and blobs over HTTP, taking uploads of at most `max_blob`
+/// bytes. It has no auth, so whoever mounts it adds that.
+pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>, max_blob: u64) -> Router {
+    let limit = DefaultBodyLimit::max(max_blob as usize);
     let blobs = Router::new()
-        .route(
-            "/blobs",
-            post(upload).layer(DefaultBodyLimit::max(MAX_BLOB)),
-        )
+        .route("/blobs", post(upload).layer(limit))
         .route("/blobs/{hash}", get(download))
         .with_state(blobs);
     Router::new()
@@ -42,8 +40,8 @@ async fn upload(
 ) -> Result<Json<Blob>, (StatusCode, String)> {
     match blobs.put(bytes.into()).await {
         Ok(blob) => Ok(Json(blob)),
-        Err(BlobError::TooBig) => {
-            Err((StatusCode::PAYLOAD_TOO_LARGE, BlobError::TooBig.to_string()))
+        Err(error @ BlobError::TooBig(_)) => {
+            Err((StatusCode::PAYLOAD_TOO_LARGE, error.to_string()))
         }
         Err(error) => Err((blob_failed(error), String::new())),
     }

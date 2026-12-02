@@ -6,17 +6,23 @@ use actor_host::{Blobs, Host, SqliteBlobs, Update, Updates};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
-use substructure_agent::{Message, Part};
+use substructure_agent::{Catalog, Message, Part, Profiles};
 
 use super::provider::Answer;
 use super::sse;
 
 pub const SESSION: &str = "session";
 pub const MAX_TEXT_PART: u64 = 16 * 1024;
+pub const MAX_BLOB: u64 = 32 << 20;
 
 /// The blobs in the database in `dir`.
 pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
-    Arc::new(SqliteBlobs::open(dir.join("sessions.db")).unwrap())
+    Arc::new(SqliteBlobs::open(dir.join("sessions.db"), MAX_BLOB).unwrap())
+}
+
+/// Models' profiles from `catalog`, looked up with a plain client.
+pub fn profiles(catalog: Arc<dyn Catalog>) -> Arc<Profiles> {
+    Arc::new(Profiles::new(catalog, reqwest::Client::new()))
 }
 
 /// Puts `bytes` in the blobs in `dir`, as a file of type `mime` named

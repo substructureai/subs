@@ -4,8 +4,6 @@ use serde_json::{Value, json};
 use crate::blob::{Inline, inline, text};
 use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role, Settings};
 
-const MAX_TOKENS: u64 = 64_000;
-
 /// `messages` goes last, so a longer path only adds bytes at the end.
 #[derive(Serialize)]
 struct Request<'a> {
@@ -61,7 +59,7 @@ pub fn render(
 
     let request = Request {
         model: &call.model,
-        max_tokens: settings.max_tokens.unwrap_or(MAX_TOKENS),
+        max_tokens: settings.max_tokens.ok_or(Error::NoMaxTokens)?,
         thinking: settings
             .effort
             .as_ref()

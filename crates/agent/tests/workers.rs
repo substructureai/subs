@@ -214,19 +214,20 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
         model: model(Provider::Anthropic).into(),
         effort: settings.effort,
         system: settings.system,
+        max_tokens: settings.max_tokens,
+        cache_ttl: None,
         mcp: mcp.iter().map(|_| "files".to_owned()).collect(),
         workers: [("default".into(), json!({"max_inline": 10}))].into(),
     };
     let llm = Llm {
-        provider: Provider::Anthropic,
         base_url: Some(url.into()),
-        max_image: None,
-        max_pdf: None,
         key: "key".into(),
+        ..Llm::new(Provider::Anthropic)
     };
     let mcp = mcp.map(|url| McpServer {
         url,
         headers: Default::default(),
+        timeout: Duration::from_secs(10),
     });
     Manifest {
         agents: HashMap::from([("default".into(), agent)]),
@@ -246,8 +247,9 @@ fn host(
 ) -> Arc<Host> {
     let catalog: Arc<dyn Catalog> = Arc::new(manifest);
     let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
-    let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone());
-    let model = ModelExecutor::new(catalog, blobs(dir));
+    let profiles = profiles(catalog.clone());
+    let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone(), profiles.clone());
+    let model = ModelExecutor::new(catalog, blobs(dir), profiles);
     let mut executors = HashMap::from([
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
         (MCP.to_owned(), mcp as Arc<dyn Executor>),

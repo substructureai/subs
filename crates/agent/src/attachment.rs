@@ -89,7 +89,7 @@ pub async fn attach(
                 };
                 let hash = match blob {
                     Some(hash) => hash.clone(),
-                    None => Blob::new(&bytes).map_err(say)?.hash,
+                    None => Blob::new(&bytes).hash,
                 };
                 let file = File {
                     hash: &hash,

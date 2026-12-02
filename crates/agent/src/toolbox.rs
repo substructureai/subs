@@ -4,25 +4,33 @@ use actor_host::Blobs;
 
 use crate::attachment::{File, attach};
 use crate::error::say;
-use crate::{Agent, Catalog, Llm, McpExecutor, Message, ModelCall, Settings};
+use crate::{Agent, Catalog, Llm, McpExecutor, Message, ModelCall, Profile, Profiles, Settings};
 
-/// What workers are built from: settings by name, MCP servers' tools, and
-/// the blobs.
+/// What workers are built from: settings by name, models' profiles, MCP
+/// servers' tools, and the blobs.
 #[derive(Clone)]
 pub struct Toolbox {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
     mcp: Arc<McpExecutor>,
+    profiles: Arc<Profiles>,
 }
 
 impl Toolbox {
     /// `mcp` lists servers' tools, and is best the executor that runs
-    /// `mcp` calls, so they share connections.
-    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, mcp: Arc<McpExecutor>) -> Self {
+    /// `mcp` calls, so they share connections; `profiles` is best the
+    /// model executor's, so a model is looked up once.
+    pub fn new(
+        catalog: Arc<dyn Catalog>,
+        blobs: Arc<dyn Blobs>,
+        mcp: Arc<McpExecutor>,
+        profiles: Arc<Profiles>,
+    ) -> Self {
         Self {
             catalog,
             blobs,
             mcp,
+            profiles,
         }
     }
 
@@ -36,11 +44,27 @@ impl Toolbox {
         llm.ok_or_else(|| format!("no llm is named {name}"))
     }
 
-    /// `agent`'s settings: its prompt, effort, and MCP servers' tools.
+    /// The profile of `agent`'s model.
+    pub async fn profile(&self, agent: &Agent) -> Result<Profile, String> {
+        self.profiles.profile(&agent.llm, &agent.model).await
+    }
+
+    /// `agent`'s settings: its prompt, effort, cache TTL, MCP servers'
+    /// tools, and `max_tokens`, by default its model's most. Refused if
+    /// its model does not take its cache TTL.
     pub async fn settings(&self, agent: &Agent) -> Result<Settings, String> {
+        let profile = self.profile(agent).await?;
+        if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &profile.cache)
+            && !cache.contains(ttl)
+        {
+            let (model, cache) = (&agent.model, cache.join(" or "));
+            return Err(format!("{model} takes cache_ttl {cache}, not {ttl}"));
+        }
         let mut settings = Settings {
             system: agent.system.clone(),
+            max_tokens: agent.max_tokens.or(profile.max_output),
             effort: agent.effort.clone(),
+            cache_ttl: agent.cache_ttl.clone(),
             ..Settings::default()
         };
         let mut servers = agent.mcp.clone();

@@ -7,30 +7,29 @@ use futures_util::StreamExt;
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
+use tokio::time::timeout;
 
 use crate::error::say;
 use crate::{
-    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Provider, Reply, Settings,
-    render,
+    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Profiles, Provider, Reply,
+    Settings, render,
 };
 
 /// Runs model calls.
 pub const MODEL: &str = "model";
 
-/// Tries per call, when the provider is busy, unreachable or cut off.
-const TRIES: u32 = 4;
-/// The longest a provider may ask us to wait.
-const MOST_WAIT: Duration = Duration::from_secs(60);
-/// How long a stream may go without a byte.
-const SILENCE: Duration = Duration::from_secs(300);
+/// Anthropic's API version.
+pub const VERSION: &str = "2023-06-01";
 
 /// Runs `model` calls on the model blocks they name, as the catalog has
 /// them, with their settings and the files on their paths from the blobs.
-/// OpenAI's API also serves OpenRouter.
+/// A request larger than its model takes is refused unsent. OpenAI's API
+/// also serves OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
+    profiles: Arc<Profiles>,
 }
 
 /// Why a try failed, and how long to wait before the next, if one could
@@ -41,12 +40,12 @@ struct Failed {
 }
 
 impl ModelExecutor {
-    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>) -> Self {
-        let http = reqwest::Client::builder().read_timeout(SILENCE).build();
+    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, profiles: Arc<Profiles>) -> Self {
         Self {
-            http: http.expect("an HTTP client"),
+            http: reqwest::Client::new(),
             catalog,
             blobs,
+            profiles,
         }
     }
 
@@ -63,15 +62,27 @@ impl ModelExecutor {
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, &settings, llm.provider, &contents);
         let body = body.map_err(say)?;
+        let profile = self.profiles.profile(&call.llm, &call.model).await?;
+        if let Some(max) = profile.max_request
+            && body.len() as u64 > max
+        {
+            let size = body.len();
+            let model = call.model;
+            return Err(format!(
+                "the request is {size} bytes, and {model} takes at most {max}"
+            ));
+        }
         let mut tried = 0;
         loop {
             tried += 1;
-            let backoff = Duration::from_millis(500 << (tried - 1));
+            let doubled = 2u32.saturating_pow(tried - 1);
+            let backoff = Duration::from_millis(500).saturating_mul(doubled);
+            let backoff = backoff.min(llm.max_retry_wait);
             match self.try_once(run, &llm, &body, backoff).await {
                 Ok(reply) => return Ok(reply),
                 Err(Failed {
                     retry: Some(wait), ..
-                }) if tried < TRIES => tokio::time::sleep(wait).await,
+                }) if tried <= llm.retries => tokio::time::sleep(wait).await,
                 Err(failed) => return Err(failed.reason),
             }
         }
@@ -109,7 +120,8 @@ impl ModelExecutor {
             let busy = status == StatusCode::REQUEST_TIMEOUT
                 || status == StatusCode::TOO_MANY_REQUESTS
                 || status.is_server_error();
-            let wait = retry_after(&response).unwrap_or(backoff).min(MOST_WAIT);
+            let wait = retry_after(&response).unwrap_or(backoff);
+            let wait = wait.min(llm.max_retry_wait);
             return Err(Failed {
                 reason: failure(response).await,
                 retry: busy.then_some(wait),
@@ -134,7 +146,10 @@ impl ModelExecutor {
         };
         let mut stream = response.bytes_stream();
         let mut buffer = Vec::new();
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = timeout(llm.stream_timeout, stream.next())
+            .await
+            .map_err(|_| silent(llm, backoff))?
+        {
             let chunk = chunk.map_err(|error| Failed {
                 reason: say(error.without_url()),
                 retry: Some(backoff),
@@ -151,12 +166,11 @@ impl ModelExecutor {
     }
 
     async fn send(&self, llm: &Llm, body: &[u8], backoff: Duration) -> Result<Response, Failed> {
-        let (base_url, path) = match llm.provider {
-            Provider::Anthropic => ("https://api.anthropic.com/v1", "/messages"),
-            Provider::Openai => ("https://api.openai.com/v1", "/chat/completions"),
+        let path = match llm.provider {
+            Provider::Anthropic => "/messages",
+            Provider::Openai => "/chat/completions",
         };
-        let base_url = llm.base_url.as_deref().unwrap_or(base_url);
-        let url = format!("{}{path}", base_url.trim_end_matches('/'));
+        let url = format!("{}{path}", llm.url());
         let request = self
             .http
             .post(url)
@@ -165,13 +179,15 @@ impl ModelExecutor {
         let request = match llm.provider {
             Provider::Anthropic => request
                 .header("x-api-key", &llm.key)
-                .header("anthropic-version", "2023-06-01"),
+                .header("anthropic-version", VERSION),
             Provider::Openai => request.bearer_auth(&llm.key),
         };
-        request.send().await.map_err(|error| Failed {
-            retry: (!error.is_builder()).then_some(backoff),
-            reason: say(error.without_url()),
-        })
+        let sent = timeout(llm.stream_timeout, request.send()).await;
+        sent.map_err(|_| silent(llm, backoff))?
+            .map_err(|error| Failed {
+                retry: (!error.is_builder()).then_some(backoff),
+                reason: say(error.without_url()),
+            })
     }
 }
 
@@ -211,6 +227,14 @@ pub fn path(run: &Run) -> Result<Vec<Message>, String> {
         .into_iter()
         .map(|node| serde_json::from_value(node.body));
     messages.collect::<Result<_, _>>().map_err(say)
+}
+
+/// The provider sent nothing for the block's `stream_timeout`.
+fn silent(llm: &Llm, backoff: Duration) -> Failed {
+    Failed {
+        reason: format!("the provider sent nothing for {:?}", llm.stream_timeout),
+        retry: Some(backoff),
+    }
 }
 
 fn retry_after(response: &Response) -> Option<Duration> {

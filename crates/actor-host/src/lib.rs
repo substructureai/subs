@@ -5,7 +5,7 @@ mod http;
 mod store;
 mod stream;
 
-pub use blobs::{Blob, BlobError, Blobs, MAX_BLOB, SqliteBlobs};
+pub use blobs::{Blob, BlobError, Blobs, SqliteBlobs};
 pub use executor::{Executor, Executors, Run};
 pub use host::{Error, Host, TIMER};
 pub use http::router;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, File, Message, Part, Provider, Rules, Settings, Stop, Usage, render,
+    Delta, Error, File, Message, Part, Profile, Provider, Rules, Settings, Stop, Usage, render,
 };
 use support::*;
 
@@ -137,6 +137,10 @@ fn settings_are_only_what_the_call_asks_for() {
     let path = [Message::user("Hi")];
     let asked = request(&path, &settings(Provider::Anthropic));
     assert_eq!(asked["max_tokens"], 64_000);
+    assert_eq!(
+        asked["system"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
     assert_eq!(asked["thinking"], json!({"type": "adaptive"}));
     assert_eq!(asked["output_config"], json!({"effort": "high"}));
     let given = Settings {
@@ -149,6 +153,19 @@ fn settings_are_only_what_the_call_asks_for() {
     for key in ["thinking", "output_config", "temperature"] {
         assert_eq!(plain.get(key), None, "{key}");
     }
+    let unbounded = Settings {
+        max_tokens: None,
+        ..settings(Provider::Anthropic)
+    };
+    let call = model_call(Provider::Anthropic);
+    let refused = render(
+        &path,
+        &call,
+        &unbounded,
+        Provider::Anthropic,
+        &HashMap::new(),
+    );
+    assert_eq!(refused, Err(Error::NoMaxTokens));
 }
 
 #[test]
@@ -319,8 +336,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
 
     assert_eq!(refused, Err(Error::Unsendable("an empty file".into())));
     let rules = Rules {
-        image: 100,
-        pdf: 100,
+        profile: Profile::default(),
         text: None,
         lines: 100,
     };

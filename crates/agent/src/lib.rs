@@ -6,10 +6,10 @@
 //! from the parts below, and a custom worker can reuse or replace any of
 //! them:
 //!
-//! - [`Toolbox`]: an agent and its model block by name, the agent's
-//!   [`Settings`] with its MCP tools, a [`ModelCall`] that stores them and
-//!   names them by hash, and [`Toolbox::attach`], which decides which files
-//!   a message shows.
+//! - [`Toolbox`]: an agent and its model block by name, its model's
+//!   [`Profile`], the agent's [`Settings`] with its MCP tools, a
+//!   [`ModelCall`] that stores them and names them by hash, and
+//!   [`Toolbox::attach`], which decides which files a message shows.
 //! - [`Turn`]: the request, and the calls under it that closed, each a
 //!   [`Closed`] that gives the model's answer or a tool result.
 //! - [`user`]: a request as a user message.
@@ -79,11 +79,13 @@ mod message;
 mod model;
 mod openai;
 mod output;
+mod profile;
 mod render;
 mod reply;
 mod rules;
 mod toolbox;
 mod turn;
+mod units;
 mod worker;
 
 pub use attachment::{File, read_attachment};
@@ -97,9 +99,11 @@ pub use mcp::{MCP, McpExecutor};
 pub use message::{Message, Part, Role};
 pub use model::{MODEL, ModelExecutor};
 pub use output::close_with_parts;
+pub use profile::{Input, Profile, Profiles};
 pub use render::render;
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;
 pub use toolbox::Toolbox;
 pub use turn::{Actions, Closed, Turn, command, user};
+pub use units::size;
 pub use worker::Worker;

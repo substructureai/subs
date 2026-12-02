@@ -10,8 +10,8 @@ use crate::{
 
 /// The default worker. Each decision runs the agent its branch names, as
 /// the catalog has it now, with the branch's changes to its settings. An
-/// agent with `max_inline` always offers `read_attachment`, so its tools
-/// stay the same through a session.
+/// agent whose text has a limit always offers `read_attachment`, so its
+/// tools stay the same through a session.
 pub struct Worker(pub Toolbox);
 
 impl Worker {
@@ -35,7 +35,7 @@ impl Worker {
             }
         } else if turn.request.is_some() {
             let agent = config.apply(self.0.agent(&turn.branch.worker).await?);
-            let rules = Rules::of(&self.0.llm(&agent.llm).await?, &agent)?;
+            let rules = Rules::of(&self.0.profile(&agent).await?, &agent)?;
             let mut settings = self.0.settings(&agent).await?;
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;

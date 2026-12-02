@@ -32,7 +32,9 @@ pub struct Settings {
     pub max_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Anthropic's cache breakpoint `ttl`, `5m` unless given.
+    /// How long the cache keeps the request: Anthropic's breakpoint `ttl`,
+    /// and OpenAI's `prompt_cache_retention`, `24h` or else `in_memory`.
+    /// The provider's own unless given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<String>,
 }

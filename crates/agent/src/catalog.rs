@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::Provider;
+use crate::units::duration;
+use crate::{Profile, Provider};
 
 /// Where settings are looked up by name, when they are used.
 #[async_trait]
@@ -14,6 +16,8 @@ pub trait Catalog: Send + Sync {
     async fn agent(&self, name: &str) -> Result<Option<Agent>, CatalogError>;
     async fn llm(&self, name: &str) -> Result<Option<Llm>, CatalogError>;
     async fn mcp(&self, name: &str) -> Result<Option<McpServer>, CatalogError>;
+    /// What it says of `model` on model block `llm`, over what is found.
+    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, CatalogError>;
 }
 
 #[derive(Debug, Error)]
@@ -31,6 +35,12 @@ pub struct Agent {
     pub effort: Option<String>,
     #[serde(default)]
     pub system: String,
+    /// The most tokens it writes in one answer, if not the model's most.
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
+    /// The cache TTL it asks for, one its model takes.
+    #[serde(default)]
+    pub cache_ttl: Option<String>,
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
@@ -48,27 +58,53 @@ pub struct Llm {
     /// given.
     #[serde(default)]
     pub base_url: Option<String>,
-    /// The largest image sent whole, in bytes.
-    #[serde(default)]
-    pub max_image: Option<u64>,
-    /// The largest PDF sent whole, in bytes.
-    #[serde(default)]
-    pub max_pdf: Option<u64>,
+    /// Tries after the first, when the provider is busy, unreachable or
+    /// cut off.
+    #[serde(default = "retries")]
+    pub retries: u32,
+    /// The longest a provider may ask us to wait before trying again.
+    #[serde(default = "max_retry_wait", deserialize_with = "duration")]
+    pub max_retry_wait: Duration,
+    /// How long a stream may go without a byte.
+    #[serde(default = "stream_timeout", deserialize_with = "duration")]
+    pub stream_timeout: Duration,
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]
     pub key: String,
 }
 
+fn retries() -> u32 {
+    3
+}
+
+fn max_retry_wait() -> Duration {
+    Duration::from_secs(60)
+}
+
+fn stream_timeout() -> Duration {
+    Duration::from_secs(300)
+}
+
 impl Llm {
-    /// The largest image and PDF sent whole, by default what the provider
-    /// takes.
-    pub fn limits(&self) -> (u64, u64) {
-        const MB: u64 = 1024 * 1024;
-        let (image, pdf) = match self.provider {
-            Provider::Anthropic => (5 * MB, 20 * MB),
-            Provider::Openai => (5 * MB, 20 * MB),
-        };
-        (self.max_image.unwrap_or(image), self.max_pdf.unwrap_or(pdf))
+    /// A block with the usual settings, and no key.
+    pub fn new(provider: Provider) -> Self {
+        Self {
+            provider,
+            base_url: None,
+            retries: retries(),
+            max_retry_wait: max_retry_wait(),
+            stream_timeout: stream_timeout(),
+            key: String::new(),
+        }
+    }
+
+    /// Its base URL, with no `/` at the end.
+    pub fn url(&self) -> &str {
+        let url = self.base_url.as_deref().unwrap_or(match self.provider {
+            Provider::Anthropic => "https://api.anthropic.com/v1",
+            Provider::Openai => "https://api.openai.com/v1",
+        });
+        url.trim_end_matches('/')
     }
 }
 
@@ -77,8 +113,9 @@ impl fmt::Debug for Llm {
         let mut llm = f.debug_struct("Llm");
         llm.field("provider", &self.provider);
         llm.field("base_url", &self.base_url);
-        llm.field("max_image", &self.max_image);
-        llm.field("max_pdf", &self.max_pdf);
+        llm.field("retries", &self.retries);
+        llm.field("max_retry_wait", &self.max_retry_wait);
+        llm.field("stream_timeout", &self.stream_timeout);
         llm.field("key", &"***").finish()
     }
 }
@@ -91,6 +128,13 @@ pub struct McpServer {
     pub url: String,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// The longest connecting, or listing tools, may take.
+    #[serde(default = "mcp_timeout", deserialize_with = "duration")]
+    pub timeout: Duration,
+}
+
+fn mcp_timeout() -> Duration {
+    Duration::from_secs(10)
 }
 
 /// Settings held as plain data.
@@ -99,6 +143,8 @@ pub struct Manifest {
     pub agents: HashMap<String, Agent>,
     pub llms: HashMap<String, Llm>,
     pub mcp: HashMap<String, McpServer>,
+    /// Models' profiles over what is found, by model id, on any block.
+    pub models: HashMap<String, Profile>,
     /// Model blocks that have no key, and the variable that would hold it.
     pub unkeyed: HashMap<String, String>,
 }
@@ -119,5 +165,9 @@ impl Catalog for Manifest {
 
     async fn mcp(&self, name: &str) -> Result<Option<McpServer>, CatalogError> {
         Ok(self.mcp.get(name).cloned())
+    }
+
+    async fn model(&self, _llm: &str, model: &str) -> Result<Option<Profile>, CatalogError> {
+        Ok(self.models.get(model).cloned())
     }
 }

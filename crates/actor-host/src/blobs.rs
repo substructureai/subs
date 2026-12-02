@@ -10,9 +10,6 @@ use tokio::task::block_in_place;
 
 use crate::{Database, StoreError};
 
-/// The largest blob, in bytes.
-pub const MAX_BLOB: usize = 32 * 1024 * 1024;
-
 /// Bytes by their hash, stored once. What they are is said where they are
 /// used.
 #[async_trait]
@@ -29,21 +26,18 @@ pub struct Blob {
 }
 
 impl Blob {
-    pub fn new(bytes: &[u8]) -> Result<Self, BlobError> {
-        if bytes.len() > MAX_BLOB {
-            return Err(BlobError::TooBig);
-        }
-        Ok(Self {
+    pub fn new(bytes: &[u8]) -> Self {
+        Self {
             hash: format!("{:x}", Sha256::digest(bytes)),
             size: bytes.len() as u64,
-        })
+        }
     }
 }
 
 #[derive(Debug, Error)]
 pub enum BlobError {
-    #[error("a blob is at most 32 MB")]
-    TooBig,
+    #[error("a blob is at most {0} bytes")]
+    TooBig(u64),
     #[error(transparent)]
     Store(Box<dyn Error + Send + Sync>),
 }
@@ -56,26 +50,34 @@ impl From<StoreError> for BlobError {
 
 /// Blobs in the sessions' database, on a connection of their own: the
 /// executors that use them are made before the host whose connection they
-/// would share. It needs tokio's multi-thread runtime.
-pub struct SqliteBlobs(Mutex<Database>);
+/// would share. Each is at most `max` bytes. It needs tokio's multi-thread
+/// runtime.
+pub struct SqliteBlobs {
+    db: Mutex<Database>,
+    max: u64,
+}
 
 impl SqliteBlobs {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-        Ok(Self(Mutex::new(Database::open(path)?)))
+    pub fn open(path: impl AsRef<Path>, max: u64) -> Result<Self, StoreError> {
+        let db = Mutex::new(Database::open(path)?);
+        Ok(Self { db, max })
     }
 }
 
 #[async_trait]
 impl Blobs for SqliteBlobs {
     async fn put(&self, bytes: Vec<u8>) -> Result<Blob, BlobError> {
-        let blob = Blob::new(&bytes)?;
-        let db = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if bytes.len() as u64 > self.max {
+            return Err(BlobError::TooBig(self.max));
+        }
+        let blob = Blob::new(&bytes);
+        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
         block_in_place(|| db.put_blob(&blob.hash, &bytes))?;
         Ok(blob)
     }
 
     async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
-        let db = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(block_in_place(|| db.blob(hash))?)
     }
 }

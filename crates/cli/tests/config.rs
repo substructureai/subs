@@ -1,15 +1,20 @@
+use std::time::Duration;
+
 use subs_v2::Config;
-use substructure_agent::{Catalog, Provider};
+use substructure_agent::{Catalog, Input, Profile, Provider};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
 listen = "127.0.0.1:7420"
-max_text_part = 32768
+max_text_part = "32KB"
+max_blob = "64MB"
 
 [llm.claude]
 provider = "anthropic"
 api_key_env = "CLAUDE_KEY"
-max_image = 1048576
+retries = 5
+max_retry_wait = "2m"
+stream_timeout = "90s"
 
 [llm.gpt]
 provider = "openai"
@@ -18,6 +23,8 @@ provider = "openai"
 llm = "claude"
 model = "claude-opus-5-5"
 effort = "medium"
+max_tokens = 16000
+cache_ttl = "1h"
 system_file = "prompt.md"
 mcp = ["files"]
 
@@ -27,6 +34,13 @@ max_inline = 4096
 [mcp.files]
 url = "http://localhost:8931/mcp"
 headers = { authorization = "Bearer token" }
+timeout = "30s"
+
+[model."claude-opus-5-5"]
+context = 200000
+inputs = ["text", "pdf"]
+max_image = "1MB"
+cache = ["5m"]
 "#;
 
 /// The example, in a directory with its prompt.
@@ -44,16 +58,21 @@ fn the_example_parses() {
 
     assert_eq!(config.database.to_str(), Some("sessions.db"));
     assert_eq!(config.listen, "127.0.0.1:7420");
-    assert_eq!(config.max_text_part, 32768);
-    let plain = Config::parse(&EXAMPLE.replace("max_text_part = 32768\n", "")).unwrap();
-    assert_eq!(plain.max_text_part, 16 * 1024);
+    assert_eq!(
+        (config.max_text_part, config.max_blob),
+        (32 << 10, 64 << 20)
+    );
     let claude = &config.llm["claude"].llm;
     assert_eq!(claude.provider, Provider::Anthropic);
-    assert_eq!(claude.limits(), (1024 * 1024, 20 * 1024 * 1024));
+    assert_eq!(claude.retries, 5);
+    assert_eq!(claude.max_retry_wait, Duration::from_secs(120));
+    assert_eq!(claude.stream_timeout, Duration::from_secs(90));
     let agent = &config.agent["default"].agent;
     assert_eq!(agent.llm, "claude");
     assert_eq!(agent.mcp, ["files"]);
     assert_eq!(agent.effort.as_deref(), Some("medium"));
+    assert_eq!(agent.max_tokens, Some(16000));
+    assert_eq!(agent.cache_ttl.as_deref(), Some("1h"));
     assert_eq!(
         agent.workers["default"],
         serde_json::json!({"max_inline": 4096})
@@ -61,6 +80,56 @@ fn the_example_parses() {
     let files = &config.mcp["files"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
     assert_eq!(files.headers["authorization"], "Bearer token");
+    assert_eq!(files.timeout, Duration::from_secs(30));
+    let opus = &config.model["claude-opus-5-5"];
+    assert_eq!(
+        *opus,
+        Profile {
+            context: Some(200_000),
+            inputs: Some(vec![Input::Text, Input::Pdf]),
+            max_image: Some(1 << 20),
+            cache: Some(vec!["5m".into()]),
+            ..Profile::default()
+        }
+    );
+}
+
+#[test]
+fn unwritten_settings_are_the_usual_ones() {
+    let plain = Config::parse(
+        "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
+         [llm.gpt]\nprovider = \"openai\"\n\
+         [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n\
+         [mcp.files]\nurl = \"http://localhost:8931/mcp\"\n",
+    )
+    .unwrap();
+
+    assert_eq!((plain.max_text_part, plain.max_blob), (16 << 10, 32 << 20));
+    let gpt = &plain.llm["gpt"].llm;
+    let usual = (3, Duration::from_secs(60), Duration::from_secs(300));
+    assert_eq!((gpt.retries, gpt.max_retry_wait, gpt.stream_timeout), usual);
+    assert_eq!(plain.mcp["files"].timeout, Duration::from_secs(10));
+}
+
+#[test]
+fn a_size_or_duration_must_say_its_unit() {
+    let refused = |from: &str, to: &str| {
+        let text = EXAMPLE.replacen(from, to, 1);
+        Config::parse(&text).err().unwrap().to_string()
+    };
+
+    let size = refused("\"64MB\"", "\"64 MB\"");
+    assert!(
+        size.contains(r#""64 MB" is not a size, such as "32MB""#),
+        "{size}"
+    );
+    let duration = refused("\"90s\"", "\"90\"");
+    assert!(
+        duration.contains(r#""90" is not a duration, such as "30s""#),
+        "{duration}"
+    );
+    let field = refused("cache = ", "caches = ");
+    assert!(field.contains("unknown field `caches`"), "{field}");
 }
 
 #[test]
@@ -107,6 +176,12 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
         ("key", None)
     );
     assert!(format!("{claude:?}").contains(r#"key: "***""#));
+    let opus = manifest.model("claude", "claude-opus-5-5").await.unwrap();
+    assert_eq!(
+        opus.map(|opus| opus.model).as_deref(),
+        Some("claude-opus-5-5")
+    );
+    assert_eq!(manifest.model("gpt", "gpt-5.1").await.unwrap(), None);
     let missing = manifest.llm("gpt").await.err().unwrap();
     assert_eq!(missing.to_string(), "the llm gpt needs OPENAI_API_KEY set");
 }

@@ -16,6 +16,8 @@ struct Request<'a> {
     reasoning_effort: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt_cache_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_retention: Option<&'a str>,
     stream: bool,
     stream_options: Value,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -36,6 +38,10 @@ pub fn render(
         max_completion_tokens: settings.max_tokens,
         reasoning_effort: settings.effort.as_deref(),
         prompt_cache_key: call.cache_key.as_deref(),
+        prompt_cache_retention: settings
+            .cache_ttl
+            .as_ref()
+            .map(|ttl| if ttl == "24h" { "24h" } else { "in_memory" }),
         stream: true,
         stream_options: json!({"include_usage": true}),
         tools: settings

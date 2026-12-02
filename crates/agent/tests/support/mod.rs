@@ -29,7 +29,7 @@ impl Memory {
 #[async_trait]
 impl Blobs for Memory {
     async fn put(&self, bytes: Vec<u8>) -> Result<Blob, BlobError> {
-        let blob = Blob::new(&bytes)?;
+        let blob = Blob::new(&bytes);
         self.0.lock().unwrap().insert(blob.hash.clone(), bytes);
         Ok(blob)
     }
@@ -57,7 +57,8 @@ pub fn model_call(provider: Provider) -> ModelCall {
     }
 }
 
-/// Settings with an effort, so thinking settings are in the bytes.
+/// Settings with an effort, so thinking settings are in the bytes, and
+/// the `max_tokens` Anthropic needs.
 pub fn settings(provider: Provider) -> Settings {
     let effort = match provider {
         Provider::Anthropic => "high",
@@ -67,6 +68,7 @@ pub fn settings(provider: Provider) -> Settings {
         system: "You are a careful engineer.".into(),
         tools: vec![tool("ls"), tool("read")],
         effort: Some(effort.into()),
+        max_tokens: (provider == Provider::Anthropic).then_some(64_000),
         ..Settings::default()
     }
 }
@@ -131,7 +133,7 @@ pub fn conversation(provider: Provider) -> Vec<Message> {
 
 /// A blob part of `bytes`, and its bytes by hash.
 pub fn blob(bytes: &[u8], mime: &str, name: &str) -> (Part, (String, Vec<u8>)) {
-    let Blob { hash, size } = Blob::new(bytes).unwrap();
+    let Blob { hash, size } = Blob::new(bytes);
     let contents = (hash.clone(), bytes.to_vec());
     let part = Part::Blob {
         hash,

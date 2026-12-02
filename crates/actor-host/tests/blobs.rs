@@ -1,14 +1,14 @@
-use actor_host::{BlobError, Blobs, MAX_BLOB, SqliteBlobs};
+use actor_host::{BlobError, Blobs, SqliteBlobs};
 
 #[tokio::test(flavor = "multi_thread")]
-async fn blobs_are_stored_once_by_their_bytes_and_at_most_32_mb() {
+async fn blobs_are_stored_once_by_their_bytes_and_at_most_the_largest_given() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sessions.db");
-    let blobs = SqliteBlobs::open(&path).unwrap();
+    let blobs = SqliteBlobs::open(&path, 8).unwrap();
 
     let blob = blobs.put(b"hello".to_vec()).await.unwrap();
     let again = blobs.put(b"hello".to_vec()).await.unwrap();
-    let too_big = blobs.put(vec![0; MAX_BLOB + 1]).await;
+    let too_big = blobs.put(vec![0; 9]).await;
 
     assert_eq!(
         blob.hash,
@@ -26,5 +26,5 @@ async fn blobs_are_stored_once_by_their_bytes_and_at_most_32_mb() {
         .query_row("SELECT COUNT(*) FROM blobs", [], |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 1);
-    assert!(matches!(too_big, Err(BlobError::TooBig)));
+    assert!(matches!(too_big, Err(BlobError::TooBig(8))));
 }

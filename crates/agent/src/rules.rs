@@ -3,14 +3,14 @@ use serde_json::{Value, json};
 use substructure::{Action, Outcome};
 
 use crate::error::say;
-use crate::{Agent, Closed, FILES, File, Kind, Llm, Message, Part};
+use crate::{Agent, Closed, FILES, File, Input, Kind, Message, Part, Profile};
 
 /// The default worker's rules for what a model sees.
 pub struct Rules {
-    /// The largest image sent whole, in bytes.
-    pub image: u64,
-    /// The largest PDF sent whole, in bytes.
-    pub pdf: u64,
+    /// The model's profile. An image or PDF is sent whole if the model takes it
+    /// and it is within the model's `max_image` or `max_pdf`, or else its
+    /// `max_request`.
+    pub profile: Profile,
     /// The largest text file sent whole, in bytes; none sends any whole.
     /// A larger one is named, and read with `read_attachment`.
     pub text: Option<u64>,
@@ -26,17 +26,18 @@ struct WorkerSettings {
 }
 
 impl Rules {
-    /// The rules for `agent` on model block `llm`.
-    pub fn of(llm: &Llm, agent: &Agent) -> Result<Self, String> {
+    /// The rules for `agent` on its model, `profile`. Text is sent whole
+    /// up to `max_inline`, by default a tenth of the model's context at
+    /// about 4 bytes a token.
+    pub fn of(profile: &Profile, agent: &Agent) -> Result<Self, String> {
         let settings = agent.workers.get("default").cloned();
         let settings = serde_json::from_value(settings.unwrap_or(json!({})));
         let WorkerSettings { max_inline } =
             settings.map_err(|e| format!("[default] {}", say(e)))?;
-        let (image, pdf) = llm.limits();
+        let tenth = profile.context.map(|tokens| tokens / 10 * 4);
         Ok(Self {
-            image,
-            pdf,
-            text: max_inline,
+            profile: profile.clone(),
+            text: max_inline.or(tenth),
             lines: 2000,
         })
     }
@@ -44,10 +45,14 @@ impl Rules {
     /// None to show `file` whole; otherwise the text that names it.
     pub fn not_shown(&self, file: &File) -> Option<String> {
         let size = file.bytes.len() as u64;
+        let fits = |input, max: Option<u64>| {
+            let max = max.or(self.profile.max_request);
+            self.profile.takes(input) && max.is_none_or(|max| size <= max) && file.looks_right()
+        };
         let shown = size > 0
             && match file.kind() {
-                Some(Kind::Image) => size <= self.image && file.looks_right(),
-                Some(Kind::Pdf) => size <= self.pdf && file.looks_right(),
+                Some(Kind::Image) => fits(Input::Image, self.profile.max_image),
+                Some(Kind::Pdf) => fits(Input::Pdf, self.profile.max_pdf),
                 Some(Kind::Text) => self.text.is_none_or(|max| size <= max),
                 None => false,
             };

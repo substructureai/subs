@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use substructure_agent::{Agent, Llm, Manifest, McpServer, Provider};
+use substructure_agent::{Agent, Llm, Manifest, McpServer, Profile, Provider, size};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,20 +12,30 @@ pub struct Config {
     pub listen: String,
     /// The largest text part a tool's result keeps in the log, in bytes. A
     /// larger one is kept as a blob.
-    #[serde(default = "max_text_part")]
+    #[serde(default = "max_text_part", deserialize_with = "size")]
     pub max_text_part: u64,
+    /// The largest blob, in bytes.
+    #[serde(default = "max_blob", deserialize_with = "size")]
+    pub max_blob: u64,
     #[serde(default)]
     pub llm: BTreeMap<String, LlmBlock>,
     pub agent: BTreeMap<String, AgentBlock>,
     #[serde(default)]
     pub mcp: BTreeMap<String, McpServer>,
+    /// Models' profiles over what is found, by model id.
+    #[serde(default)]
+    pub model: BTreeMap<String, Profile>,
     /// Where `system_file`s are read from: beside the config file.
     #[serde(skip)]
     pub dir: PathBuf,
 }
 
 fn max_text_part() -> u64 {
-    16 * 1024
+    16 << 10
+}
+
+fn max_blob() -> u64 {
+    32 << 20
 }
 
 /// A model block, and the variable that holds its key.
@@ -104,6 +114,13 @@ impl Config {
             mcp: self.mcp.clone().into_iter().collect(),
             ..Manifest::default()
         };
+        for (model, profile) in &self.model {
+            let model = model.clone();
+            let profile = profile.clone();
+            manifest
+                .models
+                .insert(model.clone(), Profile { model, ..profile });
+        }
         for (
             name,
             LlmBlock {

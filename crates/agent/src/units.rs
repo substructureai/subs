@@ -1,0 +1,31 @@
+use std::time::Duration;
+
+use serde::{Deserialize, Deserializer, de::Error};
+
+const SIZES: [(&str, u64); 4] = [("B", 1), ("KB", 1 << 10), ("MB", 1 << 20), ("GB", 1 << 30)];
+const MILLIS: [(&str, u64); 4] = [("ms", 1), ("s", 1000), ("m", 60_000), ("h", 3_600_000)];
+
+/// A size in bytes, written as `"200KB"` or `"32MB"`, a KB being 1024 B.
+pub fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let size = number(&text, &SIZES);
+    size.ok_or_else(|| D::Error::custom(format!("{text:?} is not a size, such as \"32MB\"")))
+}
+
+pub fn some_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    size(deserializer).map(Some)
+}
+
+/// A duration written as `"500ms"`, `"30s"`, `"10m"` or `"1h"`.
+pub fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let millis = number(&text, &MILLIS).map(Duration::from_millis);
+    millis.ok_or_else(|| D::Error::custom(format!("{text:?} is not a duration, such as \"30s\"")))
+}
+
+/// Digits, then one of `units`.
+fn number(text: &str, units: &[(&str, u64)]) -> Option<u64> {
+    let (digits, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
+    let (_, times) = units.iter().find(|(name, _)| *name == unit)?;
+    digits.parse::<u64>().ok()?.checked_mul(*times)
+}

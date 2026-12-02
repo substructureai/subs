@@ -30,8 +30,8 @@ async fn post(app: &Router, path: &str, action: &Action) -> (StatusCode, Vec<u8>
 }
 
 fn app(dir: &std::path::Path, host: Arc<actor_host::Host>) -> Router {
-    let blobs = SqliteBlobs::open(dir.join("sessions.db")).unwrap();
-    router(host, Arc::new(blobs))
+    let blobs = SqliteBlobs::open(dir.join("sessions.db"), 1024).unwrap();
+    router(host, Arc::new(blobs), 1024)
 }
 
 async fn read<T: DeserializeOwned>(app: &Router, path: &str) -> T {

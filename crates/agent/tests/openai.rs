@@ -76,6 +76,7 @@ fn settings_come_from_the_call() {
     let path = [Message::user("Hi")];
     let given = Settings {
         max_tokens: Some(8000),
+        cache_ttl: Some("24h".into()),
         ..settings(Provider::Openai)
     };
     let call = ModelCall {
@@ -87,8 +88,23 @@ fn settings_come_from_the_call() {
     assert_eq!(asked["max_completion_tokens"], 8000);
     assert_eq!(asked["reasoning_effort"], "medium");
     assert_eq!(asked["prompt_cache_key"], "session-1");
+    assert_eq!(asked["prompt_cache_retention"], "24h");
+    let brief = Settings {
+        cache_ttl: Some("5m".into()),
+        ..settings(Provider::Openai)
+    };
+    assert_eq!(
+        request(&path, &brief)["prompt_cache_retention"],
+        "in_memory"
+    );
     let plain = request(&path, &settings(Provider::Openai));
-    for key in ["max_completion_tokens", "prompt_cache_key", "temperature"] {
+    let unset = [
+        "max_completion_tokens",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "temperature",
+    ];
+    for key in unset {
         assert_eq!(plain.get(key), None, "{key}");
     }
 }

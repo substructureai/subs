@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
@@ -28,8 +27,6 @@ pub const MCP: &str = "mcp";
 
 const PREFERRED: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
-/// The longest connecting, or listing tools, may take.
-const WAIT: Duration = Duration::from_secs(10);
 
 /// Runs `mcp` calls on the MCP server each names. It connects to a server
 /// when it is first used, and again when its settings in the catalog
@@ -76,7 +73,7 @@ impl McpExecutor {
         }
         let failed = |reason| format!("server {name}: {reason}");
         let session = open(&settings).await.map_err(failed)?;
-        let listed = timeout(WAIT, session.list_all_tools()).await;
+        let listed = timeout(settings.timeout, session.list_all_tools()).await;
         let listed = listed.map_err(say).and_then(|listed| listed.map_err(say));
         let listed = listed.map_err(failed)?;
         let tools = listed.into_iter().map(|tool| Tool {
@@ -222,7 +219,10 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
         legacy_version: Some(LEGACY),
     };
     let session = ClientInfo::default().serve_with_lifecycle(transport, lifecycle);
-    timeout(WAIT, session).await.map_err(say)?.map_err(say)
+    timeout(settings.timeout, session)
+        .await
+        .map_err(say)?
+        .map_err(say)
 }
 
 fn json_text(value: &impl Serialize) -> Part {
