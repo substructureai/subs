@@ -9,7 +9,7 @@ use actor_host::{Executor, Executors, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use substructure::{Action, Close, Command, DECIDE, Event, Fork, NewCall, Outcome, Time};
+use substructure::{Action, Close, Command, DECIDE, Decision, Event, Fork, NewCall, Outcome, Time};
 use tokio::sync::Notify;
 
 pub const SESSION: &str = "session";
@@ -44,6 +44,30 @@ impl Executor for Hang {
         let body = json!("running");
         run.host.progress(&run.session, &run.call.id, body);
         std::future::pending().await
+    }
+}
+
+/// Calls a tool, then closes the request with what the tool answered.
+pub fn calls_a_tool(run: &Run) -> Command {
+    let decision: Decision = serde_json::from_value(run.body.clone()).unwrap();
+    let Decision { since, until, .. } = decision;
+    let new = run.host.events(&run.session, since, until, None).unwrap();
+    let answer = new.into_iter().find_map(|event| match event {
+        Event::CallClosed { call, body, .. } if call.kind == "tool" => body,
+        _ => None,
+    });
+    let append = |node: &str| Action::Append {
+        node: node.into(),
+        body: Value::Null,
+    };
+    let actions = match answer {
+        None => vec![append("question"), Action::Call(call("tool"))],
+        Some(answer) => vec![append("answer"), close(&decision.current.0, answer)],
+    };
+    Command::Decide {
+        call: run.call.id.clone(),
+        actions,
+        state: None,
     }
 }
 

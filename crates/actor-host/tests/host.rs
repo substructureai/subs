@@ -3,40 +3,16 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Executor, Executors, Run, TIMER};
+use actor_host::{Executor, Executors, Host, Registry, TIMER};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, Close, Command, Decision, Event, NewCall, NodeId, Outcome, Position, Time,
+    Action, BRANCH, Close, Command, Event, NewCall, NodeId, Outcome, Position, Time,
 };
 use support::*;
 use tempfile::tempdir;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
-
-/// Calls a tool, then closes the request with what the tool answered.
-fn calls_a_tool(run: &Run) -> Command {
-    let decision: Decision = serde_json::from_value(run.body.clone()).unwrap();
-    let Decision { since, until, .. } = decision;
-    let new = run.host.events(&run.session, since, until, None).unwrap();
-    let answer = new.into_iter().find_map(|event| match event {
-        Event::CallClosed { call, body, .. } if call.kind == "tool" => body,
-        _ => None,
-    });
-    let append = |node: &str| Action::Append {
-        node: node.into(),
-        body: Value::Null,
-    };
-    let actions = match answer {
-        None => vec![append("question"), Action::Call(call("tool"))],
-        Some(answer) => vec![append("answer"), close(&decision.current.0, answer)],
-    };
-    Command::Decide {
-        call: run.call.id.clone(),
-        actions,
-        state: None,
-    }
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
@@ -62,6 +38,33 @@ async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
     });
     let dispatched: Vec<(&str, u32)> = dispatched.collect();
     assert_eq!(dispatched, [("decide", 1), ("tool", 1), ("decide", 1)]);
+}
+
+/// The executors in a map that can change after the host starts.
+struct Later(Arc<std::sync::Mutex<Executors>>);
+
+#[async_trait::async_trait]
+impl Registry for Later {
+    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
+        self.0.lock().unwrap().get(kind).cloned()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_call_runs_on_the_executor_found_when_it_runs() {
+    let dir = tempdir().unwrap();
+    let executors = Arc::new(std::sync::Mutex::new(Executors::new()));
+    let later = Later(executors.clone());
+    let host = Host::start(dir.path().join("sessions.db"), later).unwrap();
+    let tool = Answer(|_| Command::Act(close("tool", json!(42))));
+    *executors.lock().unwrap() = tool_and_worker(tool, Answer(calls_a_tool));
+    act(&host, "main", fork("main")).await;
+    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+
+    act(&host, "main", Action::Send(call(BRANCH))).await;
+
+    let answer = closed(&mut updates, BRANCH).await;
+    assert_eq!(answer, (Outcome::Ok, Some(json!(42))));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -118,6 +118,15 @@ impl SessionStore<'_> {
         Ok(attempts)
     }
 
+    pub fn is_open(&self, call: &CallId) -> Result<bool, StoreError> {
+        let open = self.db.query_row(
+            "SELECT open FROM calls WHERE session = ?1 AND id = ?2",
+            params![self.id, call.0],
+            |row| row.get(0),
+        );
+        Ok(open.optional()?.unwrap_or(false))
+    }
+
     /// The event that opened `call`, and its position.
     pub fn opened(&self, call: &CallId) -> Result<Option<(Position, Event)>, StoreError> {
         let found = self.db.query_row(

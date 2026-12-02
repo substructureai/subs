@@ -14,9 +14,24 @@ pub trait Executor: Send + Sync {
     async fn run(&self, run: Run) -> Command;
 }
 
+/// Where the host finds the executor for a kind of call, each time one
+/// runs. A kind with none stays open.
+#[async_trait]
+pub trait Registry: Send + Sync {
+    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>>;
+}
+
 pub type Executors = HashMap<String, Arc<dyn Executor>>;
 
+#[async_trait]
+impl Registry for Executors {
+    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
+        self.get(kind).cloned()
+    }
+}
+
 /// One attempt at a call. `host` reads the session and sends progress.
+#[derive(Clone)]
 pub struct Run {
     pub host: Arc<Host>,
     pub session: String,

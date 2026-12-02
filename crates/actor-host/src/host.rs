@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 use tokio::task::{AbortHandle, block_in_place};
 
 use crate::stream::{PAGE, Page, Subscribers, numbered};
-use crate::{Database, Executors, Run, StoreError, Update, Updates};
+use crate::{Database, Registry, Run, StoreError, Update, Updates};
 
 /// The kind of call that closes `ok` at its deadline.
 pub const TIMER: &str = "timer";
@@ -28,7 +28,7 @@ pub type Error = substructure::Error<StoreError>;
 /// It needs tokio's multi-thread runtime.
 pub struct Host {
     path: PathBuf,
-    executors: Executors,
+    executors: Box<dyn Registry>,
     runtime: Handle,
     state: Mutex<State>,
     subscribers: std::sync::Mutex<Subscribers>,
@@ -41,15 +41,19 @@ struct State {
 
 impl Host {
     /// Runs the open calls in the database at `path`, and every call that
-    /// opens from now on, by the executor for its kind. Must be called in a
-    /// tokio runtime, which every call then runs on.
-    pub fn start(path: impl Into<PathBuf>, executors: Executors) -> Result<Arc<Self>, StoreError> {
+    /// opens from now on, by the executor `executors` gives for its kind
+    /// when it runs. Must be called in a tokio runtime, which every call
+    /// then runs on.
+    pub fn start(
+        path: impl Into<PathBuf>,
+        executors: impl Registry + 'static,
+    ) -> Result<Arc<Self>, StoreError> {
         let path = path.into();
         let db = block_in_place(|| Database::open(&path))?;
         let open = block_in_place(|| db.open_calls())?;
         let host = Arc::new(Self {
             path,
-            executors,
+            executors: Box::new(executors),
             runtime: Handle::current(),
             state: Mutex::new(State {
                 db,
@@ -179,6 +183,22 @@ impl Host {
         self.subscribers().publish(session, update);
     }
 
+    /// Shows `body` as `progress` does, if `call` is open. Under the lock,
+    /// so it never follows the call's close.
+    pub async fn progress_if_open(
+        &self,
+        session: &str,
+        call: &CallId,
+        body: Value,
+    ) -> Result<bool, StoreError> {
+        let state = self.state.lock().await;
+        let open = block_in_place(|| state.db.session(session).is_open(call))?;
+        if open {
+            self.progress(session, call, body);
+        }
+        Ok(open)
+    }
+
     /// Runs `read` on a connection of its own.
     fn read<T>(
         &self,
@@ -225,7 +245,7 @@ impl Host {
         call: &Call,
         body: Value,
     ) -> Result<(), Error> {
-        let Some(executor) = self.executors.get(&call.kind) else {
+        let Some(executor) = self.executors.executor(&call.kind).await else {
             return Ok(());
         };
 

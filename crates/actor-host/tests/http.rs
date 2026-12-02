@@ -10,7 +10,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
-use substructure::{Action, BRANCH, Branch, Event};
+use serde_json::json;
+use substructure::{Action, BRANCH, Branch, DECIDE, Event};
 use support::*;
 use tempfile::tempdir;
 use tower::ServiceExt;
@@ -127,4 +128,34 @@ async fn a_blob_uploaded_downloads_as_bytes_a_browser_never_runs() {
     let missing = Request::get("/blobs/missing").body(Body::empty());
     let (status, _) = send(&app, missing.unwrap()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_posted_for_an_open_call_reaches_subscribers_and_not_once_it_closes() {
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), only(DECIDE, Answer(calls_a_tool)));
+    act(&host, "main", fork("main")).await;
+    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+    act(&host, "main", Action::Send(call(BRANCH))).await;
+    let app = app(dir.path(), host.clone());
+    let progress = |call: &str| {
+        let path = format!("/sessions/session/calls/{call}/progress");
+        let request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+        request.body(Body::from(r#"{"done":0.5}"#)).unwrap()
+    };
+    while host.opened(SESSION, &"tool".into()).unwrap().is_none() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let (open, _) = send(&app, progress("tool")).await;
+    let (unknown, _) = send(&app, progress("nothing")).await;
+    act(&host, "main", close("tool", json!(1))).await;
+    let (closed, _) = send(&app, progress("tool")).await;
+
+    assert_eq!(open, StatusCode::NO_CONTENT);
+    assert_eq!(
+        (unknown, closed),
+        (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)
+    );
+    assert_eq!(support::progress(&mut updates).await, json!({"done": 0.5}));
 }

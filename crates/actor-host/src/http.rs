@@ -8,8 +8,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
-use serde_json::json;
-use substructure::{Action, Branch, BranchName, Command, Event, Node, NodeId, Position};
+use serde_json::{Value, json};
+use substructure::{Action, Branch, BranchName, CallId, Command, Event, Node, NodeId, Position};
 
 use crate::{Blob, BlobError, Blobs, Error, Host, StoreError, Update};
 
@@ -30,6 +30,7 @@ pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>, max_blob: u64) -> Router {
         .route("/sessions/{session}/nodes/{node}/path", get(path))
         .route("/sessions/{session}/events", get(events))
         .route("/sessions/{session}/stream", get(stream))
+        .route("/sessions/{session}/calls/{call}/progress", post(progress))
         .with_state(host)
         .merge(blobs)
 }
@@ -97,6 +98,19 @@ async fn path(
         return Err(StatusCode::NOT_FOUND);
     }
     Ok(Json(path))
+}
+
+/// Shows the body to the session's subscribers, if the call is open.
+async fn progress(
+    State(host): State<Arc<Host>>,
+    Path((session, call)): Path<(String, CallId)>,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    match host.progress_if_open(&session, &call, body).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::NOT_FOUND,
+        Err(error) => store_failed(error),
+    }
 }
 
 #[derive(Deserialize)]
