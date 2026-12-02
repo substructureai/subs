@@ -11,8 +11,8 @@ pub enum Command {
     /// close or the host's fork. Only a decision can call or append.
     Act(Action),
     /// The worker's answer to an open decision: the actions to take, and
-    /// its state, which closes the decision as its body. The next decision
-    /// on the branch sees it, since its range starts where this one opened.
+    /// its state, which closes the decision as its body and becomes the
+    /// branch's state.
     Decide {
         call: CallId,
         actions: Vec<Action>,

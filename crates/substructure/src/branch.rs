@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{BranchName, Call, CallId, NodeId, Position};
 
@@ -24,4 +25,7 @@ pub struct Branch {
     /// Where its last decision opened, or where it was forked. The next
     /// decision is told what happened from here on.
     pub since: Position,
+    /// The state of the last decision that closed `ok` with one. A failed
+    /// decision leaves it as it was.
+    pub state: Option<Value>,
 }

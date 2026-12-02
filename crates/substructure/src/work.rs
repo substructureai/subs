@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::call::{BRANCH, DECIDE};
 use crate::{
-    Branch, BranchName, Call, CallId, Commit, Error, Event, Id, Node, NodeId, Position, Store, Time,
+    Branch, BranchName, Call, CallId, Commit, Error, Event, Id, Node, NodeId, Outcome, Position,
+    Store, Time,
 };
 
 /// The branches and nodes one command touches, loaded from the store on
@@ -127,8 +128,18 @@ impl<'a, E> Work<'a, E> {
                 }
             }
             Event::CallDispatched { .. } => {}
-            Event::CallClosed { call, by, .. } => {
-                remove(self.branch_mut(&call.branch)?, &call.id);
+            Event::CallClosed {
+                call,
+                outcome,
+                body,
+                by,
+                ..
+            } => {
+                let branch = self.branch_mut(&call.branch)?;
+                remove(branch, &call.id);
+                if call.kind == DECIDE && *outcome == Outcome::Ok && body.is_some() {
+                    branch.state = body.clone();
+                }
                 if let Some(maker) = &call.maker {
                     let maker = self.branch_mut(maker)?;
                     maker.open.retain(|open| open.id != call.id);

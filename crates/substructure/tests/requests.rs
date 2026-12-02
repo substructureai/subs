@@ -94,8 +94,9 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
     assert_eq!(outcome(&session, &turn), None);
 }
 
-#[test]
-fn a_decisions_state_closes_it_and_is_in_the_next_decisions_range() {
+/// `main` working on a turn, decided once with a state and asked to
+/// decide again.
+fn decided_with_state() -> (Session, CallId) {
     let mut session = session();
     turn(&mut session, "turn", "main");
     let first = open_decision(&session, "main");
@@ -105,16 +106,33 @@ fn a_decisions_state_closes_it_and_is_in_the_next_decisions_range() {
         state: Some(json!({"model": "small"})),
     };
     apply(&mut session, "main", decide).unwrap();
-
     close(&mut session, "main", &"model".into(), Outcome::Ok).unwrap();
+    (session, first)
+}
 
-    let decision = support::decision(&session, &open_decision(&session, "main"));
-    let new = &events(&session)[decision.since..decision.until];
-    let state = new.iter().find_map(|event| match event {
-        Event::CallClosed { call, body, .. } if call.id == first => Some(body.clone()),
+#[test]
+fn a_decisions_state_closes_it_and_becomes_the_branchs_state() {
+    let (session, first) = decided_with_state();
+
+    let state = events(&session).into_iter().find_map(|event| match event {
+        Event::CallClosed { call, body, .. } if call.id == first => body,
         _ => None,
     });
-    assert_eq!(state, Some(Some(json!({"model": "small"}))));
+    assert_eq!(state, Some(json!({"model": "small"})));
+    assert_eq!(branch(&session, "main").state, state);
+    let replayed = replayed(events(&session));
+    assert_eq!(branch(&replayed, "main").state, state);
+}
+
+#[test]
+fn a_failed_decision_keeps_the_branchs_state() {
+    let (mut session, _) = decided_with_state();
+    let second = open_decision(&session, "main");
+
+    close(&mut session, "main", &second, Outcome::Error).unwrap();
+
+    let state = branch(&session, "main").state;
+    assert_eq!(state, Some(json!({"model": "small"})));
 }
 
 #[test]
