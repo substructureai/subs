@@ -1,16 +1,15 @@
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::Value;
 
 use crate::reply::arguments;
-use crate::{Delta, Error, Message, Part, Provider, Reasoning, Reply, Role, Stop, ToolCall, Usage};
+use crate::{Delta, Error, Message, Part, Reply, Role, Stop, Usage};
 
 #[derive(Default)]
 pub struct Stream {
     text: String,
-    reasoning: String,
     calls: Vec<Call>,
     stop: Option<Stop>,
-    usage: Usage,
+    usage: Option<Usage>,
 }
 
 #[derive(Default)]
@@ -25,6 +24,7 @@ struct Chunk {
     #[serde(default)]
     choices: Vec<Choice>,
     usage: Option<Counts>,
+    error: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -36,8 +36,8 @@ struct Choice {
 #[derive(Deserialize)]
 struct ChunkDelta {
     content: Option<String>,
-    #[serde(alias = "reasoning_content")]
     reasoning: Option<String>,
+    reasoning_content: Option<String>,
     tool_calls: Option<Vec<CallDelta>>,
 }
 
@@ -77,15 +77,18 @@ impl Stream {
             return Ok(Vec::new());
         }
         let chunk: Chunk = serde_json::from_str(data).map_err(|e| Error::Stream(e.to_string()))?;
+        if let Some(error) = chunk.error {
+            return Err(Error::Stream(error.to_string()));
+        }
         if let Some(counts) = chunk.usage {
             let details = counts.prompt_tokens_details.unwrap_or_default();
             let (read, write) = (details.cached_tokens, details.cache_write_tokens);
-            self.usage = Usage {
+            self.usage = Some(Usage {
                 input: counts.prompt_tokens.saturating_sub(read + write),
                 output: counts.completion_tokens,
                 cache_read: read,
                 cache_write: write,
-            };
+            });
         }
         let mut deltas = Vec::new();
         for choice in chunk.choices {
@@ -105,8 +108,8 @@ impl Stream {
     }
 
     fn read(&mut self, delta: ChunkDelta, deltas: &mut Vec<Delta>) {
-        if let Some(thought) = delta.reasoning.filter(|t| !t.is_empty()) {
-            self.reasoning.push_str(&thought);
+        let thought = delta.reasoning.or(delta.reasoning_content);
+        if let Some(thought) = thought.filter(|t| !t.is_empty()) {
             deltas.push(Delta::Reasoning(thought));
         }
         if let Some(text) = delta.content.filter(|t| !t.is_empty()) {
@@ -130,33 +133,28 @@ impl Stream {
         }
     }
 
+    /// Unfinished without a stop or the usage chunk asked for.
     pub fn finish(self) -> Result<Reply, Error> {
-        let stop = self.stop.ok_or(Error::Unfinished)?;
-        let message = Message {
-            role: Role::Assistant,
-            content: match self.text.is_empty() {
-                true => Vec::new(),
-                false => vec![Part::Text { text: self.text }],
-            },
-            tool_calls: self
-                .calls
-                .into_iter()
-                .map(|c| ToolCall {
-                    id: c.id,
-                    name: c.name,
-                    arguments: arguments(c.arguments),
-                })
-                .collect(),
-            tool_call_id: None,
-            reasoning: (!self.reasoning.is_empty()).then(|| Reasoning {
-                provider: Provider::Openai,
-                blocks: vec![json!({ "reasoning": self.reasoning })],
-            }),
+        let (Some(stop), Some(usage)) = (self.stop, self.usage) else {
+            return Err(Error::Unfinished);
         };
+        let text = Some(self.text)
+            .filter(|t| !t.is_empty())
+            .map(|text| Part::Text { text });
+        let calls = self.calls.into_iter().map(|c| Part::ToolCall {
+            id: c.id,
+            name: c.name,
+            arguments: arguments(c.arguments),
+        });
         Ok(Reply {
-            message,
+            message: Message {
+                role: Role::Assistant,
+                content: text.into_iter().chain(calls).collect(),
+                tool_call_id: None,
+                error: false,
+            },
             stop,
-            usage: self.usage,
+            usage,
         })
     }
 }

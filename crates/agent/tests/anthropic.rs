@@ -1,41 +1,58 @@
 mod support;
 
 use serde_json::{Value, json};
-use substructure_agent::{Delta, Error, Message, ModelCall, Provider, Stop, Usage, render};
+use substructure_agent::{Delta, Error, Message, ModelCall, Part, Provider, Stop, Usage, render};
 use support::*;
 
-fn request(path: &[Message]) -> Value {
-    serde_json::from_slice(&render(path, &model_call(Provider::Anthropic)).unwrap()).unwrap()
+fn request(path: &[Message], call: &ModelCall) -> Value {
+    serde_json::from_slice(&render(path, call).unwrap()).unwrap()
+}
+
+fn kinds(turn: &Value) -> Vec<&str> {
+    let blocks = turn["content"].as_array().unwrap();
+    blocks.iter().map(|b| b["type"].as_str().unwrap()).collect()
+}
+
+fn stream(events: &[Value]) -> String {
+    events.iter().map(|e| format!("data: {e}\n")).collect()
+}
+
+/// The last block of the last turn.
+fn tip(request: &Value) -> String {
+    let turns = request["messages"].as_array().unwrap();
+    let blocks = turns.last().unwrap()["content"].as_array().unwrap();
+    format!("/messages/{}/content/{}", turns.len() - 1, blocks.len() - 1)
 }
 
 #[test]
 fn breakpoints_sit_on_the_system_the_last_tool_and_the_last_two_user_turns() {
-    let path = conversation(Provider::Anthropic);
-    for end in 1..=path.len() {
-        let Ok(bytes) = render(&path[..end], &model_call(Provider::Anthropic)) else {
-            continue;
-        };
+    let call = ModelCall {
+        cache_ttl: Some("1h".into()),
+        ..model_call(Provider::Anthropic)
+    };
+    for bytes in requests(&conversation(Provider::Anthropic), &call) {
         let request: Value = serde_json::from_slice(&bytes).unwrap();
         let turns = request["messages"].as_array().unwrap();
+        let mut expected = vec![
+            "/system/0".to_string(),
+            "/tools/1".to_string(),
+            tip(&request),
+        ];
         let last = turns.len() - 1;
-        let mut expected = vec!["/system/0".to_string(), "/tools/1".to_string()];
         if let Some(user) = turns[..last].iter().rposition(|t| t["role"] == "user") {
-            expected.push(format!(
-                "/messages/{user}/content/{}",
-                turns[user]["content"].as_array().unwrap().len() - 1
-            ));
+            let blocks = turns[user]["content"].as_array().unwrap();
+            expected.push(format!("/messages/{user}/content/{}", blocks.len() - 1));
         }
-        expected.push(format!(
-            "/messages/{last}/content/{}",
-            turns[last]["content"].as_array().unwrap().len() - 1
-        ));
-
+        expected.sort();
         let mut found = Vec::new();
         breakpoints(&request, String::new(), &mut found);
         found.sort();
-        expected.sort();
         assert_eq!(found, expected);
         assert!(found.len() <= 4);
+        for at in found {
+            let cache = &request.pointer(&at).unwrap()["cache_control"];
+            assert_eq!(*cache, json!({"type": "ephemeral", "ttl": "1h"}));
+        }
     }
 }
 
@@ -55,6 +72,65 @@ fn breakpoints(value: &Value, at: String, found: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[test]
+fn the_next_request_reads_back_what_the_last_one_wrote() {
+    let requests = requests(
+        &conversation(Provider::Anthropic),
+        &model_call(Provider::Anthropic),
+    );
+    for pair in requests.windows(2) {
+        let [earlier, later] =
+            [&pair[0], &pair[1]].map(|b| serde_json::from_slice::<Value>(b).unwrap());
+        let written = tip(&earlier);
+        assert!(
+            later
+                .pointer(&written)
+                .unwrap()
+                .get("cache_control")
+                .is_some(),
+            "{written}"
+        );
+    }
+}
+
+#[test]
+fn a_turn_renders_in_the_order_it_was_produced() {
+    let call = model_call(Provider::Anthropic);
+    let ours = request(&conversation(Provider::Anthropic), &call);
+    assert_eq!(
+        kinds(&ours["messages"][1]),
+        ["thinking", "text", "tool_use", "thinking", "tool_use"]
+    );
+    let results = &ours["messages"][2]["content"];
+    assert_eq!(results[0].get("is_error"), None);
+    assert_eq!(results[1]["is_error"], true);
+
+    let theirs = request(&conversation(Provider::Openai), &call);
+    assert_eq!(
+        kinds(&theirs["messages"][1]),
+        ["text", "tool_use", "tool_use"]
+    );
+}
+
+#[test]
+fn settings_are_only_what_the_call_asks_for() {
+    let path = [Message::user("Hi")];
+    let asked = request(&path, &model_call(Provider::Anthropic));
+    assert_eq!(asked["max_tokens"], 64_000);
+    assert_eq!(asked["thinking"], json!({"type": "adaptive"}));
+    assert_eq!(asked["output_config"], json!({"effort": "high"}));
+    let call = ModelCall {
+        effort: None,
+        max_tokens: Some(8000),
+        ..model_call(Provider::Anthropic)
+    };
+    let plain = request(&path, &call);
+    assert_eq!(plain["max_tokens"], 8000);
+    for key in ["thinking", "output_config", "temperature"] {
+        assert_eq!(plain.get(key), None, "{key}");
     }
 }
 
@@ -90,7 +166,7 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_turn() {
         Message::tool("toolu_01", "mod a;"),
     ];
     assert_eq!(
-        request(&path)["messages"][1],
+        request(&path, &model_call(Provider::Anthropic))["messages"][1],
         json!({"role": "assistant", "content": [
             {"type": "thinking", "thinking": "The user wants the file.", "signature": "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds"},
             {"type": "text", "text": "I'll read it."},
@@ -100,23 +176,61 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_turn() {
 }
 
 #[test]
-fn reasoning_goes_back_only_to_the_provider_that_wrote_it() {
-    let turn = &request(&conversation(Provider::Openai))["messages"][1]["content"];
-    assert!(
-        turn.as_array()
-            .unwrap()
-            .iter()
-            .all(|block| block["type"] != "thinking")
+fn thinking_between_tool_calls_comes_back_where_it_was() {
+    let sse = stream(&[
+        json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"A"}}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{}}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a\"}"}}),
+        json!({"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+        json!({"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"B"}}),
+        json!({"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"t2","name":"read","input":{}}}),
+        json!({"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"b\"}"}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}),
+    ]);
+    let (_, reply) = parse(Provider::Anthropic, &sse).unwrap();
+    let path = [
+        Message::user("Read a and b"),
+        reply.message,
+        Message::tool("t1", "A"),
+        Message::tool("t2", "B"),
+    ];
+    let request = request(&path, &model_call(Provider::Anthropic));
+    assert_eq!(
+        kinds(&request["messages"][1]),
+        ["thinking", "tool_use", "thinking", "tool_use"]
     );
-    let turn = &request(&conversation(Provider::Anthropic))["messages"][1]["content"];
-    assert_eq!(turn[0]["type"], "thinking");
+}
+
+#[test]
+fn a_cut_off_tool_call_is_sent_an_object_input() {
+    let sse = stream(&[
+        json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"src/li"}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}),
+    ]);
+    let (_, reply) = parse(Provider::Anthropic, &sse).unwrap();
+    assert!(
+        matches!(&reply.message.content[0], Part::ToolCall { arguments, .. } if arguments == "{\"path\":\"src/li")
+    );
+    let path = [
+        Message::user("Read it"),
+        reply.message,
+        Message::tool("t1", "error: truncated"),
+    ];
+    let request = request(&path, &model_call(Provider::Anthropic));
+    assert_eq!(request["messages"][1]["content"][0]["input"], json!({}));
 }
 
 #[test]
 fn a_stream_that_fails_or_stops_short_is_an_error() {
-    let failed = "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}";
+    let failed = stream(&[
+        json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+    ]);
     assert_eq!(
-        parse(Provider::Anthropic, failed).unwrap_err(),
+        parse(Provider::Anthropic, &failed).unwrap_err(),
         Error::Stream("overloaded_error: Overloaded".into())
     );
     let stream = include_str!("streams/anthropic.sse");
@@ -124,43 +238,5 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
     assert_eq!(
         parse(Provider::Anthropic, cut).unwrap_err(),
         Error::Unfinished
-    );
-}
-
-#[test]
-fn settings_are_sent_as_each_model_accepts_them() {
-    let settings = |model: &str, effort: Option<&str>| {
-        let call = ModelCall {
-            model: model.into(),
-            max_tokens: Some(100_000),
-            temperature: Some(0.5),
-            effort: effort.map(Into::into),
-            ..model_call(Provider::Anthropic)
-        };
-        let request: Value =
-            serde_json::from_slice(&render(&[Message::user("Hi")], &call).unwrap()).unwrap();
-        ["max_tokens", "temperature", "thinking", "output_config"].map(|key| request[key].clone())
-    };
-    assert_eq!(
-        settings("claude-sonnet-4-5-20250929", None),
-        [json!(64_000), json!(0.5), Value::Null, Value::Null]
-    );
-    assert_eq!(
-        settings("claude-opus-4-7", Some("high")),
-        [
-            json!(100_000),
-            Value::Null,
-            json!({"type": "adaptive"}),
-            json!({"effort": "high"})
-        ]
-    );
-    assert_eq!(
-        settings("claude-opus-5", None),
-        [
-            json!(100_000),
-            Value::Null,
-            json!({"type": "disabled"}),
-            Value::Null
-        ]
     );
 }

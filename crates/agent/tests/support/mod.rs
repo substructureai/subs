@@ -2,19 +2,24 @@
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, Message, ModelCall, Parser, Provider, Reasoning, Reply, Tool, ToolCall,
+    Delta, Error, Message, ModelCall, Parser, Part, Provider, Reply, Role, Tool, render,
 };
 
+/// A current model with an effort, so thinking settings are in the bytes.
 pub fn model_call(provider: Provider) -> ModelCall {
+    let (model, effort) = match provider {
+        Provider::Anthropic => ("claude-opus-5-5", "high"),
+        Provider::Openai => ("gpt-5.1", "medium"),
+    };
     ModelCall {
         provider,
-        model: "model".into(),
+        model: model.into(),
         system: "You are a careful engineer.".into(),
         tools: vec![tool("ls"), tool("read")],
-        max_tokens: Some(1000),
-        temperature: None,
-        effort: None,
+        max_tokens: None,
+        effort: Some(effort.into()),
         cache_key: None,
+        cache_ttl: None,
     }
 }
 
@@ -26,42 +31,63 @@ fn tool(name: &str) -> Tool {
     }
 }
 
-pub fn calling(text: &str, calls: &[(&str, &str)]) -> Message {
-    Message {
-        tool_calls: calls
-            .iter()
-            .map(|(id, path)| ToolCall {
-                id: id.to_string(),
-                name: "read".into(),
-                arguments: json!({ "path": path }),
-            })
-            .collect(),
-        ..Message::assistant(text)
+pub fn call(id: &str, path: &str) -> Part {
+    Part::ToolCall {
+        id: id.into(),
+        name: "read".into(),
+        arguments: json!({ "path": path }),
     }
 }
 
-/// A turn with parallel tool calls and reasoning, then a turn with one call.
+pub fn thought(provider: Provider, text: &str) -> Part {
+    Part::Reasoning {
+        provider,
+        block: json!({"type": "thinking", "thinking": text, "signature": "c2ln"}),
+    }
+}
+
+pub fn assistant(content: Vec<Part>) -> Message {
+    Message {
+        content,
+        ..Message::assistant("")
+    }
+}
+
+/// Parallel tool calls with thinking between them and one failing, then a
+/// turn with one call.
 pub fn conversation(provider: Provider) -> Vec<Message> {
     vec![
         Message::user("What's in src?"),
-        Message {
-            reasoning: Some(Reasoning {
-                provider,
-                blocks: vec![
-                    json!({"type": "thinking", "thinking": "Look first.", "signature": "c2ln"}),
-                ],
-            }),
-            ..calling("Let me look.", &[("c1", "src"), ("c2", "README")])
-        },
+        assistant(vec![
+            thought(provider, "Look first."),
+            Part::Text {
+                text: "Let me look.".into(),
+            },
+            call("c1", "src"),
+            thought(provider, "And the readme."),
+            call("c2", "README"),
+        ]),
         Message::tool("c1", "lib.rs main.rs"),
-        Message::tool("c2", "# readme"),
-        Message::assistant("Two files."),
+        Message {
+            error: true,
+            ..Message::tool("c2", "no such file")
+        },
+        Message::assistant("One file."),
         Message::user("Open lib.rs"),
-        calling("", &[("c3", "src/lib.rs")]),
+        assistant(vec![call("c3", "src/lib.rs")]),
         Message::tool("c3", "mod a;"),
         Message::assistant("It declares one module."),
         Message::user("Thanks"),
     ]
+}
+
+/// Each request the path makes: every prefix that ends on a user message or
+/// the last result of a turn's tool calls.
+pub fn requests(path: &[Message], call: &ModelCall) -> Vec<Vec<u8>> {
+    (1..=path.len())
+        .filter(|&end| path[end - 1].role != Role::Assistant)
+        .filter_map(|end| render(&path[..end], call).ok())
+        .collect()
 }
 
 /// Reads a whole stream, as the executor will line by line.

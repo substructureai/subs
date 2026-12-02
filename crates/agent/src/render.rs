@@ -1,4 +1,4 @@
-use crate::{Error, Message, ModelCall, Provider, Role, anthropic, openai};
+use crate::{Error, Message, ModelCall, Part, Provider, Role, anthropic, openai};
 
 /// The provider's request body for `call` from `path`, streaming.
 pub fn render(path: &[Message], call: &ModelCall) -> Result<Vec<u8>, Error> {
@@ -22,7 +22,14 @@ fn check(path: &[Message]) -> Result<(), Error> {
         if let Some(id) = open.first() {
             return Err(Error::Unanswered(id.to_string()));
         }
-        open = message.tool_calls.iter().map(|c| c.id.as_str()).collect();
+        open = message
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                Part::ToolCall { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
     }
     match open.first() {
         Some(id) => Err(Error::Unanswered(id.to_string())),

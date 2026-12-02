@@ -7,14 +7,14 @@ use crate::Provider;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
+    /// In the order the model produced it.
     #[serde(default)]
     pub content: Vec<Part>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning: Option<Reasoning>,
+    /// The tool call failed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub error: bool,
 }
 
 impl Message {
@@ -37,9 +37,8 @@ impl Message {
         Self {
             role,
             content: vec![Part::Text { text: text.into() }],
-            tool_calls: Vec::new(),
             tool_call_id: None,
-            reasoning: None,
+            error: false,
         }
     }
 }
@@ -55,20 +54,18 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Part {
-    Text { text: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ToolCall {
-    pub id: String,
-    pub name: String,
-    pub arguments: Value,
-}
-
-/// What the model thought, as `provider` sent it. It goes back only to
-/// that provider, unchanged: Anthropic checks the signatures.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Reasoning {
-    pub provider: Provider,
-    pub blocks: Vec<Value>,
+    Text {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: Value,
+    },
+    /// One block of what the model thought, as `provider` sent it. It goes
+    /// back only to that provider, unchanged: Anthropic checks signatures.
+    Reasoning {
+        provider: Provider,
+        block: Value,
+    },
 }

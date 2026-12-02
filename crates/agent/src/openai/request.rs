@@ -1,8 +1,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::models::takes_temperature;
-use crate::{Message, ModelCall};
+use crate::{Message, ModelCall, Part};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
 #[derive(Serialize)]
@@ -10,8 +9,6 @@ struct Request<'a> {
     model: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_completion_tokens: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,16 +21,12 @@ struct Request<'a> {
 }
 
 pub fn render(path: &[Message], call: &ModelCall) -> Vec<u8> {
-    let effort = call.effort.as_deref();
     let system =
         (!call.system.is_empty()).then(|| json!({"role": "system", "content": call.system}));
     let request = Request {
         model: &call.model,
         max_completion_tokens: call.max_tokens,
-        temperature: call
-            .temperature
-            .filter(|_| takes_temperature(&call.model, effort)),
-        reasoning_effort: effort,
+        reasoning_effort: call.effort.as_deref(),
         prompt_cache_key: call.cache_key.as_deref(),
         stream: true,
         stream_options: json!({"include_usage": true}),
@@ -51,23 +44,33 @@ pub fn render(path: &[Message], call: &ModelCall) -> Vec<u8> {
     serde_json::to_vec(&request).expect("a request serializes")
 }
 
+/// Text and tool calls; reasoning is not sent back.
 fn message(message: &Message) -> Value {
-    let mut out = json!({
-        "role": message.role,
-        "content": (!message.content.is_empty()).then_some(&message.content),
-    });
-    if !message.tool_calls.is_empty() {
-        out["tool_calls"] = message
-            .tool_calls
-            .iter()
-            .map(|c| {
-                let arguments = match &c.arguments {
+    let mut text = Vec::new();
+    let mut calls = Vec::new();
+    for part in &message.content {
+        match part {
+            Part::Text { text: t } => text.push(json!({"type": "text", "text": t})),
+            Part::ToolCall {
+                id,
+                name,
+                arguments,
+            } => {
+                let arguments = match arguments {
                     Value::String(raw) => raw.clone(),
                     json => json.to_string(),
                 };
-                json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": arguments}})
-            })
-            .collect();
+                calls.push(json!({"id": id, "type": "function", "function": {"name": name, "arguments": arguments}}));
+            }
+            Part::Reasoning { .. } => {}
+        }
+    }
+    let mut out = json!({
+        "role": message.role,
+        "content": if text.is_empty() { json!("") } else { json!(text) },
+    });
+    if !calls.is_empty() {
+        out["tool_calls"] = json!(calls);
     }
     if let Some(id) = &message.tool_call_id {
         out["tool_call_id"] = json!(id);

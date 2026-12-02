@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::reply::arguments;
-use crate::{Delta, Error, Message, Part, Provider, Reasoning, Reply, Role, Stop, ToolCall, Usage};
+use crate::{Delta, Error, Message, Part, Provider, Reply, Role, Stop, Usage};
 
 #[derive(Default)]
 pub struct Stream {
@@ -196,39 +196,39 @@ impl Stream {
 
     pub fn finish(self) -> Result<Reply, Error> {
         let stop = self.stop.ok_or(Error::Unfinished)?;
-        let (mut content, mut tool_calls, mut thoughts) = (Vec::new(), Vec::new(), Vec::new());
-        for block in self.blocks {
-            match block {
-                Block::Text(text) => content.push(Part::Text { text }),
+        let reasoning = |block| Part::Reasoning {
+            provider: Provider::Anthropic,
+            block,
+        };
+        let content = self
+            .blocks
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Text(text) => Some(Part::Text { text }),
                 Block::Thinking {
                     thinking,
                     signature,
-                } => thoughts.push(
+                } => Some(reasoning(
                     json!({"type": "thinking", "thinking": thinking, "signature": signature}),
-                ),
-                Block::RedactedThinking(data) => {
-                    thoughts.push(json!({"type": "redacted_thinking", "data": data}))
-                }
-                Block::ToolUse { id, name, json } => tool_calls.push(ToolCall {
+                )),
+                Block::RedactedThinking(data) => Some(reasoning(
+                    json!({"type": "redacted_thinking", "data": data}),
+                )),
+                Block::ToolUse { id, name, json } => Some(Part::ToolCall {
                     id,
                     name,
                     arguments: arguments(json),
                 }),
-                Block::Other => {}
-            }
-        }
-        let message = Message {
-            role: Role::Assistant,
-            content,
-            tool_calls,
-            tool_call_id: None,
-            reasoning: (!thoughts.is_empty()).then_some(Reasoning {
-                provider: Provider::Anthropic,
-                blocks: thoughts,
-            }),
-        };
+                Block::Other => None,
+            })
+            .collect();
         Ok(Reply {
-            message,
+            message: Message {
+                role: Role::Assistant,
+                content,
+                tool_call_id: None,
+                error: false,
+            },
             stop,
             usage: self.usage,
         })

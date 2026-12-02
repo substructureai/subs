@@ -1,4 +1,3 @@
-mod models;
 mod request;
 mod stream;
 

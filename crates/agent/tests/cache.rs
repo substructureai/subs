@@ -21,12 +21,8 @@ fn the_same_path_and_call_render_the_same_bytes() {
 #[test]
 fn appending_to_a_path_keeps_the_earlier_request_as_a_prefix() {
     for provider in PROVIDERS {
-        let call = model_call(provider);
-        let path = conversation(provider);
-        let requests: Vec<Vec<u8>> = (1..=path.len())
-            .filter_map(|end| render(&path[..end], &call).ok())
-            .collect();
-        assert!(requests.len() > 4);
+        let requests = requests(&conversation(provider), &model_call(provider));
+        assert_eq!(requests.len(), 5);
         for (i, earlier) in requests.iter().enumerate() {
             for later in &requests[i + 1..] {
                 assert_extends(later, earlier);
@@ -40,12 +36,16 @@ fn paths_forked_from_one_node_render_alike_up_to_it() {
     for provider in PROVIDERS {
         let call = model_call(provider);
         let path = conversation(provider);
-        for at in [4, 5] {
+        for at in [4, 6, 8] {
             let shared = render(&path[..at], &call).unwrap();
-            let one = [&path[..at], &[Message::user("Open lib.rs")]].concat();
-            let other = [&path[..at], &[Message::user("Never mind.")]].concat();
-            assert_extends(&render(&one, &call).unwrap(), &shared);
-            assert_extends(&render(&other, &call).unwrap(), &shared);
+            for (answer, next) in [("Done.", "Next?"), ("Stopped.", "Why?")] {
+                let fork = [
+                    &path[..at],
+                    &[Message::assistant(answer), Message::user(next)],
+                ]
+                .concat();
+                assert_extends(&render(&fork, &call).unwrap(), &shared);
+            }
         }
     }
 }
@@ -55,15 +55,15 @@ fn a_summary_or_subagent_from_a_fork_shares_the_parents_request() {
     for provider in PROVIDERS {
         let call = model_call(provider);
         let parent = conversation(provider);
-        for at in [4, 9] {
-            let shared = render(&parent[..at], &call).unwrap();
+        for (asked_at, answered_at) in [(4, 5), (8, 9)] {
+            let asked = render(&parent[..asked_at], &call).unwrap();
             let child = [
-                &parent[..at],
+                &parent[..answered_at],
                 &[Message::user("Summarize the work so far.")],
             ]
             .concat();
-            assert_extends(&render(&parent, &call).unwrap(), &shared);
-            assert_extends(&render(&child, &call).unwrap(), &shared);
+            assert_extends(&render(&parent, &call).unwrap(), &asked);
+            assert_extends(&render(&child, &call).unwrap(), &asked);
         }
     }
 }
