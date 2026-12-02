@@ -1,0 +1,11 @@
+[package]
+name = "substructure-agent"
+version = "0.1.0"
+edition = "2024"
+description = "Agent sessions on substructure: messages and provider requests"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

@@ -1,0 +1,121 @@
+#![allow(dead_code)]
+
+use serde_json::{Value, json};
+use substructure_agent::{Message, ModelCall, Provider, Reasoning, Tool, ToolCall};
+
+pub fn model_call(provider: Provider) -> ModelCall {
+    ModelCall {
+        provider,
+        model: "model".into(),
+        system: "You are a careful engineer.".into(),
+        tools: vec![tool("ls"), tool("read")],
+        max_tokens: Some(1000),
+        temperature: None,
+        effort: None,
+        cache_key: None,
+    }
+}
+
+fn tool(name: &str) -> Tool {
+    Tool {
+        name: name.into(),
+        description: format!("{name} a path"),
+        input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+    }
+}
+
+pub fn calling(text: &str, calls: &[(&str, &str)]) -> Message {
+    Message {
+        tool_calls: calls
+            .iter()
+            .map(|(id, path)| ToolCall {
+                id: id.to_string(),
+                name: "read".into(),
+                arguments: json!({ "path": path }),
+            })
+            .collect(),
+        ..Message::assistant(text)
+    }
+}
+
+/// A turn with parallel tool calls and reasoning, then a turn with one call.
+pub fn conversation(provider: Provider) -> Vec<Message> {
+    vec![
+        Message::user("What's in src?"),
+        Message {
+            reasoning: Some(Reasoning {
+                provider,
+                blocks: vec![
+                    json!({"type": "thinking", "thinking": "Look first.", "signature": "c2ln"}),
+                ],
+            }),
+            ..calling("Let me look.", &[("c1", "src"), ("c2", "README")])
+        },
+        Message::tool("c1", "lib.rs main.rs"),
+        Message::tool("c2", "# readme"),
+        Message::assistant("Two files."),
+        Message::user("Open lib.rs"),
+        calling("", &[("c3", "src/lib.rs")]),
+        Message::tool("c3", "mod a;"),
+        Message::assistant("It declares one module."),
+        Message::user("Thanks"),
+    ]
+}
+
+/// `later` holds everything `earlier` did, unchanged and in order, once
+/// cache breakpoints are taken out: as JSON, and as bytes.
+pub fn assert_extends(later: &[u8], earlier: &[u8]) {
+    let parse = |bytes: &[u8]| {
+        let mut value = serde_json::from_slice(bytes).unwrap();
+        strip(&mut value);
+        value
+    };
+    assert!(
+        extends(&parse(later), &parse(earlier)),
+        "{}\ndoes not extend\n{}",
+        text(later),
+        text(earlier)
+    );
+    let later = text(later).replace(BREAKPOINT, "");
+    let earlier = text(earlier).replace(BREAKPOINT, "");
+    assert!(later.starts_with(earlier.trim_end_matches([']', '}'])));
+}
+
+const BREAKPOINT: &str = r#""cache_control":{"type":"ephemeral"},"#;
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn strip(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.remove("cache_control");
+            map.values_mut().for_each(strip);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip),
+        _ => {}
+    }
+}
+
+/// Equal, except that an array may run on past its end and its last item
+/// may itself run on.
+fn extends(later: &Value, earlier: &Value) -> bool {
+    match (later, earlier) {
+        (Value::Array(later), Value::Array(earlier)) => match earlier.split_last() {
+            None => true,
+            Some((last, rest)) => {
+                later.len() >= earlier.len()
+                    && later[..rest.len()] == *rest
+                    && extends(&later[rest.len()], last)
+            }
+        },
+        (Value::Object(later), Value::Object(earlier)) => {
+            later.len() == earlier.len()
+                && earlier
+                    .iter()
+                    .all(|(key, value)| later.get(key).is_some_and(|l| extends(l, value)))
+        }
+        _ => later == earlier,
+    }
+}

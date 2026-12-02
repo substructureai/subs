@@ -1,0 +1,31 @@
+use crate::{Error, Message, ModelCall, Provider, Role};
+
+/// The provider's request body for `call` from `path`, streaming.
+pub fn render(path: &[Message], call: &ModelCall) -> Result<Vec<u8>, Error> {
+    check(path)?;
+    match call.provider {
+        Provider::Anthropic => todo!(),
+        Provider::Openai => todo!(),
+    }
+}
+
+/// Every tool call is answered before any other message follows it.
+fn check(path: &[Message]) -> Result<(), Error> {
+    let mut open: Vec<&str> = Vec::new();
+    for message in path {
+        if message.role == Role::Tool {
+            let id = message.tool_call_id.as_deref().unwrap_or_default();
+            let at = open.iter().position(|o| *o == id);
+            open.remove(at.ok_or_else(|| Error::Unasked(id.to_string()))?);
+            continue;
+        }
+        if let Some(id) = open.first() {
+            return Err(Error::Unanswered(id.to_string()));
+        }
+        open = message.tool_calls.iter().map(|c| c.id.as_str()).collect();
+    }
+    match open.first() {
+        Some(id) => Err(Error::Unanswered(id.to_string())),
+        None => Ok(()),
+    }
+}
