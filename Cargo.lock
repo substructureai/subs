@@ -3514,6 +3514,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "subs-v2"
+version = "0.1.0"
+dependencies = [
+ "actor-host",
+ "anyhow",
+ "axum",
+ "clap",
+ "serde",
+ "substructure",
+ "substructure-agent",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "substructure"
 version = "0.1.0"
 dependencies = [
