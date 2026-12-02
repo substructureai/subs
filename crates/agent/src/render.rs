@@ -1,10 +1,10 @@
-use crate::{Error, Message, ModelCall, Provider, Role};
+use crate::{Error, Message, ModelCall, Provider, Role, anthropic};
 
 /// The provider's request body for `call` from `path`, streaming.
 pub fn render(path: &[Message], call: &ModelCall) -> Result<Vec<u8>, Error> {
     check(path)?;
     match call.provider {
-        Provider::Anthropic => todo!(),
+        Provider::Anthropic => Ok(anthropic::render(path, call)),
         Provider::Openai => todo!(),
     }
 }

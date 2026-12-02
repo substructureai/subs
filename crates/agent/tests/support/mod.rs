@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 
 use serde_json::{Value, json};
-use substructure_agent::{Message, ModelCall, Provider, Reasoning, Tool, ToolCall};
+use substructure_agent::{
+    Delta, Error, Message, ModelCall, Parser, Provider, Reasoning, Reply, Tool, ToolCall,
+};
 
 pub fn model_call(provider: Provider) -> ModelCall {
     ModelCall {
@@ -60,6 +62,16 @@ pub fn conversation(provider: Provider) -> Vec<Message> {
         Message::assistant("It declares one module."),
         Message::user("Thanks"),
     ]
+}
+
+/// Reads a whole stream, as the executor will line by line.
+pub fn parse(provider: Provider, stream: &str) -> Result<(Vec<Delta>, Reply), Error> {
+    let mut parser = Parser::new(provider);
+    let mut deltas = Vec::new();
+    for line in stream.lines() {
+        deltas.extend(parser.line(line)?);
+    }
+    Ok((deltas, parser.finish()?))
 }
 
 /// `later` holds everything `earlier` did, unchanged and in order, once

@@ -1,0 +1,236 @@
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::reply::arguments;
+use crate::{Delta, Error, Message, Part, Provider, Reasoning, Reply, Role, Stop, ToolCall, Usage};
+
+#[derive(Default)]
+pub struct Stream {
+    blocks: Vec<Block>,
+    stop: Option<Stop>,
+    usage: Usage,
+}
+
+enum Block {
+    Text(String),
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    RedactedThinking(String),
+    ToolUse {
+        id: String,
+        name: String,
+        json: String,
+    },
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Event {
+    MessageStart {
+        message: Start,
+    },
+    ContentBlockStart {
+        content_block: StartBlock,
+    },
+    ContentBlockDelta {
+        index: usize,
+        delta: BlockDelta,
+    },
+    MessageDelta {
+        delta: Stopped,
+        usage: Option<Counts>,
+    },
+    Error {
+        error: Failure,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Start {
+    usage: Option<Counts>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum StartBlock {
+    Text,
+    Thinking,
+    RedactedThinking {
+        data: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum BlockDelta {
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {
+        thinking: String,
+    },
+    SignatureDelta {
+        signature: String,
+    },
+    InputJsonDelta {
+        partial_json: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Stopped {
+    stop_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Counts {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Failure {
+    #[serde(rename = "type")]
+    kind: String,
+    message: String,
+}
+
+impl Stream {
+    pub fn data(&mut self, data: &str) -> Result<Vec<Delta>, Error> {
+        let event = serde_json::from_str(data).map_err(|e| Error::Stream(e.to_string()))?;
+        let delta = match event {
+            Event::MessageStart { message } => {
+                self.count(message.usage);
+                None
+            }
+            Event::ContentBlockStart { content_block } => {
+                self.blocks.push(match content_block {
+                    StartBlock::Text => Block::Text(String::new()),
+                    StartBlock::Thinking => Block::Thinking {
+                        thinking: String::new(),
+                        signature: String::new(),
+                    },
+                    StartBlock::RedactedThinking { data } => Block::RedactedThinking(data),
+                    StartBlock::ToolUse { id, name } => Block::ToolUse {
+                        id,
+                        name,
+                        json: String::new(),
+                    },
+                    StartBlock::Other => Block::Other,
+                });
+                None
+            }
+            Event::ContentBlockDelta { index, delta } => {
+                match (self.blocks.get_mut(index), delta) {
+                    (Some(Block::Text(text)), BlockDelta::TextDelta { text: more }) => {
+                        text.push_str(&more);
+                        Some(Delta::Text(more))
+                    }
+                    (
+                        Some(Block::Thinking { thinking, .. }),
+                        BlockDelta::ThinkingDelta { thinking: more },
+                    ) => {
+                        thinking.push_str(&more);
+                        Some(Delta::Reasoning(more))
+                    }
+                    (
+                        Some(Block::Thinking { signature, .. }),
+                        BlockDelta::SignatureDelta { signature: more },
+                    ) => {
+                        signature.push_str(&more);
+                        None
+                    }
+                    (
+                        Some(Block::ToolUse { json, .. }),
+                        BlockDelta::InputJsonDelta { partial_json },
+                    ) => {
+                        json.push_str(&partial_json);
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            Event::MessageDelta { delta, usage } => {
+                self.count(usage);
+                self.stop = delta.stop_reason.map(|reason| match reason.as_str() {
+                    "end_turn" | "stop_sequence" => Stop::End,
+                    "tool_use" => Stop::ToolUse,
+                    "max_tokens" => Stop::MaxTokens,
+                    _ => Stop::Other(reason),
+                });
+                None
+            }
+            Event::Error { error } => {
+                return Err(Error::Stream(format!("{}: {}", error.kind, error.message)));
+            }
+            Event::Other => None,
+        };
+        Ok(delta.into_iter().collect())
+    }
+
+    fn count(&mut self, counts: Option<Counts>) {
+        let Some(counts) = counts else { return };
+        let usage = &mut self.usage;
+        usage.input = counts.input_tokens.unwrap_or(usage.input);
+        usage.output = counts.output_tokens.unwrap_or(usage.output);
+        usage.cache_read = counts.cache_read_input_tokens.unwrap_or(usage.cache_read);
+        usage.cache_write = counts
+            .cache_creation_input_tokens
+            .unwrap_or(usage.cache_write);
+    }
+
+    pub fn finish(self) -> Result<Reply, Error> {
+        let stop = self.stop.ok_or(Error::Unfinished)?;
+        let (mut content, mut tool_calls, mut thoughts) = (Vec::new(), Vec::new(), Vec::new());
+        for block in self.blocks {
+            match block {
+                Block::Text(text) => content.push(Part::Text { text }),
+                Block::Thinking {
+                    thinking,
+                    signature,
+                } => thoughts.push(
+                    json!({"type": "thinking", "thinking": thinking, "signature": signature}),
+                ),
+                Block::RedactedThinking(data) => {
+                    thoughts.push(json!({"type": "redacted_thinking", "data": data}))
+                }
+                Block::ToolUse { id, name, json } => tool_calls.push(ToolCall {
+                    id,
+                    name,
+                    arguments: arguments(json),
+                }),
+                Block::Other => {}
+            }
+        }
+        let message = Message {
+            role: Role::Assistant,
+            content,
+            tool_calls,
+            tool_call_id: None,
+            reasoning: (!thoughts.is_empty()).then_some(Reasoning {
+                provider: Provider::Anthropic,
+                blocks: thoughts,
+            }),
+        };
+        Ok(Reply {
+            message,
+            stop,
+            usage: self.usage,
+        })
+    }
+}
