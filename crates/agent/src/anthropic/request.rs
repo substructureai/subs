@@ -137,16 +137,25 @@ fn blocks(content: &[Part], contents: &Contents) -> Result<Vec<Value>, Error> {
         .collect()
 }
 
+/// A text source's `media_type` is always `text/plain`.
 fn block(inline: Inline) -> Value {
     let base64 =
         |mime: &str, data: String| json!({"type": "base64", "media_type": mime, "data": data});
+    let document = |source: Value, name: Option<String>| {
+        let mut document = json!({"type": "document", "source": source});
+        if let Some(name) = name {
+            document["title"] = json!(name);
+        }
+        document
+    };
     match inline {
         Inline::Image { mime, base64: data } => {
             json!({"type": "image", "source": base64(&mime, data)})
         }
-        Inline::Pdf { name, base64: data } => {
-            json!({"type": "document", "source": base64("application/pdf", data), "title": name})
-        }
-        Inline::Text(text) => json!({"type": "text", "text": text}),
+        Inline::Pdf { name, base64: data } => document(base64("application/pdf", data), Some(name)),
+        Inline::Text { name, text } => document(
+            json!({"type": "text", "media_type": "text/plain", "data": text}),
+            name,
+        ),
     }
 }

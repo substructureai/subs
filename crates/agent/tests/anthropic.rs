@@ -256,13 +256,22 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
 
     let content = &request["messages"][0]["content"];
     assert_eq!(content[1]["type"], "image");
-    assert_eq!(
-        content[2]["text"],
-        "File notes.md:\n# Notes\nRead src first.\n"
-    );
+    let notes =
+        json!({"type": "text", "media_type": "text/plain", "data": "# Notes\nRead src first.\n"});
+    assert_eq!(content[2]["type"], "document");
+    assert_eq!(content[2]["source"], notes);
+    assert_eq!(content[2]["title"], "notes.md");
     assert_eq!(content[3]["type"], "document");
     assert_eq!(content[3]["title"], "spec.pdf");
     assert_eq!(content[3]["source"]["data"], "JVBERi0xLjc=");
     assert_eq!(content[4]["text"], "File log.txt is not shown.");
     assert_eq!(content.as_array().unwrap().len(), 5);
+
+    let bytes = render(&path[..4], &call, Provider::Anthropic, &contents).unwrap();
+    let request: Value = serde_json::from_slice(&bytes).unwrap();
+    let result = &request["messages"][2]["content"][0];
+    assert_eq!(result["type"], "tool_result");
+    assert_eq!(result["content"][1]["type"], "image");
+    assert_eq!(result["content"][2]["type"], "document");
+    assert_eq!(result["content"][2]["source"], notes);
 }

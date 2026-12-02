@@ -195,7 +195,7 @@ async fn an_attached_file_goes_with_the_next_line() {
     assert!(out[2].starts_with("[error] could not read "), "{}", out[2]);
     assert_eq!(out[3], "Read src first.");
     let sent = &requests.lock().unwrap()[0]["messages"][0]["content"];
-    let file = json!({"type": "text", "text": "File notes.md:\n# Notes\nRead src first.\n"});
+    let file = json!({"type": "text", "text": "# Notes\nRead src first.\n"});
     let line = json!({"type": "text", "text": "What do they say?"});
     assert_eq!(*sent, json!([file, line]));
 }

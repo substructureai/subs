@@ -47,7 +47,7 @@ pub fn looks_like(mime: &str, bytes: &[u8]) -> bool {
 pub enum Inline {
     Image { mime: String, base64: String },
     Pdf { name: String, base64: String },
-    Text(String),
+    Text { name: Option<String>, text: String },
 }
 
 /// Blob `hash`, as `mime`, with its bytes from `contents`.
@@ -60,17 +60,19 @@ pub fn inline(
     let kind = Kind::of(mime).ok_or_else(|| Error::Unsendable(mime.to_owned()))?;
     let bytes = contents.get(hash);
     let bytes = bytes.ok_or_else(|| Error::Unstored(hash.to_owned()))?;
-    let name = name.unwrap_or(hash);
     Ok(match kind {
         Kind::Image => Inline::Image {
             mime: essence(mime),
             base64: STANDARD.encode(bytes),
         },
         Kind::Pdf => Inline::Pdf {
-            name: name.to_owned(),
+            name: name.unwrap_or(hash).to_owned(),
             base64: STANDARD.encode(bytes),
         },
-        Kind::Text => Inline::Text(format!("File {name}:\n{}", String::from_utf8_lossy(bytes))),
+        Kind::Text => Inline::Text {
+            name: name.map(str::to_owned),
+            text: String::from_utf8_lossy(bytes).into_owned(),
+        },
     })
 }
 

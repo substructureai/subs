@@ -102,7 +102,8 @@ pub fn blob(bytes: &[u8], mime: &str, name: &str) -> (Part, (String, Vec<u8>)) {
 }
 
 /// The conversation with an image, a text file, a PDF and a file not shown
-/// attached to its first message, and an image in its first tool result.
+/// attached to its first message, and an image and the text file in its
+/// first tool result.
 pub fn attached(provider: Provider) -> (Vec<Message>, Contents) {
     let (image, png) = blob(b"\x89PNG", "image/png", "shot.png");
     let (notes, md) = blob(b"# Notes\nRead src first.\n", "text/markdown", "notes.md");
@@ -117,8 +118,8 @@ pub fn attached(provider: Provider) -> (Vec<Message>, Contents) {
     let mut path = conversation(provider);
     path[0]
         .content
-        .extend([image.clone(), notes, spec, log, named]);
-    path[2].content.push(image);
+        .extend([image.clone(), notes.clone(), spec, log, named]);
+    path[2].content.extend([image, notes]);
     (path, HashMap::from([png, md, pdf]))
 }
 

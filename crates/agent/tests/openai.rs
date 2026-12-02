@@ -122,12 +122,14 @@ fn a_tool_results_images_follow_the_tool_results_as_a_user_message() {
         roles,
         ["system", "user", "assistant", "tool", "tool", "user"]
     );
+    let notes = json!({"type": "text", "text": "# Notes\nRead src first.\n"});
     assert_eq!(
         messages[3]["content"],
-        json!([{"type": "text", "text": "lib.rs main.rs"}])
+        json!([{"type": "text", "text": "lib.rs main.rs"}, notes])
     );
     let image =
         json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw=="}});
     assert_eq!(messages[5]["content"], json!([image]));
     assert_eq!(messages[1]["content"][1], image);
+    assert_eq!(messages[1]["content"][2], notes);
 }

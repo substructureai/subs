@@ -116,7 +116,7 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
 
 fn block(inline: Inline) -> Value {
     match inline {
-        Inline::Text(text) => json!({"type": "text", "text": text}),
+        Inline::Text { text, .. } => json!({"type": "text", "text": text}),
         Inline::Image { mime, base64 } => {
             let url = format!("data:{mime};base64,{base64}");
             json!({"type": "image_url", "image_url": {"url": url}})
