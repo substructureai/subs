@@ -32,6 +32,22 @@ fn an_idle_branch_starts_a_request_by_opening_a_decision_under_it() {
 }
 
 #[test]
+fn a_decision_opens_under_another_id_when_a_caller_took_its_own() {
+    let mut session = session();
+    let mut other = snapshot(&session);
+    send(&mut other, call("lookup", "tool", "main"));
+    send(&mut other, call("turn", "branch", "main"));
+    let taken = open_decision(&other, "main");
+
+    send(&mut session, call(&taken.0, "tool", "main"));
+    send(&mut session, call("turn", "branch", "main"));
+
+    let decision = open_decision(&session, "main");
+    assert_ne!(decision, taken);
+    assert_eq!(opened_position(&session, &decision), 3);
+}
+
+#[test]
 fn the_current_request_stays_open_until_the_worker_closes_it() {
     let mut session = session();
     let turn = turn(&mut session, "turn", "main");

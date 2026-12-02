@@ -371,8 +371,17 @@ impl<E> Work<'_, E> {
             since: self.existing_branch(&request.branch)?.since,
             until,
         };
+        let mut step = 0;
+        let id = loop {
+            let id = decision_id(until, step);
+            self.look_up(vec![Id::from(&id)])?;
+            if !self.exists(&id) {
+                break id;
+            }
+            step += 1;
+        };
         let call = Call {
-            id: decision_id(until),
+            id,
             kind: DECIDE.into(),
             branch: request.branch,
             maker: None,
