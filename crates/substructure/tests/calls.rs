@@ -74,6 +74,7 @@ fn making_what_exists_does_nothing_so_retries_are_safe() {
             Action::Call(call("question", "tool", "main")),
             append("lookup"),
         ],
+        state: None,
     };
     let decided = apply(&mut session, "main", decision.clone()).unwrap();
     let decided_again = apply(&mut session, "main", decision).unwrap();

@@ -10,8 +10,14 @@ pub enum Command {
     /// An action from outside, such as a person's send, an executor's
     /// close or the host's fork. Only a decision can call or append.
     Act(Action),
-    /// The worker's answer to an open decision: the actions to take.
-    Decide { call: CallId, actions: Vec<Action> },
+    /// The worker's answer to an open decision: the actions to take, and
+    /// its state, which closes the decision as its body. The next decision
+    /// on the branch sees it, since its range starts where this one opened.
+    Decide {
+        call: CallId,
+        actions: Vec<Action>,
+        state: Option<Value>,
+    },
     /// The host handed `call` to an executor.
     Dispatched {
         call: CallId,

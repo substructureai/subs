@@ -116,7 +116,11 @@ where
         .unwrap()
         .decision;
     let call = decision.expect("an open decision").id;
-    let decide = Command::Decide { call, actions };
+    let decide = Command::Decide {
+        call,
+        actions,
+        state: None,
+    };
     actor.apply(Time(1), &branch.into(), decide).unwrap();
 }
 

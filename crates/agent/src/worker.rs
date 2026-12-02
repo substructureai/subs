@@ -18,6 +18,7 @@ impl Executor for Worker {
             Ok(actions) => Command::Decide {
                 call: run.call.id,
                 actions,
+                state: None,
             },
             Err(error) => Command::Act(Action::Close(Close {
                 body: Some(json!(error.to_string())),

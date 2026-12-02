@@ -34,6 +34,7 @@ fn calls_a_tool(run: &Run) -> Command {
     Command::Decide {
         call: run.call.id.clone(),
         actions,
+        state: None,
     }
 }
 

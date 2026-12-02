@@ -70,7 +70,15 @@ pub fn decide<S: Store<Error: Debug>>(
     actions: Vec<Action>,
 ) -> Result<Vec<Event>, Refused> {
     let call = open_decision(session, branch);
-    apply(session, branch, Command::Decide { call, actions })
+    apply(
+        session,
+        branch,
+        Command::Decide {
+            call,
+            actions,
+            state: None,
+        },
+    )
 }
 
 pub fn close<S: Store<Error: Debug>>(

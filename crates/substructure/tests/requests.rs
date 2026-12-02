@@ -1,7 +1,9 @@
 mod support;
 
 use serde_json::json;
-use substructure::{Action, CallId, Close, DECIDE, Decision, NewCall, Outcome, Refused};
+use substructure::{
+    Action, CallId, Close, Command, DECIDE, Decision, Event, NewCall, Outcome, Refused,
+};
 use support::*;
 
 #[test]
@@ -90,6 +92,29 @@ fn a_branch_decides_again_when_a_call_it_made_closes() {
     let new = &events(&session)[decision.since..decision.until];
     assert_eq!(closed(new).last(), Some(&(model, Outcome::Ok)));
     assert_eq!(outcome(&session, &turn), None);
+}
+
+#[test]
+fn a_decisions_state_closes_it_and_is_in_the_next_decisions_range() {
+    let mut session = session();
+    turn(&mut session, "turn", "main");
+    let first = open_decision(&session, "main");
+    let decide = Command::Decide {
+        call: first.clone(),
+        actions: vec![Action::Call(call("model", "model", "main"))],
+        state: Some(json!({"model": "small"})),
+    };
+    apply(&mut session, "main", decide).unwrap();
+
+    close(&mut session, "main", &"model".into(), Outcome::Ok).unwrap();
+
+    let decision = support::decision(&session, &open_decision(&session, "main"));
+    let new = &events(&session)[decision.since..decision.until];
+    let state = new.iter().find_map(|event| match event {
+        Event::CallClosed { call, body, .. } if call.id == first => Some(body.clone()),
+        _ => None,
+    });
+    assert_eq!(state, Some(Some(json!({"model": "small"}))));
 }
 
 #[test]

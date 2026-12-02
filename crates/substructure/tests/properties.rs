@@ -205,6 +205,7 @@ impl World {
                 let decide = Command::Decide {
                     call: decision.id,
                     actions,
+                    state: None,
                 };
                 (decision.branch, decide)
             }

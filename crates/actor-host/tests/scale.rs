@@ -24,7 +24,11 @@ async fn turn(host: &Arc<Host>, branch: &str, nodes: &[NodeId]) {
         body: Value::Null,
     };
     let actions = nodes.iter().map(append).collect();
-    let decide = Command::Decide { call, actions };
+    let decide = Command::Decide {
+        call,
+        actions,
+        state: None,
+    };
     host.apply(SESSION, &branch.into(), decide).await.unwrap();
 }
 

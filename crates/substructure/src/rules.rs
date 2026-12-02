@@ -17,7 +17,11 @@ impl<E> Work<'_, E> {
                 self.look_up(makes(&action).into_iter().collect())?;
                 self.action(branch, action, None)
             }
-            Command::Decide { call, actions } => self.decide(branch, &call, actions),
+            Command::Decide {
+                call,
+                actions,
+                state,
+            } => self.decide(branch, &call, actions, state),
             Command::Dispatched {
                 call,
                 attempt,
@@ -42,6 +46,7 @@ impl<E> Work<'_, E> {
         branch: &BranchName,
         id: &CallId,
         actions: Vec<Action>,
+        state: Option<Value>,
     ) -> Result<(), Error<E>> {
         let decision = self
             .branch(branch)?
@@ -50,8 +55,7 @@ impl<E> Work<'_, E> {
             return Ok(());
         };
         self.look_up(actions.iter().filter_map(makes).collect())?;
-        let body = serde_json::to_value(&actions).expect("actions are plain data");
-        self.close(decision.clone(), Outcome::Ok, Some(body), None, Some(id))?;
+        self.close(decision.clone(), Outcome::Ok, state, None, Some(id))?;
         for action in actions {
             self.action(branch, action, Some(&decision))?;
         }
