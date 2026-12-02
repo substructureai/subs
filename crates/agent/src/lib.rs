@@ -2,16 +2,18 @@
 //!
 //! The engine stores and runs; a worker decides. A worker is an executor
 //! for `decide` calls: it reads the decision's [`Turn`], and answers with
-//! [`Actions`] through [`command`]. The default [`Worker`] is built only
+//! [`Actions`] through [`command`]. [`executors`] wires it beside the
+//! model, MCP and file executors. The default [`Worker`] is built only
 //! from the parts below, and a custom worker can reuse or replace any of
 //! them:
 //!
-//! - [`Toolbox`]: an agent and its model block by name, its model's
-//!   [`Profile`], the agent's [`Settings`] with its MCP tools, a
-//!   [`ModelCall`] that stores them and names them by hash, and
-//!   [`Toolbox::attach`], which decides which files a message shows.
-//! - [`Turn`]: the request, and the calls under it that closed, each a
-//!   [`Closed`] that gives the model's answer or a tool result.
+//! - [`Toolbox`]: an agent by name, its model's [`Profile`], the agent's
+//!   [`Settings`] with its MCP tools, a [`ModelCall`] that stores them and
+//!   names them by hash, and [`Toolbox::attach`], which decides which
+//!   files a message shows.
+//! - [`Turn`]: the request, and the calls under it that closed since the
+//!   last decision, each a [`Closed`] that gives the model's answer or a
+//!   tool result. Calls made before a reset are left out.
 //! - [`user`]: a request as a user message.
 //! - [`Actions`]: append messages, ask the model, follow its answer, run
 //!   tools, make other calls such as an `interrupt`, and finish or fail.
@@ -23,44 +25,51 @@
 //! executor that returns parts can close with [`close_with_parts`], which
 //! keeps big text in a blob.
 //!
+//! The default worker's turn, less its config requests and the count of
+//! files shown it keeps in the branch's state:
+//!
 //! ```ignore
-//! struct Echo(Toolbox);
+//! struct Plain(Toolbox);
 //!
 //! #[async_trait]
-//! impl Executor for Echo {
+//! impl Executor for Plain {
 //!     async fn run(&self, run: Run) -> Command {
 //!         command(&run, self.decide(&run).await)
 //!     }
 //! }
 //!
-//! impl Echo {
+//! impl Plain {
 //!     async fn decide(&self, run: &Run) -> Result<Actions, String> {
 //!         let turn = Turn::read(run)?;
 //!         let agent = self.0.agent(&turn.branch.worker).await?;
-//!         let settings = self.0.settings(&agent).await?;
-//!         let call = self.0.model_call(&agent, &settings).await?;
+//!         let mut rules = Rules::of(&self.0.profile(&agent).await?, &agent, 0)?;
+//!         let mut settings = self.0.settings(&agent).await?;
+//!         settings.offer(read_attachment())?;
+//!         let session = Some(run.session.clone());
+//!         let call = self.0.model_call(&agent, &settings, session).await?;
 //!         let mut actions = Actions::new(&turn);
 //!         let Some(request) = &turn.request else {
 //!             return Ok(actions);
 //!         };
 //!         if !turn.model_asked() {
-//!             actions.append(&user(request)?);
+//!             let message = self.0.attach(user(request)?, |file| rules.not_shown(file));
+//!             actions.append(&message.await?);
 //!             actions.ask_model(&call);
 //!         }
 //!         for closed in &turn.closed {
-//!             match closed.answer() {
-//!                 Some(Ok(answer)) => actions.follow(&answer, &settings),
-//!                 Some(Err(reason)) => actions.fail(reason),
-//!                 None => {
-//!                     if let Some(result) = closed.tool_result() {
-//!                         actions.append(&result);
-//!                     }
+//!             match (closed.answer(), rules.tool_result(closed)) {
+//!                 (Some(Ok(answer)), _) => actions.follow(&answer, &settings),
+//!                 (Some(Err(reason)), _) => actions.fail(reason),
+//!                 (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
+//!                 (None, Some(result)) => {
+//!                     let result = self.0.attach(result, |file| rules.not_shown(file));
+//!                     actions.append(&result.await?);
 //!                 }
+//!                 (None, None) => {}
 //!             }
 //!         }
-//!         if actions.idle() && turn.model_asked() {
-//!             actions.ask_model(&call);
-//!         }
+//!         actions.ask_if_idle(&call);
+//!         rules.clamp(&mut actions.list);
 //!         Ok(actions)
 //!     }
 //! }
@@ -73,6 +82,7 @@ mod call;
 mod catalog;
 mod config;
 mod error;
+mod executors;
 mod files;
 mod mcp;
 mod message;
@@ -94,6 +104,7 @@ pub use call::{ModelCall, Provider, Settings, Tool};
 pub use catalog::{Agent, Catalog, Llm, Manifest, McpServer};
 pub use config::Config;
 pub use error::Error;
+pub use executors::executors;
 pub use files::{FILES, FilesExecutor};
 pub use mcp::{MCP, McpExecutor};
 pub use message::{Message, Part, Role};

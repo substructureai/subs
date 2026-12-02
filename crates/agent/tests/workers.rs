@@ -4,21 +4,17 @@
 mod support;
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Blobs, Executor, Host, Run, Update};
+use actor_host::{Blobs, Executor, Run, Update};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use substructure::{
-    Action, BRANCH, CallId, Close, Command, DECIDE, Event, Outcome, Position, Reset,
-};
+use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome, Position, Reset};
 use substructure_agent::{
-    Actions, Agent, Catalog, FILES, File, FilesExecutor, Kind, Llm, MCP, MODEL, Manifest,
-    McpExecutor, McpServer, Message, ModelExecutor, Provider, Role, Settings, Tool, Toolbox, Turn,
-    command, user,
+    Actions, Agent, FILES, File, Kind, Llm, MCP, Manifest, McpServer, Message, Provider, Role,
+    Settings, Tool, Toolbox, Turn, Worker, command, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve};
@@ -45,7 +41,10 @@ impl ShowAll {
         let turn = Turn::read(run)?;
         let agent = self.0.agent(&turn.branch.worker).await?;
         let settings = self.0.settings(&agent).await?;
-        let call = self.0.model_call(&agent, &settings).await?;
+        let call = self
+            .0
+            .model_call(&agent, &settings, Some(run.session.clone()));
+        let call = call.await?;
         let mut actions = Actions::new(&turn);
         let Some(request) = &turn.request else {
             return Ok(actions);
@@ -54,16 +53,14 @@ impl ShowAll {
             actions.append(&user(request)?);
             actions.ask_model(&call);
         }
-        for closed in turn.closed.iter().filter(|_| !turn.reset) {
+        for closed in &turn.closed {
             match closed.answer() {
                 Some(Ok(answer)) => actions.follow(&answer, &settings),
                 Some(Err(reason)) => actions.fail(reason),
                 None => {}
             }
         }
-        if actions.idle() {
-            actions.ask_model(&call);
-        }
+        actions.ask_if_idle(&call);
         Ok(actions)
     }
 }
@@ -88,7 +85,10 @@ impl SearchBig {
         let agent = self.toolbox.agent(&turn.branch.worker).await?;
         let mut settings = self.toolbox.settings(&agent).await?;
         settings.offer(search_file(self.kind))?;
-        let call = self.toolbox.model_call(&agent, &settings).await?;
+        let call = self
+            .toolbox
+            .model_call(&agent, &settings, Some(run.session.clone()));
+        let call = call.await?;
         let mut actions = Actions::new(&turn);
         let Some(request) = &turn.request else {
             return Ok(actions);
@@ -97,7 +97,7 @@ impl SearchBig {
             actions.append(&self.toolbox.attach(user(request)?, big).await?);
             actions.ask_model(&call);
         }
-        for closed in turn.closed.iter().filter(|_| !turn.reset) {
+        for closed in &turn.closed {
             match (closed.answer(), closed.tool_result()) {
                 (Some(Ok(answer)), _) => actions.follow(&answer, &settings),
                 (Some(Err(reason)), _) => actions.fail(reason),
@@ -105,9 +105,7 @@ impl SearchBig {
                 (None, None) => {}
             }
         }
-        if actions.idle() {
-            actions.ask_model(&call);
-        }
+        actions.ask_if_idle(&call);
         Ok(actions)
     }
 }
@@ -166,7 +164,10 @@ impl AskFirst {
         let turn = Turn::read(run)?;
         let agent = self.0.agent(&turn.branch.worker).await?;
         let settings = self.0.settings(&agent).await?;
-        let call = self.0.model_call(&agent, &settings).await?;
+        let call = self
+            .0
+            .model_call(&agent, &settings, Some(run.session.clone()));
+        let call = call.await?;
         let asking = |tool: &Tool| Tool {
             kind: INTERRUPT.into(),
             ..tool.clone()
@@ -183,7 +184,7 @@ impl AskFirst {
             actions.append(&user(request)?);
             actions.ask_model(&call);
         }
-        for closed in turn.closed.iter().filter(|_| !turn.reset) {
+        for closed in &turn.closed {
             let asked = &closed.body;
             let id = asked["tool_call_id"].as_str().unwrap_or_default();
             match (closed.answer(), closed.call.kind.as_str()) {
@@ -198,9 +199,7 @@ impl AskFirst {
                 (None, _) => actions.append(&closed.tool_result().ok_or("not a tool call")?),
             }
         }
-        if actions.idle() {
-            actions.ask_model(&call);
-        }
+        actions.ask_if_idle(&call);
         Ok(actions)
     }
 }
@@ -237,32 +236,6 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
     }
 }
 
-/// A host in `dir` on `manifest`, whose decisions `worker` makes, with the
-/// executors of `more` beside the usual ones.
-fn host(
-    dir: &Path,
-    manifest: Manifest,
-    worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
-    more: Vec<(&str, Arc<dyn Executor>)>,
-) -> Arc<Host> {
-    let catalog: Arc<dyn Catalog> = Arc::new(manifest);
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
-    let profiles = profiles(catalog.clone());
-    let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone(), profiles.clone());
-    let model = ModelExecutor::new(catalog, blobs(dir), profiles);
-    let mut executors = HashMap::from([
-        (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
-        (MCP.to_owned(), mcp as Arc<dyn Executor>),
-        (
-            FILES.to_owned(),
-            Arc::new(FilesExecutor::new(blobs(dir), MAX_TEXT_PART)),
-        ),
-        (DECIDE.to_owned(), worker(toolbox)),
-    ]);
-    executors.extend(more.into_iter().map(|(kind, run)| (kind.to_owned(), run)));
-    Host::start(dir.join("sessions.db"), executors).unwrap()
-}
-
 /// What each request the provider was sent says.
 fn sent(provider: &support::provider::Provider) -> Vec<Value> {
     let requests = provider.requests.lock().unwrap();
@@ -274,8 +247,8 @@ fn sent(provider: &support::provider::Provider) -> Vec<Value> {
 async fn a_worker_that_shows_everything_sends_a_big_text_file_whole() {
     let provider = serve(vec![answer("Four lines.")]).await;
     let dir = tempdir().unwrap();
-    let manifest = manifest(&provider.url, None);
-    let host = host(dir.path(), manifest, |t| Arc::new(ShowAll(t)), vec![]);
+    let manifest = Arc::new(manifest(&provider.url, None));
+    let host = host_with(dir.path(), manifest, |t| Arc::new(ShowAll(t)), vec![]);
     let notes = attach(dir.path(), NOTES, "text/plain", "notes.txt").await;
 
     let asked = asking("What do my notes say?", vec![notes]);
@@ -303,7 +276,12 @@ async fn search(kind: &'static str, searches: bool) -> (Vec<Value>, Value) {
     let uses = [tool_use(0, "t1", "search_file", search)];
     let provider = serve(vec![asks(&uses), answer("Three.")]).await;
     let worker = |toolbox| Arc::new(SearchBig { toolbox, kind }) as Arc<dyn Executor>;
-    let host = host(dir.path(), manifest(&provider.url, None), worker, more);
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest(&provider.url, None)),
+        worker,
+        more,
+    );
 
     let asked = asking("What comes after two?", vec![notes]);
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
@@ -347,8 +325,8 @@ async fn a_worker_asks_before_each_tool_and_runs_only_those_allowed() {
     let uses = [reads(0, "t1", "a"), reads(1, "t2", "b")];
     let provider = serve(vec![asks(&uses), answer("Read a.")]).await;
     let dir = tempdir().unwrap();
-    let manifest = manifest(&provider.url, Some(mcp::serve().await));
-    let host = host(dir.path(), manifest, |t| Arc::new(AskFirst(t)), vec![]);
+    let manifest = Arc::new(manifest(&provider.url, Some(mcp::serve().await)));
+    let host = host_with(dir.path(), manifest, |t| Arc::new(AskFirst(t)), vec![]);
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Read a and b.")).await;
     let mut asked: Vec<(CallId, Value)> = Vec::new();
@@ -396,7 +374,12 @@ async fn survives(worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>) {
     let hang = Answer::Hang(started, Arc::new(Notify::new()));
     let provider = serve(vec![failed, hang, answer("Again.")]).await;
     let dir = tempdir().unwrap();
-    let host = host(dir.path(), manifest(&provider.url, None), worker, vec![]);
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest(&provider.url, None)),
+        worker,
+        vec![],
+    );
     let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
 
@@ -424,6 +407,7 @@ async fn survives(worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn each_worker_fails_with_the_model_and_asks_again_after_a_reset() {
+    survives(|t| Arc::new(Worker(t))).await;
     survives(|t| Arc::new(ShowAll(t))).await;
     survives(|toolbox| {
         Arc::new(SearchBig {

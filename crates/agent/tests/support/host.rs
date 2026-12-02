@@ -2,11 +2,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Blobs, Host, SqliteBlobs, Update, Updates};
+use actor_host::{Blobs, Executor, Host, SqliteBlobs, Update, Updates};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
-use substructure_agent::{Catalog, Message, Part, Profiles};
+use substructure_agent::{Catalog, McpExecutor, Message, Part, Profiles, Toolbox, executors};
 
 use super::provider::Answer;
 use super::sse;
@@ -20,9 +20,24 @@ pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
     Arc::new(SqliteBlobs::open(dir.join("sessions.db"), MAX_BLOB).unwrap())
 }
 
-/// Models' profiles from `catalog`, looked up with a plain client.
-pub fn profiles(catalog: Arc<dyn Catalog>) -> Arc<Profiles> {
-    Arc::new(Profiles::new(catalog, reqwest::Client::new()))
+/// A toolbox on `catalog` and `blobs`.
+pub fn toolbox(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>) -> Toolbox {
+    let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
+    let profiles = Profiles::new(catalog.clone(), reqwest::Client::new());
+    Toolbox::new(catalog, blobs, Arc::new(mcp), Arc::new(profiles))
+}
+
+/// A host in `dir` on `catalog`, whose decisions `worker` makes, with the
+/// executors of `more` over the usual ones.
+pub fn host_with(
+    dir: &Path,
+    catalog: Arc<dyn Catalog>,
+    worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
+    more: Vec<(&str, Arc<dyn Executor>)>,
+) -> Arc<Host> {
+    let mut executors = executors(catalog, blobs(dir), MAX_TEXT_PART, worker);
+    executors.extend(more.into_iter().map(|(kind, run)| (kind.to_owned(), run)));
+    Host::start(dir.join("sessions.db"), executors).unwrap()
 }
 
 /// Puts `bytes` in the blobs in `dir`, as a file of type `mime` named

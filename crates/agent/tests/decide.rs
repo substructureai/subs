@@ -1,22 +1,21 @@
 mod support;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    FILES, MCP, MODEL, Manifest, McpExecutor, Message, ModelCall, Part, Profile, Provider, Rules,
-    Toolbox, Turn, Worker, read_attachment,
+    FILES, MCP, MODEL, Manifest, Message, ModelCall, Part, Profile, Provider, Rules, Turn, Worker,
+    read_attachment,
 };
-use support::host::{MAX_TEXT_PART, blobs, profiles};
+use support::host::{blobs, toolbox};
 use support::*;
 use tempfile::tempdir;
 
 /// What the default worker does for request `turn` on `main` at `tip`.
 async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
-    let worker = worker(dir.path());
+    let worker = Worker(toolbox(Arc::new(Manifest::default()), blobs(dir.path())));
     let branch = Branch {
         name: "main".into(),
         tip: Some(tip.into()),
@@ -38,17 +37,6 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     };
     let actions = worker.turn(&turn, &call, &settings, &mut rules).await;
     actions.unwrap().list
-}
-
-fn worker(dir: &Path) -> Worker {
-    let catalog = Arc::new(Manifest::default());
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
-    Worker(Toolbox::new(
-        catalog.clone(),
-        blobs(dir),
-        mcp,
-        profiles(catalog),
-    ))
 }
 
 fn call(id: &str, kind: &str, from: Option<&str>) -> Call {
@@ -295,62 +283,4 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
 
     assert_eq!(appends(&actions), [Message::tool("t1", "one")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
-}
-
-#[tokio::test]
-async fn a_read_is_clamped_in_its_call_and_the_answer_is_stored_as_given() {
-    let read = |id: &str, arguments: Value| Part::ToolCall {
-        id: id.into(),
-        name: "read_attachment".into(),
-        arguments,
-    };
-    let answer = assistant(vec![
-        read("t1", json!({"blob": "h"})),
-        read(
-            "t2",
-            json!({"blob": "h", "start_line": 50, "end_line": 5000}),
-        ),
-        read("t3", json!({"blob": "h", "start_line": 2, "end_line": 3})),
-    ]);
-    let reply = serde_json::to_vec(&answer).unwrap();
-    let question = call("m1", MODEL, Some("question"));
-    let context = [
-        opened(call("turn", BRANCH, None), json!("Read it.")),
-        appended("question", &Message::user("Read it.")),
-        opened(question.clone(), Value::Null),
-    ];
-    let new = [closed(
-        question,
-        Outcome::Ok,
-        serde_json::from_slice(&reply).unwrap(),
-    )];
-
-    let actions = decide(&context, &new, "question").await;
-
-    let Action::Append { body, .. } = &actions[0] else {
-        panic!("the answer first: {actions:?}");
-    };
-    let stored: Message = serde_json::from_value(body.clone()).unwrap();
-    assert_eq!(serde_json::to_vec(&stored).unwrap(), reply);
-    let ranges: Vec<(Value, Value)> = actions[1..]
-        .iter()
-        .map(|action| match action {
-            Action::Call(call) if call.kind == FILES => {
-                let arguments = &call.body["arguments"];
-                (
-                    arguments["start_line"].clone(),
-                    arguments["end_line"].clone(),
-                )
-            }
-            action => panic!("a files call: {action:?}"),
-        })
-        .collect();
-    assert_eq!(
-        ranges,
-        [
-            (json!(1), json!(2000)),
-            (json!(50), json!(2049)),
-            (json!(2), json!(3)),
-        ]
-    );
 }

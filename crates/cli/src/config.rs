@@ -112,15 +112,9 @@ impl Config {
     pub fn manifest(&self, env: impl Fn(&str) -> Option<String>) -> Result<Manifest> {
         let mut manifest = Manifest {
             mcp: self.mcp.clone().into_iter().collect(),
+            models: self.model.clone().into_iter().collect(),
             ..Manifest::default()
         };
-        for (model, profile) in &self.model {
-            let model = model.clone();
-            let profile = profile.clone();
-            manifest
-                .models
-                .insert(model.clone(), Profile { model, ..profile });
-        }
         for (
             name,
             LlmBlock {

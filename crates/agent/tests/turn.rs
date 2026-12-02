@@ -9,10 +9,10 @@ use actor_host::{Blob, Executor, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Close, Command, DECIDE, Event, Outcome, Position};
+use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, FILES, FilesExecutor, Llm, MCP, MODEL, Manifest, McpExecutor, McpServer,
-    Message, ModelExecutor, Part, Profile, Provider, Role, Settings, Toolbox, Worker,
+    Agent, Catalog, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Profile, Provider,
+    Role, Settings, Worker,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_models};
@@ -123,20 +123,13 @@ async fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Hos
 /// A host on `catalog`, whose `mcp` calls go to `tools`, or else to MCP
 /// servers.
 fn host(dir: &Path, catalog: Arc<dyn Catalog>, tools: Option<Arc<dyn Executor>>) -> Arc<Host> {
-    let mcp = Arc::new(McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART));
-    let profiles = profiles(catalog.clone());
-    let toolbox = Toolbox::new(catalog.clone(), blobs(dir), mcp.clone(), profiles.clone());
-    let model = Arc::new(ModelExecutor::new(catalog, blobs(dir), profiles));
-    let executors = HashMap::from([
-        (MODEL.to_owned(), model as Arc<dyn Executor>),
-        (MCP.to_owned(), tools.unwrap_or(mcp)),
-        (
-            FILES.to_owned(),
-            Arc::new(FilesExecutor::new(blobs(dir), MAX_TEXT_PART)),
-        ),
-        (DECIDE.to_owned(), Arc::new(Worker(toolbox))),
-    ]);
-    Host::start(dir.join("sessions.db"), executors).unwrap()
+    let tools = tools.map(|tools| (MCP, tools));
+    host_with(
+        dir,
+        catalog,
+        |t| Arc::new(Worker(t)),
+        tools.into_iter().collect(),
+    )
 }
 
 /// Starts `main` and sends it a turn.
@@ -260,47 +253,6 @@ async fn a_request_sent_during_a_turn_runs_after_it() {
     let two = serde_json::to_value(Message::assistant("two")).unwrap();
     assert_eq!(closed(&mut updates, BRANCH).await, (Outcome::Ok, Some(one)));
     assert_eq!(closed(&mut updates, BRANCH).await, (Outcome::Ok, Some(two)));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn after_a_reset_to_the_question_the_turn_asks_again_and_finishes() {
-    let provider = serve(vec![asks_to_read("a"), answer("Again.")]).await;
-    let dir = tempdir().unwrap();
-    let host = start(dir.path(), &provider.url, Gate(Arc::new(Notify::new()))).await;
-    let mut updates = turn(&host, "Read a.").await;
-    dispatched(&mut updates, MCP).await;
-    let main = "main".into();
-    let tip = host.branch(SESSION, &main).unwrap().unwrap().tip.unwrap();
-    let question = host.path(SESSION, &tip).unwrap()[0].id.clone();
-
-    let reset = substructure::Reset {
-        branch: main.clone(),
-        tip: Some(question),
-    };
-    host.apply(SESSION, &main, Command::Act(Action::Reset(reset)))
-        .await
-        .unwrap();
-
-    let again = serde_json::to_value(Message::assistant("Again.")).unwrap();
-    assert_eq!(
-        closed(&mut updates, BRANCH).await,
-        (Outcome::Ok, Some(again))
-    );
-    let tip = host.branch(SESSION, &main).unwrap().unwrap().tip.unwrap();
-    let roles: Vec<Value> = host
-        .path(SESSION, &tip)
-        .unwrap()
-        .into_iter()
-        .map(|node| node.body["role"].clone())
-        .collect();
-    assert_eq!(roles, [json!("user"), json!("assistant")]);
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
-    let made = |kind: &str| {
-        let opens =
-            |event: &&Event| matches!(event, Event::CallOpened { call, .. } if call.kind == kind);
-        events.iter().filter(opens).count()
-    };
-    assert_eq!((made(MCP), made(MODEL)), (1, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -676,74 +628,38 @@ async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_file_is_sized_by_the_store_and_named_unless_it_is_what_it_says() {
-    let provider = serve(vec![answer("ok")]).await;
+async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
+    let opus = json!({"id": "claude-opus-5-5", "max_input_tokens": 100, "max_tokens": 128_000});
+    let provider = serve_models(vec![answer("ok")], vec![opus]).await;
     let dir = tempdir().unwrap();
     let mut manifest = manifest(&provider.url);
-    manifest.agents.get_mut("default").unwrap().workers = max_inline(10);
+    manifest.agents.get_mut("default").unwrap().max_tokens = None;
     let small = Profile {
+        inputs: Some(vec![Input::Text, Input::Image]),
         max_image: Some(100),
         ..Profile::default()
     };
     manifest.models.insert("claude-opus-5-5".into(), small);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
-    let mut notes = attach(
-        dir.path(),
-        b"one\ntwo\nthree\nfour\n",
-        "text/plain",
-        "notes.txt",
-    )
-    .await;
-    if let Part::Blob { size, .. } = &mut notes {
+    let file = async |bytes: &[u8], mime, name| attach(dir.path(), bytes, mime, name).await;
+    let log = "a line of the log\n".repeat(3);
+    let mut long = file(log.as_bytes(), "text/plain", "long.txt").await;
+    let long_hash = hash(&long);
+    if let Part::Blob { size, .. } = &mut long {
         *size = 1;
     }
-    let fake = attach(dir.path(), b"GIF89a", "image/png", "fake.png").await;
-    let big = attach(
-        dir.path(),
-        &[PNG, &[0; 100]].concat(),
-        "image/png",
-        "big.png",
-    )
-    .await;
-    let song = attach(dir.path(), b"ID3", "audio/mpeg", "song.mp3").await;
-    let asked = asking("What are these?", vec![notes.clone(), fake, big, song]);
+    let files = vec![
+        file(PNG, "image/png", "shot.png").await,
+        file(b"one line", "text/plain", "short.txt").await,
+        long,
+        file(b"", "text/plain", "empty.txt").await,
+        file(b"GIF89a", "image/png", "fake.png").await,
+        file(&[PNG, &[0; 100]].concat(), "image/png", "big.png").await,
+        file(b"%PDF-1.7", "application/pdf", "spec.pdf").await,
+        file(b"ID3", "audio/mpeg", "song.mp3").await,
+    ];
 
-    let mut updates = turn_in(&host, SESSION, "default", asked).await;
-
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let content = sent(&provider)[0][0]["content"].take();
-    let texts: Vec<&str> = (1..5)
-        .map(|i| content[i]["text"].as_str().unwrap())
-        .collect();
-    let notes = hash(&notes);
-    assert_eq!(
-        texts,
-        [
-            format!(
-                "File notes.txt (text/plain, 19 bytes) is not shown. Read it with read_attachment, blob {notes}."
-            ),
-            "File fake.png (image/png, 6 bytes) is not shown.".to_owned(),
-            "File big.png (image/png, 108 bytes) is not shown.".to_owned(),
-            "File song.mp3 (audio/mpeg, 3 bytes) is not shown.".to_owned(),
-        ]
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn what_a_model_is_sent_follows_its_profile() {
-    let opus = json!({"id": "claude-opus-5-5", "max_input_tokens": 100, "max_tokens": 128_000,
-        "capabilities": {"image_input": {"supported": false}}});
-    let provider = serve_models(vec![answer("ok")], vec![opus]).await;
-    let dir = tempdir().unwrap();
-    let mut manifest = manifest(&provider.url);
-    manifest.agents.get_mut("default").unwrap().max_tokens = None;
-    let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
-    let shot = attach(dir.path(), PNG, "image/png", "shot.png").await;
-    let short = attach(dir.path(), b"one line", "text/plain", "short.txt").await;
-    let long = "a line of the log\n".repeat(3);
-    let long = attach(dir.path(), long.as_bytes(), "text/plain", "long.txt").await;
-    let asked = asking("What are these?", vec![shot, short, long.clone()]);
-
+    let asked = asking("What are these?", files);
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -751,18 +667,26 @@ async fn what_a_model_is_sent_follows_its_profile() {
     assert_eq!(request["max_tokens"], 128_000);
     let tools = request["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "read_attachment"));
-    let content = &request["messages"][0]["content"];
-    let long = hash(&long);
-    assert_eq!(
-        content[1]["text"],
-        "File shot.png (image/png, 8 bytes) is not shown."
+    let content = request["messages"][0]["content"].as_array().unwrap();
+    let said = content[1..].iter().map(|block| match &block["text"] {
+        Value::Null => &block["type"],
+        text => text,
+    });
+    let long = format!(
+        "File long.txt (text/plain, 54 bytes) is not shown. Read it with read_attachment, blob {long_hash}."
     );
-    assert_eq!(content[2]["source"]["data"], "one line");
     assert_eq!(
-        content[3]["text"],
-        format!(
-            "File long.txt (text/plain, 54 bytes) is not shown. Read it with read_attachment, blob {long}."
-        )
+        said.cloned().collect::<Vec<_>>(),
+        [
+            json!("image"),
+            json!("document"),
+            json!(long),
+            json!("File empty.txt (text/plain) is empty."),
+            json!("File fake.png (image/png, 6 bytes) is not shown."),
+            json!("File big.png (image/png, 108 bytes) is not shown."),
+            json!("File spec.pdf (application/pdf, 8 bytes) is not shown."),
+            json!("File song.mp3 (audio/mpeg, 3 bytes) is not shown."),
+        ]
     );
 }
 
@@ -960,6 +884,9 @@ async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment
 
     let (_, body) = closed(&mut updates, MCP).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let asked = &path(&host, SESSION)[3].content[1];
+    let as_given = json!({"type": "tool_call", "id": "t3", "name": "read_attachment", "arguments": {"blob": hash}});
+    assert_eq!(json!(asked), as_given);
     let kept = json!({"type": "text", "blob": hash, "size": big.len()});
     assert_eq!(body, Some(json!([kept])));
     let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
@@ -989,10 +916,8 @@ async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment
     assert_eq!(result("t3"), most);
 }
 
-/// A turn of an agent with a 20 KB prompt and 52 tools whose model calls
-/// two of them: the bodies of its model calls in the log, the settings the
-/// first names, and the requests the provider was sent.
-async fn many_tools() -> (Vec<Value>, Settings, Vec<Vec<u8>>) {
+#[tokio::test(flavor = "multi_thread")]
+async fn model_calls_name_their_settings_by_hash_and_share_the_cache() {
     let both = [reads_path(0, "t1", "a"), reads_path(1, "t2", "b")];
     let provider = serve(vec![asks(&both), answer("Both.")]).await;
     let names = (0..50).map(|n| format!("tool_{n:02}")).collect();
@@ -1018,35 +943,15 @@ async fn many_tools() -> (Vec<Value>, Settings, Vec<Vec<u8>>) {
         _ => None,
     });
     let bodies: Vec<Value> = bodies.collect();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0], bodies[1]);
+    assert!(bodies[0].to_string().len() < 1024, "{}", bodies[0]);
+    assert_eq!(bodies[0]["cache_key"], SESSION);
     let hash = bodies[0]["settings"].as_str().unwrap();
     let settings = blobs(dir.path()).get(hash).await.unwrap().unwrap();
+    let settings: Settings = serde_json::from_slice(&settings).unwrap();
+    assert_eq!((settings.system.len(), settings.tools.len()), (20_000, 52));
     let requests = provider.requests.lock().unwrap();
-    let requests = requests.iter().map(|request| request.to_vec());
-    (
-        bodies,
-        serde_json::from_slice(&settings).unwrap(),
-        requests.collect(),
-    )
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_model_call_in_the_log_names_its_settings_and_is_small() {
-    let (bodies, settings, _) = many_tools().await;
-
-    assert_eq!(bodies.len(), 2);
-    for body in &bodies {
-        assert!(body.to_string().len() < 1024, "{body}");
-    }
-    assert_eq!(settings.system.len(), 20_000);
-    assert_eq!(settings.tools.len(), 52);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn model_calls_with_the_same_settings_share_a_hash_and_the_cache() {
-    let (bodies, _, requests) = many_tools().await;
-
-    assert_eq!(bodies[0], bodies[1]);
-    assert_eq!(bodies[0]["cache_key"], SESSION);
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);
 }

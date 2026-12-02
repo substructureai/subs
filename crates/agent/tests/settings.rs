@@ -8,10 +8,8 @@ use std::time::Duration;
 use actor_host::Blobs;
 
 use serde_json::{Value, json};
-use substructure_agent::{
-    Agent, Llm, Manifest, McpExecutor, McpServer, Provider, Settings, Tool, Toolbox,
-};
-use support::host::{MAX_TEXT_PART, blobs, profiles};
+use substructure_agent::{Agent, Llm, Manifest, McpServer, Provider, Settings, Tool, Toolbox};
+use support::host::{blobs, toolbox};
 use support::provider::serve_models;
 use support::{Memory, mcp};
 use tempfile::tempdir;
@@ -47,17 +45,10 @@ async fn claude() -> Manifest {
 }
 
 /// A toolbox on block `claude`, which knows `claude-opus-5-5`.
-async fn toolbox(dir: &Path) -> Toolbox {
+async fn opus(dir: &Path) -> Toolbox {
     let opus =
         json!({"id": "claude-opus-5-5", "max_input_tokens": 1_000_000, "max_tokens": 128_000});
-    let catalog = Arc::new(claude_knowing(vec![opus]).await);
-    let mcp = McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART);
-    Toolbox::new(
-        catalog.clone(),
-        blobs(dir),
-        Arc::new(mcp),
-        profiles(catalog),
-    )
+    toolbox(Arc::new(claude_knowing(vec![opus]).await), blobs(dir))
 }
 
 fn tool(name: &str, schema: &str) -> Tool {
@@ -83,17 +74,11 @@ async fn equal_settings_have_one_hash_however_they_are_written() {
         mcp: HashMap::from([("one".into(), server(one)), ("two".into(), server(two))]),
         ..claude().await
     };
-    let catalog = Arc::new(manifest);
     let dir = tempdir().unwrap();
-    let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
-    let toolbox = Toolbox::new(
-        catalog.clone(),
-        blobs(dir.path()),
-        Arc::new(mcp),
-        profiles(catalog),
-    );
+    let toolbox = toolbox(Arc::new(manifest), blobs(dir.path()));
     let hash = async |agent: &Agent, settings: &Settings| {
-        toolbox.model_call(agent, settings).await.unwrap().settings
+        let call = toolbox.model_call(agent, settings, None).await;
+        call.unwrap().settings
     };
 
     let (first, then) = (agent(&["one", "two"]), agent(&["two", "one"]));
@@ -129,21 +114,14 @@ async fn equal_settings_have_one_hash_however_they_are_written() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_are_stored_again_after_the_store_loses_them() {
-    let catalog = Arc::new(claude().await);
     let blobs = Arc::new(Memory::default());
-    let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
-    let toolbox = Toolbox::new(
-        catalog.clone(),
-        blobs.clone(),
-        Arc::new(mcp),
-        profiles(catalog),
-    );
+    let toolbox = toolbox(Arc::new(claude().await), blobs.clone());
     let agent = agent(&[]);
     let settings = toolbox.settings(&agent).await.unwrap();
 
-    let first = toolbox.model_call(&agent, &settings).await.unwrap();
+    let first = toolbox.model_call(&agent, &settings, None).await.unwrap();
     blobs.wipe();
-    let again = toolbox.model_call(&agent, &settings).await.unwrap();
+    let again = toolbox.model_call(&agent, &settings, None).await.unwrap();
 
     assert_eq!(first.settings, again.settings);
     assert!(blobs.get(&again.settings).await.unwrap().is_some());
@@ -152,7 +130,7 @@ async fn settings_are_stored_again_after_the_store_loses_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn max_tokens_is_the_models_most_unless_the_agent_says() {
     let dir = tempdir().unwrap();
-    let toolbox = toolbox(dir.path()).await;
+    let toolbox = opus(dir.path()).await;
     let max_tokens = async |agent| toolbox.settings(&agent).await.unwrap().max_tokens;
 
     assert_eq!(max_tokens(agent(&[])).await, Some(128_000));
@@ -166,7 +144,7 @@ async fn max_tokens_is_the_models_most_unless_the_agent_says() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cache_ttl_the_model_does_not_take_is_refused() {
     let dir = tempdir().unwrap();
-    let toolbox = toolbox(dir.path()).await;
+    let toolbox = opus(dir.path()).await;
     let caching = |ttl: &str| Agent {
         cache_ttl: Some(ttl.into()),
         ..agent(&[])

@@ -14,9 +14,6 @@ use crate::{Catalog, Llm, Provider};
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
-    /// Its id. In the catalog, the one it is kept under.
-    #[serde(skip)]
-    pub model: String,
     /// Its context window, in tokens.
     #[serde(default)]
     pub context: Option<u64>,
@@ -57,7 +54,6 @@ impl Profile {
     /// Each field this has, else `under`'s.
     fn or(self, under: Profile) -> Profile {
         Profile {
-            model: under.model,
             context: self.context.or(under.context),
             max_output: self.max_output.or(under.max_output),
             inputs: self.inputs.or(under.inputs),
@@ -102,11 +98,7 @@ impl Profiles {
         let block = block.ok_or_else(|| format!("no llm is named {llm}"))?;
         let found = self.found(&block, model).await;
         let given = self.catalog.model(llm, model).await?;
-        let profile = given.unwrap_or_default().or(found);
-        Ok(Profile {
-            model: model.to_owned(),
-            ..profile
-        })
+        Ok(given.unwrap_or_default().or(found))
     }
 
     async fn found(&self, llm: &Llm, model: &str) -> Profile {

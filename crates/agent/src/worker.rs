@@ -53,8 +53,8 @@ impl Worker {
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;
             }
-            let mut call = self.0.model_call(&agent, &settings).await?;
-            call.cache_key = Some(run.session.clone());
+            let session = Some(run.session.clone());
+            let call = self.0.model_call(&agent, &settings, session).await?;
             actions = self.turn(&turn, &call, &settings, &mut rules).await?;
             state.shown = rules.shown;
         }
@@ -64,8 +64,7 @@ impl Worker {
 
     /// Appends the request and asks the model; appends each tool result as
     /// it closes; follows the model's answer; and asks the model again
-    /// whenever the request is left idle, such as after the last tool
-    /// result, or another worker's `interrupt`, or a reset.
+    /// whenever the request is left idle.
     pub async fn turn(
         &self,
         turn: &Turn,
@@ -86,9 +85,8 @@ impl Worker {
                 }
                 Err(reason) => actions.fail(reason),
             }
-            return Ok(actions);
         }
-        for closed in turn.closed.iter().filter(|_| !turn.reset) {
+        for closed in &turn.closed {
             match (closed.answer(), rules.tool_result(closed)) {
                 (Some(Ok(answer)), _) => actions.follow(&answer, settings),
                 (Some(Err(reason)), _) => actions.fail(reason),
@@ -100,9 +98,7 @@ impl Worker {
                 (None, None) => {}
             }
         }
-        if (turn.reset || !turn.closed.is_empty()) && actions.idle() {
-            actions.ask_model(call);
-        }
+        actions.ask_if_idle(call);
         rules.clamp(&mut actions.list);
         Ok(actions)
     }

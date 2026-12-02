@@ -65,7 +65,6 @@ async fn a_profile_is_what_the_provider_says_under_the_catalogs_overrides() {
     assert_eq!(
         profile("claude", "claude-opus-5-5").await,
         Profile {
-            model: "claude-opus-5-5".into(),
             context: Some(1_000_000),
             max_output: Some(8000),
             inputs: Some(vec![Text, Image, Pdf]),
@@ -83,7 +82,6 @@ async fn a_profile_is_what_the_provider_says_under_the_catalogs_overrides() {
     assert_eq!(
         profile("router", "qwen/qwen3").await,
         Profile {
-            model: "qwen/qwen3".into(),
             context: Some(100_000),
             max_output: Some(32_768),
             inputs: Some(vec![Text, Pdf]),

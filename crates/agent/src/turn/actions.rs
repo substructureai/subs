@@ -32,12 +32,6 @@ impl Actions {
         }
     }
 
-    /// The request is open and nothing under it is in flight: it waits for
-    /// the worker.
-    pub fn idle(&self) -> bool {
-        !self.in_flight && !self.closed
-    }
-
     pub fn append(&mut self, message: &Message) {
         let node = NodeId(Uuid::new_v4().to_string());
         self.list.push(Action::Append {
@@ -50,6 +44,15 @@ impl Actions {
     pub fn ask_model(&mut self, call: &ModelCall) {
         let body = serde_json::to_value(call).expect("plain data");
         self.call(MODEL, body);
+    }
+
+    /// Asks the model if the request waits for the worker: it is open, and
+    /// nothing under it is in flight, as after the last tool result, or
+    /// another worker's `interrupt`, or a reset.
+    pub fn ask_if_idle(&mut self, call: &ModelCall) {
+        if !self.in_flight && !self.closed {
+            self.ask_model(call);
+        }
     }
 
     /// Appends the model's `answer`, then runs each tool call with the tool

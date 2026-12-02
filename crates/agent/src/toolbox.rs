@@ -75,18 +75,20 @@ impl Toolbox {
     }
 
     /// A call of `agent`'s model with `settings`, which it stores: equal
-    /// settings have one hash.
+    /// settings have one hash. `cache_key` is OpenAI's, such as the
+    /// session.
     pub async fn model_call(
         &self,
         agent: &Agent,
         settings: &Settings,
+        cache_key: Option<String>,
     ) -> Result<ModelCall, String> {
         let stored = self.blobs.put(settings.bytes()).await.map_err(say)?;
         Ok(ModelCall {
             llm: agent.llm.clone(),
             model: agent.model.clone(),
             settings: stored.hash,
-            cache_key: None,
+            cache_key,
         })
     }
 

@@ -177,10 +177,7 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
     );
     assert!(format!("{claude:?}").contains(r#"key: "***""#));
     let opus = manifest.model("claude", "claude-opus-5-5").await.unwrap();
-    assert_eq!(
-        opus.map(|opus| opus.model).as_deref(),
-        Some("claude-opus-5-5")
-    );
+    assert_eq!(opus.and_then(|opus| opus.context), Some(200_000));
     assert_eq!(manifest.model("gpt", "gpt-5.1").await.unwrap(), None);
     let missing = manifest.llm("gpt").await.err().unwrap();
     assert_eq!(missing.to_string(), "the llm gpt needs OPENAI_API_KEY set");

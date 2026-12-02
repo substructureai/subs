@@ -17,11 +17,9 @@ pub struct Turn {
     /// The request's body, once it has opened.
     pub request: Option<Value>,
     /// The calls under the request that closed in the decision's range, in
-    /// order. Each is new to this decision.
+    /// order, but for those made before the branch was last reset, whose
+    /// results no longer fit its path. Each is new to this decision.
     pub closed: Vec<Closed>,
-    /// The branch was reset in the decision's range, which cancelled the
-    /// calls made from nodes it took off the path.
-    pub reset: bool,
     id: CallId,
     made: Vec<(Call, Value)>,
     ended: Vec<CallId>,
@@ -37,8 +35,6 @@ pub struct Closed {
     pub result: Value,
     /// Its close attributes, such as a model's token counts.
     pub attributes: Option<Value>,
-    /// Made from the branch's tip.
-    from_tip: bool,
 }
 
 impl Turn {
@@ -68,17 +64,21 @@ impl Turn {
             branch,
             request: None,
             closed: Vec::new(),
-            reset: false,
             id,
             made: Vec::new(),
             ended: Vec::new(),
         };
-        for event in context {
-            turn.see(event);
-        }
-        for event in new {
-            turn.see(event);
+        // How many of the calls made came before the last reset.
+        let mut stale = 0;
+        let events = context.iter().map(|event| (event, false));
+        for (event, is_new) in events.chain(new.iter().map(|event| (event, true))) {
             match event {
+                Event::CallOpened { call, body, .. } if call.id == turn.id => {
+                    turn.request = Some(body.clone())
+                }
+                Event::CallOpened { call, body, .. } if turn.under(call) => {
+                    turn.made.push((call.clone(), body.clone()))
+                }
                 Event::CallClosed {
                     call,
                     outcome,
@@ -86,37 +86,27 @@ impl Turn {
                     attributes,
                     ..
                 } if turn.under(call) => {
+                    turn.ended.push(call.id.clone());
                     let made = turn.made.iter().find(|(made, _)| made.id == call.id);
                     let outcome_json = || serde_json::to_value(outcome).expect("plain data");
-                    turn.closed.push(Closed {
+                    turn.closed.extend(is_new.then(|| Closed {
                         call: call.clone(),
                         body: made.map_or(Value::Null, |(_, body)| body.clone()),
                         outcome: *outcome,
                         result: body.clone().unwrap_or_else(outcome_json),
                         attributes: attributes.clone(),
-                        from_tip: call.from == turn.branch.tip,
-                    });
+                    }));
                 }
                 Event::BranchReset { branch, .. } if branch == &turn.branch.name => {
-                    turn.reset = true
+                    stale = turn.made.len()
                 }
                 _ => {}
             }
         }
+        let current = &turn.made[stale..];
+        let current = |closed: &Closed| current.iter().any(|(call, _)| call.id == closed.call.id);
+        turn.closed.retain(current);
         turn
-    }
-
-    fn see(&mut self, event: &Event) {
-        match event {
-            Event::CallOpened { call, body, .. } if call.id == self.id => {
-                self.request = Some(body.clone())
-            }
-            Event::CallOpened { call, body, .. } if self.under(call) => {
-                self.made.push((call.clone(), body.clone()))
-            }
-            Event::CallClosed { call, .. } if self.under(call) => self.ended.push(call.id.clone()),
-            _ => {}
-        }
     }
 
     fn under(&self, call: &Call) -> bool {
@@ -135,10 +125,9 @@ impl Turn {
 }
 
 impl Closed {
-    /// A model call's answer, or why it has none. None for any other call,
-    /// and for one not made from the tip, which a reset left behind.
+    /// A model call's answer, or why it has none. None for any other call.
     pub fn answer(&self) -> Option<Result<Message, Value>> {
-        if self.call.kind != MODEL || !self.from_tip {
+        if self.call.kind != MODEL {
             return None;
         }
         if self.outcome != Outcome::Ok {
