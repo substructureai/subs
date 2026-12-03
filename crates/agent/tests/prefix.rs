@@ -7,14 +7,16 @@ use actor_host::{Host, Update, Updates};
 use serde_json::{Value, json};
 use substructure::{BRANCH, Event, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Context, Error, Llm, MODEL, Manifest, McpServer, Message, Mode, Provider, Role,
-    Subagent, Worker, render,
+    Agent, Catalog, Context, Error, Llm, MODEL, Manifest, McpServer, Message, Mode, ModelCall,
+    Profile, Provider, Role, Settings, Subagent, Target, Worker, render,
 };
 use support::host::{
     SESSION, answer, asking, attach, closed, host_with, next, path, send, turn_in,
 };
 use support::provider::{Answer, serve};
-use support::{Changing, assert_extends, llm, mcp, model_call, parse, settings, sse, tools};
+use support::{
+    Changing, assert_extends, call, llm, mcp, model_call, parse, settings, sse, target, tools,
+};
 use tempfile::tempdir;
 
 const OPUS: &str = "claude-opus-5-5";
@@ -319,43 +321,57 @@ fn forked(agent: &str) -> Subagent {
 }
 
 #[test]
-fn tool_arguments_render_as_the_model_streamed_them() {
-    let streamed = r#"{"zeta": 1.50, "alpha": {"b": 2, "a": 30}}"#;
-    let anthropic = sse(&[
+fn tool_arguments_render_as_the_model_sent_them() {
+    let streamed = r#"{"zeta": 1.50, "path": "a\/b", "alpha": {"b": 2, "a": 30}}"#;
+    let anthropic = |start: Value, deltas: &[&str]| {
+        let mut events = vec![
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "go", "input": start}}),
+        ];
+        events.extend(deltas.iter().map(|partial| json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": partial}})));
+        events.push(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}}));
+        sse(&events)
+    };
+    let (start, rest) = streamed.split_at(20);
+    let whole = r#"{"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "go", "input": "#;
+    let sent_whole = format!(
+        "data: {}\ndata: {whole}{streamed}}}}}\ndata: {}\n",
         json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": "go", "input": {}}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": streamed}}),
         json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}}),
-    ]);
-    let compact = r#"{"zeta":1.50,"alpha":{"b":2,"a":30}}"#;
+    );
     let openai = sse(&[
-        json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "t1", "function": {"name": "go", "arguments": compact}}]}}]}),
+        json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "t1", "function": {"name": "go", "arguments": streamed}}]}}]}),
         json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
         json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}),
     ]);
     let rendered = [
         (
             Provider::Anthropic,
-            anthropic,
-            format!(r#""input":{compact}"#),
+            anthropic(json!({}), &[start, rest]),
+            format!(r#""input":{streamed}"#),
+        ),
+        (
+            Provider::Anthropic,
+            sent_whole,
+            format!(r#""input":{streamed}"#),
         ),
         (
             Provider::Openai,
             openai,
-            format!(r#""arguments":{}"#, json!(compact)),
+            format!(r#""arguments":{}"#, json!(streamed)),
         ),
     ];
     for (provider, stream, expected) in rendered {
         let (_, reply) = parse(provider, &stream).unwrap();
-        let stored = serde_json::to_string(&reply.message).unwrap();
-        let answer: Message = serde_json::from_str(&stored).unwrap();
+        let stored = serde_json::to_value(&reply.message).unwrap();
+        let answer: Message = serde_json::from_value(stored).unwrap();
         let path = [Message::user("Go."), answer, Message::tool("t1", "Gone.")];
         let call = model_call(provider);
         let bytes = render(
             &path,
             &call,
             &settings(provider),
-            &Llm::new(provider),
+            &target(provider),
             &Default::default(),
         );
         let request = String::from_utf8(bytes.unwrap()).unwrap();
@@ -364,15 +380,51 @@ fn tool_arguments_render_as_the_model_streamed_them() {
 }
 
 #[test]
+fn arguments_stored_as_json_or_not_json_render_as_before() {
+    let stored = |arguments: Value| {
+        let part = json!({"type": "tool_call", "id": "t1", "name": "go", "arguments": arguments});
+        let answer = json!({"role": "assistant", "content": [part]});
+        let path = [
+            Message::user("Go."),
+            serde_json::from_value(answer).unwrap(),
+            Message::tool("t1", "Gone."),
+        ];
+        let rendered = |provider| {
+            let call = model_call(provider);
+            let bytes = render(
+                &path,
+                &call,
+                &settings(provider),
+                &target(provider),
+                &Default::default(),
+            );
+            serde_json::from_slice::<Value>(&bytes.unwrap()).unwrap()
+        };
+        let anthropic = rendered(Provider::Anthropic)["messages"][1]["content"][0]["input"].clone();
+        let openai =
+            rendered(Provider::Openai)["messages"][2]["tool_calls"][0]["function"]["arguments"]
+                .clone();
+        (anthropic, openai)
+    };
+
+    assert_eq!(
+        stored(json!({"path": "a"})),
+        (json!({"path": "a"}), json!(r#"{"path":"a"}"#))
+    );
+    assert_eq!(stored(json!("not json")), (json!({}), json!("not json")));
+}
+
+#[test]
 fn only_adaptive_thinking_on_anthropics_api_drops_reasoning_bound_elsewhere() {
     let path = [Message::user("Hi.")];
     let call = model_call(Provider::Anthropic);
     let thinking = |llm: &Llm, effort: Option<&str>| {
-        let given = substructure_agent::Settings {
+        let given = Settings {
             effort: effort.map(Into::into),
             ..settings(Provider::Anthropic)
         };
-        let bytes = render(&path, &call, &given, llm, &Default::default()).unwrap();
+        let target = Target::new(llm, &Profile::default(), &given, String::new());
+        let bytes = render(&path, &call, &given, &target, &Default::default()).unwrap();
         serde_json::from_slice::<Value>(&bytes).unwrap()["thinking"].clone()
     };
     let anthropics = Llm::new(Provider::Anthropic);
@@ -417,28 +469,72 @@ async fn what_the_provider_changed_of_a_request_is_in_the_calls_close() {
     assert_eq!(attributes["input_transformations"], dropped);
 }
 
+/// `path` rendered for `model` on `llm`, as its profile says.
+fn rendered(llm: &Llm, model: &str, path: &[Message]) -> Result<Value, Error> {
+    let call = ModelCall {
+        model: model.into(),
+        ..model_call(llm.provider)
+    };
+    let settings = settings(llm.provider);
+    let target = Target::new(llm, &llm.profile(model), &settings, String::new());
+    let bytes = render(path, &call, &settings, &target, &Default::default())?;
+    Ok(serde_json::from_slice(&bytes).unwrap())
+}
+
 #[test]
 fn a_system_message_renders_in_place_where_a_model_takes_one() {
     let path = [Message::user("Hi."), Message::system("Answer in one word.")];
-    let render = |provider, model: &str| {
-        let call = substructure_agent::ModelCall {
-            model: model.into(),
-            ..model_call(provider)
-        };
-        let llm = Llm::new(provider);
-        let bytes = render(&path, &call, &settings(provider), &llm, &Default::default())?;
-        Ok::<Value, Error>(serde_json::from_slice(&bytes).unwrap())
-    };
+    let claude = Llm::new(Provider::Anthropic);
 
-    let anthropic = render(Provider::Anthropic, "claude-fable-5-2-20261101").unwrap();
+    let anthropic = rendered(&claude, "claude-fable-5-2-20261101", &path).unwrap();
     let system = &anthropic["messages"][1];
     assert_eq!(system["role"], "system");
     assert_eq!(system["content"][0]["text"], "Answer in one word.");
-    let refused = render(Provider::Anthropic, "claude-sonnet-5");
+    let refused = rendered(&claude, "claude-sonnet-5", &path);
     let reason = "claude-sonnet-5 takes no system messages".to_owned();
     assert_eq!(refused, Err(Error::Failed(reason)));
-    let openai = render(Provider::Openai, "gpt-5.1").unwrap();
+    let told = Profile {
+        system_messages: Some(true),
+        ..Profile::default()
+    };
+    let mut overridden = claude.clone();
+    overridden.models.insert("claude-sonnet-5".into(), told);
+    assert!(rendered(&overridden, "claude-sonnet-5", &path).is_ok());
+    let openai = rendered(&Llm::new(Provider::Openai), "gpt-5.1", &path).unwrap();
     let system =
         json!({"role": "system", "content": [{"type": "text", "text": "Answer in one word."}]});
     assert_eq!(openai["messages"][2], system);
+}
+
+#[test]
+fn a_system_message_follows_a_user_turn_and_comes_last_or_before_an_answer() {
+    let claude = Llm::new(Provider::Anthropic);
+    let (user, answer) = (Message::user("Hi."), Message::assistant("Hello."));
+    let system = Message::system("Answer in one word.");
+    let called = Message {
+        content: vec![call("t1", "a")],
+        ..Message::assistant("")
+    };
+    let taken = [
+        vec![user.clone(), system.clone()],
+        vec![
+            user.clone(),
+            called,
+            Message::tool("t1", "A."),
+            system.clone(),
+        ],
+        vec![user.clone(), system.clone(), answer.clone(), user.clone()],
+    ];
+    let refused = [
+        vec![system.clone(), user.clone()],
+        vec![user.clone(), answer.clone(), system.clone(), user.clone()],
+        vec![user.clone(), answer.clone(), system.clone()],
+    ];
+
+    for path in taken {
+        assert!(rendered(&claude, OPUS, &path).is_ok(), "{path:?}");
+    }
+    for path in refused {
+        assert!(rendered(&claude, OPUS, &path).is_err(), "{path:?}");
+    }
 }

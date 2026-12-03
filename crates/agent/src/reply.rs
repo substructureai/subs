@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{Error, Message, Provider, anthropic, openai};
 
@@ -82,10 +82,10 @@ impl Parser {
     }
 }
 
-/// Tool call arguments as JSON, or the raw text if it is not JSON.
-pub fn arguments(raw: String) -> Value {
-    if raw.trim().is_empty() {
-        return json!({});
+/// Tool call arguments as the model sent them, `{}` if none.
+pub fn arguments(raw: String) -> String {
+    match raw.trim() {
+        "" => "{}".into(),
+        _ => raw,
     }
-    serde_json::from_str(&raw).unwrap_or(Value::String(raw))
 }

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::Provider;
@@ -37,14 +37,19 @@ impl Message {
         }
     }
 
-    /// Its tool calls: id, name and arguments.
-    pub fn tool_calls(&self) -> Vec<(&str, &str, &Value)> {
+    /// Its tool calls: id, name and arguments, as JSON, or as a string of
+    /// their text if it is not JSON.
+    pub fn tool_calls(&self) -> Vec<(&str, &str, Value)> {
         let calls = self.content.iter().filter_map(|part| match part {
             Part::ToolCall {
                 id,
                 name,
                 arguments,
-            } => Some((id.as_str(), name.as_str(), arguments)),
+            } => {
+                let parsed = serde_json::from_str(arguments);
+                let parsed = parsed.unwrap_or_else(|_| Value::String(arguments.clone()));
+                Some((id.as_str(), name.as_str(), parsed))
+            }
             _ => None,
         });
         calls.collect()
@@ -100,7 +105,10 @@ pub enum Part {
     ToolCall {
         id: String,
         name: String,
-        arguments: Value,
+        /// The text the model sent, which goes back byte for byte. A node's
+        /// body is a `Value`, which keeps no raw JSON, so it is a string.
+        #[serde(deserialize_with = "text")]
+        arguments: String,
     },
     /// One block of what the model thought, as `provider` sent it. It goes
     /// back only to that provider, unchanged: Anthropic checks signatures.
@@ -135,6 +143,15 @@ impl Part {
             shown: true,
         }
     }
+}
+
+/// A string, or else the JSON of anything else, as arguments were stored
+/// before.
+fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::String(text) => text,
+        json => json.to_string(),
+    })
 }
 
 fn yes() -> bool {

@@ -308,7 +308,7 @@ async fn a_tool_the_model_was_not_offered_fails_and_the_model_is_asked_again() {
     let answer = assistant(vec![Part::ToolCall {
         id: "t1".into(),
         name: "rm".into(),
-        arguments: json!({}),
+        arguments: "{}".into(),
     }]);
     let question = call("m1", MODEL, Some("question"));
     let context = [
@@ -330,7 +330,7 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     let answer = assistant(vec![Part::ToolCall {
         id: "t1".into(),
         name: "read_attachment".into(),
-        arguments: json!({"blob": "h"}),
+        arguments: json!({"blob": "h"}).to_string(),
     }]);
     let read = json!({"name": "read_attachment", "arguments": {"blob": "h"}, "tool_call_id": "t1"});
     let context = [
@@ -363,7 +363,7 @@ async fn a_fork_counts_what_its_decision_showed_before_it_started() {
     let forks = assistant(vec![Part::ToolCall {
         id: "t3".into(),
         name: "helper".into(),
-        arguments: json!({"task": "Look."}),
+        arguments: json!({"task": "Look."}).to_string(),
     }]);
     let mut context = asked();
     context.push(opened(

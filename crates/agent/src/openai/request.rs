@@ -106,10 +106,6 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
                 name,
                 arguments,
             } => {
-                let arguments = match arguments {
-                    Value::String(raw) => raw.clone(),
-                    json => json.to_string(),
-                };
                 calls.push(json!({"id": id, "type": "function", "function": {"name": name, "arguments": arguments}}));
             }
             Sent::Reasoning { .. } => {}

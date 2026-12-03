@@ -31,6 +31,9 @@ pub struct Profile {
     /// The cache TTLs it takes, such as `5m` and `1h`.
     #[serde(default)]
     pub cache: Option<Vec<String>>,
+    /// It takes `system` messages.
+    #[serde(default)]
+    pub system_messages: Option<bool>,
     #[serde(default)]
     pub price: Option<Price>,
 }
@@ -91,6 +94,8 @@ pub struct Limits {
     pub max_request: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_messages: Option<bool>,
 }
 
 impl Limits {
@@ -114,6 +119,7 @@ impl Profile {
             max_pdf: self.max_pdf,
             max_request: self.max_request,
             cache: self.cache,
+            system_messages: self.system_messages,
         }
     }
 
@@ -127,6 +133,7 @@ impl Profile {
             max_pdf: self.max_pdf.or(under.max_pdf),
             max_request: self.max_request.or(under.max_request),
             cache: self.cache.or(under.cache),
+            system_messages: self.system_messages.or(under.system_messages),
             price: self.price.or(under.price),
         }
     }
@@ -137,7 +144,7 @@ impl Profile {
     pub fn built_in(llm: &Llm, model: &str) -> Profile {
         let known = provider(llm.url()).and_then(|provider| KNOWN.get(provider)?.get(model));
         let known = known.map_or_else(Profile::default, from_models_dev);
-        with_defaults(llm.provider, known)
+        with_defaults(llm.provider, model, known)
     }
 }
 
@@ -171,16 +178,28 @@ fn from_models_dev(known: &Value) -> Profile {
     }
 }
 
-/// `profile` with what each provider's API takes of any model, as its
+/// The Anthropic models that take `system` messages: any id that starts
+/// with one of these, such as a later version or a dated one.
+const SYSTEM_MESSAGES: [&str; 6] = [
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
+
+/// `profile` with what each provider's API takes of `model`, as its
 /// documentation says. Anthropic needs `max_tokens`, and every current
 /// model takes 64,000. OpenAI's takes PDFs with any model that takes
 /// images.
-fn with_defaults(provider: Provider, mut profile: Profile) -> Profile {
+fn with_defaults(provider: Provider, model: &str, mut profile: Profile) -> Profile {
     match provider {
         Provider::Anthropic => profile.or(Profile {
             max_output: Some(64_000),
             max_request: Some(32 << 20),
             cache: Some(vec!["5m".into(), "1h".into()]),
+            system_messages: Some(SYSTEM_MESSAGES.iter().any(|id| model.starts_with(id))),
             ..Profile::default()
         }),
         Provider::Openai => {

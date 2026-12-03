@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::error::ended;
@@ -75,6 +76,20 @@ enum StartBlock {
     Other,
 }
 
+/// A block's start, for a tool call's input as sent, which a tagged enum
+/// can't keep.
+#[derive(Deserialize)]
+struct Started<'a> {
+    #[serde(borrow)]
+    content_block: Given<'a>,
+}
+
+#[derive(Deserialize)]
+struct Given<'a> {
+    #[serde(borrow)]
+    input: Option<&'a RawValue>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum BlockDelta {
@@ -132,11 +147,16 @@ impl Stream {
                         signature: String::new(),
                     },
                     StartBlock::RedactedThinking { data } => Block::RedactedThinking(data),
-                    StartBlock::ToolUse { id, name } => Block::ToolUse {
-                        id,
-                        name,
-                        json: String::new(),
-                    },
+                    StartBlock::ToolUse { id, name } => {
+                        let given = serde_json::from_str::<Started>(data).ok();
+                        let given = given.and_then(|started| started.content_block.input);
+                        let given = given.map(RawValue::get).filter(|input| *input != "{}");
+                        Block::ToolUse {
+                            id,
+                            name,
+                            json: given.unwrap_or_default().to_owned(),
+                        }
+                    }
                     StartBlock::Other => Block::Other,
                 });
                 None

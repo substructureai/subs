@@ -128,10 +128,10 @@ impl Actions {
             match settings.tool(name) {
                 Some(tool) if tool.kind == BRANCH => {
                     let at = before.clone();
-                    self.run_subagent(tool, id, arguments, at, state, max_depth)
+                    self.run_subagent(tool, id, &arguments, at, state, max_depth)
                 }
-                Some(tool) if tool.kind == WAIT => self.wait(tool, id, arguments, state),
-                Some(tool) => self.run_tool(tool, id, arguments),
+                Some(tool) if tool.kind == WAIT => self.wait(tool, id, &arguments, state),
+                Some(tool) => self.run_tool(tool, id, &arguments),
                 None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
             }
         }

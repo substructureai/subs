@@ -1,9 +1,8 @@
 mod support;
 
 use actor_host::Blobs;
-use serde_json::json;
 use substructure::{CallId, Outcome};
-use substructure_agent::{Contents, Llm, Message, Part, Provider, close_with_parts, render};
+use substructure_agent::{Contents, Message, Part, Provider, close_with_parts, render};
 use support::*;
 
 /// What a turn whose tool answered `text` sends the model, with tool
@@ -28,7 +27,7 @@ async fn sent(text: &str, max_text_part: u64) -> Vec<u8> {
         assistant(vec![Part::ToolCall {
             id: "t".into(),
             name: "run".into(),
-            arguments: json!({}),
+            arguments: "{}".into(),
         }]),
         Message {
             content,
@@ -41,7 +40,7 @@ async fn sent(text: &str, max_text_part: u64) -> Vec<u8> {
         &path,
         &call,
         &settings,
-        &Llm::new(Provider::Anthropic),
+        &target(Provider::Anthropic),
         &contents,
     )
     .unwrap()

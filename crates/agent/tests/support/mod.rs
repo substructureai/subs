@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use substructure_agent::{
     Agent, Catalog, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message, ModelCall,
     Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret, Settings,
-    Tool, render,
+    Target, Tool, render,
 };
 
 /// A catalog whose settings may change while it is used.
@@ -103,6 +103,17 @@ pub fn model_call(provider: Provider) -> ModelCall {
     }
 }
 
+/// A call on `provider`'s own API of a model nothing is known of.
+pub fn target(provider: Provider) -> Target {
+    let settings = settings(provider);
+    Target::new(
+        &Llm::new(provider),
+        &Profile::default(),
+        &settings,
+        String::new(),
+    )
+}
+
 /// Settings with an effort, so thinking settings are in the bytes, and
 /// the `max_tokens` Anthropic needs.
 pub fn settings(provider: Provider) -> Settings {
@@ -131,7 +142,7 @@ pub fn call(id: &str, path: &str) -> Part {
     Part::ToolCall {
         id: id.into(),
         name: "read".into(),
-        arguments: json!({ "path": path }),
+        arguments: json!({ "path": path }).to_string(),
     }
 }
 
@@ -231,7 +242,7 @@ pub fn requests(
                 &path[..end],
                 &model_call(provider),
                 settings,
-                &Llm::new(provider),
+                &target(provider),
                 contents,
             )
             .unwrap()
@@ -280,8 +291,7 @@ pub fn assert_extends(later: &[u8], earlier: &[u8]) {
     assert!(later.starts_with(earlier.trim_end_matches([']', '}'])));
 }
 
-/// A breakpoint, the last key of its block.
-const BREAKPOINT: &str = r#","cache_control":{"type":"ephemeral"}"#;
+const BREAKPOINT: &str = r#""cache_control":{"type":"ephemeral"},"#;
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()

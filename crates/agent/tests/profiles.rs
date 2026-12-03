@@ -73,6 +73,7 @@ async fn a_known_providers_model_is_as_models_dev_says() {
             inputs: Some(vec![Text, Image, Pdf]),
             max_request: Some(32 << 20),
             cache: Some(vec!["5m".into(), "1h".into()]),
+            system_messages: Some(true),
             price: price(4.0, 20.0, 0.2, Some(5.0)),
             ..Profile::default()
         }
@@ -106,6 +107,8 @@ async fn a_known_providers_model_is_as_models_dev_says() {
         (unknown.context, unknown.max_output, unknown.price),
         (None, Some(64_000), None)
     );
+    let sonnet = profile("claude", "claude-sonnet-5").await;
+    assert_eq!(sonnet.system_messages, Some(false));
     assert_eq!(profile("gpt", "gpt-next").await, Profile::default());
     let missing = manifest.model("nowhere", "gpt-5.1").await;
     assert_eq!(missing, Err("no llm is named nowhere".into()));

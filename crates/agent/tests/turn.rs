@@ -850,7 +850,9 @@ async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment
     let (_, body) = closed(&mut updates, MCP).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let asked = &path(&host, SESSION).await[3].content[1];
-    let as_given = json!({"type": "tool_call", "id": "t3", "name": "read_attachment", "arguments": {"blob": hash}});
+    let arguments = json!({ "blob": hash }).to_string();
+    let as_given =
+        json!({"type": "tool_call", "id": "t3", "name": "read_attachment", "arguments": arguments});
     assert_eq!(json!(asked), as_given);
     let kept = json!({"type": "text", "blob": hash, "size": big.len()});
     assert_eq!(body, Some(json!([kept])));

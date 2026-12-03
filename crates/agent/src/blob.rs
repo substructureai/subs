@@ -54,7 +54,7 @@ pub enum Sent<'a> {
     ToolCall {
         id: &'a str,
         name: &'a str,
-        arguments: &'a Value,
+        arguments: &'a str,
     },
     Reasoning {
         provider: Provider,

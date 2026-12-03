@@ -1,6 +1,6 @@
 mod support;
 
-use substructure_agent::{Llm, Message, Provider, render};
+use substructure_agent::{Message, Provider, render};
 use support::*;
 
 const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
@@ -15,7 +15,7 @@ fn the_same_path_and_call_render_the_same_bytes() {
                     path,
                     &model_call(provider),
                     &given,
-                    &Llm::new(provider),
+                    &target(provider),
                     &contents,
                 )
                 .unwrap()
@@ -55,7 +55,7 @@ fn paths_forked_from_one_node_share_the_request_up_to_it() {
                     path,
                     &model_call(provider),
                     &given,
-                    &Llm::new(provider),
+                    &target(provider),
                     &contents,
                 )
                 .unwrap()

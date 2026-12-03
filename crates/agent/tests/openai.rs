@@ -3,9 +3,7 @@ mod support;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use substructure_agent::{
-    Delta, Llm, Message, Parser, Part, Provider, Settings, Stop, Usage, render,
-};
+use substructure_agent::{Delta, Message, Parser, Part, Provider, Settings, Stop, Usage, render};
 use support::*;
 
 fn request(path: &[Message], settings: &Settings) -> Value {
@@ -14,7 +12,7 @@ fn request(path: &[Message], settings: &Settings) -> Value {
             path,
             &model_call(Provider::Openai),
             settings,
-            &Llm::new(Provider::Openai),
+            &target(Provider::Openai),
             &HashMap::new(),
         )
         .unwrap(),
@@ -105,7 +103,7 @@ fn any_index_and_token_count_parse() {
     let called = Part::ToolCall {
         id: "call_01".into(),
         name: "ls".into(),
-        arguments: json!({}),
+        arguments: "{}".into(),
     };
     assert_eq!(reply.message.content, [called]);
     assert_eq!(reply.usage.input, 0);
@@ -119,7 +117,7 @@ fn a_tool_results_images_follow_the_tool_results_as_a_user_message() {
         &path[..4],
         &model_call(Provider::Openai),
         &given,
-        &Llm::new(Provider::Openai),
+        &target(Provider::Openai),
         &contents,
     )
     .unwrap();

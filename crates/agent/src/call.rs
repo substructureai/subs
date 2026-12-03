@@ -66,38 +66,22 @@ impl Settings {
     }
 
     /// Its JSON, the same for equal settings: tools by name, and keys
-    /// sorted.
+    /// sorted, as a `Value` keeps them.
     pub fn bytes(&self) -> Vec<u8> {
         let mut settings = self.clone();
         settings.tools.sort_by(|a, b| a.name.cmp(&b.name));
-        canonical(json!(settings))
+        let value = serde_json::to_value(settings).expect("plain data");
+        serde_json::to_vec(&value).expect("plain data")
     }
 
-    /// The hash of the system text and the tools as a model sees them,
-    /// which a provider binds its reasoning to.
-    pub fn binding(&self) -> String {
-        let mut tools: Vec<Value> = self.tools.iter().map(Tool::seen).collect();
-        tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        let bound = canonical(json!({"system": self.system, "tools": tools}));
-        Blob::new(&bound).hash
+    /// The binding of the settings stored as `stored`, which a provider
+    /// binds reasoning to: the hash of their system text and tools as
+    /// stored.
+    pub fn binding(stored: &[u8]) -> Result<String, String> {
+        let stored: Value = serde_json::from_slice(stored).map_err(say)?;
+        let bound = json!({"system": stored["system"], "tools": stored["tools"]});
+        Ok(Blob::new(bound.to_string().as_bytes()).hash)
     }
-}
-
-/// `value`'s JSON with every object's keys sorted.
-fn canonical(value: Value) -> Vec<u8> {
-    fn sorted(value: Value) -> Value {
-        match value {
-            Value::Object(object) => {
-                let mut fields: Vec<(String, Value)> = object.into_iter().collect();
-                fields.sort_by(|a, b| a.0.cmp(&b.0));
-                let fields = fields.into_iter().map(|(key, value)| (key, sorted(value)));
-                Value::Object(fields.collect())
-            }
-            Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
-            value => value,
-        }
-    }
-    serde_json::to_vec(&sorted(value)).expect("plain data")
 }
 
 /// A tool, and how it runs. A model is sent only its name, description and

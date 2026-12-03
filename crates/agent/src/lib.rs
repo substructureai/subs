@@ -58,7 +58,7 @@ pub use message::{Message, Part, Role};
 pub use model::{CONTEXT_OVERFLOW, MODEL, ModelExecutor};
 pub use output::close_with_parts;
 pub use profile::{Input, Limits, Price, Profile};
-pub use render::render;
+pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;
 pub use subagent::{Context, Mode, Subagent, SubagentTools, WAIT, subagent_tools};

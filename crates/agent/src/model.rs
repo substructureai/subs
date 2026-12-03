@@ -13,7 +13,7 @@ use crate::blob::{shown, stored};
 use crate::error::say;
 use crate::{
     Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Price, Provider, Reply,
-    Settings, anthropic, path, render,
+    Settings, Target, anthropic, path, render,
 };
 
 /// Runs model calls.
@@ -42,10 +42,7 @@ struct Request {
     llm: Llm,
     body: Vec<u8>,
     price: Option<Price>,
-    /// The settings' [`Settings::binding`].
-    binding: String,
-    /// It sends [`anthropic::BINDING_BETA`].
-    beta: bool,
+    target: Target,
 }
 
 /// Why a try failed, its code if it has one, whether another could
@@ -85,17 +82,18 @@ impl ModelExecutor {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
-        let settings = Settings::load(&*self.blobs, &call.settings).await?;
+        let stored = stored(&*self.blobs, &call.settings).await?;
+        let settings: Settings = serde_json::from_slice(&stored).map_err(say)?;
+        let profile = self.catalog.model(&call.llm, &call.model).await?;
+        let target = Target::new(&llm, &profile, &settings, Settings::binding(&stored)?);
         let path = path(run, run.call.from.as_ref()).await?;
         let contents = self.contents(&path).await?;
-        let body = render(&path, &call, &settings, &llm, &contents).map_err(say)?;
-        let profile = self.catalog.model(&call.llm, &call.model).await?;
+        let body = render(&path, &call, &settings, &target, &contents).map_err(say)?;
         Ok(Request {
-            beta: anthropic::binds(&llm, &settings),
             llm,
             body,
             price: profile.price,
-            binding: settings.binding(),
+            target,
         })
     }
 
@@ -113,7 +111,7 @@ impl ModelExecutor {
                 Ok(mut reply) => {
                     for part in &mut reply.message.content {
                         if let Part::Reasoning { binding, .. } = part {
-                            *binding = Some(request.binding.clone());
+                            *binding = Some(request.target.binding.clone());
                         }
                     }
                     let cost = request.price.and_then(|price| price.cost(&reply.usage));
@@ -215,7 +213,7 @@ impl ModelExecutor {
     async fn send(
         &self,
         Request {
-            llm, body, beta, ..
+            llm, body, target, ..
         }: &Request,
     ) -> Result<Response, Failed> {
         let path = match llm.provider {
@@ -234,7 +232,7 @@ impl ModelExecutor {
                 .header("anthropic-version", VERSION),
             Provider::Openai => request.bearer_auth(&llm.key.0),
         };
-        let request = match beta {
+        let request = match target.drop_block {
             true => request.header("anthropic-beta", anthropic::BINDING_BETA),
             false => request,
         };
