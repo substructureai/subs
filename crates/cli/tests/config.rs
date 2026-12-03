@@ -161,6 +161,8 @@ fn the_example_parses() {
     };
     assert_eq!(local.models["qwen3-coder"].price, Some(free));
     assert_eq!(local.profile("qwen3-coder"), local.models["qwen3-coder"]);
+    let bytes = Config::parse(&EXAMPLE.replacen("\"1MB\"", "1048576", 1)).unwrap();
+    assert_eq!(bytes.llm["claude"].models["claude-opus-5-5"], *opus);
 }
 
 #[test]
@@ -216,6 +218,18 @@ fn a_size_or_duration_must_say_its_unit() {
     assert!(mode.contains("unknown variant `either`"), "{mode}");
     let context = refused("\"fork\"", "\"copy\"");
     assert!(context.contains("unknown variant `copy`"), "{context}");
+}
+
+#[test]
+fn a_top_level_model_table_says_where_it_moved() {
+    let text = "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
+                [llm.claude]\nprovider = \"anthropic\"\n\
+                [agent.default]\nllm = \"claude\"\nmodel = \"claude-opus-5-5\"\n\
+                [model.\"claude-opus-5-5\"]\ncontext = 1000\n";
+
+    let error = Config::parse(text).err().unwrap().to_string();
+
+    assert_eq!(error, r#"[model."id"] is now [llm.NAME.model."id"]"#);
 }
 
 #[test]

@@ -31,6 +31,9 @@ pub struct Config {
     /// Remote executors, by the kind of call they run.
     #[serde(default)]
     pub executor: BTreeMap<String, RemoteExecutor>,
+    /// Read only to say where it moved.
+    #[serde(default, rename = "model")]
+    old_model: Option<toml::Value>,
     /// Where `system_file`s are read from: beside the config file.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -66,13 +69,16 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if it names an llm, mcp server, worker or subagent it does
-    /// not define, or defines a remote executor of a built-in kind or a
-    /// remote worker named `default`, or
+    /// Refused if it has a top-level `[model]`, or names an llm, mcp
+    /// server, worker or subagent it does not define, or defines a remote
+    /// executor of a built-in kind or a remote worker named `default`, or
     /// gives an agent both `system` and `system_file`, or a field that is
     /// not a table of a worker's settings.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
+        if config.old_model.is_some() {
+            bail!(r#"[model."id"] is now [llm.NAME.model."id"]"#);
+        }
         for (name, AgentBlock { agent, system_file }) in &config.agent {
             let mut workers = agent.workers.iter();
             if let Some((field, _)) = workers.find(|(_, settings)| !settings.is_object()) {
