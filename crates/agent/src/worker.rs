@@ -6,11 +6,13 @@ use substructure::Command;
 
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Config, Message, ModelCall, Rules, Toolbox, Turn, command, read_attachment, user,
+    Actions, Config, Message, ModelCall, Profile, Rules, Toolbox, Turn, command, read_attachment,
+    user,
 };
 
 /// The default worker. Each decision runs the agent its branch names, as
-/// the catalog has it now, with the branch's changes to its settings. An
+/// the catalog has it now, with the branch's changes to its settings, on
+/// its model's profile as it was at the branch's first turn. An
 /// agent whose text has a limit always offers `read_attachment`, and on a
 /// branch less deep than `max_depth`, or forked from its caller's path,
 /// its subagents, so its tools stay the same through a session and a
@@ -23,6 +25,9 @@ pub struct Worker(pub Toolbox);
 pub struct State {
     /// The branch's changes to its agent's settings.
     pub config: Config,
+    /// Its model's profile, read at its first turn, and again after its
+    /// settings change, so its tools and limits stay the same.
+    pub profile: Option<Profile>,
     /// The base64 bytes of the images and PDFs its path has shown, which a
     /// forked subagent's path holds too.
     pub shown: u64,
@@ -63,6 +68,7 @@ impl Worker {
             match state.config.merge(change) {
                 Ok(merged) => {
                     state.config = merged;
+                    state.profile = None;
                     actions.finish(&state.config);
                 }
                 Err(reason) => actions.fail(reason),
@@ -70,9 +76,13 @@ impl Worker {
         } else if turn.request.is_some() {
             let agent = self.0.agent(&turn.branch.worker).await?;
             let agent = state.config.apply(agent)?;
-            let profile = self.0.profile(&agent).await?;
+            let profile = match &state.profile {
+                Some(profile) => profile.clone(),
+                None => self.0.profile(&agent).await?,
+            };
             let rules = Rules::of(&profile, &agent)?;
             let mut settings = self.0.settings(&agent, &profile).await?;
+            state.profile = Some(profile);
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;
             }

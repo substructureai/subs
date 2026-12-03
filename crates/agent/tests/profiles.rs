@@ -1,17 +1,17 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use actor_host::{Update, Updates};
 use serde_json::{Value, json};
-use substructure::Event;
+use substructure::{BRANCH, Event, Outcome};
 use substructure_agent::{
     Agent, Catalog, Input, Llm, MODEL, Manifest, Price, Profile, Provider, Usage, Worker,
 };
-use support::host::{host_with, next, turn_in};
+use support::host::{SESSION, closed, host_with, next, send, turn_in};
 use support::provider::{Answer, serve};
-use support::{llm, sse};
+use support::{Changing, assert_extends, llm, sse, tools};
 use tempfile::tempdir;
 
 use Input::*;
@@ -272,5 +272,55 @@ async fn a_model_call_closes_with_its_cost_at_its_blocks_price() {
     assert_eq!(
         attributes["plain"],
         json!({"input": 10, "output": 5, "cache_read": 1000, "cache_write": 100, "stop": "end"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_keeps_its_profile_when_the_catalogs_changes() {
+    let provider = serve(vec![cached("One."), cached("Two."), cached("New.")]).await;
+    let opus = "claude-opus-5-5";
+    let first = Profile {
+        context: Some(1_000_000),
+        max_output: Some(1000),
+        ..Profile::default()
+    };
+    let block = saying(llm(Provider::Anthropic, &provider.url), opus, first);
+    let mut manifest = manifest(vec![("claude", block)]);
+    let agent = Agent::new("claude", opus);
+    manifest.agents.insert("default".into(), agent);
+    let catalog = Arc::new(Changing(Mutex::new(manifest)));
+    let dir = tempdir().unwrap();
+    let host = host_with(
+        dir.path(),
+        catalog.clone(),
+        |toolbox| Arc::new(Worker(toolbox)),
+        Vec::new(),
+    );
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let then = Profile {
+        max_output: Some(2000),
+        ..Profile::default()
+    };
+    {
+        let mut manifest = catalog.0.lock().unwrap();
+        let claude = manifest.llms.get_mut("claude").unwrap();
+        claude.models.insert(opus.into(), then);
+    }
+    send(&host, SESSION, "two", json!("Two?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let mut updates = turn_in(&host, "fresh", "default", json!("New?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let sent = provider.sent();
+    assert_eq!(tools(&sent[0]), ["read_attachment"]);
+    assert_eq!(tools(&sent[1]), tools(&sent[0]));
+    assert_eq!(sent[1]["max_tokens"], 1000);
+    let requests = provider.requests.lock().unwrap();
+    assert_extends(&requests[1], &requests[0]);
+    assert_eq!(
+        (tools(&sent[2]), &sent[2]["max_tokens"]),
+        (Vec::<&str>::new(), &json!(2000))
     );
 }
