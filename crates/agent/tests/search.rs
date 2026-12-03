@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Command, Outcome};
 use substructure_agent::{
-    Actions, Agent, CALL_TOOL, Manifest, McpServer, Message, Part, Provider, Role, TOOL_SEARCH,
-    Tool, Toolbox, Turn, Worker, call_tool, command, user,
+    Actions, Agent, CALL_TOOL, Config, Manifest, McpServer, Message, ModelCall, Part, Provider,
+    Role, TOOL_SEARCH, Tool, Toolbox, Turn, Worker, command, user,
 };
 use support::host::{
     SESSION, answer, asks, closed, gpt_answer, gpt_asks, host_with, path, send, tool_use, turn_in,
@@ -101,23 +101,26 @@ impl Executor for OwnSearch {
 impl OwnSearch {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
-        let agent = self.0.agent(&turn.branch.worker).await?;
-        let limits = self.0.limits(&agent).await?;
-        let mut settings = self.0.settings(&agent, &limits).await?;
-        settings.defer(true);
-        let schema = json!({"type": "object"});
-        settings.offer(Tool::new(
-            "find_tools",
-            "Finds tools.",
-            schema,
-            "find_tools",
-        ))?;
-        settings.offer(call_tool())?;
-        let call = self.0.model_call(&agent, &settings, &run.session).await?;
         let mut actions = Actions::new(&turn);
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
+        let config = match self.0.config(run, turn.branch.tip.as_ref()).await? {
+            Some(config) => config,
+            None => {
+                let name = &turn.branch.worker;
+                let Some(agent) = self.0.read_agent(&turn, &mut actions, name).await? else {
+                    return Ok(actions);
+                };
+                let mut config = Config::of(&agent, 0)?;
+                config.tools.retain(|tool| tool.kind != TOOL_SEARCH);
+                let find = Tool::new("find_tools", "Finds tools.", json!({}), "find_tools");
+                config.offer(find, false)?;
+                self.0.configure(&mut actions, &config, true).await?;
+                config
+            }
+        };
+        let call = ModelCall::default();
         if !turn.model_asked() {
             actions.append(&user(request)?);
         }
@@ -136,11 +139,11 @@ impl OwnSearch {
             for (id, name, arguments) in answer.tool_calls() {
                 match name {
                     "find_tools" => {
-                        let found = settings.deferred().map(|tool| tool.name.as_str());
+                        let found = config.deferred.iter().map(|tool| tool.name.as_str());
                         let found: Vec<&str> = found.collect();
                         actions.append(&Message::tool(id, found.join(", ")));
                     }
-                    _ => actions.call_tool(id, &arguments, &settings),
+                    _ => actions.call_tool(id, &arguments, &config),
                 }
             }
         }
@@ -230,39 +233,33 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn settings_made_again_defer_nothing_once_the_agent_stops_deferring() {
+async fn an_agent_read_again_defers_nothing_once_it_stops_deferring() {
     let provider = serve(vec![answer("One."), answer("Two.")]).await;
-    let deferring = Agent {
-        defer: true,
-        ..Agent::new("claude", "claude-opus-5-5")
-    };
-    let manifest = Manifest {
-        agents: HashMap::from([("default".into(), deferring)]),
-        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, &provider.url))]),
-        ..Manifest::default()
-    };
-    let catalog = Arc::new(Changing(Mutex::new(manifest)));
+    let opus = "claude-opus-5-5";
+    let catalog = catalog(&provider.url, Provider::Anthropic, opus, &["alpha"]).await;
     let dir = tempdir().unwrap();
     let host = host_with(dir.path(), catalog.clone(), |t| Arc::new(Worker(t)), vec![]);
-    let offered =
-        json!({"config": {"tools": [{"name": "screen", "input_schema": {"type": "object"}}]}});
-    let mut updates = turn_in(&host, SESSION, "default", offered).await;
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    send(&host, SESSION, "one", json!("One?")).await;
+    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
-    let plain = Agent::new("claude", "claude-sonnet-5");
+    let plain = Agent {
+        mcp: vec!["tools".into()],
+        ..Agent::new("claude", "claude-sonnet-5")
+    };
     catalog
         .0
         .lock()
         .unwrap()
         .agents
         .insert("default".into(), plain);
+    let read = json!({"config": {"agent": "default"}});
+    send(&host, SESSION, "read", read).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     send(&host, SESSION, "two", json!("Two?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
     let sent = provider.sent();
     assert_eq!(tools(&sent[0]), ["call_tool", "tool_search"]);
     assert_eq!(sent[1]["model"], "claude-sonnet-5");
-    assert_eq!(tools(&sent[1]), ["screen"]);
+    assert_eq!(tools(&sent[1]), ["alpha"]);
 }

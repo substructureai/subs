@@ -6,7 +6,10 @@ use substructure::DECIDE;
 
 use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};
-use crate::{Catalog, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor, Toolbox};
+use crate::{
+    AGENT, AgentExecutor, Catalog, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor,
+    Toolbox,
+};
 
 pub const TIMER: &str = "timer";
 
@@ -21,9 +24,9 @@ pub struct AgentExecutors {
     client: Client,
 }
 
-/// The executors of timers; of model, MCP and file calls on `catalog` and
-/// `blobs`, with text over `max_text_part` bytes in a tool's output kept
-/// in `blobs`; of decisions, by the default worker, `worker` made from their
+/// The executors of timers; of model, MCP, agent and file calls on
+/// `catalog` and `blobs`, with text over `max_text_part` bytes in a tool's
+/// output kept in `blobs`; of decisions, by the default worker, `worker` made from their
 /// toolbox, or a remote one; and of any other kind the catalog names a
 /// remote executor for. A remote's reply is at most `max_reply` bytes.
 pub fn executors(
@@ -39,7 +42,12 @@ pub fn executors(
         blobs.clone(),
         max_text_part,
     ));
-    let toolbox = Toolbox::new(catalog.clone(), blobs.clone(), mcp.clone());
+    let toolbox = Toolbox::new(blobs.clone());
+    let agent = AgentExecutor {
+        catalog: catalog.clone(),
+        blobs: blobs.clone(),
+        mcp: mcp.clone(),
+    };
     let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);
     let client = Client::new(max_reply)?;
     let decide = DecideExecutor {
@@ -51,6 +59,7 @@ pub fn executors(
     let built_in = Executors::from([
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
         (MCP.to_owned(), mcp),
+        (AGENT.to_owned(), Arc::new(agent)),
         (FILES.to_owned(), Arc::new(files)),
         (DECIDE.to_owned(), Arc::new(decide)),
         (TIMER.to_owned(), Arc::new(Timer)),

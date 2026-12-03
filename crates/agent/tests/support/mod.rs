@@ -12,9 +12,9 @@ use actor_host::{Blob, BlobError, Blobs};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Agent, Catalog, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message, ModelCall,
-    Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret, Settings,
-    Target, Tool, render,
+    Agent, Catalog, Config, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message,
+    ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Rules,
+    Secret, Target, Tool, render,
 };
 
 /// A catalog whose settings may change while it is used.
@@ -94,39 +94,36 @@ pub fn model(provider: Provider) -> &'static str {
 }
 
 /// A call of the model, with no cache key.
-pub fn model_call(provider: Provider) -> ModelCall {
-    ModelCall {
-        llm: "llm".into(),
-        model: model(provider).into(),
-        settings: String::new(),
-        cache_key: None,
-    }
+pub fn model_call() -> ModelCall {
+    ModelCall::default()
 }
 
-/// A call on `provider`'s own API of a model nothing is known of.
-pub fn target(provider: Provider) -> Target {
-    let settings = settings(provider);
-    Target::new(
-        &Llm::new(provider),
-        &Profile::default(),
-        &settings,
-        String::new(),
-    )
+/// A call on `provider`'s own API with `config`.
+pub fn target(provider: Provider, config: &Config) -> Target {
+    Target::new(&Llm::new(provider), config)
 }
 
-/// Settings with an effort, so thinking settings are in the bytes, and
-/// the `max_tokens` Anthropic needs.
-pub fn settings(provider: Provider) -> Settings {
+/// A config of model block `llm` on a model nothing is known of, with an
+/// effort, so thinking settings are in the bytes, and the `max_tokens`
+/// Anthropic needs.
+pub fn config(provider: Provider) -> Config {
     let effort = match provider {
         Provider::Anthropic => "high",
         Provider::Openai => "medium",
     };
-    Settings {
+    Config {
+        llm: "llm".into(),
+        model: model(provider).into(),
         system: "You are a careful engineer.".into(),
+        servers: String::new(),
         tools: vec![tool("ls"), tool("read")],
+        deferred: Vec::new(),
         effort: Some(effort.into()),
         max_tokens: (provider == Provider::Anthropic).then_some(64_000),
-        ..Settings::default()
+        cache_ttl: None,
+        limits: Profile::default(),
+        rules: Rules::default(),
+        subagents: Vec::new(),
     }
 }
 
@@ -230,7 +227,7 @@ pub fn cases(provider: Provider) -> [(Vec<Message>, Contents); 2] {
 /// the last of a run of tool results.
 pub fn requests(
     path: &[Message],
-    settings: &Settings,
+    config: &Config,
     provider: Provider,
     contents: &Contents,
 ) -> Vec<Vec<u8>> {
@@ -238,14 +235,8 @@ pub fn requests(
     (1..=path.len())
         .filter(|&end| path[end - 1].role != Role::Assistant && last_of_run(end))
         .map(|end| {
-            render(
-                &path[..end],
-                &model_call(provider),
-                settings,
-                &target(provider),
-                contents,
-            )
-            .unwrap()
+            let target = target(provider, config);
+            render(&path[..end], &model_call(), config, &target, contents).unwrap()
         })
         .collect()
 }

@@ -13,7 +13,7 @@ use crate::blob::{shown, stored};
 use crate::error::say;
 use crate::{
     Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Price, Provider, Reply,
-    Settings, Target, anthropic, path, render,
+    Target, anthropic, fold, path, render,
 };
 
 /// Runs model calls.
@@ -26,8 +26,9 @@ pub const CONTEXT_OVERFLOW: &str = "context_overflow";
 /// Anthropic's API version.
 const VERSION: &str = "2023-06-01";
 
-/// Runs `model` calls on the model blocks they name, as the catalog has
-/// them, with their settings and the files on their paths from the blobs.
+/// Runs `model` calls with the config of the path each is made from, on
+/// the model block it names, as the catalog has it, with the files on the
+/// path from the blobs.
 /// A call closes with its token counts, and its cost at its model's price,
 /// if the price covers them, or fails with `{message, code?}`, `code` for
 /// a failure a worker may act on. OpenAI's API also serves OpenRouter.
@@ -80,14 +81,16 @@ impl ModelExecutor {
     /// The call's request.
     async fn request(&self, run: &Run) -> Result<Request, String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
-        let llm = self.catalog.llm(&call.llm).await?;
-        let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
-        let settings = Settings::load(&*self.blobs, &call.settings).await?;
-        let profile = self.catalog.model(&call.llm, &call.model).await?;
-        let target = Target::new(&llm, &profile, &settings, settings.binding());
-        let path = path(run, run.call.from.as_ref()).await?;
+        let from = run.call.from.as_ref();
+        let config = fold(run, &*self.blobs, from).await?;
+        let config = config.ok_or("the path has no config")?;
+        let llm = self.catalog.llm(&config.llm).await?;
+        let llm = llm.ok_or_else(|| format!("no llm is named {}", config.llm))?;
+        let profile = self.catalog.model(&config.llm, &config.model).await?;
+        let target = Target::new(&llm, &config);
+        let path = path(run, from).await?;
         let contents = self.contents(&path).await?;
-        let body = render(&path, &call, &settings, &target, &contents).map_err(say)?;
+        let body = render(&path, &call, &config, &target, &contents).map_err(say)?;
         Ok(Request {
             llm,
             body,

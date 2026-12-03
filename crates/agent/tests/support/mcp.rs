@@ -1,12 +1,18 @@
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Resource, ServerCapabilities, ServerInfo, Tool};
+use rmcp::model::{
+    CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams, Resource,
+    ServerCapabilities, ServerInfo, SubscriptionFilter, Tool,
+};
+use rmcp::service::{RequestContext, RoleServer, SubscriptionContext, SubscriptionSink};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{ServerHandler, schemars, tool, tool_handler, tool_router};
+use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Path {
@@ -130,4 +136,82 @@ async fn on_a_port<S: ServerHandler + Clone>(
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     url
+}
+
+/// A server whose tools may change: it counts how often it is listed,
+/// sends `ttl_ms` with each list if given, and tells subscribers when
+/// `change` changes its tools.
+#[derive(Clone, Default)]
+pub struct Changes {
+    pub lists: Arc<AtomicUsize>,
+    pub names: Arc<Mutex<Vec<String>>>,
+    pub ttl_ms: Option<u64>,
+    pub sinks: Arc<Mutex<Vec<SubscriptionSink>>>,
+}
+
+impl Changes {
+    /// Its tools are now `names`, and its subscribers are told.
+    pub async fn change(&self, names: &[&str]) {
+        *self.names.lock().unwrap() = names.iter().map(|name| name.to_string()).collect();
+        let sinks = self.sinks.lock().unwrap().clone();
+        for sink in sinks {
+            sink.notify_tool_list_changed().await.unwrap();
+        }
+    }
+
+    /// Waits until someone listens for its changes.
+    pub async fn listened(&self) {
+        while self.sinks.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Serves it on a local port, and returns its URL.
+    pub async fn serve(&self) -> String {
+        let changes = self.clone();
+        on_a_port(move || changes.clone()).await
+    }
+}
+
+impl ServerHandler for Changes {
+    fn get_info(&self) -> ServerInfo {
+        let tools = ServerCapabilities::builder().enable_tools();
+        ServerInfo::new(tools.enable_tool_list_changed().build())
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
+        let schema = Arc::new(
+            serde_json::json!({"type": "object"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let names = self.names.lock().unwrap().clone();
+        let tools = names
+            .iter()
+            .map(|name| Tool::new(name.clone(), "", schema.clone()));
+        let listed = ListToolsResult::with_all_items(tools.collect());
+        Ok(match self.ttl_ms {
+            Some(ttl) => listed.with_ttl_ms(ttl),
+            None => listed,
+        })
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        Some(requested.clone())
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        self.sinks.lock().unwrap().push(context.sink().clone());
+        context.cancelled().await;
+        Ok(())
+    }
 }

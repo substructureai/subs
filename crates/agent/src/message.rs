@@ -115,7 +115,7 @@ pub enum Part {
     Reasoning {
         provider: Provider,
         block: Value,
-        /// The [`Settings::binding`](crate::Settings::binding) of the call
+        /// The [`Config::binding`](crate::Config::binding) of the call
         /// that made it. It goes back only under the same; with none, always.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         binding: Option<String>,

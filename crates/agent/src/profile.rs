@@ -12,29 +12,41 @@ use crate::{Llm, Provider, Usage};
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     /// Its context window, in tokens.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
     /// The most tokens it writes in one answer.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Vec<Input>>,
     /// The largest image it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size")]
+    #[serde(
+        default,
+        deserialize_with = "some_size",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_image: Option<u64>,
     /// The largest PDF it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size")]
+    #[serde(
+        default,
+        deserialize_with = "some_size",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_pdf: Option<u64>,
     /// The largest request it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size")]
+    #[serde(
+        default,
+        deserialize_with = "some_size",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_request: Option<u64>,
     /// The cache TTLs it takes, such as `5m` and `1h`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<Vec<String>>,
     /// It takes `system` messages.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_messages: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<Price>,
 }
 
@@ -73,54 +85,11 @@ impl Price {
     }
 }
 
-/// What the default worker keeps of the profile of `model` on `llm`: all
-/// but its price.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Limits {
-    pub llm: String,
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_output: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inputs: Option<Vec<Input>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_image: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_pdf: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_request: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system_messages: Option<bool>,
-}
-
-impl Limits {
+impl Profile {
     /// It takes `input`, or its inputs are not known.
     pub fn takes(&self, input: Input) -> bool {
         let inputs = self.inputs.as_ref();
         inputs.is_none_or(|inputs| inputs.contains(&input))
-    }
-}
-
-impl Profile {
-    /// Its limits, as those of `model` on `llm`.
-    pub fn limits(self, llm: &str, model: &str) -> Limits {
-        Limits {
-            llm: llm.into(),
-            model: model.into(),
-            context: self.context,
-            max_output: self.max_output,
-            inputs: self.inputs,
-            max_image: self.max_image,
-            max_pdf: self.max_pdf,
-            max_request: self.max_request,
-            cache: self.cache,
-            system_messages: self.system_messages,
-        }
     }
 
     /// Each field this has, else `under`'s. A price is taken whole.

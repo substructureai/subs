@@ -14,9 +14,9 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Actions, Agent, Context, Limits, Llm, MODEL, Manifest, Message, Mode, Part, Profile, Provider,
-    Role, Rules, SUMMARISE, State, Subagent, Toolbox, Turn, WAIT, Worker, command, compacted,
-    summarise, summarises, user,
+    Actions, Agent, Config, Context, Llm, MODEL, Manifest, Message, Mode, ModelCall, Part, Profile,
+    Provider, Role, Rules, SUMMARISE, State, Subagent, Toolbox, Turn, WAIT, Worker, command,
+    compacted, summarise, summarises, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
@@ -431,11 +431,20 @@ impl Compacts {
         if summarises(request) {
             return Ok(summarise(&turn));
         }
-        let agent = self.0.agent(&turn.branch.worker).await?;
-        let limits = self.0.limits(&agent).await?;
-        let settings = self.0.settings(&agent, &limits).await?;
-        let call = self.0.model_call(&agent, &settings, &run.session).await?;
         let mut actions = Actions::new(&turn);
+        let config = match self.0.config(run, turn.branch.tip.as_ref()).await? {
+            Some(config) => config,
+            None => {
+                let name = &turn.branch.worker;
+                let Some(agent) = self.0.read_agent(&turn, &mut actions, name).await? else {
+                    return Ok(actions);
+                };
+                let config = Config::of(&agent, 0)?;
+                self.0.configure(&mut actions, &config, true).await?;
+                config
+            }
+        };
+        let call = ModelCall::default();
         if !turn.model_asked() && !turn.compacted() {
             actions.append(&user(request)?);
             if turn.branch.tip.is_some() {
@@ -446,7 +455,9 @@ impl Compacts {
         for closed in &turn.closed {
             match (closed.answer(), closed.summary()) {
                 (Some(Ok(answer)), _) => {
-                    actions.follow(&answer, &settings, &mut State::default(), 0);
+                    let mut state = State::default();
+                    let follow = self.0.follow(&mut actions, &answer, &config, &mut state);
+                    follow.await?;
                 }
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
                 (_, Some(Ok(summary))) => {
@@ -454,6 +465,7 @@ impl Compacts {
                     let path = substructure_agent::path(run, turn.branch.tip.as_ref()).await?;
                     let (before, last) = compacted(before, &path);
                     actions.reset(None);
+                    self.0.configure(&mut actions, &config, true).await?;
                     actions.append(&before);
                     actions.append(&last.ok_or("the request is last")?);
                 }
@@ -615,9 +627,9 @@ fn compacted_carries_tool_outputs_kept_in_blobs_as_files() {
 
 #[test]
 fn compact_at_is_a_share_above_0_and_at_most_1() {
-    let limits = Limits {
+    let limits = Profile {
         context: Some(1000),
-        ..Limits::default()
+        ..Profile::default()
     };
     let with = |compact_at: f64| Agent {
         workers: BTreeMap::from([("default".into(), json!({ "compact_at": compact_at }))]),

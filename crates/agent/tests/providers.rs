@@ -3,14 +3,15 @@ mod support;
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
-use substructure_agent::{Error, Message, ModelCall, Part, Provider, Settings, render};
+use substructure_agent::{Config, Error, Message, ModelCall, Part, Provider, render};
 use support::*;
 
 const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
 
-fn request(provider: Provider, call: &ModelCall, settings: &Settings) -> Value {
+fn request(provider: Provider, call: &ModelCall, settings: &Config) -> Value {
     let path = [Message::user("Hi")];
-    let bytes = render(&path, call, settings, &target(provider), &HashMap::new()).unwrap();
+    let target = target(provider, settings);
+    let bytes = render(&path, call, settings, &target, &HashMap::new()).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -28,12 +29,16 @@ const SETTINGS: [&str; 8] = [
 
 #[test]
 fn settings_are_only_what_the_call_asks_for() {
-    let plain = Settings::default();
-    let given = Settings {
+    let plain = Config {
+        max_tokens: None,
+        effort: None,
+        ..config(Provider::Anthropic)
+    };
+    let given = Config {
         max_tokens: Some(8000),
         effort: Some("high".into()),
         cache_ttl: Some("24h".into()),
-        ..Settings::default()
+        ..config(Provider::Anthropic)
     };
     let set = |request: Value| -> Map<String, Value> {
         let set = SETTINGS
@@ -44,7 +49,6 @@ fn settings_are_only_what_the_call_asks_for() {
     for provider in PROVIDERS {
         let call = ModelCall {
             cache_key: Some("session-1".into()),
-            ..model_call(provider)
         };
         let expected = match provider {
             Provider::Anthropic => json!({
@@ -61,16 +65,13 @@ fn settings_are_only_what_the_call_asks_for() {
         };
 
         assert_eq!(json!(set(request(provider, &call, &given))), expected);
-        assert_eq!(
-            set(request(provider, &model_call(provider), &plain)),
-            Map::new()
-        );
+        assert_eq!(set(request(provider, &model_call(), &plain)), Map::new());
     }
-    let brief = Settings {
+    let brief = Config {
         cache_ttl: Some("5m".into()),
         ..plain
     };
-    let brief = request(Provider::Openai, &model_call(Provider::Openai), &brief);
+    let brief = request(Provider::Openai, &model_call(), &brief);
     assert_eq!(brief["prompt_cache_retention"], "in_memory");
 }
 
@@ -112,12 +113,13 @@ fn a_pdf_with_no_name_has_no_title_and_is_document_pdf_to_openai() {
     message.content.push(pdf);
     let contents = HashMap::from([(hash, bytes)]);
     let render = |provider| {
-        let settings = settings(provider);
+        let config = config(provider);
+        let target = target(provider, &config);
         render(
             &[message.clone()],
-            &model_call(provider),
-            &settings,
-            &target(provider),
+            &model_call(),
+            &config,
+            &target,
             &contents,
         )
     };

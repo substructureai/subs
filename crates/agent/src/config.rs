@@ -1,81 +1,209 @@
+use actor_host::{Blob, Blobs, Run};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use substructure::NodeId;
 
+use crate::blob::stored;
 use crate::error::say;
-use crate::{Agent, Tool};
+use crate::{
+    Profile, Resolved, Rules, Subagent, Tool, call_tool, read_attachment, subagent_tools,
+    tool_search,
+};
 
 /// The kind of a tool a client offers. No executor runs it: the client
 /// closes its calls.
 pub const CLIENT: &str = "client";
 
-/// The settings a session may change.
-const SETTINGS: [&str; 5] = ["llm", "model", "effort", "system", "tools"];
-
-/// A session's changes to its agent's settings, kept in the default
-/// worker's state, and the tools its client offers.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Config(pub Map<String, Value>);
-
-/// A tool as a client offers it.
-#[derive(Deserialize)]
+/// What a path's model calls are made with: everything a request needs
+/// besides the path's messages, and the default worker's rules. A path's
+/// config is [`fold`]ed from its config nodes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Offered {
-    name: String,
+pub struct Config {
+    /// The model block whose key and base URL it runs on.
+    pub llm: String,
+    pub model: String,
+    /// The agent's own system text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub system: String,
+    /// What each MCP server is for, sent after `system`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub servers: String,
+    /// The tools sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
+    /// Tools not sent: a search tells the model of them, to call with
+    /// `call_tool`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<Tool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// How long the cache keeps the request: Anthropic's breakpoint `ttl`,
+    /// and OpenAI's `prompt_cache_retention`, `24h` or else `in_memory`.
+    /// The provider's own unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl: Option<String>,
+    /// The model's profile.
     #[serde(default)]
-    description: String,
-    input_schema: Value,
+    pub limits: Profile,
+    #[serde(default)]
+    pub rules: Rules,
+    /// The subagents its `branch` tools may start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<Subagent>,
+}
+
+/// The config of the path to node `tip` in `run`'s session, from its config
+/// nodes in order: `{"config": HASH, "full": true}` is the config stored as
+/// `HASH`, and `{"config": HASH}` an update whose fields replace the
+/// config's, `null` taking one out. None for a path with no config node.
+pub async fn fold(
+    run: &Run,
+    blobs: &dyn Blobs,
+    tip: Option<&NodeId>,
+) -> Result<Option<Config>, String> {
+    let Some(tip) = tip else {
+        return Ok(None);
+    };
+    let mut config: Option<Map<String, Value>> = None;
+    for node in run.host.path(&run.session, tip).await.map_err(say)? {
+        let Some(hash) = node.body["config"].as_str() else {
+            continue;
+        };
+        let fields: Map<String, Value> = serde_json::from_slice(&stored(blobs, hash).await?)
+            .map_err(|error| format!("config {hash}: {error}"))?;
+        match &mut config {
+            Some(config) if node.body["full"] != true => merge(config, fields),
+            _ => config = Some(fields),
+        }
+    }
+    let config = config.map(|config| Config::deserialize(Value::Object(config)));
+    config
+        .transpose()
+        .map_err(|error| format!("the path's config: {error}"))
+}
+
+/// `update`'s fields over `config`'s, `null` taking one out.
+fn merge(config: &mut Map<String, Value>, update: Map<String, Value>) {
+    for (key, value) in update {
+        match value {
+            Value::Null => config.remove(&key),
+            value => config.insert(key, value),
+        };
+    }
 }
 
 impl Config {
-    /// This with `change` merged in. `null` drops the session's change, so
-    /// the setting is the agent's again.
-    pub fn merge(&self, change: &Value) -> Result<Self, String> {
-        let Some(change) = change.as_object() else {
+    /// The default worker's config of the agent `resolved` describes, on a
+    /// path `depth` below a request from outside: its model, its system
+    /// text, effort, cache TTL and `max_tokens`, by default its model's
+    /// most; a section saying what each of its MCP servers is for; their
+    /// tools, all deferred if it defers, then `tool_search` and
+    /// `call_tool`; `read_attachment` if its text has a limit; and below
+    /// `max_depth`, its subagents' tools. Tools are kept by name. Refused if
+    /// its model does not take its cache TTL, or two tools have one name.
+    pub fn of(resolved: &Resolved, depth: u64) -> Result<Self, String> {
+        let (agent, limits) = (&resolved.agent, &resolved.limits);
+        if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &limits.cache)
+            && !cache.contains(ttl)
+        {
+            let (model, cache) = (&agent.model, cache.join(" or "));
+            return Err(format!("{model} takes cache_ttl {cache}, not {ttl}"));
+        }
+        let rules = Rules::of(limits, agent)?;
+        let mut config = Config {
+            llm: agent.llm.clone(),
+            model: agent.model.clone(),
+            system: agent.system.clone(),
+            servers: String::new(),
+            tools: Vec::new(),
+            deferred: Vec::new(),
+            max_tokens: agent.max_tokens.or(limits.max_output),
+            effort: agent.effort.clone(),
+            cache_ttl: agent.cache_ttl.clone(),
+            limits: limits.clone(),
+            rules: rules.clone(),
+            subagents: agent.subagents.clone(),
+        };
+        let mut about = Vec::new();
+        for server in &resolved.servers {
+            for tool in &server.tools {
+                config.offer(tool.clone(), agent.defer)?;
+            }
+            let said = server.about.as_deref().map(str::trim);
+            about.extend(said.map(|said| format!("- {}: {said}", server.name)));
+        }
+        if !about.is_empty() {
+            config.servers = format!("MCP servers:\n{}", about.join("\n"));
+        }
+        if rules.max_inline.is_some() {
+            config.offer(read_attachment(), false)?;
+        }
+        if depth < rules.max_depth {
+            for tool in subagent_tools(&agent.subagents, rules.subagent_tools) {
+                config.offer(tool, false)?;
+            }
+        }
+        if !config.deferred.is_empty() {
+            config.offer(tool_search(), false)?;
+            config.offer(call_tool(), false)?;
+        }
+        config.tools.sort_by(|a, b| a.name.cmp(&b.name));
+        config.deferred.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(config)
+    }
+
+    /// Adds `tool`, to `deferred` if `defer`, else to `tools`, unless a
+    /// tool has its name.
+    pub fn offer(&mut self, tool: Tool, defer: bool) -> Result<(), String> {
+        if let Some(had) = self.tool(&tool.name) {
+            let by = |tool: &Tool| tool.server.clone().unwrap_or_else(|| tool.kind.clone());
+            let (first, then, name) = (by(had), by(&tool), &tool.name);
+            return Err(format!("{first} and {then} both offer tool {name}"));
+        }
+        match defer {
+            true => self.deferred.push(tool),
+            false => self.tools.push(tool),
+        }
+        Ok(())
+    }
+
+    /// The tool named `name`, sent or deferred.
+    pub fn tool(&self, name: &str) -> Option<&Tool> {
+        let tools = self.tools.iter().chain(&self.deferred);
+        tools.into_iter().find(|tool| tool.name == name)
+    }
+
+    /// This with `update`'s fields over its own, `null` taking one out, as
+    /// [`fold`] does. Refused if that is not a config.
+    pub fn merge(&self, update: &Value) -> Result<Self, String> {
+        let Some(update) = update.as_object() else {
             return Err("a config is an object".into());
         };
-        let mut merged = self.0.clone();
-        for (key, value) in change {
-            if !SETTINGS.contains(&key.as_str()) {
-                return Err(format!("{key} is not a setting"));
-            }
-            let fits = match key.as_str() {
-                "tools" => value.is_array(),
-                _ => value.is_string(),
-            };
-            match value {
-                Value::Null => merged.remove(key),
-                _ if fits => merged.insert(key.clone(), value.clone()),
-                _ if key == "tools" => return Err("tools is a list or null".into()),
-                _ => return Err(format!("{key} is text or null")),
-            };
-        }
-        let merged = Self(merged);
-        merged.tools()?;
-        Ok(merged)
-    }
-
-    /// `agent` as this changes it.
-    pub fn apply(&self, agent: Agent) -> Result<Agent, String> {
-        let mut agent = serde_json::to_value(agent).map_err(say)?;
-        let changed = self.0.iter().filter(|(key, _)| *key != "tools");
-        if let Some(fields) = agent.as_object_mut() {
-            fields.extend(changed.map(|(key, value)| (key.clone(), value.clone())));
-        }
-        serde_json::from_value(agent).map_err(say)
-    }
-
-    /// The tools the client offers, of kind `client`: each
-    /// `{name, description?, input_schema}`.
-    pub fn tools(&self) -> Result<Vec<Tool>, String> {
-        let Some(tools) = self.0.get("tools") else {
-            return Ok(Vec::new());
+        let Ok(Value::Object(mut config)) = serde_json::to_value(self) else {
+            return Err("a config is an object".into());
         };
-        let offered = Vec::<Offered>::deserialize(tools);
-        let offered = offered.map_err(|error| format!("tools: {}", say(error)))?;
-        let tools = offered
-            .into_iter()
-            .map(|tool| Tool::new(&tool.name, tool.description, tool.input_schema, CLIENT));
-        Ok(tools.collect())
+        merge(&mut config, update.clone());
+        let config = Self::deserialize(Value::Object(config));
+        config.map_err(|error| format!("config: {error}"))
+    }
+
+    /// The system text a model is sent: `system`, then `servers`.
+    pub fn system_text(&self) -> String {
+        let parts = [&self.system, &self.servers].into_iter();
+        let parts: Vec<&str> = parts
+            .filter(|part| !part.is_empty())
+            .map(String::as_str)
+            .collect();
+        parts.join("\n\n")
+    }
+
+    /// What a provider binds reasoning to: the hash of `system`, `servers`
+    /// and `tools`, as they are stored.
+    pub fn binding(&self) -> String {
+        let bound = json!({"system": self.system, "servers": self.servers, "tools": self.tools});
+        Blob::new(bound.to_string().as_bytes()).hash
     }
 }

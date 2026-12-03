@@ -1,7 +1,7 @@
 mod support;
 
 use serde_json::json;
-use substructure_agent::{CLIENT, Message, Provider, Tool, render};
+use substructure_agent::{CLIENT, Message, Provider, Tool, call_tool, render, tool_search};
 use support::*;
 
 const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
@@ -9,14 +9,14 @@ const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
 #[test]
 fn the_same_path_and_call_render_the_same_bytes() {
     for provider in PROVIDERS {
-        let given = settings(provider);
+        let given = config(provider);
         for (path, contents) in cases(provider) {
             let render = |path: &[Message]| {
                 render(
                     path,
-                    &model_call(provider),
+                    &model_call(),
                     &given,
-                    &target(provider),
+                    &target(provider, &given),
                     &contents,
                 )
                 .unwrap()
@@ -33,15 +33,11 @@ fn the_same_path_and_call_render_the_same_bytes() {
 #[test]
 fn appending_to_a_path_keeps_the_earlier_request_as_a_prefix() {
     for provider in PROVIDERS {
-        let mut given = settings(provider);
+        let mut given = config(provider);
         let grep = Tool::new("grep", "grep a path", json!({"type": "object"}), CLIENT);
-        given
-            .offer(Tool {
-                defer: true,
-                ..grep
-            })
-            .unwrap();
-        given.offer_search().unwrap();
+        given.offer(grep, true).unwrap();
+        given.offer(tool_search(), false).unwrap();
+        given.offer(call_tool(), false).unwrap();
         for (path, contents) in cases(provider) {
             let requests = requests(&path, &given, provider, &contents);
             assert_eq!(requests.len(), 5);
@@ -59,14 +55,14 @@ fn appending_to_a_path_keeps_the_earlier_request_as_a_prefix() {
 #[test]
 fn paths_forked_from_one_node_share_the_request_up_to_it() {
     for provider in PROVIDERS {
-        let given = settings(provider);
+        let given = config(provider);
         for (path, contents) in cases(provider) {
             let render = |path: &[Message]| {
                 render(
                     path,
-                    &model_call(provider),
+                    &model_call(),
                     &given,
-                    &target(provider),
+                    &target(provider, &given),
                     &contents,
                 )
                 .unwrap()

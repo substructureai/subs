@@ -1,14 +1,12 @@
 use crate::profile::provider;
-use crate::{
-    Contents, Error, Llm, Message, ModelCall, Profile, Provider, Role, Settings, anthropic, openai,
-};
+use crate::{Config, Contents, Error, Llm, Message, ModelCall, Provider, Role, anthropic, openai};
 
-/// What a request is rendered for, besides its call and settings.
+/// What a request is rendered for, besides its call and config.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub provider: Provider,
-    /// The settings' [`Settings::binding`]. Reasoning made under another
-    /// is left out.
+    /// The config's [`Config::binding`]. Reasoning made under another is
+    /// left out.
     pub binding: String,
     /// The model takes `system` messages.
     pub system_messages: bool,
@@ -18,39 +16,38 @@ pub struct Target {
 }
 
 impl Target {
-    /// A call on `llm` of a model with `profile`, with `settings`, whose
-    /// binding is `binding`. It drops reasoning with adaptive thinking on
-    /// Anthropic's own API.
-    pub fn new(llm: &Llm, profile: &Profile, settings: &Settings, binding: String) -> Self {
+    /// A call on `llm` with `config`. It drops reasoning with adaptive
+    /// thinking on Anthropic's own API.
+    pub fn new(llm: &Llm, config: &Config) -> Self {
         Self {
             provider: llm.provider,
-            binding,
-            system_messages: profile.system_messages != Some(false),
+            binding: config.binding(),
+            system_messages: config.limits.system_messages != Some(false),
             drop_block: llm.provider == Provider::Anthropic
-                && settings.effort.is_some()
+                && config.effort.is_some()
                 && provider(llm.url()) == Some("anthropic"),
         }
     }
 }
 
-/// The request body of `target`'s provider for `call` with `settings`
-/// from `path`, streaming. `contents` holds the bytes of the path's
+/// The request body of `target`'s provider for `call` with `config` from
+/// `path`, streaming. `contents` holds the bytes of the path's
 /// blobs, by hash.
 pub fn render(
     path: &[Message],
     call: &ModelCall,
-    settings: &Settings,
+    config: &Config,
     target: &Target,
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
     check(path)?;
     if !target.system_messages && path.iter().any(|message| message.role == Role::System) {
-        let model = &call.model;
+        let model = &config.model;
         return Err(Error::Failed(format!("{model} takes no system messages")));
     }
     match target.provider {
-        Provider::Anthropic => anthropic::render(path, call, settings, target, contents),
-        Provider::Openai => openai::render(path, call, settings, contents),
+        Provider::Anthropic => anthropic::render(path, config, target, contents),
+        Provider::Openai => openai::render(path, call, config, contents),
     }
 }
 

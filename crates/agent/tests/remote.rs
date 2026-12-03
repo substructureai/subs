@@ -17,8 +17,8 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, DECIDE, Event, Node, Outcome};
 use substructure_agent::{
-    Actions, Agent, Base, Catalog, Headers, Llm, MODEL, Manifest, McpServer, Message, Part,
-    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Settings, Tool, Turn, Worker, command,
+    Actions, Agent, Base, Catalog, Config, Headers, Llm, Manifest, McpServer, Message, Part,
+    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Tool, Turn, Worker, command,
 };
 use support::host::*;
 use support::provider::serve;
@@ -58,16 +58,28 @@ impl Remote {
         response.await.unwrap().error_for_status().unwrap()
     }
 
-    /// The settings stored as `hash`, with `read_file` for
-    /// `read_attachment`, stored: the same settings give the same hash.
+    /// The config stored as `hash`, with `read_file` for
+    /// `read_attachment`, stored.
     async fn with_read_file(&self, hash: &str) -> String {
         let bytes = self.get(&format!("/blobs/{hash}")).await.bytes().await;
-        let mut settings: Settings = serde_json::from_slice(&bytes.unwrap()).unwrap();
-        settings.tools.retain(|tool| tool.name != "read_attachment");
-        settings.offer(read_file()).unwrap();
+        let mut config: Config = serde_json::from_slice(&bytes.unwrap()).unwrap();
+        config.tools.retain(|tool| tool.name != "read_attachment");
+        config.offer(read_file(), false).unwrap();
+        self.store(&config).await
+    }
+
+    /// Stores `value` as JSON, and gives its hash.
+    async fn store(&self, value: &impl serde::Serialize) -> String {
         let stored = self.http.post(format!("{}/blobs", self.host));
-        let stored = stored.body(settings.bytes()).send().await.unwrap();
-        stored.json::<Blob>().await.unwrap().hash
+        let stored = stored.body(serde_json::to_vec(value).unwrap());
+        stored
+            .send()
+            .await
+            .unwrap()
+            .json::<Blob>()
+            .await
+            .unwrap()
+            .hash
     }
 }
 
@@ -93,6 +105,11 @@ async fn files_worker(State(remote): State<Remote>, Json(asked): Json<Value>) ->
     let mut actions = Vec::new();
     for action in proposal {
         actions.push(match action {
+            Action::Append { node, mut body } if body["full"] == true => {
+                let hash = body["config"].as_str().unwrap();
+                body["config"] = json!(remote.with_read_file(hash).await);
+                Action::Append { node, body }
+            }
             Action::Append { node, body } => {
                 let mut message: Message = serde_json::from_value(body).unwrap();
                 if message.role == Role::User {
@@ -100,11 +117,6 @@ async fn files_worker(State(remote): State<Remote>, Json(asked): Json<Value>) ->
                 }
                 let body = json!(message);
                 Action::Append { node, body }
-            }
-            Action::Call(mut call) if call.kind == MODEL => {
-                let settings = call.body["settings"].as_str().unwrap().to_owned();
-                call.body["settings"] = json!(remote.with_read_file(&settings).await);
-                Action::Call(call)
             }
             action => action,
         });
@@ -148,7 +160,9 @@ async fn read_file_executor(State(remote): State<Remote>, Json(asked): Json<Valu
     let path = format!("/sessions/{session}/nodes/{from}/path");
     let path: Vec<Node> = remote.get(&path).await.json().await.unwrap();
     let holds = |node: Node| {
-        let message: Message = serde_json::from_value(node.body).unwrap();
+        let Ok(message) = serde_json::from_value::<Message>(node.body) else {
+            return false;
+        };
         let file = |part: &Part| matches!(part, Part::Blob { hash, .. } if hash == file);
         message.content.iter().any(file)
     };
@@ -592,7 +606,7 @@ async fn a_remote_workers_timeout_bounds_its_retries() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_remote_worker_on_the_default_keeps_its_config_in_the_state_it_returns() {
+async fn a_remote_worker_on_the_default_keeps_its_own_state() {
     let dir = tempdir().unwrap();
     let provider = serve(vec![answer("Hello.")]).await;
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -622,10 +636,6 @@ async fn a_remote_worker_on_the_default_keeps_its_config_in_the_state_it_returns
     let sent: Value = serde_json::from_slice(&provider.requests.lock().unwrap()[0]).unwrap();
     assert_eq!(sent["system"][0]["text"], "Changed system.");
     let asked = asked.lock().unwrap();
-    assert_eq!(
-        asked[1]["state"]["config"],
-        json!({"system": "Changed system."})
-    );
     assert_eq!(asked[1]["state"]["mine"], 1);
 }
 

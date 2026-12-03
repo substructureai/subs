@@ -8,10 +8,11 @@ use actor_host::{Host, Update, Updates};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Agent, CLIENT, Catalog, Manifest, McpServer, Provider, Role, State, Worker,
+    Agent, AgentExecutor, CLIENT, Catalog, Config, Manifest, McpExecutor, McpServer, Provider,
+    Resolved, Role, Worker,
 };
 use support::host::{
-    SESSION, answer, asks, closed, host_with, next, path, send, tool_use, toolbox, turn_in,
+    MAX_TEXT_PART, SESSION, answer, asks, closed, host_with, next, path, send, tool_use, turn_in,
 };
 use support::provider::serve;
 use support::{Changing, assert_extends, llm, mcp, tools};
@@ -73,19 +74,12 @@ async fn a_servers_tools_are_filtered_and_a_clash_fails() {
         ("three", server(&["a"], None).await),
     ];
     let catalog = catalog("http://127.0.0.1:1/v1", agent("m", &[]), servers);
-    let dir = tempdir().unwrap();
-    let toolbox = toolbox(catalog, support::host::blobs(dir.path()));
-    let settings = async |mcp: &[&str]| {
-        let agent = agent("m", mcp);
-        let limits = toolbox.limits(&agent).await?;
-        toolbox.settings(&agent, &limits).await
-    };
+    let config = async |mcp: &[&str]| config_of(&catalog, agent("m", mcp)).await;
 
-    let (tools, _) = toolbox.server("one").await.unwrap();
-    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    let one = config(&["one"]).await.unwrap();
+    let names: Vec<&str> = one.tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(names, ["a"]);
-    assert!(settings(&["one"]).await.is_ok());
-    let clash = settings(&["two", "three"]).await;
+    let clash = config(&["two", "three"]).await;
     assert_eq!(clash, Err("three and two both offer tool a".into()));
 }
 
@@ -101,12 +95,7 @@ async fn the_system_text_says_what_each_server_is_for() {
         ("three", server(&["c"], None).await),
     ];
     let catalog = catalog("http://127.0.0.1:1/v1", agent("m", &[]), servers);
-    let dir = tempdir().unwrap();
-    let toolbox = toolbox(catalog, support::host::blobs(dir.path()));
-    let settings = async |agent: Agent| {
-        let limits = toolbox.limits(&agent).await.unwrap();
-        toolbox.settings(&agent, &limits).await.unwrap()
-    };
+    let settings = async |agent: Agent| config_of(&catalog, agent).await.unwrap();
 
     let listed = settings(agent("m", &["two", "three", "one"])).await;
     assert_eq!(listed.system, "You help.");
@@ -275,50 +264,47 @@ async fn a_tool_result_from_outside_holds_only_text_and_files() {
     assert_eq!(result["content"][0]["text"], refused);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_system_change_keeps_the_servers_the_branch_started_with() {
-    let servers = vec![
-        ("one", server(&["a"], Some("One.")).await),
-        ("two", server(&["b"], Some("Two.")).await),
-    ];
-    let start = agent("claude-opus-5-5", &["one"]);
-    let catalog = catalog("http://127.0.0.1:1", start.clone(), servers);
+/// The default worker's config of `agent`, as `default` in `catalog`.
+async fn config_of(catalog: &Arc<Changing>, agent: Agent) -> Result<Config, String> {
+    {
+        let mut manifest = catalog.0.lock().unwrap();
+        manifest.agents.insert("default".into(), agent);
+    }
+    Config::of(&read(catalog.clone()).await?, 0)
+}
+
+/// Agent `default` as an `agent` call reads it from `catalog`.
+async fn read(catalog: Arc<Changing>) -> Result<Resolved, String> {
     let dir = tempdir().unwrap();
-    let worker = Worker(toolbox(catalog.clone(), support::host::blobs(dir.path())));
-    let mut state = State::default();
-    worker.model_call(&start, &mut state, "s").await.unwrap();
+    let blobs = support::host::blobs(dir.path());
+    let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
+    let reader = AgentExecutor {
+        catalog,
+        blobs,
+        mcp: Arc::new(mcp),
+    };
+    reader.read("default").await
+}
 
-    let edited = agent("claude-opus-5-5", &["one", "two"]);
-    catalog
-        .0
-        .lock()
-        .unwrap()
-        .agents
-        .insert("default".into(), edited);
-    let change = json!({"system": "New."});
-    worker
-        .configure("default", &mut state, &change)
-        .await
-        .unwrap();
+#[tokio::test(flavor = "multi_thread")]
+async fn a_system_change_keeps_the_servers_section() {
+    let servers = vec![("one", server(&["a"], Some("One.")).await)];
+    let start = agent("claude-opus-5-5", &["one"]);
+    let catalog = catalog("http://127.0.0.1:1", start, servers);
+    let config = Config::of(&read(catalog).await.unwrap(), 0).unwrap();
 
-    let settings = worker
-        .0
-        .load(state.settings.as_ref().unwrap())
-        .await
-        .unwrap();
-    assert!(settings.tool("b").is_none());
-    assert_eq!(settings.system_text(), "New.\n\nMCP servers:\n- one: One.");
+    let changed = config.merge(&json!({"system": "New."})).unwrap();
+
+    assert_eq!(changed.tools, config.tools);
+    assert_eq!(changed.system_text(), "New.\n\nMCP servers:\n- one: One.");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_that_matches_nothing_fails() {
     let refused = async |server: McpServer| {
         let agent = agent("claude-opus-5-5", &["one"]);
-        let catalog = catalog("http://127.0.0.1:1", agent.clone(), vec![("one", server)]);
-        let dir = tempdir().unwrap();
-        let worker = Worker(toolbox(catalog, support::host::blobs(dir.path())));
-        let made = worker.model_call(&agent, &mut State::default(), "s").await;
-        made.err().unwrap()
+        let catalog = catalog("http://127.0.0.1:1", agent, vec![("one", server)]);
+        read(catalog).await.err().unwrap()
     };
 
     let include = McpServer {
@@ -333,86 +319,4 @@ async fn a_name_that_matches_nothing_fails() {
     };
     let reason = refused(exclude).await;
     assert_eq!(reason, "[mcp.one] exclude: no tool is named delte");
-}
-
-/// Client tools `names`, as a config offers them.
-fn offering(names: &[&str]) -> Value {
-    let tools: Vec<Value> = names
-        .iter()
-        .map(|name| json!({"name": name, "input_schema": {"type": "object"}}))
-        .collect();
-    json!({ "tools": tools })
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_tools_change_defers_as_at_the_first_call() {
-    let deferring = Agent {
-        defer: true,
-        ..agent("claude-opus-5-5", &[])
-    };
-    let catalog = catalog("http://127.0.0.1:1", deferring.clone(), vec![]);
-    let dir = tempdir().unwrap();
-    let worker = Worker(toolbox(catalog, support::host::blobs(dir.path())));
-    let mut state = State::default();
-    let first = offering(&["shot"]);
-    worker
-        .configure("default", &mut state, &first)
-        .await
-        .unwrap();
-    worker
-        .model_call(&deferring, &mut state, "s")
-        .await
-        .unwrap();
-
-    let more = offering(&["shot", "screen"]);
-    worker
-        .configure("default", &mut state, &more)
-        .await
-        .unwrap();
-
-    let settings = worker
-        .0
-        .load(state.settings.as_ref().unwrap())
-        .await
-        .unwrap();
-    let mut deferred: Vec<(&str, bool)> = (settings.tools.iter())
-        .map(|tool| (tool.name.as_str(), tool.defer))
-        .collect();
-    deferred.sort();
-    let expected = [
-        ("call_tool", false),
-        ("screen", true),
-        ("shot", true),
-        ("tool_search", false),
-    ];
-    assert_eq!(deferred, expected);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_clients_tools_outlast_a_compaction_and_a_fork_of_its_agent() {
-    let catalog = catalog("http://127.0.0.1:1", agent("m", &[]), vec![]);
-    let dir = tempdir().unwrap();
-    let worker = Worker(toolbox(catalog, support::host::blobs(dir.path())));
-    let mut parent = State::default();
-    worker
-        .configure("default", &mut parent, &offering(&["screen"]))
-        .await
-        .unwrap();
-    worker
-        .model_call(&agent("m", &[]), &mut parent, "s")
-        .await
-        .unwrap();
-
-    let mut compacted = State {
-        settings: parent.settings.clone(),
-        config: parent.config.clone(),
-        ..State::default()
-    };
-    let (call, _) = worker
-        .model_call(&agent("m", &[]), &mut compacted, "s")
-        .await
-        .unwrap();
-
-    let settings = worker.0.load(&call.settings).await.unwrap();
-    assert_eq!(settings.tool("screen").unwrap().kind, CLIENT);
 }

@@ -10,7 +10,7 @@ use reqwest::redirect::Policy;
 use rmcp::ServiceError;
 use rmcp::model::{
     AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock, ImageContent,
-    ProtocolVersion, ResourceContents,
+    ProtocolVersion, ResourceContents, SubscriptionFilter,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
@@ -32,7 +32,9 @@ const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 /// Runs `mcp` calls on the MCP server each names. It connects to a server
 /// when it is first used, and again when its settings in the catalog
 /// change. A result closes with all its parts, each file and each text over
-/// `max_text_part` bytes put in `blobs`.
+/// `max_text_part` bytes put in `blobs`. It lists a server's tools through
+/// the connection's cache, which keeps a list for the `ttlMs` the server
+/// sent with it, none without, and drops it on `tools/list_changed`.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
@@ -43,10 +45,6 @@ pub struct McpExecutor {
 struct Server {
     settings: McpServer,
     session: Mutex<Arc<Session>>,
-    /// Its tools, as listed when it connected.
-    tools: Vec<Tool>,
-    /// What it said of itself when it connected.
-    instructions: Option<String>,
 }
 
 type Session = RunningService<RoleClient, ClientInfo>;
@@ -68,8 +66,22 @@ impl McpExecutor {
         name: &str,
     ) -> Result<(McpServer, Vec<Tool>, Option<String>), String> {
         let server = self.server(name).await?;
-        let (settings, tools) = (server.settings.clone(), server.tools.clone());
-        Ok((settings, tools, server.instructions.clone()))
+        let failed = |reason| format!("server {name}: {reason}");
+        let (session, settings) = (server.session(), &server.settings);
+        let listed = timeout(settings.timeout, session.list_all_tools()).await;
+        let listed = listed.map_err(say).and_then(|listed| listed.map_err(say));
+        let tools = listed.map_err(failed)?.into_iter().map(|tool| {
+            let description = tool.description.unwrap_or_default();
+            let schema = Value::Object((*tool.input_schema).clone());
+            Tool {
+                server: Some(name.to_owned()),
+                ..Tool::new(&tool.name, description, schema, MCP)
+            }
+        });
+        let instructions = session
+            .peer_info()
+            .and_then(|info| info.instructions.clone());
+        Ok((settings.clone(), tools.collect(), instructions))
     }
 
     /// Server `name`, connected with its settings in the catalog.
@@ -85,27 +97,11 @@ impl McpExecutor {
         if let Some(server) = kept.filter(|server| server.settings == settings) {
             return Ok(server);
         }
-        let failed = |reason| format!("server {name}: {reason}");
-        let session = open(&settings).await.map_err(failed)?;
-        let listed = timeout(settings.timeout, session.list_all_tools()).await;
-        let listed = listed.map_err(say).and_then(|listed| listed.map_err(say));
-        let listed = listed.map_err(failed)?;
-        let tools = listed.into_iter().map(|tool| {
-            let description = tool.description.unwrap_or_default();
-            let schema = Value::Object((*tool.input_schema).clone());
-            Tool {
-                server: Some(name.to_owned()),
-                ..Tool::new(&tool.name, description, schema, MCP)
-            }
-        });
-        let instructions = session
-            .peer_info()
-            .and_then(|info| info.instructions.clone());
+        let session = open(&settings).await;
+        let session = session.map_err(|reason| format!("server {name}: {reason}"))?;
         let server = Arc::new(Server {
             settings,
             session: Mutex::new(Arc::new(session)),
-            tools: tools.collect(),
-            instructions,
         });
         let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
         servers.insert(name.to_owned(), server.clone());
@@ -200,14 +196,14 @@ impl Executor for McpExecutor {
 }
 
 impl Server {
+    fn session(&self) -> Arc<Session> {
+        let session = self.session.lock();
+        session.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// Reopens the connection once if it dropped.
     async fn call(&self, params: CallToolRequestParams) -> Result<CallToolResult, String> {
-        let session = self
-            .session
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        match session.call_tool(params.clone()).await {
+        match self.session().call_tool(params.clone()).await {
             Err(ServiceError::TransportClosed | ServiceError::TransportSend(_)) => {
                 let session = Arc::new(open(&self.settings).await?);
                 *self.session.lock().unwrap_or_else(PoisonError::into_inner) = session.clone();
@@ -241,10 +237,17 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
         legacy_version: Some(LEGACY),
     };
     let session = ClientInfo::default().serve_with_lifecycle(transport, lifecycle);
-    timeout(settings.timeout, session)
-        .await
-        .map_err(say)?
-        .map_err(say)
+    let session = timeout(settings.timeout, session).await.map_err(say)?;
+    let session = session.map_err(say)?;
+    let info = session.peer_info();
+    if info.and_then(|info| info.capabilities.tools.as_ref()?.list_changed) == Some(true) {
+        let changes = SubscriptionFilter::builder().tools_list_changed().build();
+        if let Ok(Ok(mut changes)) = timeout(settings.timeout, session.listen(changes)).await {
+            // The connection drops its cached list as each change comes.
+            tokio::spawn(async move { while let Ok(Some(_)) = changes.next().await {} });
+        }
+    }
+    Ok(session)
 }
 
 fn json_text(value: &impl Serialize) -> Part {

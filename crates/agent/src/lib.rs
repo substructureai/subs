@@ -3,12 +3,16 @@
 //! The engine stores and runs; a worker decides. A worker is an executor
 //! for `decide` calls: it reads the decision's [`Turn`], and answers with
 //! [`Actions`] through [`command`]. [`executors`] wires it beside the
-//! model, MCP, file and timer executors, as the default worker; an agent
+//! model, MCP, agent, file and timer executors, as the default worker; an agent
 //! can name a [`RemoteWorker`] instead, and a kind of call a
 //! [`RemoteExecutor`], each asked over HTTP.
 //!
+//! A path's [`Config`], everything its model calls are made with, is
+//! [`fold`]ed from its config nodes; an `agent` call reads an agent to
+//! make one from.
+//!
 //! The default [`Worker`] is built only from public parts, [`Toolbox`],
-//! [`Turn`], [`user`], [`Actions`] and [`Rules`], and a custom worker can
+//! [`Turn`], [`user`], [`Actions`] and [`Config`], and a custom worker can
 //! reuse or replace any of them: [`Worker::turn`] is how they fit.
 //!
 //! A tool names the kind of call that runs it: `mcp` for MCP tools,
@@ -17,6 +21,7 @@
 //! `branch` for subagents, `client` for a client's own, which the client
 //! closes, or a custom worker's own kind and executor.
 
+mod agent;
 mod anthropic;
 mod attachment;
 mod blob;
@@ -45,14 +50,15 @@ mod turn;
 mod units;
 mod worker;
 
+pub use agent::{AGENT, AgentExecutor, Resolved, ServerTools};
 pub use attachment::{File, read_attachment};
 pub use blob::{Contents, Kind};
-pub use call::{ModelCall, Provider, Settings, Tool};
+pub use call::{ModelCall, Provider, Tool};
 pub use catalog::{
     Agent, Base, Catalog, Headers, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker, Secret,
 };
 pub use compact::{SUMMARISE, compacted, summarise};
-pub use config::{CLIENT, Config};
+pub use config::{CLIENT, Config, fold};
 pub use error::Error;
 pub use executors::{AgentExecutors, TIMER, executors};
 pub use files::{FILES, FilesExecutor};
@@ -60,7 +66,7 @@ pub use mcp::{MCP, McpExecutor};
 pub use message::{Message, Part, Role};
 pub use model::{CONTEXT_OVERFLOW, MODEL, ModelExecutor};
 pub use output::close_with_parts;
-pub use profile::{Input, Limits, Price, Profile};
+pub use profile::{Input, Price, Profile};
 pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;

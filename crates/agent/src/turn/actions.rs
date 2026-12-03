@@ -7,10 +7,7 @@ use substructure::{
 use uuid::Uuid;
 
 use super::said;
-use crate::{
-    CALL_TOOL, Context, MODEL, Message, ModelCall, Settings, State, TOOL_SEARCH, Tool, Turn, WAIT,
-    search,
-};
+use crate::{CALL_TOOL, Config, Context, MODEL, Message, ModelCall, State, Tool, Turn, WAIT};
 
 /// A decision's actions for its request, and the state to pass on. Each
 /// call is made from the branch's tip, as the appends before it move it.
@@ -19,8 +16,6 @@ pub struct Actions {
     /// The branch's state from now on; none keeps it as it is.
     pub state: Option<Value>,
     branch: BranchName,
-    /// The branch's agent.
-    worker: String,
     request: CallId,
     tip: Option<NodeId>,
     /// The branch a detached subagent answers.
@@ -39,7 +34,6 @@ impl Actions {
             list: Vec::new(),
             state: None,
             branch: turn.branch.name.clone(),
-            worker: turn.branch.worker.clone(),
             request: turn.id.clone(),
             tip: turn.branch.tip.clone(),
             reply_to: reply_to.map(BranchName::from),
@@ -109,56 +103,34 @@ impl Actions {
         self.call_on(branch, BRANCH, body, at);
     }
 
-    /// Appends the model's `answer`, then runs each tool call with the tool
-    /// of that name in `settings`, or gives it a failed result if there is
-    /// none. A `call_tool` runs as [`call_tool`](Self::call_tool) says.
-    /// Subagents start as `state` says, up to `max_depth`, a forked one at
-    /// the node before the answer. An answer with no tool calls finishes the
-    /// request. Returns each `tool_search`'s result, to append.
-    pub fn follow(
-        &mut self,
-        answer: &Message,
-        settings: &Settings,
-        state: &mut State,
-        max_depth: u64,
-    ) -> Vec<Message> {
-        let before = self.tip.clone();
-        self.append(answer);
-        let tool_calls = answer.tool_calls();
-        if tool_calls.is_empty() {
-            self.finish(answer);
+    /// Appends a config node: `{"config": hash, "full": true}` for the
+    /// config stored as `hash`, or without `full`, an update of the fields
+    /// stored there. See [`fold`](crate::fold).
+    pub fn config(&mut self, hash: &str, full: bool) {
+        let mut body = json!({ "config": hash });
+        if full {
+            body["full"] = json!(true);
         }
-        let mut found = Vec::new();
-        for (id, name, arguments) in tool_calls {
-            match settings.tool(name) {
-                Some(tool) if tool.kind == BRANCH => {
-                    let at = before.clone();
-                    self.run_subagent(tool, id, &arguments, at, state, max_depth)
-                }
-                Some(tool) if tool.kind == WAIT => self.wait(tool, id, &arguments, state),
-                Some(tool) if tool.kind == TOOL_SEARCH => {
-                    found.push(search(id, &arguments, settings))
-                }
-                Some(tool) if tool.kind == CALL_TOOL => self.call_tool(id, &arguments, settings),
-                Some(tool) => self.run_tool(tool, id, &arguments),
-                None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
-            }
-        }
-        found
+        let node = NodeId(Uuid::new_v4().to_string());
+        self.list.push(Action::Append {
+            node: node.clone(),
+            body,
+        });
+        self.tip = Some(node);
     }
 
-    /// Runs the tool `settings` defers that the `call_tool` call `id` names
+    /// Runs the tool `config` defers that the `call_tool` call `id` names
     /// in `arguments`, with the object `arguments.arguments`, as
     /// [`run_tool`] does. Otherwise the result fails.
     ///
     /// [`run_tool`]: Self::run_tool
-    pub fn call_tool(&mut self, id: &str, arguments: &Value, settings: &Settings) {
+    pub fn call_tool(&mut self, id: &str, arguments: &Value, config: &Config) {
         let name = arguments["name"].as_str().unwrap_or_default();
         let input = &arguments["arguments"];
-        let failed = match settings.deferred().find(|tool| tool.name == name) {
+        let failed = match config.deferred.iter().find(|tool| tool.name == name) {
             Some(tool) if input.is_object() => return self.run_tool(tool, id, input),
             Some(_) => format!("{CALL_TOOL} takes {name}'s arguments as an object"),
-            None if settings.tool(name).is_some() => {
+            None if config.tool(name).is_some() => {
                 format!("call {name} directly, not with {CALL_TOOL}")
             }
             None => format!("no tool is named {name}"),
@@ -176,31 +148,29 @@ impl Actions {
         self.call(&tool.kind, body);
     }
 
-    /// Runs the subagent of `tool` that `arguments` name, or else the one
-    /// the tool is named after, for the model's tool call `id`, on a new
-    /// branch: an empty root, or for a forked one, at node `at`. It is
-    /// sent the tool call, its depth, one below `state`'s, and what its
-    /// path has shown: `state.shown` for a forked one, else 0. A forked one
-    /// is sent `state.rules`, whose limits it keeps if it runs that model,
-    /// and if it is this branch's agent, which keeps them whole,
-    /// `state.settings`. A blocking
-    /// one is called. A detached one is sent this branch as `reply_to`, its
-    /// handle, the branch's name, is added to `state.working`, and a tool
-    /// result naming it is appended at once. At `max_depth` none
-    /// starts, and the result says so.
+    /// Runs the subagent of `config` that `arguments` name, or else the one
+    /// `tool` is named after, for the model's tool call `id`, on a new
+    /// branch: an empty root, or for a forked one, at node `at`, whose
+    /// config it keeps. It is sent the tool call, its depth, one below
+    /// `state`'s, and what its path has shown: `state.shown` for a forked
+    /// one, else 0. A blocking one is called. A detached one is sent this
+    /// branch as `reply_to`, its handle, the branch's name, is added to
+    /// `state.working`, and a tool result naming it is appended at once. At
+    /// `config`'s `max_depth` none starts, and the result says so.
     pub fn run_subagent(
         &mut self,
         tool: &Tool,
         id: &str,
         arguments: &Value,
         at: Option<NodeId>,
+        config: &Config,
         state: &mut State,
-        max_depth: u64,
     ) {
         let name = arguments["agent"].as_str().unwrap_or(&tool.name);
-        let Some(subagent) = tool.subagents.iter().find(|sub| sub.agent == name) else {
+        let Some(subagent) = config.subagents.iter().find(|sub| sub.agent == name) else {
             return self.append(&Message::failed(id, format!("no subagent is named {name}")));
         };
+        let max_depth = config.rules.max_depth;
         if state.depth >= max_depth {
             let refused = format!("{name} can't start: the depth limit, {max_depth}, is reached");
             return self.append(&Message::failed(id, refused));
@@ -219,12 +189,6 @@ impl Actions {
             "depth": state.depth + 1,
             "shown": if forked { state.shown } else { 0 },
         });
-        if forked && let Some(rules) = &state.rules {
-            body["rules"] = json!(rules);
-            if subagent.agent == self.worker {
-                body["settings"] = json!(state.settings);
-            }
-        }
         if !subagent.detached(arguments) {
             return self.call_on(handle, BRANCH, body, self.tip.clone());
         }
@@ -240,7 +204,7 @@ impl Actions {
 
     /// Waits for the detached subagent `arguments.handle` names, if it is
     /// in `state.working`. Otherwise the result fails at once.
-    fn wait(&mut self, tool: &Tool, id: &str, arguments: &Value, state: &State) {
+    pub fn wait(&mut self, tool: &Tool, id: &str, arguments: &Value, state: &State) {
         let handle = arguments["handle"].as_str().unwrap_or_default();
         if state.working.iter().any(|working| working == handle) {
             return self.run_tool(tool, id, arguments);

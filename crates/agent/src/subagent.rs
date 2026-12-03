@@ -65,21 +65,17 @@ impl Subagent {
 
 /// The tools that call `subagents`, each described: one each named after
 /// its agent, or one `subagent` tool whose description lists them; and
-/// `wait`, if any may be detached. Each is a `branch` call that holds the
-/// subagents it may start.
+/// `wait`, if any may be detached. Each is a `branch` call.
 pub fn subagent_tools(subagents: &[Subagent], tools: SubagentTools) -> Vec<Tool> {
-    let tool = |name: &str, description: String, schema, subagents: &[Subagent]| Tool {
-        subagents: subagents.to_vec(),
-        ..Tool::new(name, description, schema, BRANCH)
-    };
+    let tool =
+        |name: &str, description: String, schema| Tool::new(name, description, schema, BRANCH);
     let described = |subagent: &Subagent| subagent.description.clone().unwrap_or_default();
     let mut offered: Vec<Tool> = match tools {
         SubagentTools::PerAgent => subagents
             .iter()
             .map(|subagent| {
                 let schema = schema(None, subagent.mode == Mode::Any);
-                let one = std::slice::from_ref(subagent);
-                tool(&subagent.agent, described(subagent), schema, one)
+                tool(&subagent.agent, described(subagent), schema)
             })
             .collect(),
         SubagentTools::Single if subagents.is_empty() => Vec::new(),
@@ -96,12 +92,7 @@ pub fn subagent_tools(subagents: &[Subagent], tools: SubagentTools) -> Vec<Tool>
                 let (name, said) = (&subagent.agent, described(subagent));
                 description.push_str(&format!("\n- {name}: {said}{mode}"));
             }
-            vec![tool(
-                "subagent",
-                description,
-                schema(Some(&names), any),
-                subagents,
-            )]
+            vec![tool("subagent", description, schema(Some(&names), any))]
         }
     };
     if subagents

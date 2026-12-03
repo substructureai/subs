@@ -34,16 +34,9 @@ async fn sent(text: &str, max_text_part: u64) -> Vec<u8> {
             ..Message::tool("t", "")
         },
     ];
-    let call = model_call(Provider::Anthropic);
-    let settings = settings(Provider::Anthropic);
-    render(
-        &path,
-        &call,
-        &settings,
-        &target(Provider::Anthropic),
-        &contents,
-    )
-    .unwrap()
+    let config = config(Provider::Anthropic);
+    let target = target(Provider::Anthropic, &config);
+    render(&path, &model_call(), &config, &target, &contents).unwrap()
 }
 
 #[tokio::test]

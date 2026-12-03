@@ -7,15 +7,15 @@ use actor_host::{Host, Update, Updates};
 use serde_json::{Value, json};
 use substructure::{BRANCH, Event, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Context, Error, Llm, MODEL, Manifest, McpServer, Message, Mode, ModelCall,
-    Profile, Provider, Role, Settings, Subagent, Target, Worker, render,
+    Agent, Catalog, Config, Context, Error, Llm, MODEL, Manifest, McpServer, Message, Mode,
+    Profile, Provider, Role, Subagent, Target, Worker, render,
 };
 use support::host::{
     SESSION, answer, asking, attach, closed, host_with, next, path, send, turn_in,
 };
 use support::provider::{Answer, serve};
 use support::{
-    Changing, assert_extends, call, llm, mcp, model_call, parse, settings, sse, target, tools,
+    Changing, assert_extends, call, config, llm, mcp, model_call, parse, sse, target, tools,
 };
 use tempfile::tempdir;
 
@@ -125,8 +125,9 @@ async fn an_agents_new_prompt_reaches_new_branches_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_config_change_replaces_only_the_settings_it_names() {
-    let provider = serve(vec![answer("One."), answer("Two."), answer("Three.")]).await;
+async fn a_config_change_replaces_only_the_fields_it_names() {
+    let says = [says("T1", "One."), says("T2", "Two."), says("T3", "Three.")];
+    let provider = serve(says.into()).await;
     let lead = Agent {
         subagents: vec![forked("helper")],
         ..agent("First.")
@@ -154,9 +155,11 @@ async fn a_config_change_replaces_only_the_settings_it_names() {
     assert_eq!(sent[1]["output_config"]["effort"], "low");
     assert_eq!(sent[1]["system"], sent[0]["system"]);
     assert_eq!(tools(&sent[1]), tools(&sent[0]));
+    assert_eq!(thoughts(&sent[1]), ["T1"]);
     assert_eq!(sent[2]["system"][0]["text"], "Mine.");
     assert_eq!(sent[2]["output_config"]["effort"], "low");
     assert_eq!(tools(&sent[2]), tools(&sent[0]));
+    assert_eq!(thoughts(&sent[2]), Vec::<&str>::new());
 }
 
 async fn configure(host: &Arc<Host>, updates: &mut Updates, id: &str, change: Value) {
@@ -178,7 +181,7 @@ async fn a_change_of_deferred_tools_only_keeps_earlier_reasoning() {
         let tools = names
             .iter()
             .map(|name| json!({"name": name, "input_schema": {"type": "object"}}));
-        json!({"tools": tools.collect::<Vec<_>>()})
+        json!({"deferred": tools.collect::<Vec<_>>()})
     };
     let mut updates = turn_in(
         &host,
@@ -271,7 +274,7 @@ async fn a_branch_keeps_the_tools_an_mcp_server_had_and_a_gone_one_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_echoes_only_reasoning_made_under_its_own_settings() {
+async fn a_forked_subagent_of_another_agent_keeps_its_callers_config_and_reasoning() {
     let provider = serve(vec![
         says("T1", "One."),
         calls("T2", "helper", r#"{"task": "Look."}"#),
@@ -292,10 +295,12 @@ async fn a_forked_subagent_echoes_only_reasoning_made_under_its_own_settings() {
     delegate(&host, &mut updates).await;
 
     let sent = provider.sent();
-    assert_eq!(sent[2]["system"][0]["text"], "You help.");
-    assert_eq!(thoughts(&sent[2]), Vec::<&str>::new());
-    assert_eq!(thoughts(&sent[3]), ["H1"]);
+    assert_eq!(sent[2]["system"][0]["text"], "You lead.");
+    assert_eq!(thoughts(&sent[2]), ["T1"]);
+    assert_eq!(thoughts(&sent[3]), ["T1", "H1"]);
     assert_eq!(thoughts(&sent[4]), ["T1", "T2"]);
+    let requests = provider.requests.lock().unwrap();
+    assert_extends(&requests[2], &requests[1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -398,14 +403,9 @@ fn tool_arguments_render_as_the_model_sent_them() {
         let stored = serde_json::to_value(&reply.message).unwrap();
         let answer: Message = serde_json::from_value(stored).unwrap();
         let path = [Message::user("Go."), answer, Message::tool("t1", "Gone.")];
-        let call = model_call(provider);
-        let bytes = render(
-            &path,
-            &call,
-            &settings(provider),
-            &target(provider),
-            &Default::default(),
-        );
+        let config = config(provider);
+        let target = target(provider, &config);
+        let bytes = render(&path, &model_call(), &config, &target, &Default::default());
         let request = String::from_utf8(bytes.unwrap()).unwrap();
         assert!(request.contains(&expected), "{provider:?}: {request}");
     }
@@ -422,14 +422,9 @@ fn arguments_stored_as_json_or_not_json_render_as_before() {
             Message::tool("t1", "Gone."),
         ];
         let rendered = |provider| {
-            let call = model_call(provider);
-            let bytes = render(
-                &path,
-                &call,
-                &settings(provider),
-                &target(provider),
-                &Default::default(),
-            );
+            let config = config(provider);
+            let target = target(provider, &config);
+            let bytes = render(&path, &model_call(), &config, &target, &Default::default());
             serde_json::from_slice::<Value>(&bytes.unwrap()).unwrap()
         };
         let anthropic = rendered(Provider::Anthropic)["messages"][1]["content"][0]["input"].clone();
@@ -449,13 +444,13 @@ fn arguments_stored_as_json_or_not_json_render_as_before() {
 #[test]
 fn only_adaptive_thinking_on_anthropics_api_drops_reasoning_bound_elsewhere() {
     let path = [Message::user("Hi.")];
-    let call = model_call(Provider::Anthropic);
+    let call = model_call();
     let thinking = |llm: &Llm, effort: Option<&str>| {
-        let given = Settings {
+        let given = Config {
             effort: effort.map(Into::into),
-            ..settings(Provider::Anthropic)
+            ..config(Provider::Anthropic)
         };
-        let target = Target::new(llm, &Profile::default(), &given, String::new());
+        let target = Target::new(llm, &given);
         let bytes = render(&path, &call, &given, &target, &Default::default()).unwrap();
         serde_json::from_slice::<Value>(&bytes).unwrap()["thinking"].clone()
     };
@@ -503,13 +498,13 @@ async fn what_the_provider_changed_of_a_request_is_in_the_calls_close() {
 
 /// `path` rendered for `model` on `llm`, as its profile says.
 fn rendered(llm: &Llm, model: &str, path: &[Message]) -> Result<Value, Error> {
-    let call = ModelCall {
+    let config = Config {
         model: model.into(),
-        ..model_call(llm.provider)
+        limits: llm.profile(model),
+        ..config(llm.provider)
     };
-    let settings = settings(llm.provider);
-    let target = Target::new(llm, &llm.profile(model), &settings, String::new());
-    let bytes = render(path, &call, &settings, &target, &Default::default())?;
+    let target = Target::new(llm, &config);
+    let bytes = render(path, &model_call(), &config, &target, &Default::default())?;
     Ok(serde_json::from_slice(&bytes).unwrap())
 }
 

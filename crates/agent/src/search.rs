@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::{Message, Settings, Tool};
+use crate::{Config, Message, Tool};
 
 /// The tool that searches deferred tools, and its kind. The worker answers
 /// it itself.
@@ -41,14 +41,15 @@ pub fn call_tool() -> Tool {
 }
 
 /// The result of `tool_search` call `id` with `arguments`: the best 5
-/// tools `settings` defers for its query, those with the most of its words
+/// tools `config` defers for its query, those with the most of its words
 /// in their name or description, ignoring case, and of those the first,
 /// each as a model is sent it; or text that says none matches.
-pub fn search(id: &str, arguments: &Value, settings: &Settings) -> Message {
+pub fn search(id: &str, arguments: &Value, config: &Config) -> Message {
     let query = arguments["query"].as_str().unwrap_or_default();
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut scored: Vec<(usize, &Tool)> = settings
-        .deferred()
+    let mut scored: Vec<(usize, &Tool)> = config
+        .deferred
+        .iter()
         .filter_map(|tool| {
             let text = format!("{} {}", tool.name, tool.description).to_lowercase();
             let score = words.iter().filter(|word| text.contains(*word)).count();

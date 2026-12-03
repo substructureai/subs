@@ -3,30 +3,39 @@ use serde_json::json;
 use substructure::{Action, Outcome};
 
 use crate::error::say;
-use crate::{Agent, Closed, FILES, File, Input, Kind, Limits, Message, Part, SubagentTools};
+use crate::{
+    Agent, Closed, Config, FILES, File, Input, Kind, Message, Part, Profile, SubagentTools,
+};
 
 /// The most lines one `read_attachment` reads.
 const LINES: u64 = 2000;
 
-/// The default worker's rules for what a model sees.
+/// The default worker's rules, kept in a path's config.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Rules {
-    /// The model's limits. An image or PDF is shown if the model takes it,
-    /// its base64 is within the model's `max_image` or `max_pdf`, and the
-    /// base64 shown on the branch stays within 80% of its `max_request`,
-    /// leaving room for text.
-    pub limits: Limits,
     /// The largest text file sent whole, in bytes; none sends any whole.
     /// A larger one is named, and read with `read_attachment`.
-    pub text: Option<u64>,
-    /// Subagents are offered on a branch less deep than this. A branch
-    /// asked from outside is at depth 0, and a subagent one below its
-    /// caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_inline: Option<u64>,
+    /// Subagents are offered on a path less deep than this. A request from
+    /// outside is at depth 0, and a subagent's one below its caller's.
     pub max_depth: u64,
     pub subagent_tools: SubagentTools,
     /// The share of the model's context a model call may use before the
-    /// branch is compacted: above 0 and at most 1.
+    /// path is compacted: above 0 and at most 1.
     pub compact_at: f64,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            max_inline: None,
+            max_depth: 2,
+            subagent_tools: SubagentTools::default(),
+            compact_at: 0.8,
+        }
+    }
 }
 
 /// The default worker's settings: `[agent.NAME.default]`.
@@ -41,10 +50,10 @@ struct WorkerSettings {
 }
 
 impl Rules {
-    /// The rules for `agent` on its model's `limits`. Text is sent whole up
+    /// The rules for `agent` on a model of `profile`. Text is sent whole up
     /// to `max_inline`, by default a tenth of the model's context at about
     /// 4 bytes a token. `max_depth` is 2 and `compact_at` 0.8 unless given.
-    pub fn of(limits: &Limits, agent: &Agent) -> Result<Self, String> {
+    pub fn of(profile: &Profile, agent: &Agent) -> Result<Self, String> {
         let settings = agent.workers.get("default").cloned();
         let settings = serde_json::from_value(settings.unwrap_or(json!({})));
         let WorkerSettings {
@@ -58,18 +67,19 @@ impl Rules {
             let range = "a share of the context, above 0 and at most 1";
             return Err(format!("[default] compact_at is {range}, not {compact_at}"));
         }
-        let tenth = limits.context.map(|tokens| tokens / 10 * 4);
+        let tenth = profile.context.map(|tokens| tokens / 10 * 4);
         Ok(Self {
-            limits: limits.clone(),
-            text: max_inline.or(tenth),
+            max_inline: max_inline.or(tenth),
             max_depth: max_depth.unwrap_or(2),
             subagent_tools,
             compact_at,
         })
     }
+}
 
-    /// The branch is compacted after a model call that used `used` tokens:
-    /// more than `compact_at` of the model's context. If the first call
+impl Config {
+    /// The path is compacted after a model call that used `used` tokens:
+    /// more than `rules.compact_at` of the model's context. If the first call
     /// after its last compaction used `first`, and that was more too, only
     /// once it has grown by a quarter of the context since. Never with no
     /// context known.
@@ -77,7 +87,7 @@ impl Rules {
         let Some(context) = self.limits.context else {
             return false;
         };
-        let over = |used: u64| used as f64 > self.compact_at * context as f64;
+        let over = |used: u64| used as f64 > self.rules.compact_at * context as f64;
         let grown =
             first.is_none_or(|first| !over(first) || used >= first.saturating_add(context / 4));
         over(used) && grown
@@ -91,7 +101,7 @@ impl Rules {
             .name
             .map_or("A file".into(), |name| format!("File {name}"));
         let (mime, hash) = (file.mime, file.hash);
-        let text = Kind::of(mime) == Some(Kind::Text) && self.text.is_some();
+        let text = Kind::of(mime) == Some(Kind::Text) && self.rules.max_inline.is_some();
         match size {
             0 => format!("{name} ({mime}) is empty."),
             _ if text => format!(
@@ -102,7 +112,7 @@ impl Rules {
     }
 
     /// None to show `file` whole, adding its base64 to `shown`, the bytes
-    /// the branch's path has shown; otherwise the text that names it.
+    /// the path has shown; otherwise the text that names it.
     pub fn not_shown(&self, file: &File, shown: &mut u64) -> Option<String> {
         let size = file.bytes.len() as u64;
         let base64 = size.div_ceil(3) * 4;
@@ -116,7 +126,7 @@ impl Rules {
         };
         let fits = match Kind::of(file.mime) {
             _ if size == 0 => return Some(self.name(file)),
-            Some(Kind::Text) if self.text.is_none_or(|max| size <= max) => return None,
+            Some(Kind::Text) if self.rules.max_inline.is_none_or(|max| size <= max) => return None,
             Some(Kind::Text) => false,
             Some(Kind::Image) => fits(Input::Image, self.limits.max_image),
             Some(Kind::Pdf) => fits(Input::Pdf, self.limits.max_pdf),

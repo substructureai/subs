@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Command, Event, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Context, Input, Limits, Llm, MODEL, Manifest, Mode, Price, Profile, Provider,
-    Rules, State, Subagent, SubagentTools, Usage, Worker,
+    Agent, Catalog, Context, Input, Llm, MODEL, Manifest, Mode, Price, Profile, Provider, State,
+    Subagent, Usage, Worker,
 };
 use support::host::{SESSION, closed, delegates, host_with, next, send, turn_in};
 use support::provider::{Answer, serve};
@@ -329,7 +329,7 @@ fn writing(max_output: u64) -> Profile {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_branch_keeps_its_limits_until_its_model_changes() {
+async fn a_path_keeps_its_configs_limits_until_it_reads_its_agent_again() {
     let answers = ["One.", "Two.", "Three.", "Four.", "Five.", "New."];
     let provider = serve(answers.map(cached).into()).await;
     let opus = "claude-opus-5-5";
@@ -357,7 +357,7 @@ async fn a_branch_keeps_its_limits_until_its_model_changes() {
     ask("three", json!("Three?")).await;
     ask("sonnet", json!({"config": {"model": "claude-sonnet-5"}})).await;
     ask("four", json!("Four?")).await;
-    ask("back", json!({"config": {"model": null}})).await;
+    ask("read", json!({"config": {"agent": "default"}})).await;
     ask("five", json!("Five?")).await;
     let mut updates = turn_in(&host, "fresh", "default", json!("New?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -368,12 +368,15 @@ async fn a_branch_keeps_its_limits_until_its_model_changes() {
     let requests = provider.requests.lock().unwrap();
     assert_extends(&requests[1], &requests[0]);
     let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
-    assert_eq!(max_tokens, [1000, 1000, 1000, 64_000, 2000, 2000]);
+    assert_eq!(max_tokens, [1000, 1000, 1000, 1000, 2000, 2000]);
+    assert_eq!(sent[3]["model"], "claude-sonnet-5");
+    assert_eq!(tools(&sent[3]), tools(&sent[0]));
+    assert_eq!(tools(&sent[4]), Vec::<&str>::new());
     assert_eq!(tools(&sent[5]), Vec::<&str>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_on_its_callers_model_keeps_its_callers_limits() {
+async fn a_forked_subagent_keeps_its_callers_config() {
     let provider = serve(vec![
         cached("One."),
         delegates("default", "Look."),
@@ -413,48 +416,23 @@ async fn a_forked_subagent_on_its_callers_model_keeps_its_callers_limits() {
 }
 
 #[test]
-fn a_kept_state_holds_limits_as_plain_numbers_and_reads_fields_it_does_not_know() {
+fn a_kept_state_holds_no_config_and_reads_fields_it_does_not_know() {
     let state = State {
-        rules: Some(Rules {
-            limits: Limits {
-                llm: "claude".into(),
-                model: "claude-opus-5-5".into(),
-                max_image: Some(5 << 20),
-                max_request: Some(32 << 20),
-                ..Limits::default()
-            },
-            text: Some(4000),
-            max_depth: 2,
-            subagent_tools: SubagentTools::Single,
-            compact_at: 0.8,
-        }),
         depth: 1,
+        working: vec!["h1".into()],
         ..State::default()
     };
     let saved = serde_json::to_value(&state).unwrap();
-    assert_eq!(
-        saved["rules"]["limits"],
-        json!({"llm": "claude", "model": "claude-opus-5-5", "max_image": 5 << 20, "max_request": 32 << 20})
-    );
-    assert_eq!(saved["rules"]["subagent_tools"], "single");
     assert_eq!(serde_json::from_value::<State>(saved).unwrap(), state);
 
     let later = json!({
-        "config": {"effort": "high"},
         "depth": 2,
         "working": ["h1"],
-        "rules": {
-            "limits": {"context": 1000, "max_audio": 100, "price": {"input": 1.0, "reasoning": 2.0}},
-            "max_depth": 2,
-            "subagent_tools": "per_agent",
-            "compact_at": 0.8,
-            "max_lines": 10,
-        },
+        "rules": {"max_depth": 2},
     });
     let state: State = serde_json::from_value(later).unwrap();
     assert_eq!((state.depth, state.working), (2, vec!["h1".to_owned()]));
-    assert_eq!(state.config.0["effort"], "high");
-    assert_eq!(state.rules.unwrap().limits.context, Some(1000));
+    assert_eq!(state.other["rules"], json!({"max_depth": 2}));
 }
 
 /// The default worker, whose every state it spoils.

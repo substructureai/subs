@@ -11,8 +11,8 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, Headers, Input, MCP, MODEL, Manifest, McpServer, Message, Part, Profile,
-    Provider, Role, Settings, Worker,
+    Agent, Catalog, Config, Headers, Input, MCP, MODEL, Manifest, McpServer, Message, Part,
+    Profile, Provider, Role, Worker,
 };
 use support::host::*;
 use support::llm;
@@ -58,7 +58,7 @@ impl Executor for Gate {
 
 /// An agent on model block `llm`, with the tools of servers `mcp`.
 fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
-    let settings = settings(Provider::Anthropic);
+    let settings = config(Provider::Anthropic);
     Agent {
         effort: settings.effort,
         system: settings.system,
@@ -309,7 +309,7 @@ async fn each_agent_runs_on_its_own_model_block() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn two_sessions_of_one_agent_share_its_settings_and_keep_their_own_cache_key() {
+async fn two_sessions_of_one_agent_share_its_config_and_keep_their_own_cache_key() {
     let provider = serve(vec![answer("One."), answer("Two.")]).await;
     let dir = tempdir().unwrap();
     let host = start(dir.path(), &provider.url, Files).await;
@@ -328,7 +328,7 @@ async fn two_sessions_of_one_agent_share_its_settings_and_keep_their_own_cache_k
         body.unwrap()
     };
     let (a, b) = (call("a").await, call("b").await);
-    assert_eq!(a["settings"], b["settings"]);
+    assert_eq!(configs(&host, "a").await, configs(&host, "b").await);
     assert_eq!(
         (&a["cache_key"], &b["cache_key"]),
         (&json!("a"), &json!("b"))
@@ -353,16 +353,22 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     request("next", json!("Hi again.")).await;
     let low = request("low", json!({"config": {"effort": "low"}})).await;
     request("last", json!("Bye.")).await;
-    let back = request("back", json!({"config": {"model": null}})).await;
+    let back = json!({"config": {"model": "claude-opus-5-5"}});
+    let back = request("back", back).await;
     request("again", json!("Back?")).await;
+    let gone = request("gone", json!({"config": {"model": null}})).await;
 
     assert_eq!(
         changed,
         (Outcome::Ok, Some(json!({"model": "claude-sonnet-5"})))
     );
-    let merged = json!({"model": "claude-sonnet-5", "effort": "low"});
-    assert_eq!(low, (Outcome::Ok, Some(merged)));
-    assert_eq!(back, (Outcome::Ok, Some(json!({"effort": "low"}))));
+    assert_eq!(low, (Outcome::Ok, Some(json!({"effort": "low"}))));
+    assert_eq!(back.0, Outcome::Ok);
+    let message = "config: missing field `model`";
+    assert_eq!(gone, (Outcome::Error, Some(json!({ "message": message }))));
+    let configs = configs(&host, SESSION).await;
+    let full = configs.iter().map(|config| config["full"] == true);
+    assert_eq!(full.collect::<Vec<_>>(), [true, true, false, true]);
     assert_eq!(
         asked_for(&provider),
         [
@@ -375,8 +381,9 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_changed_in_the_catalog_runs_as_changed_from_the_next_turn() {
-    let provider = serve(vec![answer("One."), answer("Two.")]).await;
+async fn an_agent_changed_in_the_catalog_reaches_a_path_that_asks_and_new_sessions() {
+    let answers = ["One.", "Two.", "Three.", "New."].map(answer);
+    let provider = serve(answers.into()).await;
     let dir = tempdir().unwrap();
     let catalog = Arc::new(Changing(Mutex::new(manifest(&provider.url))));
     let host = host(dir.path(), catalog.clone(), Some(Arc::new(Files)));
@@ -392,11 +399,20 @@ async fn an_agent_changed_in_the_catalog_runs_as_changed_from_the_next_turn() {
         .insert("default".into(), sonnet);
     send(&host, SESSION, "next", json!("Hi again.")).await;
     closed(&mut updates, BRANCH).await;
+    let read = json!({"config": {"agent": "default"}});
+    send(&host, SESSION, "read", read).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    send(&host, SESSION, "last", json!("Bye.")).await;
+    closed(&mut updates, BRANCH).await;
+    let mut fresh = turn_in(&host, "fresh", "default", json!("New?")).await;
+    closed(&mut fresh, BRANCH).await;
 
     assert_eq!(
         asked_for(&provider),
         [
             (json!("claude-opus-5-5"), json!("high")),
+            (json!("claude-opus-5-5"), json!("high")),
+            (json!("claude-sonnet-5"), json!("high")),
             (json!("claude-sonnet-5"), json!("high")),
         ]
     );
@@ -438,16 +454,8 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
         tools[1]["input_schema"]["properties"]["path"]["type"],
         "string"
     );
-    let tip = host
-        .branch(SESSION, &"main".into())
-        .await
-        .unwrap()
-        .unwrap()
-        .tip;
-    let path = host.path(SESSION, &tip.unwrap()).await.unwrap().into_iter();
-    let path = path.map(|node| serde_json::from_value(node.body).unwrap());
     let second = serde_json::from_slice(&requests[1]).unwrap();
-    (outcome, path.collect(), second)
+    (outcome, support::host::path(&host, SESSION).await, second)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -536,7 +544,7 @@ async fn two_servers_of_one_agent_may_not_offer_one_tool() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_config_request_needs_no_mcp_server_but_a_turn_does() {
+async fn a_path_whose_agents_server_is_down_starts_with_no_config() {
     let manifest = on_mcp("", "http://127.0.0.1:1/mcp", &["files"]);
     let dir = tempdir().unwrap();
     let host = host(dir.path(), Arc::new(manifest), None);
@@ -554,7 +562,8 @@ async fn a_config_request_needs_no_mcp_server_but_a_turn_does() {
             .starts_with("server files: "),
         "{reason}"
     );
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
+    assert!(configs(&host, SESSION).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -586,15 +595,7 @@ async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
     assert_eq!(image["type"], "image");
     let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="});
     assert_eq!(image["source"], source);
-    let tip = host
-        .branch(SESSION, &"main".into())
-        .await
-        .unwrap()
-        .unwrap()
-        .tip;
-    let first = host.path(SESSION, &tip.unwrap()).await.unwrap()[0]
-        .body
-        .clone();
+    let first = json!(path(&host, SESSION).await[0]);
     assert_eq!(first, asked);
 }
 
@@ -732,15 +733,7 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
         .as_str()
         .unwrap();
     assert!(named.ends_with(&format!("read_attachment, blob {notes_hash}.")));
-    let tip = host
-        .branch(SESSION, &"main".into())
-        .await
-        .unwrap()
-        .unwrap()
-        .tip;
-    let first = host.path(SESSION, &tip.unwrap()).await.unwrap()[0]
-        .body
-        .clone();
+    let first = json!(path(&host, SESSION).await[0]);
     assert_eq!(first["content"][1]["hash"], json!(notes_hash));
     assert_eq!(first["content"][1]["shown"], json!(false));
     assert_eq!(first["content"][2]["text"], json!(named));
@@ -780,14 +773,7 @@ async fn refused_then_answered(body: Value) -> (Outcome, Option<Value>) {
     send(&host, SESSION, "next", json!("Hi.")).await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let tip = host
-        .branch(SESSION, &"main".into())
-        .await
-        .unwrap()
-        .unwrap()
-        .tip;
-    let path = host.path(SESSION, &tip.unwrap()).await.unwrap();
-    assert_eq!(path.len(), 2);
+    assert_eq!(path(&host, SESSION).await.len(), 2);
     refused
 }
 
@@ -883,7 +869,7 @@ async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn model_calls_name_their_settings_by_hash_and_share_the_cache() {
+async fn model_calls_render_their_paths_config_and_share_the_cache() {
     let both = [reads_path(0, "t1", "a"), reads_path(1, "t2", "b")];
     let provider = serve(vec![asks(&both), answer("Both.")]).await;
     let names = (0..50).map(|n| format!("tool_{n:02}")).collect();
@@ -909,10 +895,11 @@ async fn model_calls_name_their_settings_by_hash_and_share_the_cache() {
     assert_eq!(bodies[0], bodies[1]);
     assert!(bodies[0].to_string().len() < 1024, "{}", bodies[0]);
     assert_eq!(bodies[0]["cache_key"], SESSION);
-    let hash = bodies[0]["settings"].as_str().unwrap();
-    let settings = blobs(dir.path()).get(hash).await.unwrap().unwrap();
-    let settings: Settings = serde_json::from_slice(&settings).unwrap();
-    assert_eq!((settings.system.len(), settings.tools.len()), (20_000, 52));
+    let config = &configs(&host, SESSION).await[0];
+    let hash = config["config"].as_str().unwrap();
+    let config = blobs(dir.path()).get(hash).await.unwrap().unwrap();
+    let config: Config = serde_json::from_slice(&config).unwrap();
+    assert_eq!((config.system.len(), config.tools.len()), (20_000, 52));
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);

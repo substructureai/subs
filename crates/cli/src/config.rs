@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use substructure::DECIDE;
 use substructure_agent::{
-    Agent, FILES, Llm, MCP, MODEL, Manifest, McpServer, Provider, RemoteExecutor, RemoteWorker,
-    Secret, TIMER, size,
+    AGENT, Agent, FILES, Llm, MCP, MODEL, Manifest, McpServer, Provider, RemoteExecutor,
+    RemoteWorker, Secret, TIMER, size,
 };
 
 #[derive(Debug, Deserialize)]
@@ -40,7 +40,7 @@ pub struct Config {
 }
 
 /// The kinds of call that always run here.
-const BUILT_IN: [&str; 5] = [MODEL, MCP, FILES, DECIDE, TIMER];
+const BUILT_IN: [&str; 6] = [MODEL, MCP, AGENT, FILES, DECIDE, TIMER];
 
 fn max_text_part() -> u64 {
     16 << 10

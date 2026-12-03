@@ -31,9 +31,9 @@ fn each_tool_call_and_result_must_pair_up() {
         ),
     ];
     let provider = Provider::Anthropic;
-    let (call, settings, none) = (model_call(provider), settings(provider), HashMap::new());
+    let (call, settings, none) = (model_call(), config(provider), HashMap::new());
     for (path, reason) in cases {
-        let rendered = render(&path, &call, &settings, &target(provider), &none);
+        let rendered = render(&path, &call, &settings, &target(provider, &settings), &none);
         assert_eq!(rendered, Err(Error::Failed(reason)));
     }
 }

@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
-use substructure_agent::{AgentExecutors, Catalog, McpExecutor, Message, Part, Toolbox, executors};
+use substructure_agent::{AgentExecutors, Catalog, Message, Part, Toolbox, executors};
 
 use super::provider::Answer;
 use super::sse;
@@ -19,12 +19,6 @@ pub const MAX_BLOB: u64 = 32 << 20;
 /// The blobs in the database in `dir`.
 pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
     Arc::new(SqliteBlobs::open(dir.join("sessions.db"), MAX_BLOB).unwrap())
-}
-
-/// A toolbox on `catalog` and `blobs`.
-pub fn toolbox(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>) -> Toolbox {
-    let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
-    Toolbox::new(catalog, blobs, Arc::new(mcp))
 }
 
 /// A host in `dir` on `catalog`, whose decisions `worker` makes, with the
@@ -107,7 +101,7 @@ pub async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
     host.apply(session, &"main".into(), send).await.unwrap();
 }
 
-/// The messages on `main` in `session`.
+/// The messages on `main` in `session`, without its config nodes.
 pub async fn path(host: &Host, session: &str) -> Vec<Message> {
     let tip = host
         .branch(session, &"main".into())
@@ -116,8 +110,21 @@ pub async fn path(host: &Host, session: &str) -> Vec<Message> {
         .unwrap()
         .tip;
     let path = host.path(session, &tip.unwrap()).await.unwrap().into_iter();
-    path.map(|node| serde_json::from_value(node.body).unwrap())
+    let messages = path.filter(|node| node.body.get("config").is_none());
+    messages
+        .map(|node| serde_json::from_value(node.body).unwrap())
         .collect()
+}
+
+/// The config nodes on `main` in `session`.
+pub async fn configs(host: &Host, session: &str) -> Vec<Value> {
+    let branch = host.branch(session, &"main".into()).await.unwrap();
+    let Some(tip) = branch.unwrap().tip else {
+        return Vec::new();
+    };
+    let path = host.path(session, &tip).await.unwrap().into_iter();
+    let configs = path.filter(|node| node.body.get("config").is_some());
+    configs.map(|node| node.body).collect()
 }
 
 pub async fn next(updates: &mut Updates) -> Update {

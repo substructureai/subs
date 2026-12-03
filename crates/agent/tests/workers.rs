@@ -13,14 +13,14 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome, Position, Reset};
 use substructure_agent::{
-    Actions, Agent, FILES, File, Kind, MCP, Manifest, McpServer, Message, Provider, Role, Settings,
-    State, Tool, Toolbox, Turn, Worker, command, user,
+    Actions, Agent, Config, FILES, File, Kind, MCP, Manifest, McpServer, Message, ModelCall,
+    Provider, Role, State, Tool, Toolbox, Turn, Worker, command, user,
 };
 use support::host::*;
 use support::llm;
 use support::provider::{Answer, serve};
 use support::sse;
-use support::{mcp, model, settings};
+use support::{config, mcp, model};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -40,15 +40,12 @@ impl Executor for ShowAll {
 impl ShowAll {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
-        let agent = self.0.agent(&turn.branch.worker).await?;
-        let limits = self.0.limits(&agent).await?;
-        let settings = self.0.settings(&agent, &limits).await?;
-        let call = self.0.model_call(&agent, &settings, &run.session);
-        let call = call.await?;
         let mut actions = Actions::new(&turn);
-        let Some(request) = &turn.request else {
+        let started = start(&self.0, run, &turn, &mut actions, |_| Ok(())).await?;
+        let (Some(request), Some(config)) = (&turn.request, started) else {
             return Ok(actions);
         };
+        let call = ModelCall::default();
         if !turn.model_asked() {
             actions.append(&user(request)?);
             actions.ask_model(&call);
@@ -56,7 +53,9 @@ impl ShowAll {
         for closed in &turn.closed {
             match closed.answer() {
                 Some(Ok(answer)) => {
-                    actions.follow(&answer, &settings, &mut State::default(), 0);
+                    let mut state = State::default();
+                    let follow = self.0.follow(&mut actions, &answer, &config, &mut state);
+                    follow.await?;
                 }
                 Some(Err(reason)) => actions.fail(reason),
                 None => {}
@@ -65,6 +64,30 @@ impl ShowAll {
         actions.ask_if_idle(&call);
         Ok(actions)
     }
+}
+
+/// The config of the turn's path, or with none, its agent's, read with an
+/// `agent` call, as `edit` changes it, appended. None while it is read.
+async fn start(
+    toolbox: &Toolbox,
+    run: &Run,
+    turn: &Turn,
+    actions: &mut Actions,
+    edit: impl FnOnce(&mut Config) -> Result<(), String>,
+) -> Result<Option<Config>, String> {
+    if let Some(config) = toolbox.config(run, turn.branch.tip.as_ref()).await? {
+        return Ok(Some(config));
+    }
+    let Some(agent) = toolbox
+        .read_agent(turn, actions, &turn.branch.worker)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let mut config = Config::of(&agent, 0)?;
+    edit(&mut config)?;
+    toolbox.configure(actions, &config, true).await?;
+    Ok(Some(config))
 }
 
 /// Names big text files in its own words, and offers `search_file`, run as
@@ -84,16 +107,16 @@ impl Executor for SearchBig {
 impl SearchBig {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
-        let agent = self.toolbox.agent(&turn.branch.worker).await?;
-        let limits = self.toolbox.limits(&agent).await?;
-        let mut settings = self.toolbox.settings(&agent, &limits).await?;
-        settings.offer(search_file(self.kind))?;
-        let call = self.toolbox.model_call(&agent, &settings, &run.session);
-        let call = call.await?;
         let mut actions = Actions::new(&turn);
-        let Some(request) = &turn.request else {
+        let own = |config: &mut Config| {
+            config.tools.retain(|tool| tool.name != "read_attachment");
+            config.offer(search_file(self.kind), false)
+        };
+        let started = start(&self.toolbox, run, &turn, &mut actions, own).await?;
+        let (Some(request), Some(config)) = (&turn.request, started) else {
             return Ok(actions);
         };
+        let call = ModelCall::default();
         if !turn.model_asked() {
             actions.append(&self.toolbox.attach(user(request)?, big).await?);
             actions.ask_model(&call);
@@ -101,7 +124,11 @@ impl SearchBig {
         for closed in &turn.closed {
             match (closed.answer(), closed.tool_result()) {
                 (Some(Ok(answer)), _) => {
-                    actions.follow(&answer, &settings, &mut State::default(), 0);
+                    let mut state = State::default();
+                    let follow = self
+                        .toolbox
+                        .follow(&mut actions, &answer, &config, &mut state);
+                    follow.await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, Some(result)) => actions.append(&result),
@@ -165,22 +192,19 @@ impl Executor for AskFirst {
 impl AskFirst {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
-        let agent = self.0.agent(&turn.branch.worker).await?;
-        let limits = self.0.limits(&agent).await?;
-        let settings = self.0.settings(&agent, &limits).await?;
-        let call = self.0.model_call(&agent, &settings, &run.session);
-        let call = call.await?;
+        let mut actions = Actions::new(&turn);
+        let started = start(&self.0, run, &turn, &mut actions, |_| Ok(())).await?;
+        let (Some(request), Some(config)) = (&turn.request, started) else {
+            return Ok(actions);
+        };
+        let call = ModelCall::default();
         let asking = |tool: &Tool| Tool {
             kind: INTERRUPT.into(),
             ..tool.clone()
         };
-        let ask = Settings {
-            tools: settings.tools.iter().map(asking).collect(),
-            ..settings.clone()
-        };
-        let mut actions = Actions::new(&turn);
-        let Some(request) = &turn.request else {
-            return Ok(actions);
+        let ask = Config {
+            tools: config.tools.iter().map(asking).collect(),
+            ..config.clone()
         };
         if !turn.model_asked() {
             actions.append(&user(request)?);
@@ -191,16 +215,22 @@ impl AskFirst {
             let id = asked["tool_call_id"].as_str().unwrap_or_default();
             match (closed.answer(), closed.call.kind.as_str()) {
                 (Some(Ok(answer)), _) => {
-                    actions.follow(&answer, &ask, &mut State::default(), 0);
+                    let mut state = State::default();
+                    let follow = self.0.follow(&mut actions, &answer, &ask, &mut state);
+                    follow.await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, INTERRUPT) if closed.outcome == Outcome::Ok => {
                     let name = asked["name"].as_str().unwrap_or_default();
-                    let tool = settings.tool(name).ok_or("no such tool")?;
+                    let tool = config.tool(name).ok_or("no such tool")?;
                     actions.run_tool(tool, id, &asked["arguments"]);
                 }
                 (None, INTERRUPT) => actions.append(&Message::failed(id, "The person said no.")),
-                (None, _) => actions.append(&closed.tool_result().ok_or("not a tool call")?),
+                (None, _) => {
+                    if let Some(result) = closed.tool_result() {
+                        actions.append(&result);
+                    }
+                }
             }
         }
         actions.ask_if_idle(&call);
@@ -211,7 +241,7 @@ impl AskFirst {
 /// Agent `default` on an Anthropic model block at `url`, with the tools of
 /// MCP server `mcp` if given, and the default worker's `max_inline` set.
 fn manifest(url: &str, mcp: Option<String>) -> Manifest {
-    let settings = settings(Provider::Anthropic);
+    let settings = config(Provider::Anthropic);
     let agent = Agent {
         effort: settings.effort,
         system: settings.system,
@@ -384,7 +414,7 @@ async fn survives(worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>) {
         .unwrap()
         .tip
         .unwrap();
-    let first = host.path(SESSION, &tip).await.unwrap()[0].id.clone();
+    let first = host.path(SESSION, &tip).await.unwrap()[1].id.clone();
     let reset = Action::Reset(Reset {
         branch: main.clone(),
         tip: Some(first),

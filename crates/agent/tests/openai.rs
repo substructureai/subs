@@ -3,16 +3,16 @@ mod support;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
-use substructure_agent::{Delta, Message, Parser, Part, Provider, Settings, Stop, Usage, render};
+use substructure_agent::{Config, Delta, Message, Parser, Part, Provider, Stop, Usage, render};
 use support::*;
 
-fn request(path: &[Message], settings: &Settings) -> Value {
+fn request(path: &[Message], settings: &Config) -> Value {
     serde_json::from_slice(
         &render(
             path,
-            &model_call(Provider::Openai),
+            &model_call(),
             settings,
-            &target(Provider::Openai),
+            &target(Provider::Openai, settings),
             &HashMap::new(),
         )
         .unwrap(),
@@ -56,7 +56,7 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_message() {
         stored,
         Message::tool("call_01", "mod a;"),
     ];
-    let request = request(&path, &settings(Provider::Openai));
+    let request = request(&path, &config(Provider::Openai));
     assert_eq!(
         request["messages"][2],
         json!({"role": "assistant", "content": [{"type": "text", "text": "I'll read it."}],
@@ -76,7 +76,7 @@ fn an_assistant_message_with_nothing_in_it_sends_empty_content() {
         assistant(Vec::new()),
         Message::user("Again"),
     ];
-    let request = request(&path, &settings(Provider::Openai));
+    let request = request(&path, &config(Provider::Openai));
     assert_eq!(request["messages"][2]["content"], "");
 }
 
@@ -112,12 +112,12 @@ fn any_index_and_token_count_parse() {
 #[test]
 fn a_tool_results_images_follow_the_tool_results_as_a_user_message() {
     let (path, contents) = attached(Provider::Openai);
-    let given = settings(Provider::Openai);
+    let given = config(Provider::Openai);
     let bytes = render(
         &path[..4],
-        &model_call(Provider::Openai),
+        &model_call(),
         &given,
-        &target(Provider::Openai),
+        &target(Provider::Openai, &given),
         &contents,
     )
     .unwrap();

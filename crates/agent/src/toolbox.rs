@@ -1,151 +1,128 @@
 use std::sync::Arc;
 
-use actor_host::Blobs;
+use actor_host::{Blobs, Run};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use substructure::{BRANCH, NodeId, Outcome};
 
 use crate::attachment::{File, file, output};
+use crate::blob::stored;
 use crate::error::say;
 use crate::{
-    Agent, Catalog, Closed, Limits, McpExecutor, Message, ModelCall, Part, Role, Settings,
-    Subagent, SubagentTools, Tool, subagent_tools,
+    AGENT, Actions, CALL_TOOL, Config, Message, Part, Resolved, Role, State, TOOL_SEARCH, Turn,
+    WAIT, fold, search,
 };
 
-/// What workers are built from: settings and models' limits by name,
-/// MCP servers' tools, and the blobs.
+/// What workers are built from: the blobs, and parts that read and write
+/// them.
 #[derive(Clone)]
 pub struct Toolbox {
-    catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
-    mcp: Arc<McpExecutor>,
 }
 
 impl Toolbox {
-    /// `mcp` lists servers' tools, and is best the executor that runs
-    /// `mcp` calls, so they share connections.
-    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, mcp: Arc<McpExecutor>) -> Self {
-        Self {
-            catalog,
-            blobs,
-            mcp,
-        }
+    pub fn new(blobs: Arc<dyn Blobs>) -> Self {
+        Self { blobs }
     }
 
-    pub async fn agent(&self, name: &str) -> Result<Agent, String> {
-        let agent = self.catalog.agent(name).await?;
-        agent.ok_or_else(|| format!("no agent is named {name}"))
+    pub fn blobs(&self) -> &dyn Blobs {
+        &*self.blobs
     }
 
-    /// The limits of `agent`'s model, as the catalog has them now.
-    pub async fn limits(&self, agent: &Agent) -> Result<Limits, String> {
-        let profile = self.catalog.model(&agent.llm, &agent.model).await?;
-        Ok(profile.limits(&agent.llm, &agent.model))
+    /// The config of the path to `tip`, as [`fold`] reads it.
+    pub async fn config(&self, run: &Run, tip: Option<&NodeId>) -> Result<Option<Config>, String> {
+        fold(run, &*self.blobs, tip).await
     }
 
-    /// `agent`'s settings: its system text, effort, cache TTL, MCP
-    /// servers' tools and what each is for, as [`server`](Self::server)
-    /// gives them, and `max_tokens`, by default its model's most, as
-    /// `limits` says. Refused if its model does not take its cache TTL, or
-    /// two tools have one name.
-    pub async fn settings(&self, agent: &Agent, limits: &Limits) -> Result<Settings, String> {
-        if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &limits.cache)
-            && !cache.contains(ttl)
-        {
-            let (model, cache) = (&agent.model, cache.join(" or "));
-            return Err(format!("{model} takes cache_ttl {cache}, not {ttl}"));
-        }
-        let mut settings = Settings {
-            system: agent.system.clone(),
-            max_tokens: agent.max_tokens.or(limits.max_output),
-            effort: agent.effort.clone(),
-            cache_ttl: agent.cache_ttl.clone(),
-            ..Settings::default()
-        };
-        let mut servers = agent.mcp.clone();
-        servers.sort();
-        let mut listed = Vec::new();
-        for name in servers {
-            let (tools, about) = self.server(&name).await?;
-            for tool in tools {
-                settings.offer(tool)?;
+    /// Stores `value` as JSON, keys sorted, and gives its hash: equal values
+    /// have one.
+    pub async fn store(&self, value: &impl Serialize) -> Result<String, String> {
+        let value = serde_json::to_value(value).map_err(say)?;
+        let bytes = serde_json::to_vec(&value).map_err(say)?;
+        Ok(self.blobs.put(bytes).await.map_err(say)?.hash)
+    }
+
+    /// The JSON stored as `hash`.
+    pub async fn load<T: DeserializeOwned>(&self, hash: &str) -> Result<T, String> {
+        serde_json::from_slice(&stored(&*self.blobs, hash).await?).map_err(say)
+    }
+
+    /// Appends `config` to the path: a full config, or an update of the
+    /// fields it has.
+    pub async fn configure(
+        &self,
+        actions: &mut Actions,
+        config: &impl Serialize,
+        full: bool,
+    ) -> Result<(), String> {
+        actions.config(&self.store(config).await?, full);
+        Ok(())
+    }
+
+    /// Agent `name`, as an `agent` call under the turn's request reads it:
+    /// none while it runs, after making it if it is not made. Refused if it
+    /// failed.
+    pub async fn read_agent(
+        &self,
+        turn: &Turn,
+        actions: &mut Actions,
+        name: &str,
+    ) -> Result<Option<Resolved>, String> {
+        let read = turn.closed.iter().find(|closed| closed.call.kind == AGENT);
+        match read {
+            Some(read) if read.outcome == Outcome::Ok => {
+                let hash = read.result["blob"].as_str().unwrap_or_default();
+                Ok(Some(self.load(hash).await?))
             }
-            listed.extend(about.map(|about| format!("- {name}: {}", about.trim())));
-        }
-        if !listed.is_empty() {
-            settings.servers = format!("MCP servers:\n{}", listed.join("\n"));
-        }
-        Ok(settings)
-    }
-
-    /// MCP server `name`'s tools, as its settings say: those it `include`s,
-    /// or all, but those it `exclude`s. And what a model is told it is for: its
-    /// `description`, or else what it said of itself. Refused if `include`
-    /// or `exclude` names a tool it does not have.
-    pub async fn server(&self, name: &str) -> Result<(Vec<Tool>, Option<String>), String> {
-        let (server, tools, instructions) = self.mcp.listed(name).await?;
-        for (setting, names) in [("include", &server.include), ("exclude", &server.exclude)] {
-            if let Some(unknown) = names.iter().find(|n| !tools.iter().any(|t| t.name == **n)) {
-                return Err(format!(
-                    "[mcp.{name}] {setting}: no tool is named {unknown}"
-                ));
+            Some(read) => Err(read.reason()),
+            None if turn.made(AGENT) => Ok(None),
+            None => {
+                actions.call(AGENT, json!({ "agent": name }));
+                Ok(None)
             }
         }
-        let tools = tools.into_iter().filter(|tool| {
-            (server.include.is_empty() || server.include.contains(&tool.name))
-                && !server.exclude.contains(&tool.name)
-        });
-        Ok((tools.collect(), server.description.or(instructions)))
     }
 
-    /// The tools that call `agent`'s subagents, as [`subagent_tools`]
-    /// makes them, each described as `agent` says, or else as it says of
-    /// itself. Refused if one is not an agent.
-    pub async fn subagents(
+    /// Appends the model's `answer`, then runs each tool call with the tool
+    /// of that name in `config`, sent or deferred, or gives it a failed
+    /// result if there is none. A `call_tool` runs as
+    /// [`Actions::call_tool`] says, and a `tool_search` is answered with
+    /// [`search`], attached as `config` says. Subagents start as `state`
+    /// says, a forked one at the node before the answer. An answer with no
+    /// tool calls finishes the request.
+    pub async fn follow(
         &self,
-        agent: &Agent,
-        tools: SubagentTools,
-    ) -> Result<Vec<Tool>, String> {
-        let mut described = Vec::new();
-        for subagent in &agent.subagents {
-            let own = self.agent(&subagent.agent).await?.description;
-            described.push(Subagent {
-                description: subagent.description.clone().or(own),
-                ..subagent.clone()
-            });
+        actions: &mut Actions,
+        answer: &Message,
+        config: &Config,
+        state: &mut State,
+    ) -> Result<(), String> {
+        let before = actions.tip();
+        actions.append(answer);
+        let tool_calls = answer.tool_calls();
+        if tool_calls.is_empty() {
+            actions.finish(answer);
         }
-        Ok(subagent_tools(&described, tools))
-    }
-
-    /// A call of `agent`'s model with `settings`, which it stores.
-    /// `cache_key` is OpenAI's, such as the session.
-    pub async fn model_call(
-        &self,
-        agent: &Agent,
-        settings: &Settings,
-        cache_key: &str,
-    ) -> Result<ModelCall, String> {
-        Ok(ModelCall {
-            llm: agent.llm.clone(),
-            model: agent.model.clone(),
-            settings: self.store(settings).await?,
-            cache_key: Some(cache_key.to_owned()),
-        })
-    }
-
-    /// Stores `settings`, and gives their hash: equal settings have one.
-    pub async fn store(&self, settings: &Settings) -> Result<String, String> {
-        let stored = self.blobs.put(settings.bytes()).await.map_err(say)?;
-        Ok(stored.hash)
-    }
-
-    /// The settings stored as `hash`.
-    pub async fn load(&self, hash: &str) -> Result<Settings, String> {
-        Settings::load(&*self.blobs, hash).await
-    }
-
-    /// The settings the model call `closed` was made with: the tools its
-    /// answer may call, and how each runs.
-    pub async fn offered(&self, closed: &Closed) -> Result<Settings, String> {
-        let call: ModelCall = serde_json::from_value(closed.body.clone()).map_err(say)?;
-        self.load(&call.settings).await
+        for (id, name, arguments) in tool_calls {
+            match config.tool(name) {
+                Some(tool) if tool.kind == BRANCH => {
+                    let at = before.clone();
+                    actions.run_subagent(tool, id, &arguments, at, config, state)
+                }
+                Some(tool) if tool.kind == WAIT => actions.wait(tool, id, &arguments, state),
+                Some(tool) if tool.kind == TOOL_SEARCH => {
+                    let found = search(id, &arguments, config);
+                    let shown = &mut state.shown;
+                    let found = self.attach(found, |file| config.not_shown(file, shown));
+                    actions.append(&found.await?);
+                }
+                Some(tool) if tool.kind == CALL_TOOL => actions.call_tool(id, &arguments, config),
+                Some(tool) => actions.run_tool(tool, id, &arguments),
+                None => actions.append(&Message::failed(id, format!("no tool is named {name}"))),
+            }
+        }
+        Ok(())
     }
 
     /// `message` with each file's size read from the blobs. A file

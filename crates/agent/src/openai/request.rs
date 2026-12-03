@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::blob::{Sent, sent};
-use crate::{Contents, Error, Message, ModelCall, Role, Settings};
+use crate::{Config, Contents, Error, Message, ModelCall, Role};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
 #[derive(Serialize)]
@@ -25,30 +25,28 @@ struct Request<'a> {
     messages: Vec<Value>,
 }
 
-/// Deferred tools are left out: a search tells the model of them.
 pub fn render(
     path: &[Message],
     call: &ModelCall,
-    settings: &Settings,
+    config: &Config,
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
-    let system = settings.system_text();
+    let system = config.system_text();
     let system = (!system.is_empty()).then(|| json!({"role": "system", "content": system}));
     let request = Request {
-        model: &call.model,
-        max_completion_tokens: settings.max_tokens,
-        reasoning_effort: settings.effort.as_deref(),
+        model: &config.model,
+        max_completion_tokens: config.max_tokens,
+        reasoning_effort: config.effort.as_deref(),
         prompt_cache_key: call.cache_key.as_deref(),
-        prompt_cache_retention: settings
+        prompt_cache_retention: config
             .cache_ttl
             .as_ref()
             .map(|ttl| if ttl == "24h" { "24h" } else { "in_memory" }),
         stream: true,
         stream_options: json!({"include_usage": true}),
-        tools: settings
+        tools: config
             .tools
             .iter()
-            .filter(|tool| !tool.defer)
             .map(|t| {
                 json!({"type": "function", "function": {
                     "name": t.name, "description": t.description, "parameters": t.input_schema,

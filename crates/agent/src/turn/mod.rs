@@ -165,9 +165,14 @@ impl Turn {
         call.parent.as_ref() == Some(&self.id) && call.kind != DECIDE
     }
 
+    /// A call of `kind` has been made under the request.
+    pub fn made(&self, kind: &str) -> bool {
+        self.made.iter().any(|(call, _)| call.kind == kind)
+    }
+
     /// The model has been asked for this request.
     pub fn model_asked(&self) -> bool {
-        self.made.iter().any(|(call, _)| call.kind == MODEL)
+        self.made(MODEL)
     }
 
     /// A summary has been asked for, to compact the branch.
@@ -193,6 +198,11 @@ impl Turn {
 }
 
 impl Closed {
+    /// Why it failed: its close body's `message`, or else its text.
+    pub fn reason(&self) -> String {
+        reason(&self.result)
+    }
+
     /// A model call's answer, or why it has none. None for any other call.
     pub fn answer(&self) -> Option<Result<Message, String>> {
         if self.call.kind != MODEL {
@@ -278,15 +288,17 @@ pub fn said(body: &Value) -> String {
     text.collect::<Vec<_>>().join("\n")
 }
 
-/// The messages on the path to node `tip` in `run`'s session.
+/// The messages on the path to node `tip` in `run`'s session, passing
+/// over config nodes.
 pub async fn path(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Message>, String> {
     let Some(tip) = tip else {
         return Ok(Vec::new());
     };
     let nodes = run.host.path(&run.session, tip).await.map_err(say)?;
-    let messages = nodes
+    let nodes = nodes
         .into_iter()
-        .map(|node| serde_json::from_value(node.body));
+        .filter(|node| node.body.get("config").is_none());
+    let messages = nodes.map(|node| serde_json::from_value(node.body));
     messages.collect::<Result<_, _>>().map_err(say)
 }
 

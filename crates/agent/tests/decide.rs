@@ -2,17 +2,17 @@ mod support;
 
 use std::sync::Arc;
 
-use actor_host::{Blob, Run};
+use actor_host::Run;
 
 use serde_json::{Value, json};
 use substructure::{
     Action, BRANCH, Branch, Call, DECIDE, Event, NewCall, Node, NodeId, Outcome, Time,
 };
 use substructure_agent::{
-    Context, FILES, File, Limits, MCP, MODEL, Manifest, Message, Mode, ModelCall, Part, Provider,
-    Role, Rules, Settings, State, Subagent, Turn, Worker, read_attachment, subagent_tools,
+    Actions, Config, Context, FILES, File, MCP, MODEL, Manifest, Message, Mode, Part, Profile,
+    Provider, Role, State, Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tools,
 };
-use support::host::{SESSION, blobs, host_with, toolbox};
+use support::host::{SESSION, blobs, host_with};
 use support::*;
 use tempfile::tempdir;
 
@@ -21,7 +21,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// What the default worker does for request `turn` on `main` at `tip`.
 async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
-    let worker = Worker(toolbox(Arc::new(Manifest::default()), blobs(dir.path())));
+    let worker = Worker(Toolbox::new(blobs(dir.path())));
     let branch = Branch {
         name: "main".into(),
         tip: Some(tip.into()),
@@ -29,14 +29,6 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     };
     let mut turn = Turn::new(branch, "turn".into(), context, new);
     turn.keep_answers(unanswered(context.iter().chain(new), tip));
-    let rules = Rules {
-        limits: Limits::default(),
-        text: None,
-        max_depth: 2,
-        subagent_tools: Default::default(),
-        compact_at: 0.8,
-    };
-    blobs(dir.path()).put(offered().bytes()).await.unwrap();
     blobs(dir.path()).put(PNG.to_vec()).await.unwrap();
     let run = Run {
         host: host_with(
@@ -50,11 +42,11 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         body: Value::Null,
         attempt: 1,
     };
-    let mut state = State::default();
-    let actions = worker
-        .turn(&run, &turn, &model_call(), &rules, &mut state)
-        .await;
-    actions.unwrap().list
+    let mut actions = Actions::new(&turn);
+    let (config, mut state) = (offered(), State::default());
+    let turned = worker.turn(&run, &turn, &mut actions, &config, &mut state);
+    turned.await.unwrap();
+    actions.list
 }
 
 /// The tool calls of the last answer on the path to `tip`, the nodes
@@ -84,31 +76,22 @@ fn unanswered<'a>(events: impl Iterator<Item = &'a Event>, tip: &str) -> Vec<Str
     calls.filter(|id| !answered.contains(id)).collect()
 }
 
-/// The settings the model is asked with, and a subagent `helper` forked
-/// from the caller's path.
-fn offered() -> Settings {
-    let mut settings = settings(Provider::Anthropic);
-    settings.offer(read_attachment()).unwrap();
+/// The path's config, with a subagent `helper` forked from the caller's
+/// path.
+fn offered() -> Config {
+    let mut config = config(Provider::Anthropic);
+    config.offer(read_attachment(), false).unwrap();
     let helper = Subagent {
         agent: "helper".into(),
         description: None,
         context: Context::Fork,
         mode: Mode::Blocking,
     };
-    for tool in subagent_tools(&[helper], Default::default()) {
-        settings.offer(tool).unwrap();
+    for tool in subagent_tools(std::slice::from_ref(&helper), Default::default()) {
+        config.offer(tool, false).unwrap();
     }
-    settings
-}
-
-/// A call of the model with `offered`, stored.
-fn model_call() -> ModelCall {
-    ModelCall {
-        llm: "claude".into(),
-        model: model(Provider::Anthropic).into(),
-        settings: Blob::new(&offered().bytes()).hash,
-        cache_key: None,
-    }
+    config.subagents.push(helper);
+    config
 }
 
 fn call(id: &str, kind: &str, from: Option<&str>) -> Call {
@@ -387,15 +370,12 @@ async fn a_fork_counts_what_its_decision_showed_before_it_started() {
 
 #[test]
 fn counts_past_the_largest_number_saturate() {
-    let rules = Rules {
-        limits: Limits {
+    let config = Config {
+        limits: Profile {
             max_request: Some(1 << 20),
-            ..Limits::default()
+            ..Profile::default()
         },
-        text: None,
-        max_depth: 2,
-        subagent_tools: Default::default(),
-        compact_at: 0.8,
+        ..config(Provider::Anthropic)
     };
     let png = File {
         hash: "h",
@@ -403,7 +383,7 @@ fn counts_past_the_largest_number_saturate() {
         name: None,
         bytes: PNG,
     };
-    let named = rules.not_shown(&png, &mut { u64::MAX });
+    let named = config.not_shown(&png, &mut { u64::MAX });
     assert_eq!(
         named.as_deref(),
         Some("A file (image/png, 8 bytes) is not shown.")
@@ -414,7 +394,7 @@ fn counts_past_the_largest_number_saturate() {
         body: read,
         ..Default::default()
     })];
-    rules.clamp(&mut actions);
+    config.clamp(&mut actions);
     let Action::Call(call) = &actions[0] else {
         unreachable!()
     };

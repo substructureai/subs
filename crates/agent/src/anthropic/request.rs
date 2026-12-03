@@ -3,7 +3,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::blob::{Sent, sent};
-use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role, Settings, Target, Tool};
+use crate::{Config, Contents, Error, Message, Part, Provider, Role, Target, Tool};
 
 /// The beta that lets a request say what to do with reasoning bound to
 /// another prefix.
@@ -50,17 +50,15 @@ enum Block<'a> {
 /// or before an answer.
 pub fn render(
     path: &[Message],
-    call: &ModelCall,
-    settings: &Settings,
+    config: &Config,
     target: &Target,
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
-    let mut system: Vec<Value> = match settings.system_text() {
+    let mut system: Vec<Value> = match config.system_text() {
         text if text.is_empty() => Vec::new(),
         text => vec![json!({"type": "text", "text": text})],
     };
-    let tools = settings.tools.iter().filter(|tool| !tool.defer);
-    let mut tools: Vec<Value> = tools.map(Tool::seen).collect();
+    let mut tools: Vec<Value> = config.tools.iter().map(Tool::seen).collect();
     let mut messages = turns(path, &target.binding, contents)?;
     for (at, turn) in messages.iter().enumerate() {
         let after_user = at > 0 && messages[at - 1].role == "user";
@@ -74,7 +72,7 @@ pub fn render(
         }
     }
 
-    let cache = match &settings.cache_ttl {
+    let cache = match &config.cache_ttl {
         Some(ttl) => json!({"type": "ephemeral", "ttl": ttl}),
         None => json!({"type": "ephemeral"}),
     };
@@ -90,13 +88,13 @@ pub fn render(
     breakpoint(tools.last_mut(), &cache);
 
     let request = Request {
-        model: &call.model,
-        max_tokens: settings.max_tokens,
-        thinking: settings.effort.as_ref().map(|_| match target.drop_block {
+        model: &config.model,
+        max_tokens: config.max_tokens,
+        thinking: config.effort.as_ref().map(|_| match target.drop_block {
             true => json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}),
             false => json!({"type": "adaptive"}),
         }),
-        output_config: settings
+        output_config: config
             .effort
             .as_ref()
             .map(|effort| json!({ "effort": effort })),
