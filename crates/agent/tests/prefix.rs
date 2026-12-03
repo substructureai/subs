@@ -129,11 +129,10 @@ async fn a_config_change_replaces_only_the_fields_it_names() {
     let says = [says("T1", "One."), says("T2", "Two."), says("T3", "Three.")];
     let provider = serve(says.into()).await;
     let lead = Agent {
-        subagents: vec![forked("helper")],
+        subagents: vec![forked("default")],
         ..agent("First.")
     };
-    let agents = vec![("default", lead), ("helper", agent("You help."))];
-    let catalog = changing(&provider.url, agents);
+    let catalog = changing(&provider.url, vec![("default", lead)]);
     let dir = tempdir().unwrap();
     let host = host_on(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
@@ -151,7 +150,7 @@ async fn a_config_change_replaces_only_the_fields_it_names() {
     ask(&host, &mut updates, "three", "Three?").await;
 
     let sent = provider.sent();
-    assert_eq!(tools(&sent[0]), ["helper"]);
+    assert_eq!(tools(&sent[0]), ["default"]);
     assert_eq!(sent[1]["output_config"]["effort"], "low");
     assert_eq!(sent[1]["system"], sent[0]["system"]);
     assert_eq!(tools(&sent[1]), tools(&sent[0]));
@@ -274,15 +273,8 @@ async fn a_branch_keeps_the_tools_an_mcp_server_had_and_a_gone_one_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_of_another_agent_keeps_its_callers_config_and_reasoning() {
-    let provider = serve(vec![
-        says("T1", "One."),
-        calls("T2", "helper", r#"{"task": "Look."}"#),
-        calls("H1", "nothing", "{}"),
-        says("H2", "Looked."),
-        says("T3", "Done."),
-    ])
-    .await;
+async fn a_forked_subagent_of_another_agent_fails_the_agent_call() {
+    let provider = serve(vec![]).await;
     let lead = Agent {
         subagents: vec![forked("helper")],
         ..agent("You lead.")
@@ -290,17 +282,13 @@ async fn a_forked_subagent_of_another_agent_keeps_its_callers_config_and_reasoni
     let agents = vec![("lead", lead), ("helper", agent("You help."))];
     let dir = tempdir().unwrap();
     let host = host_on(dir.path(), changing(&provider.url, agents));
-    let mut updates = ask_new(&host, SESSION, "lead", "One?").await;
+    let mut updates = turn_in(&host, SESSION, "lead", json!("One?")).await;
 
-    delegate(&host, &mut updates).await;
-
-    let sent = provider.sent();
-    assert_eq!(sent[2]["system"][0]["text"], "You lead.");
-    assert_eq!(thoughts(&sent[2]), ["T1"]);
-    assert_eq!(thoughts(&sent[3]), ["T1", "H1"]);
-    assert_eq!(thoughts(&sent[4]), ["T1", "T2"]);
-    let requests = provider.requests.lock().unwrap();
-    assert_extends(&requests[2], &requests[1]);
+    let (outcome, body) = closed(&mut updates, BRANCH).await;
+    assert_eq!(outcome, Outcome::Error);
+    let reason = body.unwrap()["message"].to_string();
+    assert!(reason.contains("lead forks helper"), "{reason}");
+    assert!(provider.sent().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

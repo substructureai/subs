@@ -9,8 +9,8 @@ use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use rmcp::ServiceError;
 use rmcp::model::{
-    AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock, ImageContent,
-    ProtocolVersion, ResourceContents, SubscriptionFilter,
+    AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ClientRequest, ContentBlock,
+    ImageContent, PingRequest, ProtocolVersion, ResourceContents, SubscriptionFilter,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
@@ -34,7 +34,9 @@ const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 /// change. A result closes with all its parts, each file and each text over
 /// `max_text_part` bytes put in `blobs`. It lists a server's tools through
 /// the connection's cache, which keeps a list for the `ttlMs` the server
-/// sent with it, none without, and drops it on `tools/list_changed`.
+/// sent with it, none without, and drops it on `tools/list_changed`. A list
+/// past its TTL that can't be listed again is used as it was, with a
+/// warning; a server with none fails.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
@@ -78,6 +80,19 @@ impl McpExecutor {
                 ..Tool::new(&tool.name, description, schema, MCP)
             }
         });
+        let ping = ClientRequest::PingRequest(PingRequest {
+            method: Default::default(),
+            extensions: Default::default(),
+        });
+        if !matches!(
+            timeout(settings.timeout, session.send_request(ping)).await,
+            Ok(Ok(_))
+        ) {
+            tracing::warn!(
+                server = name,
+                "unreachable: its tools are as it last listed them"
+            );
+        }
         let instructions = session
             .peer_info()
             .and_then(|info| info.instructions.clone());

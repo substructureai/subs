@@ -9,13 +9,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actor_host::{Blobs, Executor, Host, Run};
+use actor_host::{Executor, Host, Run};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Call, Command, Fork, NodeId, Outcome};
 use substructure_agent::{
     AGENT, Actions, Agent, AgentExecutor, Catalog, Config, Context, Manifest, McpExecutor,
-    McpServer, Message, Mode, ModelCall, Provider, Subagent, Turn, Worker, command, fold, user,
+    McpServer, Message, Mode, ModelCall, Profile, Provider, Subagent, Turn, Worker, command, fold,
+    user,
 };
 use support::host::*;
 use support::mcp::Changes;
@@ -230,9 +231,9 @@ async fn a_worker_edits_a_subagents_proposed_config_and_its_request_uses_it() {
     );
 }
 
-/// A worker with no base: it reads its agent with an `agent` call, and
-/// makes its path's config from the call's close alone, as plain JSON.
-struct Plain(Arc<dyn Blobs>);
+/// A worker with no base: it starts its path with the config an `agent`
+/// call closes with.
+struct Plain;
 
 #[async_trait]
 impl Executor for Plain {
@@ -249,30 +250,16 @@ impl Plain {
             return Ok(actions);
         };
         if !turn.made(AGENT) {
-            actions.call(AGENT, json!({ "agent": turn.branch.worker }));
+            actions.call(AGENT, json!({"agent": turn.branch.worker, "depth": 0}));
         }
         for closed in &turn.closed {
             if closed.call.kind == AGENT {
-                let hash = closed.result["blob"].as_str().unwrap();
-                let bytes = self.0.get(hash).await.unwrap().unwrap();
-                let read: Value = serde_json::from_slice(&bytes).unwrap();
-                let servers = read["servers"].as_array().unwrap();
-                let tools: Vec<&Value> = servers
-                    .iter()
-                    .flat_map(|server| server["tools"].as_array().unwrap())
-                    .collect();
-                let agent = &read["agent"];
-                let config = json!({
-                    "llm": agent["llm"],
-                    "model": agent["model"],
-                    "system": agent["system"],
-                    "tools": tools,
-                    "max_tokens": read["limits"]["max_output"],
-                });
-                let stored = self.0.put(serde_json::to_vec(&config).unwrap()).await;
-                actions.config(&stored.unwrap().hash, true);
+                actions.config(closed.result["blob"].as_str().unwrap(), true);
                 actions.append(&user(request)?);
-                actions.ask_model(&ModelCall::default());
+                let call = ModelCall {
+                    cache_key: Some(run.session.clone()),
+                };
+                actions.ask_model(&call);
             }
             if let Some(answer) = closed.answer() {
                 let answer = answer?;
@@ -287,10 +274,24 @@ impl Plain {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_agent_call() {
     let provider = serve(vec![answer("One."), answer("One.")]).await;
-    let manifest = Arc::new(manifest(&provider.url, Some(mcp::serve().await)));
+    let server = mcp::serve_saying(vec!["ls".into()], Some("Lists files.")).await;
+    let mut manifest = manifest(&provider.url, Some(server));
+    let helper = Subagent {
+        agent: "helper".into(),
+        description: None,
+        context: Context::Fresh,
+        mode: Mode::Detached,
+    };
+    let lead = manifest.agents.get_mut("default").unwrap();
+    (lead.defer, lead.subagents) = (true, vec![helper]);
+    let helps = Agent {
+        description: Some("Helps.".into()),
+        ..Agent::new("claude", "claude-opus-5-5")
+    };
+    manifest.agents.insert("helper".into(), helps);
+    let manifest = Arc::new(manifest);
     let (plain, default) = (tempdir().unwrap(), tempdir().unwrap());
-    let blobs = blobs(plain.path());
-    let worker = move |_| Arc::new(Plain(blobs)) as Arc<dyn Executor>;
+    let worker = move |_| Arc::new(Plain) as Arc<dyn Executor>;
     let plain = host_with(plain.path(), manifest.clone(), worker, vec![]);
     let default = default_worker(default.path(), manifest);
 
@@ -299,7 +300,9 @@ async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_
         assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     }
 
-    assert_eq!(tools(&provider.sent()[0]), ["ls", "read"]);
+    let sent = &provider.sent()[0];
+    assert_eq!(tools(sent), ["call_tool", "helper", "tool_search", "wait"]);
+    assert!(sent["system"].to_string().contains("- one: Lists files."));
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests[0], requests[1]);
 }
@@ -312,9 +315,8 @@ async fn read_agent(catalog: Arc<dyn Catalog>, mcp: Arc<McpExecutor>, dir: &Path
         blobs,
         mcp,
     };
-    let read = reader.read("default").await.unwrap();
-    let tools = read.servers.iter().flat_map(|server| &server.tools);
-    tools.map(|tool| tool.name.clone()).collect()
+    let read = reader.read(&json!({"agent": "default"})).await.unwrap();
+    read.tools.into_iter().map(|tool| tool.name).collect()
 }
 
 fn listing(ttl_ms: Option<u64>) -> Changes {
@@ -378,4 +380,184 @@ async fn a_list_change_reaches_the_next_agent_call_and_no_running_path() {
     let sent = provider.sent();
     let tools: Vec<Vec<&str>> = sent.iter().map(tools).collect();
     assert_eq!(tools, [vec!["a"], vec!["a"], vec!["a"], vec!["b"]]);
+}
+
+/// Agent `default` on Anthropic block `claude` at `url`, whose models are
+/// `big`, which writes 100,000 tokens, and `small`, which writes 8,000.
+fn houses(url: &str, agent: Agent, server: Option<String>) -> Manifest {
+    let mut manifest = manifest(url, server);
+    let claude = manifest.llms.get_mut("claude").unwrap();
+    for (model, context, max_output) in [("big", 1_000_000, 100_000), ("small", 100_000, 8_000)] {
+        let profile = Profile {
+            context: Some(context),
+            max_output: Some(max_output),
+            ..Profile::default()
+        };
+        claude.models.insert(model.into(), profile);
+    }
+    let agent = Agent {
+        mcp: manifest.agents["default"].mcp.clone(),
+        ..agent
+    };
+    manifest.agents.insert("default".into(), agent);
+    manifest
+}
+
+/// Sends the first request in `SESSION`, to agent `default`.
+async fn start(host: &Arc<Host>, body: Value) -> Outcome {
+    let mut updates = turn_in(host, SESSION, "default", body).await;
+    closed(&mut updates, BRANCH).await.0
+}
+
+/// The config of `session`'s main branch.
+async fn config_of(host: &Arc<Host>, dir: &Path, session: &str) -> Config {
+    let main = tip(host, session, "main").await;
+    let config = fold(&run(host, session), &*blobs(dir), main.as_ref()).await;
+    config.unwrap().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clients_tools_replace_only_the_clients_tools() {
+    let provider = serve(["One.", "Two.", "Three."].map(answer).into()).await;
+    let catalog = houses(
+        &provider.url,
+        Agent::new("claude", "big"),
+        Some(mcp::serve().await),
+    );
+    let dir = tempdir().unwrap();
+    let host = default_worker(dir.path(), Arc::new(catalog));
+    let tool = |name: &str| json!({"name": name, "input_schema": {"type": "object"}});
+    let offer = |names: &[&str]| {
+        let tools: Vec<Value> = names.iter().map(|name| tool(name)).collect();
+        json!({"config": {"tools": tools}})
+    };
+
+    assert_eq!(start(&host, offer(&["shot"])).await, Outcome::Ok);
+    assert_eq!(ask(&host, SESSION, "one", json!("One?")).await, Outcome::Ok);
+    assert_eq!(
+        ask(&host, SESSION, "b", offer(&["clip"])).await,
+        Outcome::Ok
+    );
+    assert_eq!(ask(&host, SESSION, "two", json!("Two?")).await, Outcome::Ok);
+    let theirs = json!({"name": "ls", "kind": "mcp", "server": "private", "input_schema": {}});
+    let theirs = json!({"config": {"tools": [theirs]}});
+    assert_eq!(ask(&host, SESSION, "c", theirs).await, Outcome::Error);
+    let clash = offer(&["read"]);
+    assert_eq!(ask(&host, SESSION, "d", clash).await, Outcome::Error);
+    assert_eq!(
+        ask(&host, SESSION, "three", json!("Three?")).await,
+        Outcome::Ok
+    );
+
+    let sent = provider.sent();
+    let tools: Vec<Vec<&str>> = sent.iter().map(tools).collect();
+    let usual = ["ls", "read", "read_attachment"];
+    assert_eq!(tools[0], [&usual[..], &["shot"]].concat());
+    assert_eq!(tools[1], [&["clip"], &usual[..]].concat());
+    assert_eq!(tools[2], tools[1]);
+    assert_eq!(configs(&host, SESSION).await.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_switch_takes_the_new_models_limits() {
+    let provider = serve(["One.", "Two.", "Three."].map(answer).into()).await;
+    let catalog = houses(&provider.url, Agent::new("claude", "big"), None);
+    let dir = tempdir().unwrap();
+    let host = default_worker(dir.path(), Arc::new(catalog));
+    assert_eq!(start(&host, json!("One?")).await, Outcome::Ok);
+    let config = config_of(&host, dir.path(), SESSION).await;
+    assert_eq!(config.max_inline, Some(400_000));
+
+    let small = json!({"config": {"model": "small", "max_depth": 3}});
+    assert_eq!(ask(&host, SESSION, "small", small).await, Outcome::Ok);
+    assert_eq!(ask(&host, SESSION, "two", json!("Two?")).await, Outcome::Ok);
+    let config = config_of(&host, dir.path(), SESSION).await;
+    assert_eq!(config.limits.context, Some(100_000));
+    assert_eq!((config.max_depth, config.max_inline), (3, Some(400_000)));
+    let more = json!({"config": {"model": "big", "max_tokens": 200_000}});
+    assert_eq!(ask(&host, SESSION, "more", more).await, Outcome::Error);
+    let less = json!({"config": {"model": "big", "max_tokens": 50_000}});
+    assert_eq!(ask(&host, SESSION, "less", less).await, Outcome::Ok);
+    assert_eq!(
+        ask(&host, SESSION, "three", json!("Three?")).await,
+        Outcome::Ok
+    );
+
+    let sent = provider.sent();
+    let models: Vec<(&Value, &Value)> = sent
+        .iter()
+        .map(|s| (&s["model"], &s["max_tokens"]))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            (&json!("big"), &json!(100_000)),
+            (&json!("small"), &json!(8_000)),
+            (&json!("big"), &json!(50_000))
+        ]
+    );
+    let config = config_of(&host, dir.path(), SESSION).await;
+    assert_eq!(config.limits.context, Some(1_000_000));
+    assert_eq!(config.limits.price, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_config_request_appends_nothing() {
+    let provider = serve(vec![answer("One.")]).await;
+    let catalog = houses(&provider.url, Agent::new("claude", "big"), None);
+    let dir = tempdir().unwrap();
+    let host = default_worker(dir.path(), Arc::new(catalog));
+    let refused = json!({"config": {"agent": "default", "max_tokens": 200_000}});
+    assert_eq!(start(&host, refused.clone()).await, Outcome::Error);
+    assert!(configs(&host, SESSION).await.is_empty());
+    assert_eq!(ask(&host, SESSION, "one", json!("One?")).await, Outcome::Ok);
+
+    let reads = [
+        refused,
+        json!({"config": {"agent": "default", "model": null}}),
+        json!({"config": {"model": "small", "max_tokens": 9_000}}),
+        json!({"config": {"limits": {}}}),
+    ];
+    for (n, read) in reads.into_iter().enumerate() {
+        let id = format!("bad{n}");
+        assert_eq!(ask(&host, SESSION, &id, read).await, Outcome::Error, "{n}");
+    }
+    assert_eq!(configs(&host, SESSION).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_server_fails_the_request() {
+    let provider = serve(vec![answer("One.")]).await;
+    let gone = Some("http://127.0.0.1:9/mcp".to_owned());
+    let catalog = houses(&provider.url, Agent::new("claude", "big"), gone);
+    let dir = tempdir().unwrap();
+    let host = default_worker(dir.path(), Arc::new(catalog));
+    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_call_lists_a_restarted_server_and_keeps_a_list_whose_server_is_gone() {
+    for ttl_ms in [None, Some(100)] {
+        let server = listing(ttl_ms);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = server.serve_on(listener);
+        let url = format!("http://{address}/mcp");
+        let catalog: Arc<dyn Catalog> = Arc::new(manifest("", Some(url)));
+        let dir = tempdir().unwrap();
+        let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
+        let mcp = Arc::new(mcp);
+        read_agent(catalog.clone(), mcp.clone(), dir.path()).await;
+
+        serving.abort();
+        let _ = serving.await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if ttl_ms.is_none() {
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            server.serve_on(listener);
+        }
+        let tools = read_agent(catalog, mcp, dir.path()).await;
+        assert_eq!(tools, ["a"], "{ttl_ms:?}");
+    }
 }

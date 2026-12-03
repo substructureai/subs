@@ -1,42 +1,13 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use substructure::{Action, Outcome};
 
+use crate::config;
 use crate::error::say;
-use crate::{
-    Agent, Closed, Config, FILES, File, Input, Kind, Message, Part, Profile, SubagentTools,
-};
+use crate::{Agent, Closed, Config, FILES, File, Input, Kind, Message, Part, SubagentTools};
 
 /// The most lines one `read_attachment` reads.
 const LINES: u64 = 2000;
-
-/// The default worker's rules, kept in a path's config.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Rules {
-    /// The largest text file sent whole, in bytes; none sends any whole.
-    /// A larger one is named, and read with `read_attachment`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_inline: Option<u64>,
-    /// Subagents are offered on a path less deep than this. A request from
-    /// outside is at depth 0, and a subagent's one below its caller's.
-    pub max_depth: u64,
-    pub subagent_tools: SubagentTools,
-    /// The share of the model's context a model call may use before the
-    /// path is compacted: above 0 and at most 1.
-    pub compact_at: f64,
-}
-
-impl Default for Rules {
-    fn default() -> Self {
-        Self {
-            max_inline: None,
-            max_depth: 2,
-            subagent_tools: SubagentTools::default(),
-            compact_at: 0.8,
-        }
-    }
-}
 
 /// The default worker's settings: `[agent.NAME.default]`.
 #[derive(Default, Deserialize)]
@@ -49,37 +20,35 @@ struct WorkerSettings {
     compact_at: Option<f64>,
 }
 
-impl Rules {
-    /// The rules for `agent` on a model of `profile`. Text is sent whole up
-    /// to `max_inline`, by default a tenth of the model's context at about
-    /// 4 bytes a token. `max_depth` is 2 and `compact_at` 0.8 unless given.
-    pub fn of(profile: &Profile, agent: &Agent) -> Result<Self, String> {
-        let settings = agent.workers.get("default").cloned();
-        let settings = serde_json::from_value(settings.unwrap_or(json!({})));
-        let WorkerSettings {
-            max_inline,
-            max_depth,
-            subagent_tools,
-            compact_at,
-        } = settings.map_err(|e| format!("[default] {}", say(e)))?;
-        let compact_at = compact_at.unwrap_or(0.8);
-        if !(compact_at > 0.0 && compact_at <= 1.0) {
-            let range = "a share of the context, above 0 and at most 1";
-            return Err(format!("[default] compact_at is {range}, not {compact_at}"));
-        }
-        let tenth = profile.context.map(|tokens| tokens / 10 * 4);
-        Ok(Self {
-            max_inline: max_inline.or(tenth),
-            max_depth: max_depth.unwrap_or(2),
-            subagent_tools,
-            compact_at,
-        })
+/// Sets `config`'s rules as `agent`'s settings for the default worker
+/// say, on a model of `config.limits`. Text is sent whole up to
+/// `max_inline`, by default a tenth of the model's context at about 4
+/// bytes a token.
+pub fn set_rules(config: &mut Config, agent: &Agent) -> Result<(), String> {
+    let settings = agent.workers.get("default").cloned();
+    let settings = serde_json::from_value(settings.unwrap_or(json!({})));
+    let WorkerSettings {
+        max_inline,
+        max_depth,
+        subagent_tools,
+        compact_at,
+    } = settings.map_err(|e| format!("[default] {}", say(e)))?;
+    let compact_at = compact_at.unwrap_or(config::compact_at());
+    if !(compact_at > 0.0 && compact_at <= 1.0) {
+        let range = "a share of the context, above 0 and at most 1";
+        return Err(format!("[default] compact_at is {range}, not {compact_at}"));
     }
+    let tenth = config.limits.context.map(|tokens| tokens / 10 * 4);
+    config.max_inline = max_inline.or(tenth);
+    config.max_depth = max_depth.unwrap_or(config::max_depth());
+    config.subagent_tools = subagent_tools;
+    config.compact_at = compact_at;
+    Ok(())
 }
 
 impl Config {
     /// The path is compacted after a model call that used `used` tokens:
-    /// more than `rules.compact_at` of the model's context. If the first call
+    /// more than `compact_at` of the model's context. If the first call
     /// after its last compaction used `first`, and that was more too, only
     /// once it has grown by a quarter of the context since. Never with no
     /// context known.
@@ -87,7 +56,7 @@ impl Config {
         let Some(context) = self.limits.context else {
             return false;
         };
-        let over = |used: u64| used as f64 > self.rules.compact_at * context as f64;
+        let over = |used: u64| used as f64 > self.compact_at * context as f64;
         let grown =
             first.is_none_or(|first| !over(first) || used >= first.saturating_add(context / 4));
         over(used) && grown
@@ -101,7 +70,7 @@ impl Config {
             .name
             .map_or("A file".into(), |name| format!("File {name}"));
         let (mime, hash) = (file.mime, file.hash);
-        let text = Kind::of(mime) == Some(Kind::Text) && self.rules.max_inline.is_some();
+        let text = Kind::of(mime) == Some(Kind::Text) && self.max_inline.is_some();
         match size {
             0 => format!("{name} ({mime}) is empty."),
             _ if text => format!(
@@ -126,7 +95,7 @@ impl Config {
         };
         let fits = match Kind::of(file.mime) {
             _ if size == 0 => return Some(self.name(file)),
-            Some(Kind::Text) if self.rules.max_inline.is_none_or(|max| size <= max) => return None,
+            Some(Kind::Text) if self.max_inline.is_none_or(|max| size <= max) => return None,
             Some(Kind::Text) => false,
             Some(Kind::Image) => fits(Input::Image, self.limits.max_image),
             Some(Kind::Pdf) => fits(Input::Pdf, self.limits.max_pdf),

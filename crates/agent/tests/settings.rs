@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use actor_host::Blobs;
+use serde_json::json;
 
 use substructure_agent::{
     Agent, AgentExecutor, Catalog, Config, Manifest, McpExecutor, McpServer, Profile, Provider,
@@ -58,7 +59,7 @@ async fn config_of(manifest: &Manifest, agent: &Agent, dir: &Path) -> Result<Con
         blobs,
         mcp,
     };
-    Config::of(&reader.read("default").await?, 0)
+    reader.read(&json!({"agent": "default"})).await
 }
 
 fn tool(name: &str, schema: &str) -> Tool {

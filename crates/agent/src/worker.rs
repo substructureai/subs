@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use substructure::{Command, NodeId};
 
+use crate::error::say;
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Config, Message, ModelCall, SUMMARISE, Toolbox, Turn, command, compacted, path,
-    summarise, summarises, user,
+    Actions, CLIENT, Config, Message, ModelCall, SUMMARISE, Tool, Toolbox, Turn, command,
+    compacted, fold, path, summarise, summarises, user,
 };
 
 /// What the summary of a path cut short by an overflow says of the rest.
@@ -18,8 +19,8 @@ const LEFT_OUT: &str = "It leaves out the last steps, which made the conversatio
 /// path. A path with none, a new session's or a fresh subagent's, starts
 /// with its branch's agent's, read with an `agent` call; a forked one has
 /// its caller's. Nothing else reads an agent but a `config` request that
-/// names one, so a catalog edit or an MCP server's new tools reach a path
-/// only when asked.
+/// names one, or a model, so a catalog edit or an MCP server's new tools
+/// reach a path only when asked.
 pub struct Worker(pub Toolbox);
 
 /// The default worker's state on a branch.
@@ -73,28 +74,23 @@ impl Worker {
         if let Some(request) = &turn.request {
             if summarises(request) {
                 actions = summarise(&turn);
-            } else if let Some(config) = self.config(run, &turn, &mut actions, state.depth).await? {
-                match request.get("config") {
-                    Some(change) => {
-                        if let Err(reason) = self.change(&mut actions, &config, change).await {
-                            actions.fail(reason);
-                        }
-                    }
-                    None => {
-                        self.turn(run, &turn, &mut actions, &config, &mut state)
-                            .await?
-                    }
+            } else if let Some(change) = request.get("config") {
+                let changed = self.change(run, &turn, &mut actions, change, state.depth);
+                if let Err(reason) = changed.await {
+                    actions.fail(reason);
                 }
+            } else if let Some(config) = self.config(run, &turn, &mut actions, state.depth).await? {
+                self.turn(run, &turn, &mut actions, &config, &mut state)
+                    .await?
             }
         }
         actions.state = Some(json!(state));
         Ok(actions)
     }
 
-    /// The config of the turn's path; or once an `agent` call has read the
-    /// agent its `config` request names, or with no config the branch's
-    /// agent, that agent's, as [`Config::of`] makes it for `depth`, which
-    /// it appends whole. None while the agent is read.
+    /// The config of the turn's path; with none, its branch's agent's for
+    /// `depth`, read with an `agent` call and appended whole. None while it
+    /// is read.
     pub async fn config(
         &self,
         run: &Run,
@@ -102,45 +98,106 @@ impl Worker {
         actions: &mut Actions,
         depth: u64,
     ) -> Result<Option<Config>, String> {
-        let config = self.0.config(run, turn.branch.tip.as_ref()).await?;
-        let named = turn.request.as_ref().map(|r| &r["config"]["agent"]);
-        let name = match (named.and_then(Value::as_str), &config) {
-            (Some(name), _) => name,
-            (None, None) => &turn.branch.worker,
-            (None, Some(_)) => return Ok(config),
-        };
-        let Some(resolved) = self.0.read_agent(turn, actions, name).await? else {
+        if let Some(config) = fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await? {
+            return Ok(Some(config));
+        }
+        let read = json!({"agent": turn.branch.worker, "depth": depth});
+        let Some((hash, config)) = self.0.read_agent(turn, actions, read).await? else {
             return Ok(None);
         };
-        let config = Config::of(&resolved, depth)?;
-        self.0.configure(actions, &config, true).await?;
+        actions.config(&hash, true);
         Ok(Some(config))
     }
 
-    /// Proposes `change`, but for the agent it names, as an update of
-    /// `config`, and finishes the request. One that changes the model block
-    /// or model is appended merged, as a whole config. Refused if it is not
-    /// an object, or merged is not a config.
+    /// Proposes what the `config` request `change` asks, and finishes it.
+    /// An agent it names is read for `depth` with an `agent` call, and
+    /// appended whole, as is the branch's agent's on a path with no config;
+    /// the rest is an update of the path's config. An `llm` or `model` is
+    /// read for the path's agent, and the update takes the `limits` and
+    /// `max_tokens` read with them, unless it asks `max_tokens`. Its `tools`
+    /// and `deferred` are a client's, and replace the client's in each.
+    /// Refused, with nothing appended, if it is not an object, asks
+    /// `limits`, or a tool that is not a client's, or merged is not a
+    /// config, or asks more `max_tokens` than the model writes.
     pub async fn change(
         &self,
+        run: &Run,
+        turn: &Turn,
         actions: &mut Actions,
-        config: &Config,
         change: &Value,
+        depth: u64,
     ) -> Result<(), String> {
         let mut update = change.as_object().cloned().ok_or("a config is an object")?;
-        if update
-            .remove("agent")
-            .is_some_and(|agent| !agent.is_string())
+        let named = match update.remove("agent") {
+            Some(Value::String(name)) => Some(name),
+            Some(_) => return Err("agent is an agent's name".into()),
+            None => None,
+        };
+        if update.contains_key("limits") {
+            return Err("limits are the model's, read with it".into());
+        }
+        let name = named.as_deref().unwrap_or(&turn.branch.worker);
+        let mut read = json!({"agent": name, "depth": depth});
+        for key in ["llm", "model"] {
+            match update.get(key) {
+                Some(Value::String(asked)) => read[key] = json!(asked),
+                Some(_) => return Err(format!("{key} is a name")),
+                None => {}
+            }
+        }
+        let asked = |key: &str| match update.get(key) {
+            Some(tools) => Vec::<Tool>::deserialize(tools).map(Some).map_err(say),
+            None => Ok(None),
+        };
+        let (tools, deferred) = (asked("tools")?, asked("deferred")?);
+        let theirs = |tool: &&Tool| tool.kind == CLIENT && tool.server.is_none();
+        if let Some(tool) = tools.iter().chain(&deferred).flatten().find(|t| !theirs(t)) {
+            return Err(format!("tool {} is not a client's", tool.name));
+        }
+        let path = fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await?;
+        let switch = update.contains_key("llm") || update.contains_key("model");
+        let (full, base) = match path {
+            Some(path) if named.is_none() && !switch => (None, path),
+            path => {
+                let Some((hash, config)) = self.0.read_agent(turn, actions, read).await? else {
+                    return Ok(());
+                };
+                match path {
+                    Some(path) if named.is_none() => {
+                        let read = serde_json::to_value(&config).map_err(say)?;
+                        for key in ["llm", "model", "limits", "max_tokens"] {
+                            if key != "max_tokens" || !update.contains_key(key) {
+                                update.insert(key.into(), read[key].clone());
+                            }
+                        }
+                        (None, path)
+                    }
+                    _ => {
+                        update.remove("llm");
+                        update.remove("model");
+                        (Some(hash), config)
+                    }
+                }
+            }
+        };
+        let offered = clients(base.clone(), tools, deferred)?;
+        for (key, offered) in [("tools", offered.tools), ("deferred", offered.deferred)] {
+            if update.contains_key(key) {
+                update.insert(key.into(), json!(offered));
+            }
+        }
+        let changed = base.merge(&Value::Object(update.clone()))?;
+        if let (Some(asked), Some(most)) = (changed.max_tokens, changed.limits.max_output)
+            && asked > most
         {
-            return Err("agent is an agent's name".into());
+            let model = &changed.model;
+            return Err(format!("{model} writes at most {most} tokens, not {asked}"));
+        }
+        if let Some(hash) = full {
+            actions.config(&hash, true);
         }
         if !update.is_empty() {
-            let update = Value::Object(update.clone());
-            let changed = config.merge(&update)?;
-            match update.get("llm").or(update.get("model")) {
-                Some(_) => self.0.configure(actions, &changed, true).await?,
-                None => self.0.configure(actions, &update, false).await?,
-            }
+            self.0.configure(actions, &update, false).await?;
         }
         actions.finish(update);
         Ok(())
@@ -254,6 +311,30 @@ impl Worker {
         config.clamp(&mut actions.list);
         Ok(())
     }
+}
+
+/// `config` with its client tools replaced by `tools`, if given, and its
+/// deferred ones by `deferred`. Refused if two tools have one name.
+fn clients(
+    mut config: Config,
+    tools: Option<Vec<Tool>>,
+    deferred: Option<Vec<Tool>>,
+) -> Result<Config, String> {
+    let theirs = |tool: &Tool| tool.kind == CLIENT;
+    if tools.is_some() {
+        config.tools.retain(|tool| !theirs(tool));
+    }
+    if deferred.is_some() {
+        config.deferred.retain(|tool| !theirs(tool));
+    }
+    for (asked, defer) in [(tools, false), (deferred, true)] {
+        for tool in asked.into_iter().flatten() {
+            config.offer(tool, defer)?;
+        }
+    }
+    config.tools.sort_by(|a, b| a.name.cmp(&b.name));
+    config.deferred.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(config)
 }
 
 #[async_trait]

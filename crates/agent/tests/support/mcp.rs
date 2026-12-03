@@ -13,6 +13,8 @@ use rmcp::service::{RequestContext, RoleServer, SubscriptionContext, Subscriptio
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Path {
@@ -126,16 +128,23 @@ pub async fn serve_saying(names: Vec<String>, instructions: Option<&str>) -> Str
 async fn on_a_port<S: ServerHandler + Clone>(
     server: impl Fn() -> S + Send + Sync + 'static,
 ) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    on(listener, server);
+    url
+}
+
+fn on<S: ServerHandler + Clone>(
+    listener: TcpListener,
+    server: impl Fn() -> S + Send + Sync + 'static,
+) -> JoinHandle<()> {
     let service: StreamableHttpService<S, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(server()),
         Default::default(),
         StreamableHttpServerConfig::default(),
     );
     let app = Router::new().nest_service("/mcp", service);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    url
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
 }
 
 /// A server whose tools may change: it counts how often it is listed,
@@ -170,6 +179,12 @@ impl Changes {
     pub async fn serve(&self) -> String {
         let changes = self.clone();
         on_a_port(move || changes.clone()).await
+    }
+
+    /// Serves it on `listener` until the task is aborted.
+    pub fn serve_on(&self, listener: TcpListener) -> JoinHandle<()> {
+        let changes = self.clone();
+        on(listener, move || changes.clone())
     }
 }
 

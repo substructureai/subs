@@ -45,8 +45,7 @@ pub struct Agent {
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
-    /// Its MCP servers' tools and its client's are not sent until a search
-    /// finds them.
+    /// Its MCP servers' tools are not sent until a search finds them.
     #[serde(default)]
     pub defer: bool,
     /// The agents it may call.

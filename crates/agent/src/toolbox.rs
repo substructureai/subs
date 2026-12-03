@@ -1,17 +1,16 @@
 use std::sync::Arc;
 
-use actor_host::{Blobs, Run};
+use actor_host::Blobs;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
-use substructure::{BRANCH, NodeId, Outcome};
+use serde_json::Value;
+use substructure::{BRANCH, Outcome};
 
 use crate::attachment::{File, file, output};
 use crate::blob::stored;
 use crate::error::say;
 use crate::{
-    AGENT, Actions, CALL_TOOL, Config, Message, Part, Resolved, Role, State, TOOL_SEARCH, Turn,
-    WAIT, fold, search,
+    AGENT, Actions, CALL_TOOL, Config, Message, Part, Role, State, TOOL_SEARCH, Turn, WAIT, search,
 };
 
 /// What workers are built from: the blobs, and parts that read and write
@@ -28,11 +27,6 @@ impl Toolbox {
 
     pub fn blobs(&self) -> &dyn Blobs {
         &*self.blobs
-    }
-
-    /// The config of the path to `tip`, as [`fold`] reads it.
-    pub async fn config(&self, run: &Run, tip: Option<&NodeId>) -> Result<Option<Config>, String> {
-        fold(run, &*self.blobs, tip).await
     }
 
     /// Stores `value` as JSON, keys sorted, and gives its hash: equal values
@@ -60,25 +54,25 @@ impl Toolbox {
         Ok(())
     }
 
-    /// Agent `name`, as an `agent` call under the turn's request reads it:
-    /// none while it runs, after making it if it is not made. Refused if it
-    /// failed.
+    /// The config an `agent` call with `body` under the turn's request
+    /// closed with, and its hash: none while it runs, after making it if it
+    /// is not made. Refused if it failed.
     pub async fn read_agent(
         &self,
         turn: &Turn,
         actions: &mut Actions,
-        name: &str,
-    ) -> Result<Option<Resolved>, String> {
+        body: Value,
+    ) -> Result<Option<(String, Config)>, String> {
         let read = turn.closed.iter().find(|closed| closed.call.kind == AGENT);
         match read {
             Some(read) if read.outcome == Outcome::Ok => {
                 let hash = read.result["blob"].as_str().unwrap_or_default();
-                Ok(Some(self.load(hash).await?))
+                Ok(Some((hash.to_owned(), self.load(hash).await?)))
             }
             Some(read) => Err(read.reason()),
             None if turn.made(AGENT) => Ok(None),
             None => {
-                actions.call(AGENT, json!({ "agent": name }));
+                actions.call(AGENT, body);
                 Ok(None)
             }
         }

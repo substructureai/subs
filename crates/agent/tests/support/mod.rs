@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure_agent::{
     Agent, Catalog, Config, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message,
-    ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Rules,
-    Secret, Target, Tool, render,
+    ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
+    SubagentTools, Target, Tool, render,
 };
 
 /// A catalog whose settings may change while it is used.
@@ -122,7 +122,10 @@ pub fn config(provider: Provider) -> Config {
         max_tokens: (provider == Provider::Anthropic).then_some(64_000),
         cache_ttl: None,
         limits: Profile::default(),
-        rules: Rules::default(),
+        max_inline: None,
+        max_depth: 2,
+        subagent_tools: SubagentTools::default(),
+        compact_at: 0.8,
         subagents: Vec::new(),
     }
 }

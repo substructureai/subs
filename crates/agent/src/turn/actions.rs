@@ -170,7 +170,7 @@ impl Actions {
         let Some(subagent) = config.subagents.iter().find(|sub| sub.agent == name) else {
             return self.append(&Message::failed(id, format!("no subagent is named {name}")));
         };
-        let max_depth = config.rules.max_depth;
+        let max_depth = config.max_depth;
         if state.depth >= max_depth {
             let refused = format!("{name} can't start: the depth limit, {max_depth}, is reached");
             return self.append(&Message::failed(id, refused));

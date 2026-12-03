@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome, Position, Reset};
 use substructure_agent::{
     Actions, Agent, Config, FILES, File, Kind, MCP, Manifest, McpServer, Message, ModelCall,
-    Provider, Role, State, Tool, Toolbox, Turn, Worker, command, user,
+    Provider, Role, State, Tool, Toolbox, Turn, Worker, command, fold, user,
 };
 use support::host::*;
 use support::llm;
@@ -75,16 +75,13 @@ async fn start(
     actions: &mut Actions,
     edit: impl FnOnce(&mut Config) -> Result<(), String>,
 ) -> Result<Option<Config>, String> {
-    if let Some(config) = toolbox.config(run, turn.branch.tip.as_ref()).await? {
+    if let Some(config) = fold(run, toolbox.blobs(), turn.branch.tip.as_ref()).await? {
         return Ok(Some(config));
     }
-    let Some(agent) = toolbox
-        .read_agent(turn, actions, &turn.branch.worker)
-        .await?
-    else {
+    let read = json!({"agent": turn.branch.worker});
+    let Some((_, mut config)) = toolbox.read_agent(turn, actions, read).await? else {
         return Ok(None);
     };
-    let mut config = Config::of(&agent, 0)?;
     edit(&mut config)?;
     toolbox.configure(actions, &config, true).await?;
     Ok(Some(config))

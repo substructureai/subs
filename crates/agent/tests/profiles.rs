@@ -368,7 +368,7 @@ async fn a_path_keeps_its_configs_limits_until_it_reads_its_agent_again() {
     let requests = provider.requests.lock().unwrap();
     assert_extends(&requests[1], &requests[0]);
     let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
-    assert_eq!(max_tokens, [1000, 1000, 1000, 1000, 2000, 2000]);
+    assert_eq!(max_tokens, [1000, 1000, 1000, 64_000, 2000, 2000]);
     assert_eq!(sent[3]["model"], "claude-sonnet-5");
     assert_eq!(tools(&sent[3]), tools(&sent[0]));
     assert_eq!(tools(&sent[4]), Vec::<&str>::new());

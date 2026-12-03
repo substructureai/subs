@@ -358,17 +358,16 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     request("again", json!("Back?")).await;
     let gone = request("gone", json!({"config": {"model": null}})).await;
 
-    assert_eq!(
-        changed,
-        (Outcome::Ok, Some(json!({"model": "claude-sonnet-5"})))
-    );
+    let changed = changed.1.unwrap();
+    assert_eq!(changed["model"], "claude-sonnet-5");
+    assert_eq!(changed["limits"]["system_messages"], false);
     assert_eq!(low, (Outcome::Ok, Some(json!({"effort": "low"}))));
     assert_eq!(back.0, Outcome::Ok);
-    let message = "config: missing field `model`";
+    let message = "model is a name";
     assert_eq!(gone, (Outcome::Error, Some(json!({ "message": message }))));
     let configs = configs(&host, SESSION).await;
     let full = configs.iter().map(|config| config["full"] == true);
-    assert_eq!(full.collect::<Vec<_>>(), [true, true, false, true]);
+    assert_eq!(full.collect::<Vec<_>>(), [true, false, false, false]);
     assert_eq!(
         asked_for(&provider),
         [

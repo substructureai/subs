@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Command, Outcome};
 use substructure_agent::{
-    Actions, Agent, CALL_TOOL, Config, Manifest, McpServer, Message, ModelCall, Part, Provider,
-    Role, TOOL_SEARCH, Tool, Toolbox, Turn, Worker, command, user,
+    Actions, Agent, CALL_TOOL, Manifest, McpServer, Message, ModelCall, Part, Provider, Role,
+    TOOL_SEARCH, Tool, Toolbox, Turn, Worker, command, fold, user,
 };
 use support::host::{
     SESSION, answer, asks, closed, gpt_answer, gpt_asks, host_with, path, send, tool_use, turn_in,
@@ -105,14 +105,14 @@ impl OwnSearch {
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
-        let config = match self.0.config(run, turn.branch.tip.as_ref()).await? {
+        let config = match fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await? {
             Some(config) => config,
             None => {
-                let name = &turn.branch.worker;
-                let Some(agent) = self.0.read_agent(&turn, &mut actions, name).await? else {
+                let read = json!({"agent": turn.branch.worker});
+                let Some((_, mut config)) = self.0.read_agent(&turn, &mut actions, read).await?
+                else {
                     return Ok(actions);
                 };
-                let mut config = Config::of(&agent, 0)?;
                 config.tools.retain(|tool| tool.kind != TOOL_SEARCH);
                 let find = Tool::new("find_tools", "Finds tools.", json!({}), "find_tools");
                 config.offer(find, false)?;

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
 use substructure_agent::{
     Agent, AgentExecutor, CLIENT, Catalog, Config, Manifest, McpExecutor, McpServer, Provider,
-    Resolved, Role, Worker,
+    Role, Worker,
 };
 use support::host::{
     MAX_TEXT_PART, SESSION, answer, asks, closed, host_with, next, path, send, tool_use, turn_in,
@@ -270,11 +270,11 @@ async fn config_of(catalog: &Arc<Changing>, agent: Agent) -> Result<Config, Stri
         let mut manifest = catalog.0.lock().unwrap();
         manifest.agents.insert("default".into(), agent);
     }
-    Config::of(&read(catalog.clone()).await?, 0)
+    read(catalog.clone()).await
 }
 
 /// Agent `default` as an `agent` call reads it from `catalog`.
-async fn read(catalog: Arc<Changing>) -> Result<Resolved, String> {
+async fn read(catalog: Arc<Changing>) -> Result<Config, String> {
     let dir = tempdir().unwrap();
     let blobs = support::host::blobs(dir.path());
     let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
@@ -283,7 +283,7 @@ async fn read(catalog: Arc<Changing>) -> Result<Resolved, String> {
         blobs,
         mcp: Arc::new(mcp),
     };
-    reader.read("default").await
+    reader.read(&json!({"agent": "default"})).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -291,7 +291,7 @@ async fn a_system_change_keeps_the_servers_section() {
     let servers = vec![("one", server(&["a"], Some("One.")).await)];
     let start = agent("claude-opus-5-5", &["one"]);
     let catalog = catalog("http://127.0.0.1:1", start, servers);
-    let config = Config::of(&read(catalog).await.unwrap(), 0).unwrap();
+    let config = read(catalog).await.unwrap();
 
     let changed = config.merge(&json!({"system": "New."})).unwrap();
 

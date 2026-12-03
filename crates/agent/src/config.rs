@@ -5,10 +5,7 @@ use substructure::NodeId;
 
 use crate::blob::stored;
 use crate::error::say;
-use crate::{
-    Profile, Resolved, Rules, Subagent, Tool, call_tool, read_attachment, subagent_tools,
-    tool_search,
-};
+use crate::{Profile, Subagent, SubagentTools, Tool};
 
 /// The kind of a tool a client offers. No executor runs it: the client
 /// closes its calls.
@@ -45,14 +42,34 @@ pub struct Config {
     /// The provider's own unless given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<String>,
-    /// The model's profile.
+    /// The model's profile, but its price.
     #[serde(default)]
     pub limits: Profile,
+    /// The largest text file sent whole, in bytes; none sends any whole.
+    /// A larger one is named, and read with `read_attachment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_inline: Option<u64>,
+    /// Subagents are offered on a path less deep than this. A request from
+    /// outside is at depth 0, and a subagent's one below its caller's.
+    #[serde(default = "max_depth")]
+    pub max_depth: u64,
     #[serde(default)]
-    pub rules: Rules,
+    pub subagent_tools: SubagentTools,
+    /// The share of the model's context a model call may use before the
+    /// path is compacted: above 0 and at most 1.
+    #[serde(default = "compact_at")]
+    pub compact_at: f64,
     /// The subagents its `branch` tools may start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<Subagent>,
+}
+
+pub fn max_depth() -> u64 {
+    2
+}
+
+pub fn compact_at() -> f64 {
+    0.8
 }
 
 /// The config of the path to node `tip` in `run`'s session, from its config
@@ -96,65 +113,6 @@ fn merge(config: &mut Map<String, Value>, update: Map<String, Value>) {
 }
 
 impl Config {
-    /// The default worker's config of the agent `resolved` describes, on a
-    /// path `depth` below a request from outside: its model, its system
-    /// text, effort, cache TTL and `max_tokens`, by default its model's
-    /// most; a section saying what each of its MCP servers is for; their
-    /// tools, all deferred if it defers, then `tool_search` and
-    /// `call_tool`; `read_attachment` if its text has a limit; and below
-    /// `max_depth`, its subagents' tools. Tools are kept by name. Refused if
-    /// its model does not take its cache TTL, or two tools have one name.
-    pub fn of(resolved: &Resolved, depth: u64) -> Result<Self, String> {
-        let (agent, limits) = (&resolved.agent, &resolved.limits);
-        if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &limits.cache)
-            && !cache.contains(ttl)
-        {
-            let (model, cache) = (&agent.model, cache.join(" or "));
-            return Err(format!("{model} takes cache_ttl {cache}, not {ttl}"));
-        }
-        let rules = Rules::of(limits, agent)?;
-        let mut config = Config {
-            llm: agent.llm.clone(),
-            model: agent.model.clone(),
-            system: agent.system.clone(),
-            servers: String::new(),
-            tools: Vec::new(),
-            deferred: Vec::new(),
-            max_tokens: agent.max_tokens.or(limits.max_output),
-            effort: agent.effort.clone(),
-            cache_ttl: agent.cache_ttl.clone(),
-            limits: limits.clone(),
-            rules: rules.clone(),
-            subagents: agent.subagents.clone(),
-        };
-        let mut about = Vec::new();
-        for server in &resolved.servers {
-            for tool in &server.tools {
-                config.offer(tool.clone(), agent.defer)?;
-            }
-            let said = server.about.as_deref().map(str::trim);
-            about.extend(said.map(|said| format!("- {}: {said}", server.name)));
-        }
-        if !about.is_empty() {
-            config.servers = format!("MCP servers:\n{}", about.join("\n"));
-        }
-        if rules.max_inline.is_some() {
-            config.offer(read_attachment(), false)?;
-        }
-        if depth < rules.max_depth {
-            for tool in subagent_tools(&agent.subagents, rules.subagent_tools) {
-                config.offer(tool, false)?;
-            }
-        }
-        if !config.deferred.is_empty() {
-            config.offer(tool_search(), false)?;
-            config.offer(call_tool(), false)?;
-        }
-        config.tools.sort_by(|a, b| a.name.cmp(&b.name));
-        config.deferred.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(config)
-    }
-
     /// Adds `tool`, to `deferred` if `defer`, else to `tools`, unless a
     /// tool has its name.
     pub fn offer(&mut self, tool: Tool, defer: bool) -> Result<(), String> {

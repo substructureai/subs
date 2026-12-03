@@ -8,8 +8,8 @@
 //! [`RemoteExecutor`], each asked over HTTP.
 //!
 //! A path's [`Config`], everything its model calls are made with, is
-//! [`fold`]ed from its config nodes; an `agent` call reads an agent to
-//! make one from.
+//! [`fold`]ed from its config nodes; an `agent` call reads an agent as the
+//! config a path starts with.
 //!
 //! The default [`Worker`] is built only from public parts, [`Toolbox`],
 //! [`Turn`], [`user`], [`Actions`] and [`Config`], and a custom worker can
@@ -50,7 +50,7 @@ mod turn;
 mod units;
 mod worker;
 
-pub use agent::{AGENT, AgentExecutor, Resolved, ServerTools};
+pub use agent::{AGENT, AgentExecutor};
 pub use attachment::{File, read_attachment};
 pub use blob::{Contents, Kind};
 pub use call::{ModelCall, Provider, Tool};
@@ -69,7 +69,6 @@ pub use output::close_with_parts;
 pub use profile::{Input, Price, Profile};
 pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
-pub use rules::Rules;
 pub use search::{CALL_TOOL, TOOL_SEARCH, call_tool, search, tool_search};
 pub use subagent::{Context, Mode, Subagent, SubagentTools, WAIT, subagent_tools};
 pub use toolbox::Toolbox;

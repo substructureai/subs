@@ -14,9 +14,9 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Actions, Agent, Config, Context, Llm, MODEL, Manifest, Message, Mode, ModelCall, Part, Profile,
-    Provider, Role, Rules, SUMMARISE, State, Subagent, Toolbox, Turn, WAIT, Worker, command,
-    compacted, summarise, summarises, user,
+    Actions, Agent, AgentExecutor, Context, Llm, MODEL, Manifest, McpExecutor, Message, Mode,
+    ModelCall, Part, Profile, Provider, Role, SUMMARISE, State, Subagent, Toolbox, Turn, WAIT,
+    Worker, command, compacted, summarise, summarises, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
@@ -432,17 +432,9 @@ impl Compacts {
             return Ok(summarise(&turn));
         }
         let mut actions = Actions::new(&turn);
-        let config = match self.0.config(run, turn.branch.tip.as_ref()).await? {
-            Some(config) => config,
-            None => {
-                let name = &turn.branch.worker;
-                let Some(agent) = self.0.read_agent(&turn, &mut actions, name).await? else {
-                    return Ok(actions);
-                };
-                let config = Config::of(&agent, 0)?;
-                self.0.configure(&mut actions, &config, true).await?;
-                config
-            }
+        let worker = Worker(self.0.clone());
+        let Some(config) = worker.config(run, &turn, &mut actions, 0).await? else {
+            return Ok(actions);
         };
         let call = ModelCall::default();
         if !turn.model_asked() && !turn.compacted() {
@@ -625,20 +617,28 @@ fn compacted_carries_tool_outputs_kept_in_blobs_as_files() {
     assert_eq!(last, None);
 }
 
-#[test]
-fn compact_at_is_a_share_above_0_and_at_most_1() {
-    let limits = Profile {
-        context: Some(1000),
-        ..Profile::default()
-    };
-    let with = |compact_at: f64| Agent {
-        workers: BTreeMap::from([("default".into(), json!({ "compact_at": compact_at }))]),
-        ..Agent::new("claude", "m")
+#[tokio::test]
+async fn compact_at_is_a_share_above_0_and_at_most_1() {
+    let read = async |compact_at: f64| {
+        let lead = Agent {
+            workers: BTreeMap::from([("default".into(), json!({ "compact_at": compact_at }))]),
+            ..agent(LEAD)
+        };
+        let catalog = Arc::new(manifest("", HashMap::from([("lead".into(), lead)])));
+        let dir = tempdir().unwrap();
+        let blobs = blobs(dir.path());
+        let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
+        let mcp = Arc::new(mcp);
+        let reader = AgentExecutor {
+            catalog,
+            blobs,
+            mcp,
+        };
+        reader.read(&json!({"agent": "lead"})).await
     };
     for refused in [-1.0, 0.0, 1.5] {
-        let reason = Rules::of(&limits, &with(refused)).err();
-        let reason = reason.unwrap_or_default();
+        let reason = read(refused).await.err().unwrap_or_default();
         assert!(reason.contains("compact_at"), "{refused}: {reason}");
     }
-    assert!(Rules::of(&limits, &with(1.0)).is_ok());
+    assert_eq!(read(1.0).await.unwrap().compact_at, 1.0);
 }
