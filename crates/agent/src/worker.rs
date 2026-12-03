@@ -6,8 +6,8 @@ use substructure::{Command, NodeId};
 
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Agent, CLIENT, Config, Message, ModelCall, Rules, SUMMARISE, TOOL_SEARCH, Toolbox,
-    Turn, command, compacted, path, read_attachment, summarise, summarises, user,
+    Actions, Agent, CALL_TOOL, CLIENT, Config, Message, ModelCall, Rules, SUMMARISE, TOOL_SEARCH,
+    Toolbox, Turn, command, compacted, path, read_attachment, summarise, summarises, user,
 };
 
 /// What the summary of a path cut short by an overflow says of the rest.
@@ -23,8 +23,9 @@ const LEFT_OUT: &str = "It leaves out the last steps, which made the conversatio
 /// branches only. An agent whose text has a limit offers
 /// `read_attachment`, and on a branch less deep than `max_depth`, or forked
 /// from its caller's path, its subagents. A branch's client's tools join
-/// them, and stay through a compaction. On a model that takes deferred
-/// tools, the tools its agent defers are, and `tool_search` finds them.
+/// them, and stay through a compaction. If its agent defers, its MCP and
+/// client's tools are not sent: `tool_search` finds them, and `call_tool`
+/// calls them.
 pub struct Worker(pub Toolbox);
 
 /// The default worker's state on a branch.
@@ -120,8 +121,8 @@ impl Worker {
 
     /// Merges `change` into the branch's config. The settings `state`
     /// keeps take the system text and effort `change` names, as `agent`
-    /// has them with it, and the client's tools it names, deferred as at
-    /// the first call, and keep the rest. An llm or model it names makes
+    /// has them with it, and the client's tools it names, deferred if the
+    /// agent defers, and keep the rest. An llm or model it names makes
     /// them again at the next model call.
     pub async fn configure(
         &self,
@@ -140,15 +141,15 @@ impl Worker {
                 settings.effort = agent.effort;
             }
             if change.get("tools").is_some() {
-                settings
-                    .tools
-                    .retain(|tool| ![CLIENT, TOOL_SEARCH].contains(&&*tool.kind));
+                let made = [CLIENT, TOOL_SEARCH, CALL_TOOL];
+                settings.tools.retain(|tool| !made.contains(&&*tool.kind));
                 for tool in config.tools()? {
                     settings.offer(tool)?;
                 }
-                let rules = state.rules.as_ref();
-                let loads = rules.is_some_and(|rules| rules.limits.defer_loading == Some(true));
-                settings.defer(&agent.defer, loads)?;
+                if agent.defer {
+                    settings.defer();
+                }
+                settings.offer_search()?;
             }
             state.settings = Some(self.0.store(&settings).await?);
         }
@@ -195,7 +196,10 @@ impl Worker {
                         settings.offer(tool)?;
                     }
                 }
-                settings.defer(&agent.defer, limits.defer_loading == Some(true))?;
+                if agent.defer {
+                    settings.defer();
+                }
+                settings.offer_search()?;
                 (rules, self.0.store(&settings).await?)
             }
         };

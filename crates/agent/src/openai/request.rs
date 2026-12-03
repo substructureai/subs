@@ -3,7 +3,7 @@ use std::mem;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::blob::{Sent, found, sent};
+use crate::blob::{Sent, sent};
 use crate::{Contents, Error, Message, ModelCall, Role, Settings};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
@@ -25,6 +25,7 @@ struct Request<'a> {
     messages: Vec<Value>,
 }
 
+/// Deferred tools are left out: a search tells the model of them.
 pub fn render(
     path: &[Message],
     call: &ModelCall,
@@ -47,6 +48,7 @@ pub fn render(
         tools: settings
             .tools
             .iter()
+            .filter(|tool| !tool.defer)
             .map(|t| {
                 json!({"type": "function", "function": {
                     "name": t.name, "description": t.description, "parameters": t.input_schema,
@@ -80,8 +82,8 @@ fn messages(path: &[Message], contents: &Contents) -> Result<Vec<Value>, Error> 
     Ok(messages)
 }
 
-/// Text, files and tool calls, with a tool message's files apart, and tool
-/// references as text; reasoning is not sent back. A PDF with no name is
+/// Text, files and tool calls, with a tool message's files apart;
+/// reasoning is not sent back. A PDF with no name is
 /// `document.pdf`, as OpenAI needs one.
 fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>), Error> {
     let mut content = Vec::new();
@@ -90,9 +92,6 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
         match part {
             Sent::Text(text) | Sent::Document { text, .. } => {
                 content.push(json!({"type": "text", "text": text}));
-            }
-            Sent::ToolReference(name) => {
-                content.push(json!({"type": "text", "text": found(name)}));
             }
             Sent::Image { mime, base64 } => {
                 let url = format!("data:{mime};base64,{base64}");

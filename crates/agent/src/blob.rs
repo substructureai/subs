@@ -61,7 +61,6 @@ pub enum Sent<'a> {
         block: &'a Value,
         binding: Option<&'a str>,
     },
-    ToolReference(&'a str),
 }
 
 /// The parts of `content` a model is shown, with their bytes from
@@ -101,7 +100,6 @@ pub fn sent<'a>(content: &'a [Part], contents: &'a Contents) -> Result<Vec<Sent<
                 block,
                 binding: binding.as_deref(),
             }),
-            Part::ToolReference { name } => Ok(Sent::ToolReference(name)),
         })
         .collect()
 }
@@ -123,11 +121,6 @@ fn file<'a>(bytes: &'a [u8], mime: &str, name: Option<&'a str>) -> Result<Sent<'
             text: String::from_utf8_lossy(bytes),
         },
     })
-}
-
-/// The text a tool reference is sent as where it can't be one.
-pub fn found(name: &str) -> String {
-    format!("Found tool {name}.")
 }
 
 /// Sent to the model: any part but text or a file not shown.

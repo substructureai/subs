@@ -76,8 +76,7 @@ impl Toolbox {
     }
 
     /// MCP server `name`'s tools, as its settings say: those it `include`s,
-    /// or all, but those it `exclude`s, each by its own name, and named for
-    /// the model with its `prefix`. And what a model is told it is for: its
+    /// or all, but those it `exclude`s. And what a model is told it is for: its
     /// `description`, or else what it said of itself. Refused if `include`
     /// or `exclude` names a tool it does not have.
     pub async fn server(&self, name: &str) -> Result<(Vec<Tool>, Option<String>), String> {
@@ -93,15 +92,7 @@ impl Toolbox {
             (server.include.is_empty() || server.include.contains(&tool.name))
                 && !server.exclude.contains(&tool.name)
         });
-        let named = tools.map(|tool| match &server.prefix {
-            Some(prefix) => Tool {
-                name: format!("{prefix}{}", tool.name),
-                original: Some(tool.name.clone()),
-                ..tool
-            },
-            None => tool,
-        });
-        Ok((named.collect(), server.description.or(instructions)))
+        Ok((tools.collect(), server.description.or(instructions)))
     }
 
     /// The tools that call `agent`'s subagents, as [`subagent_tools`]

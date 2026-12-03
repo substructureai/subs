@@ -45,12 +45,10 @@ pub struct Agent {
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
-    /// The MCP servers and tools whose definitions are loaded only once a
-    /// search finds them, on a model that takes that: a server by its name,
-    /// a tool by its name as the model sees it, with its server's `prefix`.
-    /// A name that names neither fails.
+    /// Its MCP servers' tools and its client's are not sent until a search
+    /// finds them.
     #[serde(default)]
-    pub defer: Vec<String>,
+    pub defer: bool,
     /// The agents it may call.
     #[serde(default)]
     pub subagents: Vec<Subagent>,
@@ -74,7 +72,7 @@ impl Agent {
             max_tokens: None,
             cache_ttl: None,
             mcp: Vec::new(),
-            defer: Vec::new(),
+            defer: false,
             subagents: Vec::new(),
             worker: default(),
             workers: BTreeMap::new(),
@@ -173,16 +171,13 @@ pub struct McpServer {
     /// What a model is told it is for, if not what it says of itself.
     #[serde(default)]
     pub description: Option<String>,
-    /// The only tools of its a model is sent, if any are named, by its own
-    /// names, without `prefix`. A name it has no tool of fails.
+    /// The only tools of its a model is sent, if any are named. A name it
+    /// has no tool of fails.
     #[serde(default)]
     pub include: Vec<String>,
     /// Tools of its a model is not sent, named as in `include`.
     #[serde(default)]
     pub exclude: Vec<String>,
-    /// What a model sees before each of its tools' names.
-    #[serde(default)]
-    pub prefix: Option<String>,
 }
 
 impl McpServer {
@@ -195,7 +190,6 @@ impl McpServer {
             description: None,
             include: Vec::new(),
             exclude: Vec::new(),
-            prefix: None,
         }
     }
 }

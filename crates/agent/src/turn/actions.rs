@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use super::said;
 use crate::{
-    Context, MODEL, Message, ModelCall, Settings, State, TOOL_SEARCH, Tool, Turn, WAIT, search,
+    CALL_TOOL, Context, MODEL, Message, ModelCall, Settings, State, TOOL_SEARCH, Tool, Turn, WAIT,
+    search,
 };
 
 /// A decision's actions for its request, and the state to pass on. Each
@@ -110,7 +111,8 @@ impl Actions {
 
     /// Appends the model's `answer`, then runs each tool call with the tool
     /// of that name in `settings`, or gives it a failed result if there is
-    /// none. A `tool_search` is answered at once. Subagents start as
+    /// none. A `tool_search` is answered at once, and a `call_tool` runs as
+    /// [`call_tool`](Self::call_tool) says. Subagents start as
     /// `state` says, up to `max_depth`, a forked one at the node before the
     /// answer. An answer with no tool calls finishes the request.
     pub fn follow(
@@ -136,17 +138,35 @@ impl Actions {
                 Some(tool) if tool.kind == TOOL_SEARCH => {
                     self.append(&search(id, &arguments, settings))
                 }
+                Some(tool) if tool.kind == CALL_TOOL => self.call_tool(id, &arguments, settings),
                 Some(tool) => self.run_tool(tool, id, &arguments),
                 None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
             }
         }
     }
 
+    /// Runs the tool of `settings` that the `call_tool` call `id` names in
+    /// `arguments`, with the `arguments` they hold, as [`run_tool`] does,
+    /// however the model found it. One the worker answers itself, such as a
+    /// subagent, is called by its own name, and an unknown one fails.
+    ///
+    /// [`run_tool`]: Self::run_tool
+    pub fn call_tool(&mut self, id: &str, arguments: &Value, settings: &Settings) {
+        let name = arguments["name"].as_str().unwrap_or_default();
+        let failed = match settings.tool(name) {
+            Some(tool) if [BRANCH, WAIT, TOOL_SEARCH, CALL_TOOL].contains(&&*tool.kind) => {
+                format!("call {name} itself, not with {CALL_TOOL}")
+            }
+            Some(tool) => return self.run_tool(tool, id, &arguments["arguments"]),
+            None => format!("no tool is named {name}"),
+        };
+        self.append(&Message::failed(id, failed));
+    }
+
     /// Runs `tool` for the model's tool call `id`, as a call of the tool's
-    /// kind, named as its server names it.
+    /// kind.
     pub fn run_tool(&mut self, tool: &Tool, id: &str, arguments: &Value) {
-        let name = tool.original.as_ref().unwrap_or(&tool.name);
-        let mut body = json!({"name": name, "arguments": arguments, "tool_call_id": id});
+        let mut body = json!({"name": tool.name, "arguments": arguments, "tool_call_id": id});
         if let Some(server) = &tool.server {
             body["server"] = json!(server);
         }

@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::blob::{Sent, found, sent};
+use crate::blob::{Sent, sent};
 use crate::{Contents, Error, Message, ModelCall, Part, Provider, Role, Settings, Target, Tool};
 
 /// The beta that lets a request say what to do with reasoning bound to
@@ -59,8 +59,9 @@ pub fn render(
         text if text.is_empty() => Vec::new(),
         text => vec![json!({"type": "text", "text": text})],
     };
-    let mut tools: Vec<Value> = settings.tools.iter().map(seen).collect();
-    let mut messages = turns(path, settings, &target.binding, contents)?;
+    let tools = settings.tools.iter().filter(|tool| !tool.defer);
+    let mut tools: Vec<Value> = tools.map(Tool::seen).collect();
+    let mut messages = turns(path, &target.binding, contents)?;
     for (at, turn) in messages.iter().enumerate() {
         let after_user = at > 0 && messages[at - 1].role == "user";
         let before_answer = messages
@@ -86,8 +87,7 @@ pub fn render(
         }
     }
     breakpoint(system.last_mut(), &cache);
-    let loaded = settings.tools.iter().rposition(|tool| !tool.defer);
-    breakpoint(loaded.and_then(|at| tools.get_mut(at)), &cache);
+    breakpoint(tools.last_mut(), &cache);
 
     let request = Request {
         model: &call.model,
@@ -108,15 +108,6 @@ pub fn render(
     Ok(serde_json::to_vec(&request).expect("a request serializes"))
 }
 
-/// A deferred tool is marked so; it takes no breakpoint.
-fn seen(tool: &Tool) -> Value {
-    let mut seen = tool.seen();
-    if tool.defer {
-        seen["defer_loading"] = json!(true);
-    }
-    seen
-}
-
 fn breakpoint(block: Option<&mut Value>, cache: &Value) {
     if let Some(Value::Object(block)) = block {
         block.insert("cache_control".into(), cache.clone());
@@ -127,13 +118,12 @@ fn breakpoint(block: Option<&mut Value>, cache: &Value) {
 /// goes back only under the `binding` it was made with.
 fn turns<'a>(
     path: &'a [Message],
-    settings: &Settings,
     binding: &str,
     contents: &'a Contents,
 ) -> Result<Vec<Turn<'a>>, Error> {
     let mut turns: Vec<Turn> = Vec::new();
     for message in path {
-        let blocks = blocks(&message.content, settings, binding, contents)?;
+        let blocks = blocks(&message.content, binding, contents)?;
         let (role, content) = match message.role {
             Role::User => ("user", blocks),
             Role::Assistant => ("assistant", blocks),
@@ -168,18 +158,12 @@ fn turns<'a>(
 }
 
 /// Empty text is refused, and a tool's input must be an object: its text
-/// as the model sent it, or else `{}`. Tool references go as references
-/// only if each names a tool `settings` defers, and else as text.
+/// as the model sent it, or else `{}`.
 fn blocks<'a>(
     content: &'a [Part],
-    settings: &Settings,
     binding: &str,
     contents: &'a Contents,
 ) -> Result<Vec<Block<'a>>, Error> {
-    let referable = content.iter().all(|part| match part {
-        Part::ToolReference { name } => settings.tool(name).is_some_and(|tool| tool.defer),
-        _ => true,
-    });
     let base64 = |mime: &str, data| json!({"type": "base64", "media_type": mime, "data": data});
     let document = |source, name: Option<&str>| {
         let mut document = json!({"type": "document", "source": source});
@@ -221,10 +205,6 @@ fn blocks<'a>(
                 binding: made,
             } if made.is_none_or(|made| made == binding) => block.clone(),
             Sent::Reasoning { .. } => return None,
-            Sent::ToolReference(name) if referable => {
-                json!({"type": "tool_reference", "tool_name": name})
-            }
-            Sent::ToolReference(name) => json!({"type": "text", "text": found(name)}),
         }))
     });
     Ok(blocks.collect())

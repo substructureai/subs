@@ -120,9 +120,6 @@ pub enum Part {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         binding: Option<String>,
     },
-    /// A tool whose definition a search found, which the model may call
-    /// from here on.
-    ToolReference { name: String },
     /// A file: stored bytes, and what they are.
     Blob {
         hash: String,
