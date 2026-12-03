@@ -30,6 +30,14 @@ pub struct Usage {
     pub cache_write: u64,
 }
 
+impl Usage {
+    /// Every token the call used: input, cache and output.
+    pub fn total(&self) -> u64 {
+        let counts = [self.input, self.output, self.cache_read, self.cache_write];
+        counts.into_iter().fold(0, u64::saturating_add)
+    }
+}
+
 /// Text as it streams in.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

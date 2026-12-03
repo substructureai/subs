@@ -155,7 +155,7 @@ async fn a_provider_error_fails_the_model_call_and_the_turn() {
     let reason = json!("400 Bad Request: max_tokens is too large");
     assert_eq!(
         closed(&mut updates, MODEL).await,
-        (Outcome::Error, Some(reason.clone()))
+        (Outcome::Error, Some(json!({ "message": reason })))
     );
     assert_eq!(
         closed(&mut updates, BRANCH).await,

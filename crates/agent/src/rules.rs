@@ -23,6 +23,9 @@ pub struct Rules {
     /// caller.
     pub max_depth: u64,
     pub subagent_tools: SubagentTools,
+    /// The share of the model's context a model call may use before the
+    /// branch is compacted.
+    pub compact_at: f64,
 }
 
 /// The default worker's settings: `[agent.NAME.default]`.
@@ -33,12 +36,13 @@ struct WorkerSettings {
     max_depth: Option<u64>,
     #[serde(default)]
     subagent_tools: SubagentTools,
+    compact_at: Option<f64>,
 }
 
 impl Rules {
     /// The rules for `agent` on its model's `limits`. Text is sent whole up
     /// to `max_inline`, by default a tenth of the model's context at about
-    /// 4 bytes a token. `max_depth` is 2 unless given.
+    /// 4 bytes a token. `max_depth` is 2 and `compact_at` 0.8 unless given.
     pub fn of(limits: &Limits, agent: &Agent) -> Result<Self, String> {
         let settings = agent.workers.get("default").cloned();
         let settings = serde_json::from_value(settings.unwrap_or(json!({})));
@@ -46,6 +50,7 @@ impl Rules {
             max_inline,
             max_depth,
             subagent_tools,
+            compact_at,
         } = settings.map_err(|e| format!("[default] {}", say(e)))?;
         let tenth = limits.context.map(|tokens| tokens / 10 * 4);
         Ok(Self {
@@ -53,7 +58,33 @@ impl Rules {
             text: max_inline.or(tenth),
             max_depth: max_depth.unwrap_or(2),
             subagent_tools,
+            compact_at: compact_at.unwrap_or(0.8),
         })
+    }
+
+    /// A model call that used `used` tokens used more than `compact_at` of
+    /// the model's context. Never with no context known.
+    pub fn compacts(&self, used: u64) -> bool {
+        let context = self.limits.context;
+        context.is_some_and(|context| used as f64 > self.compact_at * context as f64)
+    }
+
+    /// The text that names `file`, not shown, and says how to read it if
+    /// it is text and `read_attachment` is offered.
+    pub fn name(&self, file: &File) -> String {
+        let size = file.bytes.len();
+        let name = file
+            .name
+            .map_or("A file".into(), |name| format!("File {name}"));
+        let (mime, hash) = (file.mime, file.hash);
+        let text = Kind::of(mime) == Some(Kind::Text) && self.text.is_some();
+        match size {
+            0 => format!("{name} ({mime}) is empty."),
+            _ if text => format!(
+                "{name} ({mime}, {size} bytes) is not shown. Read it with read_attachment, blob {hash}."
+            ),
+            _ => format!("{name} ({mime}, {size} bytes) is not shown."),
+        }
     }
 
     /// None to show `file` whole, adding its base64 to `shown`, the bytes
@@ -69,24 +100,16 @@ impl Rules {
                 && room.is_none_or(|room| total <= room)
                 && file.looks_right()
         };
-        let name = file
-            .name
-            .map_or("A file".into(), |name| format!("File {name}"));
-        let (mime, hash) = (file.mime, file.hash);
         let fits = match Kind::of(file.mime) {
-            _ if size == 0 => return Some(format!("{name} ({mime}) is empty.")),
+            _ if size == 0 => return Some(self.name(file)),
             Some(Kind::Text) if self.text.is_none_or(|max| size <= max) => return None,
-            Some(Kind::Text) => {
-                return Some(format!(
-                    "{name} ({mime}, {size} bytes) is not shown. Read it with read_attachment, blob {hash}."
-                ));
-            }
+            Some(Kind::Text) => false,
             Some(Kind::Image) => fits(Input::Image, self.limits.max_image),
             Some(Kind::Pdf) => fits(Input::Pdf, self.limits.max_pdf),
             None => false,
         };
         if !fits {
-            return Some(format!("{name} ({mime}, {size} bytes) is not shown."));
+            return Some(self.name(file));
         }
         *shown = total;
         None
@@ -111,6 +134,18 @@ impl Rules {
             }
         }
     }
+}
+
+/// The base64 bytes of the images and PDFs `message` shows, as
+/// [`Rules::not_shown`] counts them.
+pub fn shows(message: &Message) -> u64 {
+    let sizes = message.content.iter().filter_map(|part| match part {
+        Part::Blob {
+            size, mime, shown, ..
+        } if *shown && matches!(Kind::of(mime), Some(Kind::Image | Kind::Pdf)) => Some(*size),
+        _ => None,
+    });
+    sizes.map(|size| size.div_ceil(3) * 4).sum()
 }
 
 /// `closed` is a `read_attachment` call.

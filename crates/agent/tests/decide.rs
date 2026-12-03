@@ -32,6 +32,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         text: None,
         max_depth: 2,
         subagent_tools: Default::default(),
+        compact_at: 0.8,
     };
     blobs(dir.path()).put(offered().bytes()).await.unwrap();
     blobs(dir.path()).put(PNG.to_vec()).await.unwrap();
@@ -378,6 +379,7 @@ fn counts_past_the_largest_number_saturate() {
         text: None,
         max_depth: 2,
         subagent_tools: Default::default(),
+        compact_at: 0.8,
     };
     let png = File {
         hash: "h",

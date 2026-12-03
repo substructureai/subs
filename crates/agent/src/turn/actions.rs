@@ -2,12 +2,12 @@ use actor_host::Run;
 use serde::Serialize;
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, BranchName, Call, CallId, Close, Command, Fork, NewCall, NodeId, Outcome,
+    Action, BRANCH, BranchName, Call, CallId, Close, Command, Fork, NewCall, NodeId, Outcome, Reset,
 };
 use uuid::Uuid;
 
-use super::content;
-use crate::{Context, MODEL, Message, ModelCall, Part, Settings, State, Tool, Turn, WAIT};
+use super::said;
+use crate::{Context, MODEL, Message, ModelCall, Settings, State, Tool, Turn, WAIT};
 
 /// A decision's actions for its request, and the state to pass on. Each
 /// call is made from the branch's tip, as the appends before it move it.
@@ -58,13 +58,43 @@ impl Actions {
         self.call(MODEL, body);
     }
 
-    /// Asks the model if the request waits for the worker: it is open, and
-    /// nothing under it is in flight, as after the last tool result, or
-    /// another worker's `interrupt`, or a reset.
+    /// Asks the model if the request is idle.
     pub fn ask_if_idle(&mut self, call: &ModelCall) {
-        if self.in_flight.is_empty() && !self.closed {
+        if self.idle() {
             self.ask_model(call);
         }
+    }
+
+    /// The request waits for the worker: it is open, and nothing under it
+    /// is in flight, as after the last tool result, or another worker's
+    /// `interrupt`, or a reset.
+    pub fn idle(&self) -> bool {
+        self.in_flight.is_empty() && !self.closed
+    }
+
+    /// Points the branch at node `tip`, or at none, so the next append
+    /// starts a new root.
+    pub fn reset(&mut self, tip: Option<NodeId>) {
+        self.list.push(Action::Reset(Reset {
+            branch: self.branch.clone(),
+            tip: tip.clone(),
+        }));
+        self.tip = tip;
+    }
+
+    /// Asks agent `worker`'s model, with `call`, to summarise the branch
+    /// as `task` says: forks a branch at the tip, and calls it with
+    /// `{compact: true, task, call}`. Its request extends the branch's
+    /// last one, so it shares its cache.
+    pub fn compact(&mut self, worker: &str, call: &ModelCall, task: &str) {
+        let branch = BranchName(Uuid::new_v4().to_string());
+        self.list.push(Action::Fork(Fork {
+            branch: branch.clone(),
+            tip: self.tip.clone(),
+            worker: worker.into(),
+        }));
+        let body = json!({"compact": true, "task": task, "call": call});
+        self.call_on(branch, BRANCH, body);
     }
 
     /// Appends the model's `answer`, then runs each tool call with the tool
@@ -276,16 +306,6 @@ impl Actions {
         }));
         self.closed = true;
     }
-}
-
-/// A close body's text, as [`content`] reads it, a text part a line.
-fn said(body: &Value) -> String {
-    let parts = content(body);
-    let text = parts.iter().filter_map(|part| match part {
-        Part::Text { text, .. } => Some(text.as_str()),
-        _ => None,
-    });
-    text.collect::<Vec<_>>().join("\n")
 }
 
 /// What a worker answers the decision `run` asks for: `decided`'s actions,

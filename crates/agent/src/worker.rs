@@ -5,9 +5,10 @@ use serde_json::{Map, Value, json};
 use substructure::Command;
 
 use crate::rules::{reads_attachment, tool_result};
+use crate::turn::summarises;
 use crate::{
-    Actions, Config, Limits, Message, ModelCall, Rules, Toolbox, Turn, command, read_attachment,
-    user,
+    Actions, Config, Limits, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
+    compacted, read_attachment, shows, summarise, user,
 };
 
 /// The default worker. Each decision runs the agent its branch names, as
@@ -39,6 +40,9 @@ pub struct State {
     /// The handles of the detached subagents it started whose answers it
     /// has not had.
     pub working: Vec<String>,
+    /// The tokens its last model call used, input, cache and output; 0
+    /// once it is compacted.
+    pub used: u64,
     /// Others', such as a remote worker's built on this one, kept as they
     /// are.
     #[serde(flatten)]
@@ -46,9 +50,10 @@ pub struct State {
 }
 
 impl Worker {
-    /// A request with a `config` body changes the settings; any other is a
-    /// turn. A new branch takes its depth, what it counts as shown, and
-    /// its caller's limits from its first request, as a subagent's says.
+    /// A request with a `config` body changes the settings, one with a
+    /// `compact` body asks for a summary, and any other is a turn. A new
+    /// branch takes its depth, what it counts as shown, and its caller's
+    /// limits from its first request, as a subagent's says.
     /// Refused if the branch's state can't be read.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
@@ -79,6 +84,8 @@ impl Worker {
                 }
                 Err(reason) => actions.fail(reason),
             }
+        } else if turn.request.as_ref().is_some_and(summarises) {
+            actions = summarise(&turn);
         } else if turn.request.is_some() {
             let agent = self.0.agent(&turn.branch.worker).await?;
             let agent = state.config.apply(agent)?;
@@ -111,6 +118,12 @@ impl Worker {
     /// request is left idle. A request first answers the tool calls an
     /// earlier one left open, and a detached subagent's answer is its
     /// subagent's no longer working. What is shown adds to `state.shown`.
+    ///
+    /// It compacts the branch instead of asking the model when the last
+    /// call used more than `compact_at` of the context, and when a call
+    /// fails as too long, once a request: it asks for a summary, and then
+    /// starts the branch again from the summary, the path's files, named,
+    /// and the request's last message if it is a user's.
     pub async fn turn(
         &self,
         turn: &Turn,
@@ -122,7 +135,7 @@ impl Worker {
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
-        if !turn.model_asked() {
+        if !turn.model_asked() && !turn.compacted() {
             for id in &turn.unanswered {
                 let ended = "The request ended before this call did.";
                 actions.append(&Message::failed(id, ended));
@@ -134,31 +147,53 @@ impl Worker {
                     let shown = &mut state.shown;
                     let message = self.0.attach(message, |file| rules.not_shown(file, shown));
                     actions.append(&message.await?);
-                    actions.ask_model(call);
                 }
                 Err(reason) => actions.fail(reason),
             }
         }
+        let agent = &turn.branch.worker;
         for closed in &turn.closed {
-            match (closed.answer(), tool_result(closed)) {
-                (Some(Ok(answer)), _) => {
+            if let Some(usage) = closed.usage() {
+                state.used = usage.total();
+            }
+            match (closed.answer(), closed.summary(), tool_result(closed)) {
+                (Some(Ok(answer)), ..) => {
                     let offered = self.0.offered(closed).await?;
                     actions.follow(&answer, &offered, state, rules.max_depth)
                 }
-                (Some(Err(reason)), _) => actions.fail(reason),
-                (None, Some(result)) if reads_attachment(closed) => actions.append(&result),
-                (None, Some(result)) => {
+                (Some(Err(_)), ..) if closed.overflowed() && turn.overflows() == 1 => {
+                    actions.compact(agent, call, SUMMARISE)
+                }
+                (Some(Err(reason)), ..) | (_, Some(Err(reason)), _) => actions.fail(reason),
+                (_, Some(Ok(summary)), _) => {
+                    let summary = format!("The conversation so far, in summary:\n\n{summary}");
+                    let path = turn.path().await?;
+                    let (summary, last) = compacted(Message::user(summary), &path);
+                    let summary = self.0.attach(summary, |file| Some(rules.name(file)));
+                    actions.reset(None);
+                    actions.append(&summary.await?);
+                    state.shown = last.as_ref().map_or(0, shows);
+                    state.used = 0;
+                    if let Some(last) = last {
+                        actions.append(&last);
+                    }
+                }
+                (_, _, Some(result)) if reads_attachment(closed) => actions.append(&result),
+                (_, _, Some(result)) => {
                     let shown = &mut state.shown;
                     let result = self.0.attach(result, |file| rules.not_shown(file, shown));
                     actions.append(&result.await?);
                 }
-                (None, None) => {}
+                _ => {}
             }
         }
         for result in actions.answer_waits(&turn.queued, state) {
             let shown = &mut state.shown;
             let result = self.0.attach(result, |file| rules.not_shown(file, shown));
             actions.append(&result.await?);
+        }
+        if actions.idle() && rules.compacts(state.used) {
+            actions.compact(agent, call, SUMMARISE);
         }
         actions.ask_if_idle(call);
         rules.clamp(&mut actions.list);

@@ -299,6 +299,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
         text: None,
         max_depth: 2,
         subagent_tools: Default::default(),
+        compact_at: 0.8,
     };
     let empty = File {
         hash: &hash,

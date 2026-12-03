@@ -2,13 +2,15 @@ mod actions;
 
 pub use actions::{Actions, command};
 
+use std::sync::Arc;
+
 use actor_host::{Host, Run};
 use serde::Deserialize;
 use serde_json::Value;
 use substructure::{BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, NodeId, Outcome};
 
 use crate::error::say;
-use crate::{MODEL, Message, Part, Role};
+use crate::{CONTEXT_OVERFLOW, MODEL, Message, Part, Role, Usage};
 
 /// What a decision is about: its branch, its request, and the calls under
 /// the request that closed in the decision's range.
@@ -34,6 +36,9 @@ pub struct Turn {
     made: Vec<(Call, Value)>,
     ended: Vec<CallId>,
     decisions: Vec<CallId>,
+    overflows: usize,
+    /// Where [`Turn::read`] read it from.
+    session: Option<(Arc<Host>, String)>,
 }
 
 /// A call under the request that closed.
@@ -68,6 +73,7 @@ impl Turn {
         let new = events(decision.since, decision.until).await?;
         let mut turn = Self::new(branch, decision.current, &context, &new);
         turn.keep_answers(unanswered(host, session, turn.branch.tip.clone()).await?);
+        turn.session = Some((host.clone(), session.clone()));
         Ok(turn)
     }
 
@@ -98,6 +104,8 @@ impl Turn {
             made: Vec::new(),
             ended: Vec::new(),
             decisions: Vec::new(),
+            overflows: 0,
+            session: None,
         };
         let mut requests = Vec::new();
         // How many of the calls made came before the last reset.
@@ -130,6 +138,9 @@ impl Turn {
                     ..
                 } if turn.under(call) => {
                     turn.ended.push(call.id.clone());
+                    if call.kind == MODEL && body.as_ref().is_some_and(overflowed) {
+                        turn.overflows += 1;
+                    }
                     if by.as_ref().is_some_and(|by| turn.decisions.contains(by)) {
                         continue;
                     }
@@ -170,6 +181,32 @@ impl Turn {
         self.made.iter().any(|(call, _)| call.kind == MODEL)
     }
 
+    /// A summary has been asked for, to compact the branch.
+    pub fn compacted(&self) -> bool {
+        self.made.iter().any(|(_, body)| summarises(body))
+    }
+
+    /// How many of the request's model calls failed as too long for the
+    /// model's context.
+    pub fn overflows(&self) -> usize {
+        self.overflows
+    }
+
+    /// The messages on the branch's path, the whole of it. Refused for a
+    /// turn not read from a host.
+    pub async fn path(&self) -> Result<Vec<Message>, String> {
+        let (host, session) = self.session.as_ref().ok_or("the turn has no host")?;
+        let Some(tip) = &self.branch.tip else {
+            return Ok(Vec::new());
+        };
+        let nodes = host.path(session, tip).await.map_err(say)?;
+        let messages = nodes
+            .into_iter()
+            .map(|node| Message::deserialize(node.body));
+        let messages = messages.filter_map(Result::ok);
+        Ok(messages.collect())
+    }
+
     /// How deep the branch is: the `depth` its request was called with,
     /// as a subagent's is, or 0.
     pub fn depth(&self) -> u64 {
@@ -188,16 +225,43 @@ impl Turn {
 }
 
 impl Closed {
-    /// A model call's answer, or why it has none. None for any other call.
+    /// A model call's answer, or why it has none: the failure's message.
+    /// None for any other call.
     pub fn answer(&self) -> Option<Result<Message, Value>> {
         if self.call.kind != MODEL {
             return None;
         }
         if self.outcome != Outcome::Ok {
-            return Some(Err(self.result.clone()));
+            let message = self.result.get("message").filter(|m| m.is_string());
+            return Some(Err(message.unwrap_or(&self.result).clone()));
         }
         let answer = serde_json::from_value(self.result.clone());
         Some(answer.map_err(|_| "the model's answer is unreadable".into()))
+    }
+
+    /// A model call's token counts.
+    pub fn usage(&self) -> Option<Usage> {
+        let counts = self
+            .attributes
+            .as_ref()
+            .filter(|_| self.call.kind == MODEL)?;
+        Usage::deserialize(counts).ok()
+    }
+
+    /// A model call failed as too long for the model's context.
+    pub fn overflowed(&self) -> bool {
+        self.call.kind == MODEL && overflowed(&self.result)
+    }
+
+    /// A summary's text, or why there is none. None for any other call.
+    pub fn summary(&self) -> Option<Result<String, Value>> {
+        if !summarises(&self.body) {
+            return None;
+        }
+        if self.outcome != Outcome::Ok {
+            return Some(Err(self.result.clone()));
+        }
+        Some(Ok(said(&self.result)))
     }
 
     /// A tool call's result, answering the `tool_call_id` it was made
@@ -212,6 +276,26 @@ impl Closed {
             error: self.outcome != Outcome::Ok,
         })
     }
+}
+
+/// A request body that asks for a summary.
+pub fn summarises(body: &Value) -> bool {
+    body["compact"] == true
+}
+
+/// A failed model call's close body: too long for the model's context.
+fn overflowed(body: &Value) -> bool {
+    body["code"] == CONTEXT_OVERFLOW
+}
+
+/// A close body's text, as [`content`] reads it, a text part a line.
+pub fn said(body: &Value) -> String {
+    let parts = content(body);
+    let text = parts.iter().filter_map(|part| match part {
+        Part::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    text.collect::<Vec<_>>().join("\n")
 }
 
 /// The messages on the path `run`'s call was made from.

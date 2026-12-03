@@ -19,24 +19,30 @@ use crate::{
 /// Runs model calls.
 pub const MODEL: &str = "model";
 
+/// The code of a model call that failed because its request was too long
+/// for the model's context.
+pub const CONTEXT_OVERFLOW: &str = "context_overflow";
+
 /// Anthropic's API version.
 const VERSION: &str = "2023-06-01";
 
 /// Runs `model` calls on the model blocks they name, as the catalog has
 /// them, with their settings and the files on their paths from the blobs.
 /// A call closes with its token counts, and its cost at its model's price,
-/// if the price covers them. OpenAI's API also serves OpenRouter.
+/// if the price covers them, or fails with `{message, code?}`, `code` for
+/// a failure a worker may act on. OpenAI's API also serves OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
 }
 
-/// Why a try failed, whether another could succeed, how long the
-/// provider asked us to wait first, and whether progress was sent, so
-/// another restarts it.
+/// Why a try failed, its code if it has one, whether another could
+/// succeed, how long the provider asked us to wait first, and whether
+/// progress was sent, so another restarts it.
 struct Failed {
     reason: String,
+    code: Option<&'static str>,
     retry: bool,
     after: Option<Duration>,
     restart: bool,
@@ -46,10 +52,17 @@ impl Failed {
     fn new(reason: impl std::fmt::Display, retry: bool) -> Self {
         Self {
             reason: reason.to_string(),
+            code: None,
             retry,
             after: None,
             restart: false,
         }
+    }
+}
+
+impl From<String> for Failed {
+    fn from(reason: String) -> Self {
+        Self::new(reason, false)
     }
 }
 
@@ -64,7 +77,7 @@ impl ModelExecutor {
 
     /// Sends the call's request until it is answered, or fails for good,
     /// and what the answer cost, if its price is known.
-    async fn call(&self, run: &Run) -> Result<(Reply, Option<f64>), String> {
+    async fn call(&self, run: &Run) -> Result<(Reply, Option<f64>), Failed> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
@@ -83,7 +96,7 @@ impl ModelExecutor {
                     return Ok((reply, cost));
                 }
                 Err(failed) if failed.retry && tried <= llm.retries => failed,
-                Err(failed) => return Err(failed.reason),
+                Err(failed) => return Err(failed),
             };
             if failed.restart {
                 let restart = json!({"restart": true});
@@ -123,9 +136,11 @@ impl ModelExecutor {
                 || status == StatusCode::TOO_MANY_REQUESTS
                 || status.is_server_error();
             let after = retry_after(&response);
+            let (reason, code) = failure(response).await;
             return Err(Failed {
                 after,
-                ..Failed::new(failure(response).await, busy)
+                code,
+                ..Failed::new(reason, busy)
             });
         }
 
@@ -136,7 +151,7 @@ impl ModelExecutor {
         let mut streamed = false;
         let read = async {
             let mut parser = Parser::new(llm.provider);
-            let mut line = |line: &[u8]| {
+            let mut line = |line: &[u8]| -> Result<(), Failed> {
                 let line = String::from_utf8_lossy(line);
                 for delta in parser
                     .line(line.trim_end_matches(['\r', '\n']))
@@ -221,7 +236,13 @@ impl Executor for ModelExecutor {
                     ..Close::new(run.call.id, Outcome::Ok)
                 }
             }
-            Err(reason) => Close::failed(run.call.id, reason),
+            Err(Failed { reason, code, .. }) => {
+                let mut failed = json!({ "message": reason });
+                if let Some(code) = code {
+                    failed["code"] = json!(code);
+                }
+                Close::failed(run.call.id, failed)
+            }
         };
         Command::Act(Action::Close(close))
     }
@@ -238,15 +259,26 @@ fn retry_after(response: &Response) -> Option<Duration> {
     Some(Duration::from_secs(seconds.parse().ok()?))
 }
 
-/// The status and the provider's own error text.
-async fn failure(response: Response) -> String {
+/// The status and the provider's own error text, and its code if it is
+/// one a worker may act on.
+async fn failure(response: Response) -> (String, Option<&'static str>) {
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
-    let error: Option<Value> = serde_json::from_str(&text).ok();
-    let message = error
-        .as_ref()
-        .and_then(|error| error["error"]["message"].as_str())
-        .map_or(text.trim(), |message| message);
+    let error: Value = serde_json::from_str(&text).unwrap_or_default();
+    let error = &error["error"];
+    let message = error["message"].as_str().unwrap_or(text.trim());
+    let overflow = status == StatusCode::BAD_REQUEST && overflowed(error, message);
     let message: String = message.chars().take(500).collect();
-    format!("{status}: {message}")
+    (
+        format!("{status}: {message}"),
+        overflow.then_some(CONTEXT_OVERFLOW),
+    )
+}
+
+/// The error says the request was too long for the model's context, as
+/// Anthropic, OpenAI and OpenRouter each say it.
+fn overflowed(error: &Value, message: &str) -> bool {
+    error["code"] == "context_length_exceeded"
+        || message.starts_with("prompt is too long")
+        || message.contains("maximum context length")
 }
