@@ -10,7 +10,9 @@ use substructure_agent::{
     Agent, Catalog, Context, Error, Llm, MODEL, Manifest, McpServer, Message, Mode, Provider, Role,
     Subagent, Worker, render,
 };
-use support::host::{SESSION, answer, closed, host_with, next, path, send, turn_in};
+use support::host::{
+    SESSION, answer, asking, attach, closed, host_with, next, path, send, turn_in,
+};
 use support::provider::{Answer, serve};
 use support::{Changing, assert_extends, llm, mcp, model_call, parse, settings, sse, tools};
 use tempfile::tempdir;
@@ -118,6 +120,80 @@ async fn an_agents_new_prompt_reaches_new_branches_only() {
     assert_extends(&requests[1], &requests[0]);
     assert_eq!(sent[0]["system"][0]["text"], "First.");
     assert_eq!(sent[2]["system"][0]["text"], "Second.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_change_replaces_only_the_settings_it_names() {
+    let provider = serve(vec![answer("One."), answer("Two."), answer("Three.")]).await;
+    let lead = Agent {
+        subagents: vec![forked("helper")],
+        ..agent("First.")
+    };
+    let agents = vec![("default", lead), ("helper", agent("You help."))];
+    let catalog = changing(&provider.url, agents);
+    let dir = tempdir().unwrap();
+    let host = host_on(dir.path(), catalog.clone());
+    let mut updates = ask_new(&host, SESSION, "default", "One?").await;
+    let edited = agent("Second.");
+    catalog
+        .0
+        .lock()
+        .unwrap()
+        .agents
+        .insert("default".into(), edited);
+
+    configure(&host, &mut updates, "low", json!({"effort": "low"})).await;
+    ask(&host, &mut updates, "two", "Two?").await;
+    configure(&host, &mut updates, "mine", json!({"system": "Mine."})).await;
+    ask(&host, &mut updates, "three", "Three?").await;
+
+    let sent = provider.sent();
+    assert_eq!(tools(&sent[0]), ["helper"]);
+    assert_eq!(sent[1]["output_config"]["effort"], "low");
+    assert_eq!(sent[1]["system"], sent[0]["system"]);
+    assert_eq!(tools(&sent[1]), tools(&sent[0]));
+    assert_eq!(sent[2]["system"][0]["text"], "Mine.");
+    assert_eq!(sent[2]["output_config"]["effort"], "low");
+    assert_eq!(tools(&sent[2]), tools(&sent[0]));
+}
+
+async fn configure(host: &Arc<Host>, updates: &mut Updates, id: &str, change: Value) {
+    send(host, SESSION, id, json!({ "config": change })).await;
+    assert_eq!(closed(updates, BRANCH).await.0, Outcome::Ok);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_keeps_its_rules_and_is_never_told_to_call_a_tool_it_is_not_offered() {
+    let provider = serve(vec![answer("One."), answer("Two.")]).await;
+    let agent = Agent {
+        system: "Hi.".into(),
+        max_tokens: Some(1000),
+        ..Agent::new("claude", "house-model")
+    };
+    let catalog = changing(&provider.url, vec![("default", agent.clone())]);
+    let dir = tempdir().unwrap();
+    let host = host_on(dir.path(), catalog.clone());
+    let mut updates = ask_new(&host, SESSION, "default", "One?").await;
+    let edited = Agent {
+        workers: [("default".to_owned(), json!({"max_inline": 10}))].into(),
+        ..agent
+    };
+    catalog
+        .0
+        .lock()
+        .unwrap()
+        .agents
+        .insert("default".into(), edited);
+
+    let file = attach(dir.path(), &[b'x'; 100], "text/plain", "notes.txt").await;
+    send(&host, SESSION, "two", asking("Two?", vec![file])).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let sent = provider.sent();
+    assert_eq!(tools(&sent[1]), Vec::<&str>::new());
+    let messages = sent[1]["messages"].to_string();
+    assert!(!messages.contains("read_attachment"), "{messages}");
+    assert!(messages.contains(&"x".repeat(100)), "{messages}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

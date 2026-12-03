@@ -44,7 +44,7 @@ pub enum Mode {
 }
 
 /// One tool per subagent, or one `subagent` tool for all of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentTools {
     #[default]

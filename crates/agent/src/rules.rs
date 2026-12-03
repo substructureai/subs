@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use substructure::{Action, Outcome};
 
@@ -9,6 +9,7 @@ use crate::{Agent, Closed, FILES, File, Input, Kind, Limits, Message, Part, Suba
 const LINES: u64 = 2000;
 
 /// The default worker's rules for what a model sees.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rules {
     /// The model's limits. An image or PDF is shown if the model takes it,
     /// its base64 is within the model's `max_image` or `max_pdf`, and the

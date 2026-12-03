@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use substructure::{BRANCH, Command, Event, Outcome};
 use substructure_agent::{
     Agent, Catalog, Context, Input, Limits, Llm, MODEL, Manifest, Mode, Price, Profile, Provider,
-    State, Subagent, Usage, Worker,
+    Rules, State, Subagent, SubagentTools, Usage, Worker,
 };
 use support::host::{SESSION, closed, delegates, host_with, next, send, turn_in};
 use support::provider::{Answer, serve};
@@ -412,33 +412,46 @@ async fn a_forked_subagent_on_its_callers_model_keeps_its_callers_limits() {
 #[test]
 fn a_kept_state_holds_limits_as_plain_numbers_and_reads_fields_it_does_not_know() {
     let state = State {
-        limits: Some(Limits {
-            llm: "claude".into(),
-            model: "claude-opus-5-5".into(),
-            max_image: Some(5 << 20),
-            max_request: Some(32 << 20),
-            ..Limits::default()
+        rules: Some(Rules {
+            limits: Limits {
+                llm: "claude".into(),
+                model: "claude-opus-5-5".into(),
+                max_image: Some(5 << 20),
+                max_request: Some(32 << 20),
+                ..Limits::default()
+            },
+            text: Some(4000),
+            max_depth: 2,
+            subagent_tools: SubagentTools::Single,
+            compact_at: 0.8,
         }),
         depth: 1,
         ..State::default()
     };
     let saved = serde_json::to_value(&state).unwrap();
     assert_eq!(
-        saved["limits"],
+        saved["rules"]["limits"],
         json!({"llm": "claude", "model": "claude-opus-5-5", "max_image": 5 << 20, "max_request": 32 << 20})
     );
+    assert_eq!(saved["rules"]["subagent_tools"], "single");
     assert_eq!(serde_json::from_value::<State>(saved).unwrap(), state);
 
     let later = json!({
         "config": {"effort": "high"},
         "depth": 2,
         "working": ["h1"],
-        "limits": {"context": 1000, "max_audio": 100, "price": {"input": 1.0, "reasoning": 2.0}},
+        "rules": {
+            "limits": {"context": 1000, "max_audio": 100, "price": {"input": 1.0, "reasoning": 2.0}},
+            "max_depth": 2,
+            "subagent_tools": "per_agent",
+            "compact_at": 0.8,
+            "max_lines": 10,
+        },
     });
     let state: State = serde_json::from_value(later).unwrap();
     assert_eq!((state.depth, state.working), (2, vec!["h1".to_owned()]));
     assert_eq!(state.config.0["effort"], "high");
-    assert_eq!(state.limits.unwrap().context, Some(1000));
+    assert_eq!(state.rules.unwrap().limits.context, Some(1000));
 }
 
 /// The default worker, whose every state it spoils.

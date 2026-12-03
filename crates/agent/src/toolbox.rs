@@ -86,29 +86,38 @@ impl Toolbox {
         Ok(subagent_tools(&described, tools))
     }
 
-    /// A call of `agent`'s model with `settings`, which it stores: equal
-    /// settings have one hash. `cache_key` is OpenAI's, such as the
-    /// session.
+    /// A call of `agent`'s model with `settings`, which it stores.
+    /// `cache_key` is OpenAI's, such as the session.
     pub async fn model_call(
         &self,
         agent: &Agent,
         settings: &Settings,
         cache_key: &str,
     ) -> Result<ModelCall, String> {
-        let stored = self.blobs.put(settings.bytes()).await.map_err(say)?;
         Ok(ModelCall {
             llm: agent.llm.clone(),
             model: agent.model.clone(),
-            settings: stored.hash,
+            settings: self.store(settings).await?,
             cache_key: Some(cache_key.to_owned()),
         })
+    }
+
+    /// Stores `settings`, and gives their hash: equal settings have one.
+    pub async fn store(&self, settings: &Settings) -> Result<String, String> {
+        let stored = self.blobs.put(settings.bytes()).await.map_err(say)?;
+        Ok(stored.hash)
+    }
+
+    /// The settings stored as `hash`.
+    pub async fn load(&self, hash: &str) -> Result<Settings, String> {
+        Settings::load(&*self.blobs, hash).await
     }
 
     /// The settings the model call `closed` was made with: the tools its
     /// answer may call, and how each runs.
     pub async fn offered(&self, closed: &Closed) -> Result<Settings, String> {
         let call: ModelCall = serde_json::from_value(closed.body.clone()).map_err(say)?;
-        Settings::load(&*self.blobs, &call.settings).await
+        self.load(&call.settings).await
     }
 
     /// `message` with each file's size read from the blobs. A file

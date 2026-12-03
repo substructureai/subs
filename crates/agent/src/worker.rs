@@ -6,7 +6,7 @@ use substructure::{Command, NodeId};
 
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Agent, Config, Limits, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
+    Actions, Agent, Config, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
     compacted, path, read_attachment, summarise, summarises, user,
 };
 
@@ -16,11 +16,11 @@ const LEFT_OUT: &str = "It leaves out the last steps, which made the conversatio
 
 /// The default worker. Each decision runs the agent its branch names, as
 /// the catalog has it now, with the branch's changes to its settings. Its
-/// model calls are made with the limits and settings of the branch's first
+/// model calls are made with the rules and settings of the branch's first
 /// call on its model, or its caller's for a forked subagent of the same
-/// agent, read again only when its llm, model or config changes, or after
-/// it is compacted. So a catalog edit or an MCP server's new tools reach
-/// new branches only. An agent whose text has a limit offers
+/// agent, read again only when its llm or model changes, or after it is
+/// compacted. So a catalog edit or an MCP server's new tools reach new
+/// branches only. An agent whose text has a limit offers
 /// `read_attachment`, and on a branch less deep than `max_depth`, or forked
 /// from its caller's path, its subagents.
 pub struct Worker(pub Toolbox);
@@ -31,10 +31,10 @@ pub struct Worker(pub Toolbox);
 pub struct State {
     /// The branch's changes to its agent's settings.
     pub config: Config,
-    /// Its model's limits, read at its first turn on that model.
-    pub limits: Option<Limits>,
-    /// The hash of the settings of its model calls, made with `limits`, so
-    /// its system text and tools stay the same.
+    /// Its rules, with its model's limits, read with `settings`.
+    pub rules: Option<Rules>,
+    /// The hash of the settings of its model calls, so its system text and
+    /// tools stay the same.
     pub settings: Option<String>,
     /// The base64 bytes of the images and PDFs its path has shown, which a
     /// forked subagent's path holds too.
@@ -65,7 +65,7 @@ impl Worker {
     /// A request with a `config` body changes the settings, one with a
     /// `compact` body asks for a summary, and any other is a turn. A new
     /// branch takes its depth, what it counts as shown, and its caller's
-    /// limits and settings from its first request, as a subagent's says.
+    /// rules and settings from its first request, as a subagent's says.
     /// Refused if the branch's state can't be read.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
@@ -76,7 +76,7 @@ impl Worker {
                 let request = turn.request.as_ref().unwrap_or(&Value::Null);
                 State {
                     shown: request["shown"].as_u64().unwrap_or(0),
-                    limits: Limits::deserialize(&request["limits"]).ok(),
+                    rules: Rules::deserialize(&request["rules"]).ok(),
                     settings: request["settings"].as_str().map(str::to_owned),
                     depth: turn.depth(),
                     forked: turn.branch.tip.is_some(),
@@ -90,12 +90,11 @@ impl Worker {
             .as_ref()
             .and_then(|request| request.get("config"));
         if let Some(change) = change {
-            match state.config.merge(change) {
-                Ok(merged) => {
-                    state.config = merged;
-                    state.settings = None;
-                    actions.finish(&state.config);
-                }
+            match self
+                .configure(&turn.branch.worker, &mut state, change)
+                .await
+            {
+                Ok(()) => actions.finish(&state.config),
                 Err(reason) => actions.fail(reason),
             }
         } else if turn.request.as_ref().is_some_and(summarises) {
@@ -108,7 +107,7 @@ impl Worker {
                 .iter()
                 .any(|closed| matches!(closed.summary(), Some(Ok(_))))
             {
-                (state.limits, state.settings) = (None, None);
+                (state.rules, state.settings) = (None, None);
             }
             let (call, rules) = self.model_call(&agent, &mut state, &run.session).await?;
             actions = self.turn(run, &turn, &call, &rules, &mut state).await?;
@@ -117,9 +116,37 @@ impl Worker {
         Ok(actions)
     }
 
-    /// The call of `agent`'s model on the branch, and its rules: with the
-    /// limits and settings `state` keeps if they are of its llm and model,
-    /// or else with those the catalog has now, which `state` then keeps.
+    /// Merges `change` into the branch's config. The settings `state`
+    /// keeps take the system text and effort `change` names, as `agent`
+    /// has them with it, and keep the rest. An llm or model it names makes
+    /// them again at the next model call.
+    pub async fn configure(
+        &self,
+        agent: &str,
+        state: &mut State,
+        change: &Value,
+    ) -> Result<(), String> {
+        let config = state.config.merge(change)?;
+        if let Some(kept) = &state.settings {
+            let agent = config.apply(self.0.agent(agent).await?)?;
+            let mut settings = self.0.load(kept).await?;
+            if change.get("system").is_some() {
+                settings.system = agent.system;
+            }
+            if change.get("effort").is_some() {
+                settings.effort = agent.effort;
+            }
+            state.settings = Some(self.0.store(&settings).await?);
+        }
+        state.config = config;
+        Ok(())
+    }
+
+    /// The call of `agent`'s model on the branch, and its rules: those and
+    /// the settings `state` keeps, if they are of its llm and model, or
+    /// else made now from the catalog, which `state` then keeps. Rules of
+    /// its llm and model kept without settings, as a forked subagent's
+    /// caller's, give their limits.
     pub async fn model_call(
         &self,
         agent: &Agent,
@@ -127,21 +154,16 @@ impl Worker {
         cache_key: &str,
     ) -> Result<(ModelCall, Rules), String> {
         let model = (&agent.llm, &agent.model);
-        let kept = state.limits.take();
-        let kept = kept.filter(|kept| (&kept.llm, &kept.model) == model);
-        let (limits, settings) = match kept {
-            Some(limits) => (limits, state.settings.take()),
-            None => (self.0.limits(agent).await?, None),
-        };
-        let rules = Rules::of(&limits, agent)?;
-        let call = match settings {
-            Some(settings) => ModelCall {
-                llm: agent.llm.clone(),
-                model: agent.model.clone(),
-                settings,
-                cache_key: Some(cache_key.to_owned()),
-            },
-            None => {
+        let kept = state.rules.take();
+        let kept = kept.filter(|kept| (&kept.limits.llm, &kept.limits.model) == model);
+        let (rules, settings) = match (kept, state.settings.take()) {
+            (Some(rules), Some(settings)) => (rules, settings),
+            (kept, _) => {
+                let limits = match kept {
+                    Some(rules) => rules.limits,
+                    None => self.0.limits(agent).await?,
+                };
+                let rules = Rules::of(&limits, agent)?;
                 let mut settings = self.0.settings(agent, &limits).await?;
                 if rules.text.is_some() {
                     settings.offer(read_attachment())?;
@@ -151,11 +173,17 @@ impl Worker {
                         settings.offer(tool)?;
                     }
                 }
-                self.0.model_call(agent, &settings, cache_key).await?
+                (rules, self.0.store(&settings).await?)
             }
         };
-        state.limits = Some(limits);
-        state.settings = Some(call.settings.clone());
+        let call = ModelCall {
+            llm: agent.llm.clone(),
+            model: agent.model.clone(),
+            settings: settings.clone(),
+            cache_key: Some(cache_key.to_owned()),
+        };
+        state.rules = Some(rules.clone());
+        state.settings = Some(settings);
         Ok((call, rules))
     }
 
