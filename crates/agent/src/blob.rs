@@ -125,6 +125,11 @@ fn file<'a>(bytes: &'a [u8], mime: &str, name: Option<&'a str>) -> Result<Sent<'
     })
 }
 
+/// The text a tool reference is sent as where it can't be one.
+pub fn found(name: &str) -> String {
+    format!("Found tool {name}.")
+}
+
 /// Sent to the model: any part but text or a file not shown.
 pub fn shown(part: &Part) -> bool {
     !matches!(

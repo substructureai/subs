@@ -6,8 +6,8 @@ use substructure::{Command, NodeId};
 
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Agent, CLIENT, Config, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
-    compacted, path, read_attachment, summarise, summarises, tool_search, user,
+    Actions, Agent, CLIENT, Config, Message, ModelCall, Rules, SUMMARISE, TOOL_SEARCH, Toolbox,
+    Turn, command, compacted, path, read_attachment, summarise, summarises, user,
 };
 
 /// What the summary of a path cut short by an overflow says of the rest.
@@ -23,8 +23,8 @@ const LEFT_OUT: &str = "It leaves out the last steps, which made the conversatio
 /// branches only. An agent whose text has a limit offers
 /// `read_attachment`, and on a branch less deep than `max_depth`, or forked
 /// from its caller's path, its subagents. A branch's client's tools join
-/// them. On a model that takes deferred tools, the tools its agent defers
-/// are, and `tool_search` finds them.
+/// them, and stay through a compaction. On a model that takes deferred
+/// tools, the tools its agent defers are, and `tool_search` finds them.
 pub struct Worker(pub Toolbox);
 
 /// The default worker's state on a branch.
@@ -109,7 +109,7 @@ impl Worker {
                 .iter()
                 .any(|closed| matches!(closed.summary(), Some(Ok(_))))
             {
-                (state.rules, state.settings) = (None, None);
+                state.rules = None;
             }
             let (call, rules) = self.model_call(&agent, &mut state, &run.session).await?;
             actions = self.turn(run, &turn, &call, &rules, &mut state).await?;
@@ -120,9 +120,9 @@ impl Worker {
 
     /// Merges `change` into the branch's config. The settings `state`
     /// keeps take the system text and effort `change` names, as `agent`
-    /// has them with it, and the client's tools it names, and keep the
-    /// rest. An llm or model it names makes them again at the next model
-    /// call.
+    /// has them with it, and the client's tools it names, deferred as at
+    /// the first call, and keep the rest. An llm or model it names makes
+    /// them again at the next model call.
     pub async fn configure(
         &self,
         agent: &str,
@@ -134,16 +134,21 @@ impl Worker {
             let agent = config.apply(self.0.agent(agent).await?)?;
             let mut settings = self.0.load(kept).await?;
             if change.get("system").is_some() {
-                settings.system = self.0.system(&agent).await?;
+                settings.system = agent.system;
             }
             if change.get("effort").is_some() {
                 settings.effort = agent.effort;
             }
             if change.get("tools").is_some() {
-                settings.tools.retain(|tool| tool.kind != CLIENT);
+                settings
+                    .tools
+                    .retain(|tool| ![CLIENT, TOOL_SEARCH].contains(&&*tool.kind));
                 for tool in config.tools()? {
                     settings.offer(tool)?;
                 }
+                let rules = state.rules.as_ref();
+                let loads = rules.is_some_and(|rules| rules.limits.defer_loading == Some(true));
+                settings.defer(&agent.defer, loads)?;
             }
             state.settings = Some(self.0.store(&settings).await?);
         }
@@ -153,9 +158,10 @@ impl Worker {
 
     /// The call of `agent`'s model on the branch, and its rules: those and
     /// the settings `state` keeps, if they are of its llm and model, or
-    /// else made now from the catalog, which `state` then keeps. Rules of
-    /// its llm and model kept without settings, as a forked subagent's
-    /// caller's, give their limits.
+    /// else made now from the catalog with the branch's client's tools,
+    /// those of the settings it kept, or else of its config, which `state`
+    /// then keeps. Rules of its llm and model kept without settings, as a
+    /// forked subagent's caller's, give their limits.
     pub async fn model_call(
         &self,
         agent: &Agent,
@@ -167,14 +173,18 @@ impl Worker {
         let kept = kept.filter(|kept| (&kept.limits.llm, &kept.limits.model) == model);
         let (rules, settings) = match (kept, state.settings.take()) {
             (Some(rules), Some(settings)) => (rules, settings),
-            (kept, _) => {
+            (kept, settings) => {
+                let client = match settings {
+                    Some(kept) => self.0.load(&kept).await?.tools,
+                    None => state.config.tools()?,
+                };
                 let limits = match kept {
                     Some(rules) => rules.limits,
                     None => self.0.limits(agent).await?,
                 };
                 let rules = Rules::of(&limits, agent)?;
                 let mut settings = self.0.settings(agent, &limits).await?;
-                for tool in state.config.tools()? {
+                for tool in client.into_iter().filter(|tool| tool.kind == CLIENT) {
                     settings.offer(tool)?;
                 }
                 if rules.text.is_some() {
@@ -185,9 +195,7 @@ impl Worker {
                         settings.offer(tool)?;
                     }
                 }
-                if limits.defer_loading == Some(true) && settings.defer(&agent.defer) {
-                    settings.offer(tool_search())?;
-                }
+                settings.defer(&agent.defer, limits.defer_loading == Some(true))?;
                 (rules, self.0.store(&settings).await?)
             }
         };

@@ -7,7 +7,9 @@ use substructure::{
 use uuid::Uuid;
 
 use super::said;
-use crate::{Context, MODEL, Message, ModelCall, Settings, State, TOOL_SEARCH, Tool, Turn, WAIT};
+use crate::{
+    Context, MODEL, Message, ModelCall, Settings, State, TOOL_SEARCH, Tool, Turn, WAIT, search,
+};
 
 /// A decision's actions for its request, and the state to pass on. Each
 /// call is made from the branch's tip, as the appends before it move it.
@@ -108,9 +110,9 @@ impl Actions {
 
     /// Appends the model's `answer`, then runs each tool call with the tool
     /// of that name in `settings`, or gives it a failed result if there is
-    /// none. Subagents start as `state` says, up to `max_depth`, a forked one at the node
-    /// before the answer. An answer with no tool calls finishes the
-    /// request.
+    /// none. A `tool_search` is answered at once. Subagents start as
+    /// `state` says, up to `max_depth`, a forked one at the node before the
+    /// answer. An answer with no tool calls finishes the request.
     pub fn follow(
         &mut self,
         answer: &Message,
@@ -132,7 +134,7 @@ impl Actions {
                 }
                 Some(tool) if tool.kind == WAIT => self.wait(tool, id, &arguments, state),
                 Some(tool) if tool.kind == TOOL_SEARCH => {
-                    self.search(tool, id, &arguments, settings)
+                    self.append(&search(id, &arguments, settings))
                 }
                 Some(tool) => self.run_tool(tool, id, &arguments),
                 None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
@@ -148,18 +150,6 @@ impl Actions {
         if let Some(server) = &tool.server {
             body["server"] = json!(server);
         }
-        self.call(&tool.kind, body);
-    }
-
-    /// Runs `tool_search` for the model's tool call `id`, on the tools
-    /// `settings` defers, sent as `tools`: each one's name and description.
-    pub fn search(&mut self, tool: &Tool, id: &str, arguments: &Value, settings: &Settings) {
-        let deferred = settings.tools.iter().filter(|tool| tool.defer);
-        let tools: Vec<Value> = deferred
-            .map(|tool| json!({"name": tool.name, "description": tool.description}))
-            .collect();
-        let body =
-            json!({"name": tool.name, "arguments": arguments, "tool_call_id": id, "tools": tools});
         self.call(&tool.kind, body);
     }
 

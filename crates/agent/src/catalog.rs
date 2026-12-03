@@ -46,7 +46,9 @@ pub struct Agent {
     #[serde(default)]
     pub mcp: Vec<String>,
     /// The MCP servers and tools whose definitions are loaded only once a
-    /// search finds them, on a model that takes that.
+    /// search finds them, on a model that takes that: a server by its name,
+    /// a tool by its name as the model sees it, with its server's `prefix`.
+    /// A name that names neither fails.
     #[serde(default)]
     pub defer: Vec<String>,
     /// The agents it may call.
@@ -171,10 +173,11 @@ pub struct McpServer {
     /// What a model is told it is for, if not what it says of itself.
     #[serde(default)]
     pub description: Option<String>,
-    /// The only tools of its a model is sent, if any are named.
+    /// The only tools of its a model is sent, if any are named, by its own
+    /// names, without `prefix`. A name it has no tool of fails.
     #[serde(default)]
     pub include: Vec<String>,
-    /// Tools of its a model is not sent.
+    /// Tools of its a model is not sent, named as in `include`.
     #[serde(default)]
     pub exclude: Vec<String>,
     /// What a model sees before each of its tools' names.

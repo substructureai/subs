@@ -2,9 +2,9 @@ use actor_host::{Blob, Blobs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::Subagent;
 use crate::blob::stored;
 use crate::error::say;
+use crate::{Subagent, tool_search};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,8 +29,13 @@ pub struct ModelCall {
 /// What a model call sends besides its model and path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
+    /// The agent's own system text.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub system: String,
+    /// The system text's section that says what each MCP server is for,
+    /// after `system`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub servers: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<Tool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,16 +61,37 @@ impl Settings {
         Ok(())
     }
 
-    /// Defers each tool `names` names, by its name or its MCP server's.
-    /// Whether any is.
-    pub fn defer(&mut self, names: &[String]) -> bool {
-        let mut any = false;
-        for tool in &mut self.tools {
-            let named = |name: &String| *name == tool.name || tool.server.as_ref() == Some(name);
-            tool.defer = names.iter().any(named);
-            any |= tool.defer;
+    /// The system text a model is sent: `system`, then `servers`.
+    pub fn system_text(&self) -> String {
+        let parts = [&self.system, &self.servers].into_iter();
+        let parts: Vec<&str> = parts
+            .filter(|part| !part.is_empty())
+            .map(String::as_str)
+            .collect();
+        parts.join("\n\n")
+    }
+
+    /// If `loads`, the model takes deferred tools, defers each tool `names`
+    /// names, by its MCP server's name or its own as the model sees it, and
+    /// offers `tool_search` if any is. Refused if a name names no tool.
+    pub fn defer(&mut self, names: &[String], loads: bool) -> Result<(), String> {
+        let named =
+            |tool: &Tool, name: &String| *name == tool.name || tool.server.as_ref() == Some(name);
+        let unnamed = names
+            .iter()
+            .find(|name| !self.tools.iter().any(|tool| named(tool, name)));
+        if let Some(name) = unnamed {
+            return Err(format!(
+                "defer: no tool or MCP server of the agent is named {name}"
+            ));
         }
-        any
+        for tool in &mut self.tools {
+            tool.defer = loads && names.iter().any(|name| named(tool, name));
+        }
+        match self.tools.iter().any(|tool| tool.defer) {
+            true => self.offer(tool_search()),
+            false => Ok(()),
+        }
     }
 
     /// The settings stored as `hash`.
@@ -91,7 +117,9 @@ impl Settings {
     /// stored.
     pub fn binding(stored: &[u8]) -> Result<String, String> {
         let stored: Value = serde_json::from_slice(stored).map_err(say)?;
-        let bound = json!({"system": stored["system"], "tools": stored["tools"]});
+        let system = Self::deserialize(&stored).map_err(say)?.system_text();
+        let system = (!system.is_empty()).then_some(system);
+        let bound = json!({"system": system, "tools": stored["tools"]});
         Ok(Blob::new(bound.to_string().as_bytes()).hash)
     }
 }

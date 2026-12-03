@@ -232,7 +232,8 @@ impl Closed {
 
     /// A tool call's result, answering the `tool_call_id` it was made
     /// with: a failure's `message`, or else the close body as [`content`]
-    /// reads it. None for a call with no `tool_call_id`.
+    /// reads it, which holds only text and files, or else fails naming the
+    /// part that is neither. None for a call with no `tool_call_id`.
     pub fn tool_result(&self) -> Option<Message> {
         let id = self.body["tool_call_id"].as_str()?;
         let failed = self.outcome != Outcome::Ok;
@@ -240,6 +241,12 @@ impl Closed {
             Some(message) if failed => vec![Part::text(message)],
             _ => content(&self.result),
         };
+        if let Some(part) = content.iter().find(|part| !text_or_file(part)) {
+            let kind = serde_json::to_value(part).unwrap_or_default();
+            let kind = kind["type"].as_str().unwrap_or_default();
+            let refused = format!("a tool result holds only text and files, not {kind}");
+            return Some(Message::failed(id, refused));
+        }
         Some(Message {
             role: Role::Tool,
             content,
@@ -301,18 +308,21 @@ pub fn user(request: &Value) -> Result<Message, String> {
         let task = request["arguments"]["task"].as_str();
         return task.map(Message::user).ok_or("a task is text".into());
     }
-    let allowed = |part: &Part| matches!(part, Part::Text { .. } | Part::Blob { .. });
     match serde_json::from_value::<Message>(request.clone()) {
         Ok(message)
             if message.role == Role::User
                 && message.tool_call_id.is_none()
                 && !message.error
-                && message.content.iter().all(allowed) =>
+                && message.content.iter().all(text_or_file) =>
         {
             Ok(message)
         }
         _ => Err("a request is text, or a user message of text and files".into()),
     }
+}
+
+fn text_or_file(part: &Part) -> bool {
+    matches!(part, Part::Text { .. } | Part::Blob { .. })
 }
 
 /// The tool calls of the last answer on the path to `tip` that no tool

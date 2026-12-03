@@ -8,8 +8,8 @@ use actor_host::{Host, Update, Updates};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Agent, CLIENT, Catalog, Llm, MCP, Manifest, McpServer, ModelCall, Provider, Role, Settings,
-    State, Target, Worker, render,
+    Agent, CLIENT, Catalog, Llm, MCP, Manifest, McpServer, Message, ModelCall, Part, Provider,
+    Role, Settings, State, Target, Tool, Worker, render, search,
 };
 use support::host::{
     SESSION, answer, asks, closed, host_with, next, path, send, tool_use, toolbox, turn_in,
@@ -83,7 +83,7 @@ async fn a_servers_tools_are_filtered_and_prefixed_and_a_clash_fails() {
         toolbox.settings(&agent, &limits).await
     };
 
-    let tools = toolbox.tools("one").await.unwrap();
+    let (tools, _) = toolbox.server("one").await.unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(
         (tools[0].name.as_str(), tools[0].original.as_deref()),
@@ -134,15 +134,21 @@ async fn the_system_text_says_what_each_server_is_for() {
     let catalog = catalog("http://127.0.0.1:1/v1", agent("m", &[]), servers);
     let dir = tempdir().unwrap();
     let toolbox = toolbox(catalog, support::host::blobs(dir.path()));
+    let settings = async |agent: Agent| {
+        let limits = toolbox.limits(&agent).await.unwrap();
+        toolbox.settings(&agent, &limits).await.unwrap()
+    };
 
-    let system = toolbox.system(&agent("m", &["two", "three", "one"])).await;
-    let listed = "You help.\n\nMCP servers:\n- one: Files.\n- two: Talks to GitHub.";
-    assert_eq!(system.unwrap(), listed);
+    let listed = settings(agent("m", &["two", "three", "one"])).await;
+    assert_eq!(listed.system, "You help.");
+    let servers = "MCP servers:\n- one: Files.\n- two: Talks to GitHub.";
+    assert_eq!(listed.servers, servers);
+    assert_eq!(listed.system_text(), format!("You help.\n\n{servers}"));
     let bare = Agent {
         system: String::new(),
         ..agent("m", &["three"])
     };
-    assert_eq!(toolbox.system(&bare).await.unwrap(), "");
+    assert_eq!(settings(bare).await.system_text(), "");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -203,10 +209,7 @@ async fn a_deferred_tool_is_found_by_a_search_and_the_prefix_only_grows() {
     assert_eq!(cached.collect::<Vec<_>>(), [false, false, true, false]);
     let result = last_block(&sent[1]);
     assert_eq!(result["type"], "tool_result");
-    let found = json!([
-        {"type": "text", "text": "Found: alpha."},
-        {"type": "tool_reference", "tool_name": "alpha"},
-    ]);
+    let found = json!([{"type": "tool_reference", "tool_name": "alpha"}]);
     assert_eq!(strip(&result["content"]), found);
     let requests = provider.requests.lock().unwrap().clone();
     assert_extends(&requests[1], &requests[0]);
@@ -273,7 +276,7 @@ async fn request(
     let settings: Settings = serde_json::from_slice(&stored).unwrap();
     let profile = llm.profile(&call.model);
     let target = Target::new(&llm, &profile, &settings, String::new());
-    let path = [substructure_agent::Message::user("Hi.")];
+    let path = [Message::user("Hi.")];
     let bytes = render(&path, call, &settings, &target, &Default::default()).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
@@ -333,4 +336,233 @@ async fn a_clients_tool_waits_for_the_client_to_close_it() {
     opened(&mut updates, CLIENT).await;
     act(&host, Close::new("again".into(), Outcome::Cancelled)).await;
     assert_eq!(closed(&mut updates, CLIENT).await.0, Outcome::Cancelled);
+}
+
+/// A path whose `tool_search` found `alpha`.
+fn searched() -> Vec<Message> {
+    vec![
+        Message::user("Find a tool."),
+        support::assistant(vec![Part::ToolCall {
+            id: "s1".into(),
+            name: "tool_search".into(),
+            arguments: r#"{"query":"alpha"}"#.into(),
+        }]),
+        search("s1", &json!({"query": "alpha"}), &deferring()),
+    ]
+}
+
+/// Settings that defer `alpha`.
+fn deferring() -> Settings {
+    let mut settings = support::settings(Provider::Anthropic);
+    let alpha = Tool::new("alpha", "Does alpha.", json!({"type": "object"}), MCP);
+    settings.offer(alpha).unwrap();
+    settings.defer(&["alpha".into()], true).unwrap();
+    settings
+}
+
+/// What `provider` is sent of the search result of [`searched`], with
+/// `settings`.
+fn rendered(provider: Provider, settings: &Settings) -> Value {
+    let (call, target) = (support::model_call(provider), support::target(provider));
+    let bytes = render(&searched(), &call, settings, &target, &Default::default()).unwrap();
+    let request: Value = serde_json::from_slice(&bytes).unwrap();
+    let turn = request["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    match provider {
+        Provider::Anthropic => strip(&turn["content"][0]["content"]),
+        Provider::Openai => turn["content"].clone(),
+    }
+}
+
+#[test]
+fn a_tool_reference_is_sent_only_for_a_tool_the_request_defers() {
+    let reference = json!([{"type": "tool_reference", "tool_name": "alpha"}]);
+    let text = json!([{"type": "text", "text": "Found tool alpha."}]);
+    assert_eq!(rendered(Provider::Anthropic, &deferring()), reference);
+    let anthropic = support::settings(Provider::Anthropic);
+    assert_eq!(rendered(Provider::Anthropic, &anthropic), text);
+    let mut loaded = deferring();
+    loaded.defer(&[], true).unwrap();
+    assert_eq!(rendered(Provider::Anthropic, &loaded), text);
+    assert_eq!(rendered(Provider::Openai, &deferring()), text);
+    let none = search("s1", &json!({"query": "nothing"}), &deferring());
+    assert_eq!(none.content, [Part::text("No tool matches.")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_result_from_outside_holds_only_text_and_files() {
+    let provider = serve(vec![
+        asks(&[tool_use(0, "t1", "screen", json!({}))]),
+        answer("Done."),
+    ])
+    .await;
+    let catalog = catalog(&provider.url, agent("m", &[]), vec![]);
+    let dir = tempdir().unwrap();
+    let host = host_on(dir.path(), catalog);
+    let offered =
+        json!({"config": {"tools": [{"name": "screen", "input_schema": {"type": "object"}}]}});
+    let mut updates = turn_in(&host, SESSION, "default", offered).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    send(&host, SESSION, "look", json!("Look.")).await;
+    let (id, _) = opened(&mut updates, CLIENT).await;
+    let reference = json!([{"type": "tool_reference", "name": "nope"}]);
+    let close = Close {
+        body: Some(reference),
+        ..Close::new(id, Outcome::Ok)
+    };
+    act(&host, close).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let result = last_block(&provider.sent()[1]).clone();
+    assert_eq!(result["is_error"], true);
+    let refused = "a tool result holds only text and files, not tool_reference";
+    assert_eq!(result["content"][0]["text"], refused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_system_change_keeps_the_servers_the_branch_started_with() {
+    let servers = vec![
+        ("one", server(&["a"], Some("One.")).await),
+        ("two", server(&["b"], Some("Two.")).await),
+    ];
+    let start = agent("claude-opus-5-5", &["one"]);
+    let catalog = catalog("http://127.0.0.1:1", start.clone(), servers);
+    let dir = tempdir().unwrap();
+    let worker = Worker(toolbox(catalog.clone(), support::host::blobs(dir.path())));
+    let mut state = State::default();
+    worker.model_call(&start, &mut state, "s").await.unwrap();
+
+    let edited = agent("claude-opus-5-5", &["one", "two"]);
+    catalog
+        .0
+        .lock()
+        .unwrap()
+        .agents
+        .insert("default".into(), edited);
+    let change = json!({"system": "New."});
+    worker
+        .configure("default", &mut state, &change)
+        .await
+        .unwrap();
+
+    let settings = worker
+        .0
+        .load(state.settings.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert!(settings.tool("b").is_none());
+    assert_eq!(settings.system_text(), "New.\n\nMCP servers:\n- one: One.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_matches_nothing_fails() {
+    let refused = async |server: McpServer, defer: &[&str]| {
+        let agent = Agent {
+            defer: defer.iter().map(|name| name.to_string()).collect(),
+            ..agent("claude-opus-5-5", &["one"])
+        };
+        let catalog = catalog("http://127.0.0.1:1", agent.clone(), vec![("one", server)]);
+        let dir = tempdir().unwrap();
+        let worker = Worker(toolbox(catalog, support::host::blobs(dir.path())));
+        let made = worker.model_call(&agent, &mut State::default(), "s").await;
+        made.err().unwrap()
+    };
+
+    let include = McpServer {
+        include: vec!["serach".into()],
+        ..server(&["search"], None).await
+    };
+    let reason = refused(include, &[]).await;
+    assert_eq!(reason, "[mcp.one] include: no tool is named serach");
+    let exclude = McpServer {
+        exclude: vec!["delte".into()],
+        ..server(&["delete"], None).await
+    };
+    let reason = refused(exclude, &[]).await;
+    assert_eq!(reason, "[mcp.one] exclude: no tool is named delte");
+    let reason = refused(server(&["a"], None).await, &["oen"]).await;
+    assert_eq!(
+        reason,
+        "defer: no tool or MCP server of the agent is named oen"
+    );
+}
+
+/// Client tools `names`, as a config offers them.
+fn offering(names: &[&str]) -> Value {
+    let tools: Vec<Value> = names
+        .iter()
+        .map(|name| json!({"name": name, "input_schema": {"type": "object"}}))
+        .collect();
+    json!({ "tools": tools })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tools_change_defers_as_at_the_first_call() {
+    let deferring = Agent {
+        defer: vec!["shot".into()],
+        ..agent("claude-opus-5-5", &[])
+    };
+    let catalog = catalog("http://127.0.0.1:1", deferring.clone(), vec![]);
+    let dir = tempdir().unwrap();
+    let worker = Worker(toolbox(catalog, support::host::blobs(dir.path())));
+    let mut state = State::default();
+    let first = offering(&["shot"]);
+    worker
+        .configure("default", &mut state, &first)
+        .await
+        .unwrap();
+    worker
+        .model_call(&deferring, &mut state, "s")
+        .await
+        .unwrap();
+
+    let more = offering(&["shot", "screen"]);
+    worker
+        .configure("default", &mut state, &more)
+        .await
+        .unwrap();
+
+    let settings = worker
+        .0
+        .load(state.settings.as_ref().unwrap())
+        .await
+        .unwrap();
+    let deferred: Vec<(&str, bool)> = (settings.tools.iter())
+        .map(|tool| (tool.name.as_str(), tool.defer))
+        .collect();
+    let expected = [("screen", false), ("shot", true), ("tool_search", false)];
+    assert_eq!(deferred, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clients_tools_outlast_a_compaction_and_a_fork_of_its_agent() {
+    let catalog = catalog("http://127.0.0.1:1", agent("m", &[]), vec![]);
+    let dir = tempdir().unwrap();
+    let worker = Worker(toolbox(catalog, support::host::blobs(dir.path())));
+    let mut parent = State::default();
+    worker
+        .configure("default", &mut parent, &offering(&["screen"]))
+        .await
+        .unwrap();
+    worker
+        .model_call(&agent("m", &[]), &mut parent, "s")
+        .await
+        .unwrap();
+
+    let mut compacted = State {
+        settings: parent.settings.clone(),
+        ..State::default()
+    };
+    let (call, _) = worker
+        .model_call(&agent("m", &[]), &mut compacted, "s")
+        .await
+        .unwrap();
+
+    let settings = worker.0.load(&call.settings).await.unwrap();
+    assert_eq!(settings.tool("screen").unwrap().kind, CLIENT);
 }

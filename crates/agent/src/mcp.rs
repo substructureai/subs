@@ -61,14 +61,15 @@ impl McpExecutor {
         }
     }
 
-    /// The tools of server `name`.
-    pub async fn tools(&self, name: &str) -> Result<Vec<Tool>, String> {
-        Ok(self.server(name).await?.tools.clone())
-    }
-
-    /// What server `name` said of itself.
-    pub async fn instructions(&self, name: &str) -> Result<Option<String>, String> {
-        Ok(self.server(name).await?.instructions.clone())
+    /// Server `name`'s settings in the catalog, its tools, and what it said
+    /// of itself.
+    pub async fn listed(
+        &self,
+        name: &str,
+    ) -> Result<(McpServer, Vec<Tool>, Option<String>), String> {
+        let server = self.server(name).await?;
+        let (settings, tools) = (server.settings.clone(), server.tools.clone());
+        Ok((settings, tools, server.instructions.clone()))
     }
 
     /// Server `name`, connected with its settings in the catalog.

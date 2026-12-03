@@ -3,7 +3,7 @@ use std::mem;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::blob::{Sent, sent};
+use crate::blob::{Sent, found, sent};
 use crate::{Contents, Error, Message, ModelCall, Role, Settings};
 
 /// `messages` goes last, so a longer path only adds bytes at the end.
@@ -31,8 +31,8 @@ pub fn render(
     settings: &Settings,
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
-    let system = (!settings.system.is_empty())
-        .then(|| json!({"role": "system", "content": settings.system}));
+    let system = settings.system_text();
+    let system = (!system.is_empty()).then(|| json!({"role": "system", "content": system}));
     let request = Request {
         model: &call.model,
         max_completion_tokens: settings.max_tokens,
@@ -80,9 +80,9 @@ fn messages(path: &[Message], contents: &Contents) -> Result<Vec<Value>, Error> 
     Ok(messages)
 }
 
-/// Text, files and tool calls, with a tool message's files apart;
-/// reasoning is not sent back. A PDF with no name is `document.pdf`, as
-/// OpenAI needs one.
+/// Text, files and tool calls, with a tool message's files apart, and tool
+/// references as text; reasoning is not sent back. A PDF with no name is
+/// `document.pdf`, as OpenAI needs one.
 fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>), Error> {
     let mut content = Vec::new();
     let mut calls = Vec::new();
@@ -90,6 +90,9 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
         match part {
             Sent::Text(text) | Sent::Document { text, .. } => {
                 content.push(json!({"type": "text", "text": text}));
+            }
+            Sent::ToolReference(name) => {
+                content.push(json!({"type": "text", "text": found(name)}));
             }
             Sent::Image { mime, base64 } => {
                 let url = format!("data:{mime};base64,{base64}");
@@ -108,7 +111,7 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
             } => {
                 calls.push(json!({"id": id, "type": "function", "function": {"name": name, "arguments": arguments}}));
             }
-            Sent::Reasoning { .. } | Sent::ToolReference(_) => {}
+            Sent::Reasoning { .. } => {}
         }
     }
     let mut files = Vec::new();
