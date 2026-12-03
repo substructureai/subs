@@ -81,7 +81,8 @@ fn messages(path: &[Message], contents: &Contents) -> Result<Vec<Value>, Error> 
 }
 
 /// Text, files and tool calls, with a tool message's files apart;
-/// reasoning is not sent back.
+/// reasoning is not sent back. A PDF with no name is `document.pdf`, as
+/// OpenAI needs one.
 fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>), Error> {
     let mut content = Vec::new();
     let mut calls = Vec::new();
@@ -95,9 +96,9 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
                 content.push(json!({"type": "image_url", "image_url": {"url": url}}));
             }
             Sent::Pdf { name, base64 } => {
-                let unnamed = || Error::Unsendable("OpenAI needs a PDF's name".into());
                 let data = format!("data:application/pdf;base64,{base64}");
-                let file = json!({"filename": name.ok_or_else(unnamed)?, "file_data": data});
+                let name = name.unwrap_or("document.pdf");
+                let file = json!({"filename": name, "file_data": data});
                 content.push(json!({"type": "file", "file": file}));
             }
             Sent::ToolCall {

@@ -17,8 +17,8 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, DECIDE, Event, Node, Outcome};
 use substructure_agent::{
-    Actions, Agent, Base, Catalog, Llm, MODEL, Manifest, McpServer, Message, Part, Profile,
-    Provider, RemoteExecutor, RemoteWorker, Role, Settings, Tool, Turn, Worker, command,
+    Actions, Agent, Base, Catalog, Headers, Llm, MODEL, Manifest, McpServer, Message, Part,
+    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Settings, Tool, Turn, Worker, command,
 };
 use support::host::*;
 use support::provider::serve;
@@ -72,22 +72,17 @@ impl Remote {
 }
 
 fn read_file() -> Tool {
-    Tool {
-        name: "read_file".into(),
-        description: "Lines of a file that is named but not shown.".into(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "file": {"type": "string"},
-                "start_line": {"type": "integer"},
-                "end_line": {"type": "integer"},
-            },
-            "required": ["file", "start_line", "end_line"],
-        }),
-        kind: "read_file".into(),
-        server: None,
-        subagents: Vec::new(),
-    }
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "file": {"type": "string"},
+            "start_line": {"type": "integer"},
+            "end_line": {"type": "integer"},
+        },
+        "required": ["file", "start_line", "end_line"],
+    });
+    let description = "Lines of a file that is named but not shown.";
+    Tool::new("read_file", description, schema, "read_file")
 }
 
 /// Built on the default worker: names big text files its own way, and
@@ -239,26 +234,14 @@ async fn listen(app: Router) -> String {
 /// makes, and whose text the default worker shows up to 1 MB.
 fn manifest(llm: &str, worker: &str) -> Manifest {
     let agent = Agent {
-        llm: "claude".into(),
-        model: model(Provider::Anthropic).into(),
-        description: None,
-        effort: None,
         system: "You read files.".into(),
-        max_tokens: None,
-        cache_ttl: None,
-        mcp: Vec::new(),
-        subagents: Vec::new(),
         worker: worker.into(),
         workers: [("default".into(), json!({"max_inline": 1 << 20}))].into(),
-    };
-    let llm = Llm {
-        base_url: Some(llm.into()),
-        key: "key".into(),
-        ..Llm::new(Provider::Anthropic)
+        ..Agent::new("claude", model(Provider::Anthropic))
     };
     Manifest {
         agents: HashMap::from([("default".into(), agent)]),
-        llms: HashMap::from([("claude".into(), llm)]),
+        llms: HashMap::from([("claude".into(), support::llm(Provider::Anthropic, llm))]),
         ..Manifest::default()
     }
 }
@@ -266,7 +249,7 @@ fn manifest(llm: &str, worker: &str) -> Manifest {
 fn worker(url: &str, base: Option<Base>) -> RemoteWorker {
     RemoteWorker {
         url: url.into(),
-        headers: [("authorization".into(), "Bearer worker".into())].into(),
+        headers: Headers([("authorization".into(), "Bearer worker".into())].into()),
         base,
         timeout: Duration::from_secs(10),
     }
@@ -680,7 +663,7 @@ async fn a_remote_is_not_followed_where_it_redirects() {
     let redirect = move || async move { Redirect::temporary(&format!("{other}/")) };
     let redirect = listen(Router::new().route("/", post(redirect))).await;
     let remote = RemoteExecutor {
-        headers: [("x-api-key".into(), "secret".into())].into(),
+        headers: Headers([("x-api-key".into(), "secret".into())].into()),
         ..executor(&redirect)
     };
     let manifest = Manifest {

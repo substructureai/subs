@@ -34,6 +34,6 @@ fn each_tool_call_and_result_must_pair_up() {
     let (call, settings, none) = (model_call(provider), settings(provider), HashMap::new());
     for (path, reason) in cases {
         let rendered = render(&path, &call, &settings, provider, &none);
-        assert_eq!(rendered, Err(Error::Unmatched(reason)));
+        assert_eq!(rendered, Err(Error::Failed(reason)));
     }
 }

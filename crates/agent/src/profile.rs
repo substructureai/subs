@@ -127,12 +127,15 @@ impl Profiles {
             Provider::Anthropic => {
                 let request = self.http.get(format!("{url}/models/{model}"));
                 let request = request
-                    .header("x-api-key", &llm.key)
+                    .header("x-api-key", &llm.key.0)
                     .header("anthropic-version", crate::model::VERSION);
                 Ok(from_anthropic(&get(request).await?, defaults))
             }
             Provider::Openai if openrouter(url) => {
-                let request = self.http.get(format!("{url}/models")).bearer_auth(&llm.key);
+                let request = self
+                    .http
+                    .get(format!("{url}/models"))
+                    .bearer_auth(&llm.key.0);
                 let listed = get(request).await?;
                 let models = listed["data"].as_array().into_iter().flatten();
                 let found = models.into_iter().find(|listed| listed["id"] == model);

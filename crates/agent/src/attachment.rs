@@ -1,29 +1,24 @@
 use actor_host::{Blob, Blobs};
 use serde_json::json;
 
-use crate::blob::looks_like;
+use crate::blob::{essence, stored};
 use crate::error::say;
-use crate::{FILES, Kind, Part, Tool};
+use crate::{FILES, Part, Tool};
 
 /// The tool that reads lines of a text file only named in a message, run
 /// by the `files` executor. It reads `start_line` to `end_line`, from 1.
 pub fn read_attachment() -> Tool {
-    Tool {
-        name: "read_attachment".into(),
-        description: "Read lines of an attached text file that is named but not shown.".into(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "blob": {"type": "string", "description": "The file's blob hash."},
-                "start_line": {"type": "integer", "minimum": 1},
-                "end_line": {"type": "integer", "minimum": 1},
-            },
-            "required": ["blob"],
-        }),
-        kind: FILES.into(),
-        server: None,
-        subagents: Vec::new(),
-    }
+    let description = "Read lines of an attached text file that is named but not shown.";
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "blob": {"type": "string", "description": "The file's blob hash."},
+            "start_line": {"type": "integer", "minimum": 1},
+            "end_line": {"type": "integer", "minimum": 1},
+        },
+        "required": ["blob"],
+    });
+    Tool::new("read_attachment", description, schema, FILES)
 }
 
 /// A file in a message, and its bytes as stored.
@@ -35,13 +30,17 @@ pub struct File<'a> {
 }
 
 impl File<'_> {
-    pub fn kind(&self) -> Option<Kind> {
-        Kind::of(self.mime)
-    }
-
     /// Its bytes start as a file of its type does. Text always does.
     pub fn looks_right(&self) -> bool {
-        looks_like(self.mime, self.bytes)
+        let bytes = self.bytes;
+        match essence(self.mime).as_str() {
+            "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+            "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+            "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+            "application/pdf" => bytes.starts_with(b"%PDF-"),
+            _ => true,
+        }
     }
 }
 
@@ -108,9 +107,4 @@ pub async fn output(
         shown: named.is_none(),
     };
     Ok((part, named.map(Part::text)))
-}
-
-async fn stored(blobs: &dyn Blobs, hash: &str) -> Result<Vec<u8>, String> {
-    let bytes = blobs.get(hash).await.map_err(say)?;
-    bytes.ok_or_else(|| format!("blob {hash} is not stored"))
 }

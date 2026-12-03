@@ -11,10 +11,11 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Agent, Context, Llm, MCP, MODEL, Manifest, McpServer, Message, Mode, Part, Provider, Subagent,
+    Agent, Context, MCP, MODEL, Manifest, McpServer, Message, Mode, Part, Provider, Subagent,
     Worker,
 };
 use support::host::*;
+use support::llm;
 use support::provider::{Answer, serve};
 use support::{assert_extends, mcp, sse};
 use tempfile::tempdir;
@@ -29,17 +30,10 @@ fn agent(model: &str, system: &str, subagents: &[(&str, Context)]) -> Agent {
         mode: Mode::Blocking,
     });
     Agent {
-        llm: "claude".into(),
-        model: model.into(),
-        description: None,
-        effort: None,
         system: system.into(),
         max_tokens: Some(64_000),
-        cache_ttl: None,
-        mcp: Vec::new(),
         subagents: subagents.collect(),
-        worker: "default".into(),
-        workers: Default::default(),
+        ..Agent::new("claude", model)
     }
 }
 
@@ -59,14 +53,9 @@ fn lead_and_researcher() -> HashMap<String, Agent> {
 
 /// `agents` on an Anthropic model block at `url`.
 fn manifest(url: &str, agents: HashMap<String, Agent>) -> Manifest {
-    let llm = Llm {
-        base_url: Some(url.into()),
-        key: "key".into(),
-        ..Llm::new(Provider::Anthropic)
-    };
     Manifest {
         agents,
-        llms: HashMap::from([("claude".into(), llm)]),
+        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
         ..Manifest::default()
     }
 }

@@ -11,9 +11,10 @@ use actor_host::{Host, Update, Updates};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Call, Close, Command, Event, NewCall, Outcome, Reset};
 use substructure_agent::{
-    Agent, Context, Llm, Manifest, Message, Mode, Part, Provider, Role, Subagent, WAIT, Worker,
+    Agent, Context, Manifest, Message, Mode, Part, Provider, Role, Subagent, WAIT, Worker,
 };
 use support::host::*;
+use support::llm;
 use support::provider::{Answer, Live, serve_live};
 use tempfile::tempdir;
 
@@ -23,17 +24,9 @@ const WRITER: &str = "claude-haiku-4-5";
 
 fn agent(model: &str, description: &str) -> Agent {
     Agent {
-        llm: "claude".into(),
-        model: model.into(),
         description: Some(description.into()),
-        effort: None,
-        system: String::new(),
         max_tokens: Some(64_000),
-        cache_ttl: None,
-        mcp: Vec::new(),
-        subagents: Vec::new(),
-        worker: "default".into(),
-        workers: Default::default(),
+        ..Agent::new("claude", model)
     }
 }
 
@@ -59,14 +52,9 @@ fn host(dir: &Path, live: &Live, subagents: Vec<Subagent>, settings: Value) -> A
         ("researcher".into(), agent(RESEARCHER, "Finds sources.")),
         ("writer".into(), agent(WRITER, "Writes notes.")),
     ]);
-    let llm = Llm {
-        base_url: Some(live.url.clone()),
-        key: "key".into(),
-        ..Llm::new(Provider::Anthropic)
-    };
     let manifest = Manifest {
         agents,
-        llms: HashMap::from([("claude".into(), llm)]),
+        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, &live.url))]),
         ..Manifest::default()
     };
     host_with(dir, Arc::new(manifest), |t| Arc::new(Worker(t)), vec![])

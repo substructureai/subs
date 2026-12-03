@@ -5,9 +5,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 
-use crate::error::say;
-use crate::model::path;
-use crate::{Kind, Part, close_with_parts};
+use crate::blob::stored;
+use crate::{Kind, Part, close_with_parts, path};
 
 /// Runs file tools.
 pub const FILES: &str = "files";
@@ -46,9 +45,7 @@ impl FilesExecutor {
             _ => None,
         });
         let mime = mime.ok_or_else(|| format!("no file here has blob {hash}"))?;
-        let bytes = self.blobs.get(hash).await.map_err(say)?;
-        let bytes = bytes.ok_or_else(|| format!("blob {hash} is not stored"))?;
-        read_lines(arguments, mime, &bytes)
+        read_lines(arguments, mime, &stored(&*self.blobs, hash).await?)
     }
 }
 
@@ -88,10 +85,7 @@ impl Executor for FilesExecutor {
                     ..close.await
                 }
             }
-            Err(reason) => Close {
-                body: Some(json!(reason)),
-                ..Close::new(id, Outcome::Error)
-            },
+            Err(reason) => Close::failed(id, reason),
         };
         Command::Act(Action::Close(close))
     }

@@ -103,7 +103,7 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
 }
 
 #[test]
-fn a_pdf_with_no_name_has_no_title_and_is_refused_by_openai() {
+fn a_pdf_with_no_name_has_no_title_and_is_document_pdf_to_openai() {
     let (mut pdf, (hash, bytes)) = blob(b"%PDF-1.7", "application/pdf", "spec.pdf");
     if let Part::Blob { name, .. } = &mut pdf {
         *name = None;
@@ -125,6 +125,9 @@ fn a_pdf_with_no_name_has_no_title_and_is_refused_by_openai() {
     let sent: Value = serde_json::from_slice(&render(Provider::Anthropic).unwrap()).unwrap();
     assert_eq!(sent["messages"][0]["content"][1]["type"], "document");
     assert_eq!(sent["messages"][0]["content"][1].get("title"), None);
-    let refused = Error::Unsendable("OpenAI needs a PDF's name".into());
-    assert_eq!(render(Provider::Openai), Err(refused));
+    let sent: Value = serde_json::from_slice(&render(Provider::Openai).unwrap()).unwrap();
+    assert_eq!(
+        sent["messages"][1]["content"][1]["file"]["filename"],
+        "document.pdf"
+    );
 }

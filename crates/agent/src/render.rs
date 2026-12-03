@@ -23,7 +23,7 @@ fn check(path: &[Message]) -> Result<(), Error> {
         if message.role == Role::Tool {
             let id = message.tool_call_id.as_deref().unwrap_or_default();
             let at = open.iter().position(|o| *o == id);
-            let unasked = || Error::Unmatched(format!("tool result {id} answers no call"));
+            let unasked = || Error::Failed(format!("tool result {id} answers no call"));
             open.remove(at.ok_or_else(unasked)?);
             continue;
         }
@@ -39,7 +39,7 @@ fn check(path: &[Message]) -> Result<(), Error> {
 
 fn unanswered(open: &[&str]) -> Result<(), Error> {
     match open.first() {
-        Some(id) => Err(Error::Unmatched(format!("tool call {id} has no result"))),
+        Some(id) => Err(Error::Failed(format!("tool call {id} has no result"))),
         None => Ok(()),
     }
 }

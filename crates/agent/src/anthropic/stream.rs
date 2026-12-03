@@ -113,7 +113,8 @@ struct Failure {
 
 impl Stream {
     pub fn data(&mut self, data: &str) -> Result<Vec<Delta>, Error> {
-        let event = serde_json::from_str(data).map_err(|e| Error::Stream(e.to_string()))?;
+        let event =
+            serde_json::from_str(data).map_err(|e| Error::Failed(format!("stream: {e}")))?;
         let delta = match event {
             Event::MessageStart { message } => {
                 self.count(message.usage);
@@ -180,7 +181,7 @@ impl Stream {
                 let reason = format!("{}: {}", error.kind, error.message);
                 return Err(match error.kind.as_str() {
                     "overloaded_error" | "api_error" => Error::Unfinished(reason),
-                    _ => Error::Stream(reason),
+                    _ => Error::Failed(format!("stream: {reason}")),
                 });
             }
             Event::Other => None,

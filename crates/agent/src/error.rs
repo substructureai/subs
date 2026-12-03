@@ -2,14 +2,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum Error {
-    /// A tool call with no result, or a result with no call.
+    /// A request that can't be made, such as one with a tool call and no
+    /// result, or a reply that can't be read.
     #[error("{0}")]
-    Unmatched(String),
-    /// A file a model can't be sent, or one not stored.
-    #[error("{0}")]
-    Unsendable(String),
-    #[error("stream: {0}")]
-    Stream(String),
+    Failed(String),
     /// The reply was cut short, by an overloaded provider or the stream
     /// ending, and may finish if asked again.
     #[error("{0}")]

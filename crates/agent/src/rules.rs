@@ -76,7 +76,7 @@ impl Rules {
             .name
             .map_or("A file".into(), |name| format!("File {name}"));
         let (mime, hash) = (file.mime, file.hash);
-        let shown = match file.kind() {
+        let shown = match Kind::of(file.mime) {
             _ if size == 0 => return Some(format!("{name} ({mime}) is empty.")),
             Some(Kind::Text) if self.text.is_none_or(|max| size <= max) => return None,
             Some(Kind::Text) => {
@@ -113,24 +113,6 @@ impl Rules {
                 arguments["end_line"] = json!(end);
             }
         }
-    }
-
-    /// `message` with each PDF it shows that has no name named
-    /// `document.pdf`, as OpenAI needs a name.
-    pub fn name_pdfs(&self, mut message: Message) -> Message {
-        for part in &mut message.content {
-            if let Part::Blob {
-                mime,
-                name: name @ None,
-                shown: true,
-                ..
-            } = part
-                && Kind::of(mime) == Some(Kind::Pdf)
-            {
-                *name = Some("document.pdf".into());
-            }
-        }
-        message
     }
 
     /// `closed`'s tool result, with which lines `read_attachment` read

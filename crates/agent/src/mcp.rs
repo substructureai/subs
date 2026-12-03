@@ -15,7 +15,7 @@ use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningSe
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use substructure::{Action, Close, Command, Outcome};
 use tokio::time::timeout;
 
@@ -76,13 +76,13 @@ impl McpExecutor {
         let listed = timeout(settings.timeout, session.list_all_tools()).await;
         let listed = listed.map_err(say).and_then(|listed| listed.map_err(say));
         let listed = listed.map_err(failed)?;
-        let tools = listed.into_iter().map(|tool| Tool {
-            name: tool.name.into_owned(),
-            description: tool.description.unwrap_or_default().into_owned(),
-            input_schema: Value::Object((*tool.input_schema).clone()),
-            kind: MCP.into(),
-            server: Some(name.to_owned()),
-            subagents: Vec::new(),
+        let tools = listed.into_iter().map(|tool| {
+            let description = tool.description.unwrap_or_default();
+            let schema = Value::Object((*tool.input_schema).clone());
+            Tool {
+                server: Some(name.to_owned()),
+                ..Tool::new(&tool.name, description, schema, MCP)
+            }
         });
         let server = Arc::new(Server {
             settings,
@@ -175,10 +175,7 @@ impl Executor for McpExecutor {
             Ok((outcome, parts)) => {
                 close_with_parts(blobs, self.max_text_part, id, outcome, parts).await
             }
-            Err(reason) => Close {
-                body: Some(json!(reason)),
-                ..Close::new(id, Outcome::Error)
-            },
+            Err(reason) => Close::failed(id, reason),
         };
         Command::Act(Action::Close(close))
     }
@@ -201,7 +198,7 @@ impl Server {
 
 async fn open(settings: &McpServer) -> Result<Session, String> {
     let mut headers = HashMap::new();
-    for (name, value) in &settings.headers {
+    for (name, value) in &settings.headers.0 {
         let name = HeaderName::try_from(name);
         let value = HeaderValue::try_from(value);
         let (Ok(name), Ok(mut value)) = (name, value) else {

@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 use tokio::time::timeout;
 
-use crate::blob::{shown, unstored};
+use crate::blob::{shown, stored};
 use crate::error::say;
 use crate::{
     Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Profiles, Provider, Reply,
-    Settings, render,
+    Settings, path, render,
 };
 
 /// Runs model calls.
@@ -33,12 +33,14 @@ pub struct ModelExecutor {
     profiles: Arc<Profiles>,
 }
 
-/// Why a try failed, whether another could succeed, and how long the
-/// provider asked us to wait first.
+/// Why a try failed, whether another could succeed, how long the
+/// provider asked us to wait first, and whether progress was sent, so
+/// another restarts it.
 struct Failed {
     reason: String,
     retry: bool,
     after: Option<Duration>,
+    restart: bool,
 }
 
 impl Failed {
@@ -47,6 +49,7 @@ impl Failed {
             reason: reason.to_string(),
             retry,
             after: None,
+            restart: false,
         }
     }
 }
@@ -84,13 +87,12 @@ impl ModelExecutor {
         let mut tried = 0;
         loop {
             tried += 1;
-            let mut streamed = false;
-            let failed = match self.try_once(run, &llm, &body, &mut streamed).await {
+            let failed = match self.try_once(run, &llm, &body).await {
                 Ok(reply) => return Ok(reply),
                 Err(failed) if failed.retry && tried <= llm.retries => failed,
                 Err(failed) => return Err(failed.reason),
             };
-            if streamed {
+            if failed.restart {
                 let restart = json!({"restart": true});
                 run.host.progress(&run.session, &run.call.id, restart);
             }
@@ -112,22 +114,15 @@ impl ModelExecutor {
         });
         for hash in hashes {
             if !contents.contains_key(hash) {
-                let found = self.blobs.get(hash).await.map_err(say)?;
-                let bytes = found.ok_or_else(|| say(unstored(hash)))?;
+                let bytes = stored(&*self.blobs, hash).await?;
                 contents.insert(hash.clone(), bytes);
             }
         }
         Ok(contents)
     }
 
-    /// Sends the request once. `streamed` says whether it sent progress.
-    async fn try_once(
-        &self,
-        run: &Run,
-        llm: &Llm,
-        body: &[u8],
-        streamed: &mut bool,
-    ) -> Result<Reply, Failed> {
+    /// Sends the request once, and sends its deltas as progress.
+    async fn try_once(&self, run: &Run, llm: &Llm, body: &[u8]) -> Result<Reply, Failed> {
         let response = self.send(llm, body).await?;
         let status = response.status();
         if !status.is_success() {
@@ -145,35 +140,43 @@ impl ModelExecutor {
             let retry = matches!(error, Error::Unfinished(_));
             Failed::new(error, retry)
         };
-        let mut parser = Parser::new(llm.provider);
-        let mut line = |line: &[u8]| {
-            let line = String::from_utf8_lossy(line);
-            for delta in parser
-                .line(line.trim_end_matches(['\r', '\n']))
-                .map_err(failed)?
+        let mut streamed = false;
+        let read = async {
+            let mut parser = Parser::new(llm.provider);
+            let mut line = |line: &[u8]| {
+                let line = String::from_utf8_lossy(line);
+                for delta in parser
+                    .line(line.trim_end_matches(['\r', '\n']))
+                    .map_err(failed)?
+                {
+                    let delta = serde_json::to_value(delta).expect("plain data");
+                    run.host.progress(&run.session, &run.call.id, delta);
+                    streamed = true;
+                }
+                Ok(())
+            };
+            let mut stream = response.bytes_stream();
+            let mut buffer = Vec::new();
+            while let Some(chunk) = timeout(llm.stream_timeout, stream.next())
+                .await
+                .map_err(|_| silent(llm))?
             {
-                let delta = serde_json::to_value(delta).expect("plain data");
-                run.host.progress(&run.session, &run.call.id, delta);
-                *streamed = true;
+                let chunk = chunk.map_err(|error| Failed::new(error.without_url(), true))?;
+                buffer.extend_from_slice(&chunk);
+                while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                    let rest = buffer.split_off(end + 1);
+                    line(&buffer)?;
+                    buffer = rest;
+                }
             }
-            Ok(())
+            line(&buffer)?;
+            parser.finish().map_err(failed)
         };
-        let mut stream = response.bytes_stream();
-        let mut buffer = Vec::new();
-        while let Some(chunk) = timeout(llm.stream_timeout, stream.next())
-            .await
-            .map_err(|_| silent(llm))?
-        {
-            let chunk = chunk.map_err(|error| Failed::new(error.without_url(), true))?;
-            buffer.extend_from_slice(&chunk);
-            while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-                let rest = buffer.split_off(end + 1);
-                line(&buffer)?;
-                buffer = rest;
-            }
-        }
-        line(&buffer)?;
-        parser.finish().map_err(failed)
+        let read = read.await;
+        read.map_err(|failed| Failed {
+            restart: streamed,
+            ..failed
+        })
     }
 
     async fn send(&self, llm: &Llm, body: &[u8]) -> Result<Response, Failed> {
@@ -189,9 +192,9 @@ impl ModelExecutor {
             .body(body.to_vec());
         let request = match llm.provider {
             Provider::Anthropic => request
-                .header("x-api-key", &llm.key)
+                .header("x-api-key", &llm.key.0)
                 .header("anthropic-version", VERSION),
-            Provider::Openai => request.bearer_auth(&llm.key),
+            Provider::Openai => request.bearer_auth(&llm.key.0),
         };
         let sent = timeout(llm.stream_timeout, request.send()).await;
         let sent = sent.map_err(|_| silent(llm))?;
@@ -219,25 +222,10 @@ impl Executor for ModelExecutor {
                     ..Close::new(run.call.id, Outcome::Ok)
                 }
             }
-            Err(reason) => Close {
-                body: Some(json!(reason)),
-                ..Close::new(run.call.id, Outcome::Error)
-            },
+            Err(reason) => Close::failed(run.call.id, reason),
         };
         Command::Act(Action::Close(close))
     }
-}
-
-/// The messages on the path the call was made from.
-pub fn path(run: &Run) -> Result<Vec<Message>, String> {
-    let Some(tip) = &run.call.from else {
-        return Ok(Vec::new());
-    };
-    let nodes = run.host.path(&run.session, tip).map_err(say)?;
-    let messages = nodes
-        .into_iter()
-        .map(|node| serde_json::from_value(node.body));
-    messages.collect::<Result<_, _>>().map_err(say)
 }
 
 /// The provider sent nothing for the block's `stream_timeout`.

@@ -131,7 +131,9 @@ mod worker;
 pub use attachment::{File, read_attachment};
 pub use blob::{Contents, Kind};
 pub use call::{ModelCall, Provider, Settings, Tool};
-pub use catalog::{Agent, Base, Catalog, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker};
+pub use catalog::{
+    Agent, Base, Catalog, Headers, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker, Secret,
+};
 pub use config::Config;
 pub use error::Error;
 pub use executors::{AgentExecutors, TIMER, executors};
@@ -146,6 +148,6 @@ pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;
 pub use subagent::{Context, Lineage, Mode, Subagent, SubagentTools, WAIT, subagent_tools};
 pub use toolbox::Toolbox;
-pub use turn::{Actions, Closed, Turn, command, user};
+pub use turn::{Actions, Closed, Turn, command, path, user};
 pub use units::size;
 pub use worker::Worker;

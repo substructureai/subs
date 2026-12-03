@@ -114,17 +114,17 @@ fn the_example_parses() {
     let worker = &config.worker["files"];
     assert_eq!(worker.url, "https://my-app.example/worker");
     assert_eq!(worker.base, Some(Base::Default));
-    assert_eq!(worker.headers["authorization"], "Bearer worker");
+    assert_eq!(worker.headers.0["authorization"], "Bearer worker");
     assert_eq!(worker.timeout, Duration::from_secs(20));
     let read_file = &config.executor["read_file"];
     assert_eq!(read_file.url, "https://my-app.example/read-file");
-    assert_eq!(read_file.headers["authorization"], "Bearer executor");
+    assert_eq!(read_file.headers.0["authorization"], "Bearer executor");
     assert_eq!(read_file.timeout, Duration::from_secs(600));
     let shown = format!("{worker:?} {read_file:?}");
     assert!(!shown.contains("Bearer"), "{shown}");
     let files = &config.mcp["files"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
-    assert_eq!(files.headers["authorization"], "Bearer token");
+    assert_eq!(files.headers.0["authorization"], "Bearer token");
     assert_eq!(files.timeout, Duration::from_secs(30));
     let opus = &config.model["claude-opus-5-5"];
     assert_eq!(
@@ -247,7 +247,7 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
     assert_eq!(manifest.executor("model").await.unwrap(), None);
     let claude = manifest.llm("claude").await.unwrap().unwrap();
     assert_eq!(
-        (claude.key.as_str(), claude.base_url.as_deref()),
+        (claude.key.0.as_str(), claude.base_url.as_deref()),
         ("key", None)
     );
     assert!(format!("{claude:?}").contains(r#"key: "***""#));

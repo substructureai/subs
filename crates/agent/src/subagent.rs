@@ -84,12 +84,8 @@ impl Subagent {
 /// subagents it may start.
 pub fn subagent_tools(subagents: &[Subagent], tools: SubagentTools) -> Vec<Tool> {
     let tool = |name: &str, description: String, schema, subagents: &[Subagent]| Tool {
-        name: name.into(),
-        description,
-        input_schema: schema,
-        kind: BRANCH.into(),
-        server: None,
         subagents: subagents.to_vec(),
+        ..Tool::new(name, description, schema, BRANCH)
     };
     let described = |subagent: &Subagent| subagent.description.clone().unwrap_or_default();
     let mut offered: Vec<Tool> = match tools {
@@ -153,16 +149,10 @@ fn schema(agents: Option<&[&str]>, detach: bool) -> Value {
 
 /// The tool that waits for a detached subagent's answer.
 fn wait() -> Tool {
-    Tool {
-        name: WAIT.into(),
-        description: "Wait for a detached subagent's answer.".into(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {"handle": {"type": "string"}},
-            "required": ["handle"],
-        }),
-        kind: WAIT.into(),
-        server: None,
-        subagents: Vec::new(),
-    }
+    let schema = json!({
+        "type": "object",
+        "properties": {"handle": {"type": "string"}},
+        "required": ["handle"],
+    });
+    Tool::new(WAIT, "Wait for a detached subagent's answer.", schema, WAIT)
 }

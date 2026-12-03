@@ -19,10 +19,10 @@ impl Executor for Timer {
                 }
                 Close::new(run.call.id, Outcome::Ok)
             }
-            None => Close {
-                body: Some("a timer's body is {\"at\": ms since the epoch}".into()),
-                ..Close::new(run.call.id, Outcome::Error)
-            },
+            None => Close::failed(
+                run.call.id,
+                "a timer's body is {\"at\": ms since the epoch}",
+            ),
         };
         Command::Act(Action::Close(close))
     }

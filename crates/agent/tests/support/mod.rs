@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure_agent::{
     Agent, Catalog, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message, ModelCall,
-    Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Settings, Tool,
-    render,
+    Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret, Settings,
+    Tool, render,
 };
 
 /// A catalog whose settings may change while it is used.
@@ -76,6 +76,15 @@ impl Blobs for Memory {
     }
 }
 
+/// A model block at `url`, with a key.
+pub fn llm(provider: Provider, url: &str) -> Llm {
+    Llm {
+        base_url: Some(url.into()),
+        key: Secret("key".into()),
+        ..Llm::new(provider)
+    }
+}
+
 /// A current model.
 pub fn model(provider: Provider) -> &'static str {
     match provider {
@@ -111,13 +120,10 @@ pub fn settings(provider: Provider) -> Settings {
 }
 
 fn tool(name: &str) -> Tool {
+    let schema = json!({"type": "object", "properties": {"path": {"type": "string"}}});
     Tool {
-        name: name.into(),
-        description: format!("{name} a path"),
-        input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
-        kind: MCP.into(),
         server: Some("files".into()),
-        subagents: Vec::new(),
+        ..Tool::new(name, format!("{name} a path"), schema, MCP)
     }
 }
 

@@ -101,14 +101,14 @@ impl Toolbox {
         &self,
         agent: &Agent,
         settings: &Settings,
-        cache_key: Option<String>,
+        cache_key: &str,
     ) -> Result<ModelCall, String> {
         let stored = self.blobs.put(settings.bytes()).await.map_err(say)?;
         Ok(ModelCall {
             llm: agent.llm.clone(),
             model: agent.model.clone(),
             settings: stored.hash,
-            cache_key,
+            cache_key: Some(cache_key.to_owned()),
         })
     }
 

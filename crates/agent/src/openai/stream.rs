@@ -77,7 +77,8 @@ impl Stream {
         if data == "[DONE]" {
             return Ok(Vec::new());
         }
-        let chunk: Chunk = serde_json::from_str(data).map_err(|e| Error::Stream(e.to_string()))?;
+        let chunk: Chunk =
+            serde_json::from_str(data).map_err(|e| Error::Failed(format!("stream: {e}")))?;
         if let Some(error) = chunk.error {
             let code = &error["code"];
             let busy = code.as_u64().is_some_and(|code| code >= 500)
@@ -87,7 +88,7 @@ impl Stream {
             return Err(if busy {
                 Error::Unfinished(reason)
             } else {
-                Error::Stream(reason)
+                Error::Failed(format!("stream: {reason}"))
             });
         }
         if let Some(counts) = chunk.usage {

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -12,7 +11,7 @@ use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome, Time};
 use tokio::time::Instant;
 
-use crate::{Part, RemoteExecutor, close_with_parts};
+use crate::{Headers, Part, RemoteExecutor, close_with_parts};
 
 /// Tries after the first, for a remote that can't be reached or fails.
 const RETRIES: u32 = 3;
@@ -44,7 +43,7 @@ impl Client {
         &self,
         what: &str,
         url: &str,
-        headers: &BTreeMap<String, String>,
+        headers: &Headers,
         body: &Value,
         deadline: Instant,
     ) -> Result<T, (Outcome, String)> {
@@ -59,13 +58,13 @@ impl Client {
         &self,
         what: &str,
         url: &str,
-        headers: &BTreeMap<String, String>,
+        headers: &Headers,
         body: &Value,
     ) -> Result<T, String> {
         let mut tried = 0;
         loop {
             let mut request = self.http.post(url).json(body);
-            for (name, value) in headers {
+            for (name, value) in &headers.0 {
                 request = request.header(name, value);
             }
             let failed = match request.send().await {
@@ -170,8 +169,8 @@ impl Executor for Remote {
                 }
             }
             Err((outcome, reason)) => Close {
-                body: Some(json!(reason)),
-                ..Close::new(id, outcome)
+                outcome,
+                ..Close::failed(id, reason)
             },
         };
         Command::Act(Action::Close(close))

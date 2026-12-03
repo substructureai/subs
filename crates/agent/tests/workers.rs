@@ -13,10 +13,11 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome, Position, Reset};
 use substructure_agent::{
-    Actions, Agent, FILES, File, Kind, Lineage, Llm, MCP, Manifest, McpServer, Message, Provider,
-    Role, Settings, Tool, Toolbox, Turn, Worker, command, user,
+    Actions, Agent, FILES, File, Kind, Lineage, MCP, Manifest, McpServer, Message, Provider, Role,
+    Settings, Tool, Toolbox, Turn, Worker, command, user,
 };
 use support::host::*;
+use support::llm;
 use support::provider::{Answer, serve};
 use support::sse;
 use support::{mcp, model, settings};
@@ -41,9 +42,7 @@ impl ShowAll {
         let turn = Turn::read(run)?;
         let agent = self.0.agent(&turn.branch.worker).await?;
         let settings = self.0.settings(&agent).await?;
-        let call = self
-            .0
-            .model_call(&agent, &settings, Some(run.session.clone()));
+        let call = self.0.model_call(&agent, &settings, &run.session);
         let call = call.await?;
         let mut actions = Actions::new(&turn);
         let Some(request) = &turn.request else {
@@ -85,9 +84,7 @@ impl SearchBig {
         let agent = self.toolbox.agent(&turn.branch.worker).await?;
         let mut settings = self.toolbox.settings(&agent).await?;
         settings.offer(search_file(self.kind))?;
-        let call = self
-            .toolbox
-            .model_call(&agent, &settings, Some(run.session.clone()));
+        let call = self.toolbox.model_call(&agent, &settings, &run.session);
         let call = call.await?;
         let mut actions = Actions::new(&turn);
         let Some(request) = &turn.request else {
@@ -113,23 +110,22 @@ impl SearchBig {
 }
 
 fn big(file: &File) -> Option<String> {
-    let big = file.kind() == Some(Kind::Text) && file.bytes.len() > 10;
+    let big = Kind::of(file.mime) == Some(Kind::Text) && file.bytes.len() > 10;
     let (name, hash) = (file.name.unwrap_or("A file"), file.hash);
     big.then(|| format!("{name} is too big to show. Search it with search_file, blob {hash}."))
 }
 
 fn search_file(kind: &str) -> Tool {
-    Tool {
-        name: "search_file".into(),
-        description: "The lines of a file that hold a word.".into(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {"blob": {"type": "string"}, "word": {"type": "string"}},
-        }),
-        kind: kind.into(),
-        server: None,
-        subagents: Vec::new(),
-    }
+    let schema = json!({
+        "type": "object",
+        "properties": {"blob": {"type": "string"}, "word": {"type": "string"}},
+    });
+    Tool::new(
+        "search_file",
+        "The lines of a file that hold a word.",
+        schema,
+        kind,
+    )
 }
 
 /// Answers `search_file` with the lines of the file that hold the word.
@@ -167,9 +163,7 @@ impl AskFirst {
         let turn = Turn::read(run)?;
         let agent = self.0.agent(&turn.branch.worker).await?;
         let settings = self.0.settings(&agent).await?;
-        let call = self
-            .0
-            .model_call(&agent, &settings, Some(run.session.clone()));
+        let call = self.0.model_call(&agent, &settings, &run.session);
         let call = call.await?;
         let asking = |tool: &Tool| Tool {
             kind: INTERRUPT.into(),
@@ -212,22 +206,12 @@ impl AskFirst {
 fn manifest(url: &str, mcp: Option<String>) -> Manifest {
     let settings = settings(Provider::Anthropic);
     let agent = Agent {
-        llm: "claude".into(),
-        model: model(Provider::Anthropic).into(),
-        description: None,
         effort: settings.effort,
         system: settings.system,
         max_tokens: settings.max_tokens,
-        cache_ttl: None,
         mcp: mcp.iter().map(|_| "files".to_owned()).collect(),
-        subagents: Vec::new(),
-        worker: "default".into(),
         workers: [("default".into(), json!({"max_inline": 10}))].into(),
-    };
-    let llm = Llm {
-        base_url: Some(url.into()),
-        key: "key".into(),
-        ..Llm::new(Provider::Anthropic)
+        ..Agent::new("claude", model(Provider::Anthropic))
     };
     let mcp = mcp.map(|url| McpServer {
         url,
@@ -236,7 +220,7 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
     });
     Manifest {
         agents: HashMap::from([("default".into(), agent)]),
-        llms: HashMap::from([("claude".into(), llm)]),
+        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
         mcp: mcp.into_iter().map(|mcp| ("files".into(), mcp)).collect(),
         ..Manifest::default()
     }

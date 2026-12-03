@@ -87,6 +87,14 @@ impl Close {
             attributes: None,
         }
     }
+
+    /// Closes `call` as an error, with `reason` as its body.
+    pub fn failed(call: CallId, reason: impl Into<Value>) -> Self {
+        Self {
+            body: Some(reason.into()),
+            ..Self::new(call, Outcome::Error)
+        }
+    }
 }
 
 /// The body of a decide call. What is new for the worker is the events

@@ -80,8 +80,7 @@ impl Worker {
                     settings.offer(tool)?;
                 }
             }
-            let session = Some(run.session.clone());
-            let call = self.0.model_call(&agent, &settings, session).await?;
+            let call = self.0.model_call(&agent, &settings, &run.session).await?;
             let mut lineage = Lineage {
                 depth: state.depth,
                 max_depth: rules.max_depth,
@@ -124,7 +123,7 @@ impl Worker {
             match user(request) {
                 Ok(message) => {
                     let message = self.0.attach(message, |file| rules.not_shown(file)).await?;
-                    actions.append(&rules.name_pdfs(message));
+                    actions.append(&message);
                     actions.ask_model(call);
                 }
                 Err(reason) => actions.fail(reason),
@@ -140,14 +139,14 @@ impl Worker {
                 (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
                 (None, Some(result)) => {
                     let result = self.0.attach(result, |file| rules.not_shown(file)).await?;
-                    actions.append(&rules.name_pdfs(result));
+                    actions.append(&result);
                 }
                 (None, None) => {}
             }
         }
         for result in actions.answer_waits(&turn.queued, lineage) {
             let result = self.0.attach(result, |file| rules.not_shown(file)).await?;
-            actions.append(&rules.name_pdfs(result));
+            actions.append(&result);
         }
         actions.ask_if_idle(call);
         rules.clamp(&mut actions.list);

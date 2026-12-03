@@ -282,7 +282,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
     );
 
     let empty = "a model can't be sent an empty file".into();
-    assert_eq!(refused, Err(Error::Unsendable(empty)));
+    assert_eq!(refused, Err(Error::Failed(empty)));
     let mut rules = Rules {
         profile: Profile::default(),
         text: None,

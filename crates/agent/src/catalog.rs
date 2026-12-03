@@ -56,8 +56,27 @@ pub struct Agent {
     pub workers: BTreeMap<String, Value>,
 }
 
+impl Agent {
+    /// An agent on `model` of model block `llm`, with the usual settings.
+    pub fn new(llm: &str, model: &str) -> Self {
+        Self {
+            llm: llm.into(),
+            model: model.into(),
+            description: None,
+            effort: None,
+            system: String::new(),
+            max_tokens: None,
+            cache_ttl: None,
+            mcp: Vec::new(),
+            subagents: Vec::new(),
+            worker: default(),
+            workers: BTreeMap::new(),
+        }
+    }
+}
+
 /// A model block.
-#[derive(Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Llm {
     pub provider: Provider,
@@ -80,7 +99,7 @@ pub struct Llm {
     pub api_key_env: Option<String>,
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]
-    pub key: String,
+    pub key: Secret,
 }
 
 fn default() -> String {
@@ -109,7 +128,7 @@ impl Llm {
             max_retry_wait: max_retry_wait(),
             stream_timeout: stream_timeout(),
             api_key_env: None,
-            key: String::new(),
+            key: Secret::default(),
         }
     }
 
@@ -123,19 +142,6 @@ impl Llm {
     }
 }
 
-impl fmt::Debug for Llm {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let mut llm = f.debug_struct("Llm");
-        llm.field("provider", &self.provider);
-        llm.field("base_url", &self.base_url);
-        llm.field("retries", &self.retries);
-        llm.field("max_retry_wait", &self.max_retry_wait);
-        llm.field("stream_timeout", &self.stream_timeout);
-        llm.field("api_key_env", &self.api_key_env);
-        llm.field("key", &"***").finish()
-    }
-}
-
 /// An MCP server over streamable HTTP. `headers` go with every request,
 /// such as `authorization`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -143,7 +149,7 @@ impl fmt::Debug for Llm {
 pub struct McpServer {
     pub url: String,
     #[serde(default)]
-    pub headers: BTreeMap<String, String>,
+    pub headers: Headers,
     /// The longest connecting, or listing tools, may take.
     #[serde(default = "mcp_timeout", deserialize_with = "duration")]
     pub timeout: Duration,
@@ -155,28 +161,18 @@ fn mcp_timeout() -> Duration {
 
 /// A worker in another service, asked over HTTP. `headers` go with every
 /// request.
-#[derive(Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteWorker {
     pub url: String,
     #[serde(default)]
-    pub headers: BTreeMap<String, String>,
+    pub headers: Headers,
     /// The built-in worker whose proposal it is sent.
     #[serde(default)]
     pub base: Option<Base>,
     /// The longest one decision may take, retries included.
     #[serde(default = "worker_timeout", deserialize_with = "duration")]
     pub timeout: Duration,
-}
-
-impl fmt::Debug for RemoteWorker {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let mut worker = f.debug_struct("RemoteWorker");
-        worker.field("url", &self.url);
-        worker.field("headers", &hidden(&self.headers));
-        worker.field("base", &self.base);
-        worker.field("timeout", &self.timeout).finish()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -191,12 +187,12 @@ fn worker_timeout() -> Duration {
 
 /// An executor in another service, asked over HTTP. `headers` go with
 /// every request.
-#[derive(Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteExecutor {
     pub url: String,
     #[serde(default)]
-    pub headers: BTreeMap<String, String>,
+    pub headers: Headers,
     /// The longest one call may take, retries included, unless its
     /// deadline is sooner.
     #[serde(default = "executor_timeout", deserialize_with = "duration")]
@@ -207,18 +203,26 @@ fn executor_timeout() -> Duration {
     Duration::from_secs(600)
 }
 
-impl fmt::Debug for RemoteExecutor {
+/// Text whose `Debug` hides it, such as a key.
+#[derive(Clone, Default, PartialEq)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let mut executor = f.debug_struct("RemoteExecutor");
-        executor.field("url", &self.url);
-        executor.field("headers", &hidden(&self.headers));
-        executor.field("timeout", &self.timeout).finish()
+        f.write_str("\"***\"")
     }
 }
 
-/// Header names, each with its value hidden.
-fn hidden(headers: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
-    headers.keys().map(|name| (name.as_str(), "***")).collect()
+/// Headers by name, whose `Debug` hides their values.
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct Headers(pub BTreeMap<String, String>);
+
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let hidden = self.0.keys().map(|name| (name, Secret::default()));
+        f.debug_map().entries(hidden).finish()
+    }
 }
 
 /// Settings held as plain data.

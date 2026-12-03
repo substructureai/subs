@@ -6,7 +6,7 @@ use serde::Deserialize;
 use substructure::DECIDE;
 use substructure_agent::{
     Agent, FILES, Llm, MCP, MODEL, Manifest, McpServer, Profile, Provider, RemoteExecutor,
-    RemoteWorker, TIMER, size,
+    RemoteWorker, Secret, TIMER, size,
 };
 
 #[derive(Debug, Deserialize)]
@@ -133,7 +133,10 @@ impl Config {
                 Provider::Openai => "OPENAI_API_KEY",
             });
             if let Some(key) = env(variable) {
-                let llm = Llm { key, ..llm.clone() };
+                let llm = Llm {
+                    key: Secret(key),
+                    ..llm.clone()
+                };
                 manifest.llms.insert(name.clone(), llm);
             } else {
                 manifest.unkeyed.insert(name.clone(), variable.to_owned());

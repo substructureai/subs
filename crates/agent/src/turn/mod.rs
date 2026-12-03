@@ -213,6 +213,18 @@ impl Closed {
     }
 }
 
+/// The messages on the path `run`'s call was made from.
+pub fn path(run: &Run) -> Result<Vec<Message>, String> {
+    let Some(tip) = &run.call.from else {
+        return Ok(Vec::new());
+    };
+    let nodes = run.host.path(&run.session, tip).map_err(say)?;
+    let messages = nodes
+        .into_iter()
+        .map(|node| serde_json::from_value(node.body));
+    messages.collect::<Result<_, _>>().map_err(say)
+}
+
 /// A request as a user message: its text, a subagent call's task, a
 /// detached subagent's answer, or a user message of text and files.
 pub fn user(request: &Value) -> Result<Message, String> {
@@ -270,7 +282,7 @@ fn unanswered(host: &Host, session: &str, tip: Option<NodeId>) -> Result<Vec<Str
 
 /// A close body as content: its parts, the text parts of a message such as
 /// a subagent's answer, or its text.
-pub fn content(result: &Value) -> Vec<Part> {
+fn content(result: &Value) -> Vec<Part> {
     let text_parts = |answer: Message| {
         let parts = answer.content.into_iter();
         let text = parts.filter(|part| matches!(part, Part::Text { .. }));

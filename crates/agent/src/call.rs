@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Subagent;
+use crate::blob::stored;
 use crate::error::say;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,9 +58,7 @@ impl Settings {
 
     /// The settings stored as `hash`.
     pub async fn load(blobs: &dyn Blobs, hash: &str) -> Result<Self, String> {
-        let bytes = blobs.get(hash).await.map_err(say)?;
-        let bytes = bytes.ok_or_else(|| format!("settings {hash} are not stored"))?;
-        serde_json::from_slice(&bytes).map_err(say)
+        serde_json::from_slice(&stored(blobs, hash).await?).map_err(say)
     }
 
     pub fn tool(&self, name: &str) -> Option<&Tool> {
@@ -91,4 +90,22 @@ pub struct Tool {
     /// The subagents a `branch` tool may start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<Subagent>,
+}
+
+impl Tool {
+    pub fn new(
+        name: &str,
+        description: impl Into<String>,
+        input_schema: Value,
+        kind: &str,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            input_schema,
+            kind: kind.into(),
+            server: None,
+            subagents: Vec::new(),
+        }
+    }
 }

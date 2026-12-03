@@ -6,7 +6,7 @@ use substructure::{
 };
 use uuid::Uuid;
 
-use crate::turn::content;
+use super::content;
 use crate::{Context, Lineage, MODEL, Message, ModelCall, Part, Settings, Tool, Turn, WAIT};
 
 /// A decision's actions for its request, and the state to pass on. Each
@@ -290,9 +290,6 @@ pub fn command(run: &Run, decided: Result<Actions, String>) -> Command {
             actions: actions.list,
             state: actions.state,
         },
-        Err(reason) => Command::Act(Action::Close(Close {
-            body: Some(json!(reason)),
-            ..Close::new(run.call.id.clone(), Outcome::Error)
-        })),
+        Err(reason) => Command::Act(Action::Close(Close::failed(run.call.id.clone(), reason))),
     }
 }

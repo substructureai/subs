@@ -11,10 +11,11 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Profile, Provider,
-    Role, Settings, Worker,
+    Agent, Catalog, Headers, Input, MCP, MODEL, Manifest, McpServer, Message, Part, Profile,
+    Provider, Role, Settings, Worker,
 };
 use support::host::*;
+use support::llm;
 use support::provider::{Answer, serve, serve_models};
 use support::*;
 use tempfile::tempdir;
@@ -55,29 +56,15 @@ impl Executor for Gate {
     }
 }
 
-fn llm(url: &str) -> Llm {
-    Llm {
-        base_url: Some(url.into()),
-        key: "key".into(),
-        ..Llm::new(Provider::Anthropic)
-    }
-}
-
 /// An agent on model block `llm`, with the tools of servers `mcp`.
 fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
     let settings = settings(Provider::Anthropic);
     Agent {
-        llm: llm.into(),
-        model: model.into(),
-        description: None,
         effort: settings.effort,
         system: settings.system,
         max_tokens: settings.max_tokens,
-        cache_ttl: None,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
-        subagents: Vec::new(),
-        worker: "default".into(),
-        workers: Default::default(),
+        ..Agent::new(llm, model)
     }
 }
 
@@ -85,7 +72,7 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
 fn manifest(url: &str) -> Manifest {
     Manifest {
         agents: HashMap::from([("default".into(), agent("claude", "claude-opus-5-5", &[]))]),
-        llms: HashMap::from([("claude".into(), llm(url))]),
+        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
         ..Manifest::default()
     }
 }
@@ -304,7 +291,10 @@ async fn each_agent_runs_on_its_own_model_block() {
             ("first".into(), agent("one", "claude-opus-5-5", &[])),
             ("second".into(), agent("two", "claude-sonnet-5", &[])),
         ]),
-        llms: HashMap::from([("one".into(), llm(&one.url)), ("two".into(), llm(&two.url))]),
+        llms: HashMap::from([
+            ("one".into(), llm(Provider::Anthropic, &one.url)),
+            ("two".into(), llm(Provider::Anthropic, &two.url)),
+        ]),
         ..Manifest::default()
     };
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
@@ -417,7 +407,7 @@ async fn an_agent_changed_in_the_catalog_runs_as_changed_from_the_next_turn() {
 fn on_mcp(provider: &str, url: &str, names: &[&str]) -> Manifest {
     let server = McpServer {
         url: url.into(),
-        headers: [("authorization".into(), "Bearer secret".into())].into(),
+        headers: Headers([("authorization".into(), "Bearer secret".into())].into()),
         timeout: Duration::from_secs(10),
     };
     let mcp = names.iter().map(|name| (name.to_string(), server.clone()));

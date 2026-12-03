@@ -4,16 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::json;
-use substructure_agent::{Input, Llm, Manifest, Profile, Profiles, Provider};
+use substructure_agent::{Input, Manifest, Profile, Profiles, Provider};
+use support::llm;
 use support::provider::serve_models;
-
-fn llm(provider: Provider, url: &str) -> Llm {
-    Llm {
-        base_url: Some(url.into()),
-        key: "key".into(),
-        ..Llm::new(provider)
-    }
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_is_what_the_provider_says_under_the_catalogs_overrides() {

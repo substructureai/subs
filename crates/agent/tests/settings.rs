@@ -8,34 +8,26 @@ use std::time::Duration;
 use actor_host::Blobs;
 
 use serde_json::{Value, json};
-use substructure_agent::{Agent, Llm, Manifest, McpServer, Provider, Settings, Tool, Toolbox};
+use substructure_agent::{Agent, Manifest, McpServer, Provider, Settings, Tool, Toolbox};
 use support::host::{blobs, toolbox};
 use support::provider::serve_models;
-use support::{Memory, mcp};
+use support::{Memory, llm, mcp};
 use tempfile::tempdir;
 
 fn agent(mcp: &[&str]) -> Agent {
     Agent {
-        llm: "claude".into(),
-        model: "claude-opus-5-5".into(),
-        description: None,
-        effort: None,
         system: "You help.".into(),
-        max_tokens: None,
-        cache_ttl: None,
         mcp: mcp.iter().map(|name| name.to_string()).collect(),
-        subagents: Vec::new(),
-        worker: "default".into(),
-        workers: Default::default(),
+        ..Agent::new("claude", "claude-opus-5-5")
     }
 }
 
 /// Model block `claude`, on a provider that knows `models`.
 async fn claude_knowing(models: Vec<Value>) -> Manifest {
-    let llm = Llm {
-        base_url: Some(serve_models(Vec::new(), models).await.url),
-        ..Llm::new(Provider::Anthropic)
-    };
+    let llm = llm(
+        Provider::Anthropic,
+        &serve_models(Vec::new(), models).await.url,
+    );
     Manifest {
         llms: HashMap::from([("claude".into(), llm)]),
         ..Manifest::default()
@@ -55,14 +47,8 @@ async fn opus(dir: &Path) -> Toolbox {
 }
 
 fn tool(name: &str, schema: &str) -> Tool {
-    Tool {
-        name: name.into(),
-        description: format!("Does {name}."),
-        input_schema: serde_json::from_str::<Value>(schema).unwrap(),
-        kind: "custom".into(),
-        server: None,
-        subagents: Vec::new(),
-    }
+    let schema = serde_json::from_str(schema).unwrap();
+    Tool::new(name, format!("Does {name}."), schema, "custom")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -81,7 +67,7 @@ async fn equal_settings_have_one_hash_however_they_are_written() {
     let dir = tempdir().unwrap();
     let toolbox = toolbox(Arc::new(manifest), blobs(dir.path()));
     let hash = async |agent: &Agent, settings: &Settings| {
-        let call = toolbox.model_call(agent, settings, None).await;
+        let call = toolbox.model_call(agent, settings, "session").await;
         call.unwrap().settings
     };
 
@@ -123,9 +109,15 @@ async fn settings_are_stored_again_after_the_store_loses_them() {
     let agent = agent(&[]);
     let settings = toolbox.settings(&agent).await.unwrap();
 
-    let first = toolbox.model_call(&agent, &settings, None).await.unwrap();
+    let first = toolbox
+        .model_call(&agent, &settings, "session")
+        .await
+        .unwrap();
     blobs.wipe();
-    let again = toolbox.model_call(&agent, &settings, None).await.unwrap();
+    let again = toolbox
+        .model_call(&agent, &settings, "session")
+        .await
+        .unwrap();
 
     assert_eq!(first.settings, again.settings);
     assert!(blobs.get(&again.settings).await.unwrap().is_some());

@@ -1,10 +1,12 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use actor_host::Blobs;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 
+use crate::error::say;
 use crate::{Error, Part, Provider};
 
 /// Blobs' bytes, by hash.
@@ -30,18 +32,6 @@ impl Kind {
             mime if mime.starts_with("text/") => Some(Self::Text),
             _ => None,
         }
-    }
-}
-
-/// Whether `bytes` start as a file of type `mime` does. Text always does.
-pub fn looks_like(mime: &str, bytes: &[u8]) -> bool {
-    match essence(mime).as_str() {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-        "application/pdf" => bytes.starts_with(b"%PDF-"),
-        _ => true,
     }
 }
 
@@ -75,7 +65,10 @@ pub enum Sent<'a> {
 /// The parts of `content` a model is shown, with their bytes from
 /// `contents`.
 pub fn sent<'a>(content: &'a [Part], contents: &'a Contents) -> Result<Vec<Sent<'a>>, Error> {
-    let bytes = |hash: &str| contents.get(hash).ok_or_else(|| unstored(hash));
+    let bytes = |hash: &str| {
+        let unstored = || Error::Failed(format!("blob {hash} is not stored"));
+        contents.get(hash).ok_or_else(unstored)
+    };
     let parts = content.iter().filter(|part| shown(part));
     parts
         .map(|part| match part {
@@ -106,7 +99,7 @@ pub fn sent<'a>(content: &'a [Part], contents: &'a Contents) -> Result<Vec<Sent<
 }
 
 fn file<'a>(bytes: &'a [u8], mime: &str, name: Option<&'a str>) -> Result<Sent<'a>, Error> {
-    let unsendable = |what: &str| Error::Unsendable(format!("a model can't be sent {what}"));
+    let unsendable = |what: &str| Error::Failed(format!("a model can't be sent {what}"));
     Ok(match Kind::of(mime).ok_or_else(|| unsendable(mime))? {
         Kind::Image => Sent::Image {
             mime: essence(mime),
@@ -133,11 +126,13 @@ pub fn shown(part: &Part) -> bool {
 }
 
 /// `image/png` of `Image/PNG; x=y`.
-fn essence(mime: &str) -> String {
+pub fn essence(mime: &str) -> String {
     let essence = mime.split(';').next().unwrap_or_default();
     essence.trim().to_ascii_lowercase()
 }
 
-pub fn unstored(hash: &str) -> Error {
-    Error::Unsendable(format!("blob {hash} is not stored"))
+/// Blob `hash`'s bytes, or why there are none.
+pub async fn stored(blobs: &dyn Blobs, hash: &str) -> Result<Vec<u8>, String> {
+    let bytes = blobs.get(hash).await.map_err(say)?;
+    bytes.ok_or_else(|| format!("blob {hash} is not stored"))
 }
