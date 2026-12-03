@@ -33,8 +33,8 @@ pub struct Page {
 }
 
 pub fn numbered(since: Position, events: impl IntoIterator<Item = Event>) -> Vec<Update> {
-    let numbered = (since..).zip(events);
-    let numbered = numbered.map(|(position, event)| Update::Event {
+    let numbered = events.into_iter().zip(since..);
+    let numbered = numbered.map(|(event, position)| Update::Event {
         position,
         event: event.into(),
     });
