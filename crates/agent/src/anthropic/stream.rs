@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::ended;
 use crate::reply::arguments;
@@ -10,6 +10,7 @@ pub struct Stream {
     blocks: Vec<Block>,
     stop: Option<Stop>,
     usage: Usage,
+    transformations: Vec<Value>,
 }
 
 enum Block {
@@ -43,6 +44,7 @@ enum Event {
     MessageDelta {
         delta: Stopped,
         usage: Option<Counts>,
+        input_transformations: Option<Vec<Value>>,
     },
     Error {
         error: Failure,
@@ -54,6 +56,7 @@ enum Event {
 #[derive(Deserialize)]
 struct Start {
     usage: Option<Counts>,
+    input_transformations: Option<Vec<Value>>,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +121,7 @@ impl Stream {
         let delta = match event {
             Event::MessageStart { message } => {
                 self.count(message.usage);
+                self.transform(message.input_transformations);
                 None
             }
             Event::ContentBlockStart { content_block } => {
@@ -167,8 +171,13 @@ impl Stream {
                     _ => None,
                 }
             }
-            Event::MessageDelta { delta, usage } => {
+            Event::MessageDelta {
+                delta,
+                usage,
+                input_transformations,
+            } => {
                 self.count(usage);
+                self.transform(input_transformations);
                 self.stop = delta.stop_reason.map(|reason| match reason.as_str() {
                     "end_turn" | "stop_sequence" => Stop::End,
                     "tool_use" => Stop::ToolUse,
@@ -200,11 +209,19 @@ impl Stream {
             .unwrap_or(usage.cache_write);
     }
 
+    /// A later list, as after a fallback mid-stream, replaces the first.
+    fn transform(&mut self, transformations: Option<Vec<Value>>) {
+        if let Some(transformations) = transformations {
+            self.transformations = transformations;
+        }
+    }
+
     pub fn finish(self) -> Result<Reply, Error> {
         let stop = self.stop.ok_or_else(ended)?;
         let reasoning = |block| Part::Reasoning {
             provider: Provider::Anthropic,
             block,
+            binding: None,
         };
         let content = self
             .blocks
@@ -237,6 +254,7 @@ impl Stream {
             },
             stop,
             usage: self.usage,
+            input_transformations: self.transformations,
         })
     }
 }

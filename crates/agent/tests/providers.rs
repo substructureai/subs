@@ -3,14 +3,14 @@ mod support;
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
-use substructure_agent::{Error, Message, ModelCall, Part, Provider, Settings, render};
+use substructure_agent::{Error, Llm, Message, ModelCall, Part, Provider, Settings, render};
 use support::*;
 
 const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
 
 fn request(provider: Provider, call: &ModelCall, settings: &Settings) -> Value {
     let path = [Message::user("Hi")];
-    let bytes = render(&path, call, settings, provider, &HashMap::new()).unwrap();
+    let bytes = render(&path, call, settings, &Llm::new(provider), &HashMap::new()).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -49,7 +49,7 @@ fn settings_are_only_what_the_call_asks_for() {
         let expected = match provider {
             Provider::Anthropic => json!({
                 "max_tokens": 8000,
-                "thinking": {"type": "adaptive"},
+                "thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
                 "output_config": {"effort": "high"},
             }),
             Provider::Openai => json!({
@@ -117,7 +117,7 @@ fn a_pdf_with_no_name_has_no_title_and_is_document_pdf_to_openai() {
             &[message.clone()],
             &model_call(provider),
             &settings,
-            provider,
+            &Llm::new(provider),
             &contents,
         )
     };

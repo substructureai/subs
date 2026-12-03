@@ -59,6 +59,7 @@ pub enum Sent<'a> {
     Reasoning {
         provider: Provider,
         block: &'a Value,
+        binding: Option<&'a str>,
     },
 }
 
@@ -90,9 +91,14 @@ pub fn sent<'a>(content: &'a [Part], contents: &'a Contents) -> Result<Vec<Sent<
                 name,
                 arguments,
             }),
-            Part::Reasoning { provider, block } => Ok(Sent::Reasoning {
+            Part::Reasoning {
+                provider,
+                block,
+                binding,
+            } => Ok(Sent::Reasoning {
                 provider: *provider,
                 block,
+                binding: binding.as_deref(),
             }),
         })
         .collect()

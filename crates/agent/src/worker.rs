@@ -6,7 +6,7 @@ use substructure::{Command, NodeId};
 
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Config, Limits, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
+    Actions, Agent, Config, Limits, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
     compacted, path, read_attachment, summarise, summarises, user,
 };
 
@@ -15,13 +15,14 @@ const LEFT_OUT: &str = "It leaves out the last steps, which made the conversatio
     for the model.";
 
 /// The default worker. Each decision runs the agent its branch names, as
-/// the catalog has it now, with the branch's changes to its settings, on
-/// its model's limits as they were at the branch's first turn on that
-/// model, or as its caller kept them for a forked subagent. An
-/// agent whose text has a limit always offers `read_attachment`, and on a
-/// branch less deep than `max_depth`, or forked from its caller's path,
-/// its subagents, so its tools stay the same through a session and a
-/// forked subagent's are its caller's.
+/// the catalog has it now, with the branch's changes to its settings. Its
+/// model calls are made with the limits and settings of the branch's first
+/// call on its model, or its caller's for a forked subagent of the same
+/// agent, read again only when its llm, model or config changes, or after
+/// it is compacted. So a catalog edit or an MCP server's new tools reach
+/// new branches only. An agent whose text has a limit offers
+/// `read_attachment`, and on a branch less deep than `max_depth`, or forked
+/// from its caller's path, its subagents.
 pub struct Worker(pub Toolbox);
 
 /// The default worker's state on a branch.
@@ -30,9 +31,11 @@ pub struct Worker(pub Toolbox);
 pub struct State {
     /// The branch's changes to its agent's settings.
     pub config: Config,
-    /// Its model's limits, read at its first turn on that model, so its
-    /// tools and limits stay the same.
+    /// Its model's limits, read at its first turn on that model.
     pub limits: Option<Limits>,
+    /// The hash of the settings of its model calls, made with `limits`, so
+    /// its system text and tools stay the same.
+    pub settings: Option<String>,
     /// The base64 bytes of the images and PDFs its path has shown, which a
     /// forked subagent's path holds too.
     pub shown: u64,
@@ -62,7 +65,7 @@ impl Worker {
     /// A request with a `config` body changes the settings, one with a
     /// `compact` body asks for a summary, and any other is a turn. A new
     /// branch takes its depth, what it counts as shown, and its caller's
-    /// limits from its first request, as a subagent's says.
+    /// limits and settings from its first request, as a subagent's says.
     /// Refused if the branch's state can't be read.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
@@ -74,6 +77,7 @@ impl Worker {
                 State {
                     shown: request["shown"].as_u64().unwrap_or(0),
                     limits: Limits::deserialize(&request["limits"]).ok(),
+                    settings: request["settings"].as_str().map(str::to_owned),
                     depth: turn.depth(),
                     forked: turn.branch.tip.is_some(),
                     ..State::default()
@@ -89,6 +93,7 @@ impl Worker {
             match state.config.merge(change) {
                 Ok(merged) => {
                     state.config = merged;
+                    state.settings = None;
                     actions.finish(&state.config);
                 }
                 Err(reason) => actions.fail(reason),
@@ -98,26 +103,60 @@ impl Worker {
         } else if turn.request.is_some() {
             let agent = self.0.agent(&turn.branch.worker).await?;
             let agent = state.config.apply(agent)?;
-            let limits = match state.limits.take() {
-                Some(kept) if (&kept.llm, &kept.model) == (&agent.llm, &agent.model) => kept,
-                _ => self.0.limits(&agent).await?,
-            };
-            let rules = Rules::of(&limits, &agent)?;
-            let mut settings = self.0.settings(&agent, &limits).await?;
-            state.limits = Some(limits);
-            if rules.text.is_some() {
-                settings.offer(read_attachment())?;
+            if turn
+                .closed
+                .iter()
+                .any(|closed| matches!(closed.summary(), Some(Ok(_))))
+            {
+                (state.limits, state.settings) = (None, None);
             }
-            if state.depth < rules.max_depth || state.forked {
-                for tool in self.0.subagents(&agent, rules.subagent_tools).await? {
-                    settings.offer(tool)?;
-                }
-            }
-            let call = self.0.model_call(&agent, &settings, &run.session).await?;
+            let (call, rules) = self.model_call(&agent, &mut state, &run.session).await?;
             actions = self.turn(run, &turn, &call, &rules, &mut state).await?;
         }
         actions.state = Some(json!(state));
         Ok(actions)
+    }
+
+    /// The call of `agent`'s model on the branch, and its rules: with the
+    /// limits and settings `state` keeps if they are of its llm and model,
+    /// or else with those the catalog has now, which `state` then keeps.
+    pub async fn model_call(
+        &self,
+        agent: &Agent,
+        state: &mut State,
+        cache_key: &str,
+    ) -> Result<(ModelCall, Rules), String> {
+        let model = (&agent.llm, &agent.model);
+        let kept = state.limits.take();
+        let kept = kept.filter(|kept| (&kept.llm, &kept.model) == model);
+        let (limits, settings) = match kept {
+            Some(limits) => (limits, state.settings.take()),
+            None => (self.0.limits(agent).await?, None),
+        };
+        let rules = Rules::of(&limits, agent)?;
+        let call = match settings {
+            Some(settings) => ModelCall {
+                llm: agent.llm.clone(),
+                model: agent.model.clone(),
+                settings,
+                cache_key: Some(cache_key.to_owned()),
+            },
+            None => {
+                let mut settings = self.0.settings(agent, &limits).await?;
+                if rules.text.is_some() {
+                    settings.offer(read_attachment())?;
+                }
+                if state.depth < rules.max_depth || state.forked {
+                    for tool in self.0.subagents(agent, rules.subagent_tools).await? {
+                        settings.offer(tool)?;
+                    }
+                }
+                self.0.model_call(agent, &settings, cache_key).await?
+            }
+        };
+        state.limits = Some(limits);
+        state.settings = Some(call.settings.clone());
+        Ok((call, rules))
     }
 
     /// Appends the request and asks the model with `call`; appends each

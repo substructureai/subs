@@ -26,6 +26,10 @@ impl Message {
         Self::new(Role::Assistant, text)
     }
 
+    pub fn system(text: impl Into<String>) -> Self {
+        Self::new(Role::System, text)
+    }
+
     pub fn tool(call_id: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             tool_call_id: Some(call_id.into()),
@@ -70,6 +74,9 @@ pub enum Role {
     User,
     Assistant,
     Tool,
+    /// Instructions from here on, beside the call's system text, which
+    /// stays as it was.
+    System,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,7 +104,14 @@ pub enum Part {
     },
     /// One block of what the model thought, as `provider` sent it. It goes
     /// back only to that provider, unchanged: Anthropic checks signatures.
-    Reasoning { provider: Provider, block: Value },
+    Reasoning {
+        provider: Provider,
+        block: Value,
+        /// The [`Settings::binding`](crate::Settings::binding) of the call
+        /// that made it. It goes back only under the same; with none, always.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<String>,
+    },
     /// A file: stored bytes, and what they are.
     Blob {
         hash: String,

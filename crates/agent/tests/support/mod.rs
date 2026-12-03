@@ -139,6 +139,7 @@ pub fn thought(provider: Provider, text: &str) -> Part {
     Part::Reasoning {
         provider,
         block: json!({"type": "thinking", "thinking": text, "signature": "c2ln"}),
+        binding: None,
     }
 }
 
@@ -230,7 +231,7 @@ pub fn requests(
                 &path[..end],
                 &model_call(provider),
                 settings,
-                provider,
+                &Llm::new(provider),
                 contents,
             )
             .unwrap()
@@ -279,7 +280,8 @@ pub fn assert_extends(later: &[u8], earlier: &[u8]) {
     assert!(later.starts_with(earlier.trim_end_matches([']', '}'])));
 }
 
-const BREAKPOINT: &str = r#""cache_control":{"type":"ephemeral"},"#;
+/// A breakpoint, the last key of its block.
+const BREAKPOINT: &str = r#","cache_control":{"type":"ephemeral"}"#;
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()

@@ -1,6 +1,6 @@
 mod support;
 
-use substructure_agent::{Message, Provider, render};
+use substructure_agent::{Llm, Message, Provider, render};
 use support::*;
 
 const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
@@ -11,7 +11,14 @@ fn the_same_path_and_call_render_the_same_bytes() {
         let given = settings(provider);
         for (path, contents) in cases(provider) {
             let render = |path: &[Message]| {
-                render(path, &model_call(provider), &given, provider, &contents).unwrap()
+                render(
+                    path,
+                    &model_call(provider),
+                    &given,
+                    &Llm::new(provider),
+                    &contents,
+                )
+                .unwrap()
             };
             let stored: Vec<Message> =
                 serde_json::from_slice(&serde_json::to_vec(&path).unwrap()).unwrap();
@@ -44,7 +51,14 @@ fn paths_forked_from_one_node_share_the_request_up_to_it() {
         let given = settings(provider);
         for (path, contents) in cases(provider) {
             let render = |path: &[Message]| {
-                render(path, &model_call(provider), &given, provider, &contents).unwrap()
+                render(
+                    path,
+                    &model_call(provider),
+                    &given,
+                    &Llm::new(provider),
+                    &contents,
+                )
+                .unwrap()
             };
             for at in [4, 8] {
                 let asked = render(&path[..at]);

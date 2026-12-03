@@ -3,7 +3,7 @@ mod support;
 use actor_host::Blobs;
 use serde_json::json;
 use substructure::{CallId, Outcome};
-use substructure_agent::{Contents, Message, Part, Provider, close_with_parts, render};
+use substructure_agent::{Contents, Llm, Message, Part, Provider, close_with_parts, render};
 use support::*;
 
 /// What a turn whose tool answered `text` sends the model, with tool
@@ -37,7 +37,14 @@ async fn sent(text: &str, max_text_part: u64) -> Vec<u8> {
     ];
     let call = model_call(Provider::Anthropic);
     let settings = settings(Provider::Anthropic);
-    render(&path, &call, &settings, Provider::Anthropic, &contents).unwrap()
+    render(
+        &path,
+        &call,
+        &settings,
+        &Llm::new(Provider::Anthropic),
+        &contents,
+    )
+    .unwrap()
 }
 
 #[tokio::test]

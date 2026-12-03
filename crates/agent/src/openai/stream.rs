@@ -165,6 +165,7 @@ impl Stream {
             },
             stop,
             usage,
+            input_transformations: Vec::new(),
         })
     }
 }

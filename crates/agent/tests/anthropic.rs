@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, File, Limits, Message, Part, Provider, Rules, Settings, Stop, Usage, render,
+    Delta, Error, File, Limits, Llm, Message, Part, Provider, Rules, Settings, Stop, Usage, render,
 };
 use support::*;
 
@@ -14,7 +14,7 @@ fn request(path: &[Message], settings: &Settings) -> Value {
             path,
             &model_call(Provider::Anthropic),
             settings,
-            Provider::Anthropic,
+            &Llm::new(Provider::Anthropic),
             &HashMap::new(),
         )
         .unwrap(),
@@ -138,6 +138,7 @@ fn a_last_block_that_is_not_an_object_takes_no_breakpoint() {
     message.content.push(Part::Reasoning {
         provider: Provider::Anthropic,
         block: json!("thought"),
+        binding: None,
     });
     let request = request(&[message], &settings(Provider::Anthropic));
     assert_eq!(request["messages"][0]["content"][1], "thought");
@@ -241,7 +242,7 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
         &path[..1],
         &model_call(Provider::Anthropic),
         &given,
-        Provider::Anthropic,
+        &Llm::new(Provider::Anthropic),
         &contents,
     )
     .unwrap();
@@ -264,7 +265,7 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
         &path[..4],
         &model_call(Provider::Anthropic),
         &given,
-        Provider::Anthropic,
+        &Llm::new(Provider::Anthropic),
         &contents,
     )
     .unwrap();
@@ -288,7 +289,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
         &[message],
         &model_call(Provider::Anthropic),
         &given,
-        Provider::Anthropic,
+        &Llm::new(Provider::Anthropic),
         &contents,
     );
 

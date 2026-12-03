@@ -1,5 +1,5 @@
 mod request;
 mod stream;
 
-pub use request::render;
+pub use request::{BINDING_BETA, binds, render};
 pub use stream::Stream;

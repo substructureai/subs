@@ -148,7 +148,7 @@ static KNOWN: LazyLock<Value> = LazyLock::new(|| {
 });
 
 /// The provider models.dev knows at `url`.
-fn provider(url: &str) -> Option<&'static str> {
+pub fn provider(url: &str) -> Option<&'static str> {
     match Url::parse(url).ok()?.host_str()? {
         "api.anthropic.com" => Some("anthropic"),
         "api.openai.com" => Some("openai"),

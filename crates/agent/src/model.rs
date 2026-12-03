@@ -13,7 +13,7 @@ use crate::blob::{shown, stored};
 use crate::error::say;
 use crate::{
     Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Price, Provider, Reply,
-    Settings, path, render,
+    Settings, anthropic, path, render,
 };
 
 /// Runs model calls.
@@ -35,6 +35,17 @@ pub struct ModelExecutor {
     http: reqwest::Client,
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
+}
+
+/// A call's request, and what its answer is priced and bound with.
+struct Request {
+    llm: Llm,
+    body: Vec<u8>,
+    price: Option<Price>,
+    /// The settings' [`Settings::binding`].
+    binding: String,
+    /// It sends [`anthropic::BINDING_BETA`].
+    beta: bool,
 }
 
 /// Why a try failed, its code if it has one, whether another could
@@ -69,31 +80,43 @@ impl ModelExecutor {
         }
     }
 
-    /// The call's block, request body and price.
-    async fn request(&self, run: &Run) -> Result<(Llm, Vec<u8>, Option<Price>), String> {
+    /// The call's request.
+    async fn request(&self, run: &Run) -> Result<Request, String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
         let settings = Settings::load(&*self.blobs, &call.settings).await?;
         let path = path(run, run.call.from.as_ref()).await?;
         let contents = self.contents(&path).await?;
-        let body = render(&path, &call, &settings, llm.provider, &contents);
-        let body = body.map_err(say)?;
+        let body = render(&path, &call, &settings, &llm, &contents).map_err(say)?;
         let profile = self.catalog.model(&call.llm, &call.model).await?;
-        Ok((llm, body, profile.price))
+        Ok(Request {
+            beta: anthropic::binds(&llm, &settings),
+            llm,
+            body,
+            price: profile.price,
+            binding: settings.binding(),
+        })
     }
 
     /// Sends the call's request until it is answered, or fails for good,
-    /// and what the answer cost, if its price is known.
+    /// and what the answer cost, if its price is known. Its reasoning is
+    /// bound to the request's system and tools.
     async fn call(&self, run: &Run) -> Result<(Reply, Option<f64>), Failed> {
         let request = self.request(run).await;
-        let (llm, body, price) = request.map_err(|reason| Failed::new(reason, false))?;
+        let request = request.map_err(|reason| Failed::new(reason, false))?;
+        let llm = &request.llm;
         let mut tried = 0;
         loop {
             tried += 1;
-            let failed = match self.try_once(run, &llm, &body).await {
-                Ok(reply) => {
-                    let cost = price.and_then(|price| price.cost(&reply.usage));
+            let failed = match self.try_once(run, &request).await {
+                Ok(mut reply) => {
+                    for part in &mut reply.message.content {
+                        if let Part::Reasoning { binding, .. } = part {
+                            *binding = Some(request.binding.clone());
+                        }
+                    }
+                    let cost = request.price.and_then(|price| price.cost(&reply.usage));
                     return Ok((reply, cost));
                 }
                 Err(failed) if failed.retry && tried <= llm.retries => failed,
@@ -129,8 +152,9 @@ impl ModelExecutor {
     }
 
     /// Sends the request once, and sends its deltas as progress.
-    async fn try_once(&self, run: &Run, llm: &Llm, body: &[u8]) -> Result<Reply, Failed> {
-        let response = self.send(llm, body).await?;
+    async fn try_once(&self, run: &Run, request: &Request) -> Result<Reply, Failed> {
+        let llm = &request.llm;
+        let response = self.send(request).await?;
         let status = response.status();
         if !status.is_success() {
             let busy = status == StatusCode::REQUEST_TIMEOUT
@@ -188,7 +212,12 @@ impl ModelExecutor {
         })
     }
 
-    async fn send(&self, llm: &Llm, body: &[u8]) -> Result<Response, Failed> {
+    async fn send(
+        &self,
+        Request {
+            llm, body, beta, ..
+        }: &Request,
+    ) -> Result<Response, Failed> {
         let path = match llm.provider {
             Provider::Anthropic => "/messages",
             Provider::Openai => "/chat/completions",
@@ -204,6 +233,10 @@ impl ModelExecutor {
                 .header("x-api-key", &llm.key.0)
                 .header("anthropic-version", VERSION),
             Provider::Openai => request.bearer_auth(&llm.key.0),
+        };
+        let request = match beta {
+            true => request.header("anthropic-beta", anthropic::BINDING_BETA),
+            false => request,
         };
         let sent = timeout(llm.stream_timeout, request.send()).await;
         let sent = sent.map_err(|_| silent(llm))?;
@@ -223,6 +256,7 @@ impl Executor for ModelExecutor {
                     message,
                     stop,
                     usage,
+                    input_transformations,
                 },
                 cost,
             )) => {
@@ -230,6 +264,11 @@ impl Executor for ModelExecutor {
                 attributes["stop"] = serde_json::to_value(stop).expect("plain data");
                 if let Some(cost) = cost {
                     attributes["cost"] = Value::from(cost);
+                }
+                if !input_transformations.is_empty() {
+                    let changed = json!(input_transformations);
+                    tracing::warn!(call = %run.call.id, %changed, "the provider changed the request");
+                    attributes["input_transformations"] = changed;
                 }
                 Close {
                     body: Some(serde_json::to_value(message).expect("plain data")),

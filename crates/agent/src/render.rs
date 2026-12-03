@@ -1,17 +1,20 @@
-use crate::{Contents, Error, Message, ModelCall, Provider, Role, Settings, anthropic, openai};
+use crate::{
+    Contents, Error, Llm, Message, ModelCall, Provider, Role, Settings, anthropic, openai,
+};
 
-/// `provider`'s request body for `call` with `settings` from `path`,
-/// streaming. `contents` holds the bytes of the path's blobs, by hash.
+/// The request body of `llm`'s provider for `call` with `settings` from
+/// `path`, streaming. `contents` holds the bytes of the path's blobs, by
+/// hash.
 pub fn render(
     path: &[Message],
     call: &ModelCall,
     settings: &Settings,
-    provider: Provider,
+    llm: &Llm,
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
     check(path)?;
-    match provider {
-        Provider::Anthropic => anthropic::render(path, call, settings, contents),
+    match llm.provider {
+        Provider::Anthropic => anthropic::render(path, call, settings, llm, contents),
         Provider::Openai => openai::render(path, call, settings, contents),
     }
 }

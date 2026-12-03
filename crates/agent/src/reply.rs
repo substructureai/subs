@@ -9,6 +9,9 @@ pub struct Reply {
     pub message: Message,
     pub stop: Stop,
     pub usage: Usage,
+    /// What the provider changed of the request before the model read it,
+    /// as Anthropic reports reasoning it dropped.
+    pub input_transformations: Vec<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -16,6 +16,8 @@ pub struct Actions {
     /// The branch's state from now on; none keeps it as it is.
     pub state: Option<Value>,
     branch: BranchName,
+    /// The branch's agent.
+    worker: String,
     request: CallId,
     tip: Option<NodeId>,
     /// The branch a detached subagent answers.
@@ -34,6 +36,7 @@ impl Actions {
             list: Vec::new(),
             state: None,
             branch: turn.branch.name.clone(),
+            worker: turn.branch.worker.clone(),
             request: turn.id.clone(),
             tip: turn.branch.tip.clone(),
             reply_to: reply_to.map(BranchName::from),
@@ -149,7 +152,8 @@ impl Actions {
     /// branch: an empty root, or for a forked one, at node `at`. It is
     /// sent the tool call, its depth, one below `state`'s, and what its
     /// path has shown: `state.shown` for a forked one, else 0. A forked one
-    /// is sent `state.limits`, which it keeps if it runs that model. A blocking
+    /// is sent `state.limits`, which it keeps if it runs that model, and if
+    /// it is this branch's agent, `state.settings` with them. A blocking
     /// one is called. A detached one is sent this branch as `reply_to`, its
     /// handle, the branch's name, is added to `state.working`, and a tool
     /// result naming it is appended at once. At `max_depth` none
@@ -187,6 +191,9 @@ impl Actions {
         });
         if forked && let Some(limits) = &state.limits {
             body["limits"] = json!(limits);
+            if subagent.agent == self.worker {
+                body["settings"] = json!(state.settings);
+            }
         }
         if !subagent.detached(arguments) {
             return self.call_on(handle, BRANCH, body, self.tip.clone());

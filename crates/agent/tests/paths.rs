@@ -2,7 +2,7 @@ mod support;
 
 use std::collections::HashMap;
 
-use substructure_agent::{Error, Message, Provider, render};
+use substructure_agent::{Error, Llm, Message, Provider, render};
 use support::*;
 
 #[test]
@@ -33,7 +33,7 @@ fn each_tool_call_and_result_must_pair_up() {
     let provider = Provider::Anthropic;
     let (call, settings, none) = (model_call(provider), settings(provider), HashMap::new());
     for (path, reason) in cases {
-        let rendered = render(&path, &call, &settings, provider, &none);
+        let rendered = render(&path, &call, &settings, &Llm::new(provider), &none);
         assert_eq!(rendered, Err(Error::Failed(reason)));
     }
 }
