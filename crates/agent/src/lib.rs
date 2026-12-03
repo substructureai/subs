@@ -3,9 +3,9 @@
 //! The engine stores and runs; a worker decides. A worker is an executor
 //! for `decide` calls: it reads the decision's [`Turn`], and answers with
 //! [`Actions`] through [`command`]. [`executors`] wires it beside the
-//! model, MCP and file executors, as the default worker; an agent can name
-//! a [`RemoteWorker`] instead, and a kind of call a [`RemoteExecutor`],
-//! each asked over HTTP. The default [`Worker`] is built only from the
+//! model, MCP, file and timer executors, as the default worker; an agent
+//! can name a [`RemoteWorker`] instead, and a kind of call a
+//! [`RemoteExecutor`], each asked over HTTP. The default [`Worker`] is built only from the
 //! parts below, and a custom worker can reuse or replace any of them:
 //!
 //! - [`Toolbox`]: an agent by name, its model's [`Profile`], the agent's
@@ -134,7 +134,7 @@ pub use call::{ModelCall, Provider, Settings, Tool};
 pub use catalog::{Agent, Base, Catalog, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker};
 pub use config::Config;
 pub use error::Error;
-pub use executors::{AgentExecutors, executors};
+pub use executors::{AgentExecutors, TIMER, executors};
 pub use files::{FILES, FilesExecutor};
 pub use mcp::{MCP, McpExecutor};
 pub use message::{Message, Part, Role};

@@ -3,7 +3,7 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Executor, Executors, Host, Registry, TIMER};
+use actor_host::{Executor, Executors, Host, Registry};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use substructure::{
@@ -172,19 +172,15 @@ fn a_restart_runs_an_open_call_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn at_its_deadline_a_timer_closes_ok_and_another_call_times_out() {
+async fn a_call_past_its_deadline_times_out() {
     let dir = tempdir().unwrap();
     let host = start(dir.path(), Executors::new());
     act(&host, "main", fork("main")).await;
-    let mut timers = host.subscribe(SESSION, 0).await.unwrap();
-    let mut approvals = host.subscribe(SESSION, 0).await.unwrap();
+    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
-    act(&host, "main", Action::Send(overdue(TIMER))).await;
     act(&host, "main", Action::Send(overdue("approval"))).await;
 
-    let timer = closed(&mut timers, TIMER).await;
-    assert_eq!(timer, (Outcome::Ok, None));
-    let approval = closed(&mut approvals, "approval").await;
+    let approval = closed(&mut updates, "approval").await;
     assert_eq!(approval, (Outcome::TimedOut, None));
 }
 
@@ -193,11 +189,11 @@ async fn an_overdue_call_that_fails_to_close_does_not_block_the_next() {
     let dir = tempdir().unwrap();
     let host = start(dir.path(), Executors::new());
     for (session, deadline) in [("broken", 1), (SESSION, 2)] {
-        let timer = NewCall {
+        let approval = NewCall {
             deadline: Some(Time(deadline)),
-            ..call(TIMER)
+            ..call("approval")
         };
-        for action in [fork("main"), Action::Send(timer)] {
+        for action in [fork("main"), Action::Send(approval)] {
             let command = Command::Act(action);
             host.apply(session, &"main".into(), command).await.unwrap();
         }
@@ -208,7 +204,8 @@ async fn an_overdue_call_that_fails_to_close_does_not_block_the_next() {
 
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
-    assert_eq!(closed(&mut updates, TIMER).await.0, Outcome::Ok);
+    let approval = closed(&mut updates, "approval").await;
+    assert_eq!(approval.0, Outcome::TimedOut);
 }
 
 #[tokio::test(flavor = "multi_thread")]

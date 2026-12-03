@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use actor_host::{Blobs, Executor, Executors, Registry};
+use actor_host::{Blobs, Executor, Executors, Registry, Timer};
 use async_trait::async_trait;
 use substructure::DECIDE;
 
@@ -9,6 +9,8 @@ use crate::remote::{Client, Remote};
 use crate::{
     Catalog, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor, Profiles, Toolbox,
 };
+
+pub const TIMER: &str = "timer";
 
 /// The built-in executors, and for any other kind the remote executor the
 /// catalog has for it when its call runs. A built-in kind is never sent
@@ -21,9 +23,9 @@ pub struct AgentExecutors {
     client: Client,
 }
 
-/// The executors of model, MCP and file calls on `catalog` and `blobs`,
-/// with text over `max_text_part` bytes in a tool's output kept in
-/// `blobs`; of decisions, by the default worker, `worker` made from their
+/// The executors of timers; of model, MCP and file calls on `catalog` and
+/// `blobs`, with text over `max_text_part` bytes in a tool's output kept
+/// in `blobs`; of decisions, by the default worker, `worker` made from their
 /// toolbox, or a remote one; and of any other kind the catalog names a
 /// remote executor for. A remote's reply is at most `max_reply` bytes.
 pub fn executors(
@@ -58,6 +60,7 @@ pub fn executors(
         (MCP.to_owned(), mcp),
         (FILES.to_owned(), Arc::new(files)),
         (DECIDE.to_owned(), Arc::new(decide)),
+        (TIMER.to_owned(), Arc::new(Timer)),
     ]);
     AgentExecutors {
         built_in,

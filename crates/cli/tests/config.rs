@@ -270,7 +270,7 @@ fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refu
         Config::parse(&text).err().unwrap().to_string()
     };
 
-    for kind in ["model", "mcp", "files", "decide"] {
+    for kind in ["model", "mcp", "files", "decide", "timer"] {
         let built_in = format!("executor {kind} is built in, so it can't be remote");
         assert_eq!(refused(&format!("executor.{kind}")), built_in);
     }

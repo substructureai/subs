@@ -19,9 +19,6 @@ use tokio::task::{AbortHandle, block_in_place};
 use crate::stream::{PAGE, Page, Subscribers, numbered};
 use crate::{Database, Registry, Run, StoreError, Update, Updates};
 
-/// The kind of call that closes `ok` at its deadline.
-pub const TIMER: &str = "timer";
-
 pub type Error = substructure::Error<StoreError>;
 
 /// Runs every session in one database, until its tokio runtime shuts down.
@@ -322,12 +319,7 @@ impl Host {
             let Event::CallOpened { call, .. } = opened else {
                 continue;
             };
-            let outcome = if call.kind == TIMER {
-                Outcome::Ok
-            } else {
-                Outcome::TimedOut
-            };
-            if let Err(error) = self.close(&session, &call, outcome, None).await {
+            if let Err(error) = self.close(&session, &call, Outcome::TimedOut, None).await {
                 tracing::error!(%error, session, call = %call.id, "could not close an overdue call");
             }
         }
