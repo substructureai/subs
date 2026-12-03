@@ -177,7 +177,7 @@ async fn a_deferred_tool_is_found_by_a_search_and_the_prefix_only_grows() {
     let result = last_block(&sent[1]);
     assert_eq!(result["type"], "tool_result");
     let alpha = r#"{"description":"Does alpha.","input_schema":{"type":"object"},"name":"alpha"}"#;
-    let found = format!("Found tools, to call with call_tool:\n{alpha}");
+    let found = format!("Found tools:\n{alpha}");
     assert_eq!(result["content"][0]["text"], found);
     let requests = provider.requests.lock().unwrap().clone();
     assert_extends(&requests[1], &requests[0]);

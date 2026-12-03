@@ -165,6 +165,42 @@ async fn configure(host: &Arc<Host>, updates: &mut Updates, id: &str, change: Va
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_deferred_tools_only_keeps_earlier_reasoning() {
+    let provider = serve(vec![says("T1", "One."), says("T2", "Two.")]).await;
+    let deferring = Agent {
+        defer: true,
+        ..agent("")
+    };
+    let catalog = changing(&provider.url, vec![("default", deferring)]);
+    let dir = tempdir().unwrap();
+    let host = host_on(dir.path(), catalog);
+    let offering = |names: &[&str]| {
+        let tools = names
+            .iter()
+            .map(|name| json!({"name": name, "input_schema": {"type": "object"}}));
+        json!({"tools": tools.collect::<Vec<_>>()})
+    };
+    let mut updates = turn_in(
+        &host,
+        SESSION,
+        "default",
+        json!({"config": offering(&["screen"])}),
+    )
+    .await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    ask(&host, &mut updates, "one", "One?").await;
+    configure(&host, &mut updates, "more", offering(&["screen", "zoom"])).await;
+    ask(&host, &mut updates, "two", "Two?").await;
+
+    let sent = provider.sent();
+    assert_eq!(tools(&sent[1]), tools(&sent[0]));
+    assert_eq!(sent[1]["system"], sent[0]["system"]);
+    assert_eq!(thoughts(&sent[1]), ["T1"]);
+    let requests = provider.requests.lock().unwrap();
+    assert_extends(&requests[1], &requests[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_branch_keeps_its_rules_and_is_never_told_to_call_a_tool_it_is_not_offered() {
     let provider = serve(vec![answer("One."), answer("Two.")]).await;
     let agent = Agent {

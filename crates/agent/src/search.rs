@@ -43,8 +43,7 @@ pub fn call_tool() -> Tool {
 /// The result of `tool_search` call `id` with `arguments`: the best 5
 /// tools `settings` defers for its query, those with the most of its words
 /// in their name or description, ignoring case, and of those the first,
-/// each as a model is sent it, to call with `call_tool`; or text that says
-/// none matches.
+/// each as a model is sent it; or text that says none matches.
 pub fn search(id: &str, arguments: &Value, settings: &Settings) -> Message {
     let query = arguments["query"].as_str().unwrap_or_default();
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
@@ -66,9 +65,5 @@ pub fn search(id: &str, arguments: &Value, settings: &Settings) -> Message {
         return Message::tool(id, "No tool matches.");
     }
     let lines: Vec<String> = found.iter().map(|tool| tool.seen().to_string()).collect();
-    let found = format!(
-        "Found tools, to call with {CALL_TOOL}:\n{}",
-        lines.join("\n")
-    );
-    Message::tool(id, found)
+    Message::tool(id, format!("Found tools:\n{}", lines.join("\n")))
 }

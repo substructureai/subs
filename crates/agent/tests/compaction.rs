@@ -446,7 +446,7 @@ impl Compacts {
         for closed in &turn.closed {
             match (closed.answer(), closed.summary()) {
                 (Some(Ok(answer)), _) => {
-                    actions.follow(&answer, &settings, &mut State::default(), 0)
+                    actions.follow(&answer, &settings, &mut State::default(), 0);
                 }
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
                 (_, Some(Ok(summary))) => {

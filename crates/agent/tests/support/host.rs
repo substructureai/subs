@@ -178,3 +178,23 @@ pub fn asks(uses: &[[Value; 2]]) -> Answer {
     events.push(stop);
     Answer::Stream(sse(&events))
 }
+
+/// OpenAI's model saying `text`.
+pub fn gpt_answer(text: &str) -> Answer {
+    gpt(json!({"content": text}), "stop")
+}
+
+/// OpenAI's model calling tool `name` as `id`, with `arguments`.
+pub fn gpt_asks(id: &str, name: &str, arguments: Value) -> Answer {
+    let function = json!({"name": name, "arguments": arguments.to_string()});
+    let call = json!({"index": 0, "id": id, "function": function});
+    gpt(json!({"tool_calls": [call]}), "tool_calls")
+}
+
+fn gpt(delta: Value, finish: &str) -> Answer {
+    Answer::Stream(sse(&[
+        json!({"choices": [{"delta": delta}]}),
+        json!({"choices": [{"delta": {}, "finish_reason": finish}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}),
+    ]))
+}

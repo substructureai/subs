@@ -8,12 +8,14 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Command, Outcome};
 use substructure_agent::{
-    Actions, Agent, CALL_TOOL, Manifest, McpServer, Message, Provider, Role, Tool, Toolbox, Turn,
-    Worker, call_tool, command, user,
+    Actions, Agent, CALL_TOOL, Manifest, McpServer, Message, Part, Provider, Role, TOOL_SEARCH,
+    Tool, Toolbox, Turn, Worker, call_tool, command, user,
 };
-use support::host::{SESSION, answer, asks, closed, host_with, path, tool_use, turn_in};
-use support::provider::{Answer, serve};
-use support::{Changing, assert_extends, llm, mcp, sse, tools};
+use support::host::{
+    SESSION, answer, asks, closed, gpt_answer, gpt_asks, host_with, path, send, tool_use, turn_in,
+};
+use support::provider::serve;
+use support::{Changing, assert_extends, llm, mcp, tools};
 use tempfile::tempdir;
 
 /// Agent `default` on `model` of `provider`'s block at `url`, which defers
@@ -42,26 +44,6 @@ async fn catalog(url: &str, provider: Provider, model: &str, names: &[&str]) -> 
     Arc::new(Changing(Mutex::new(manifest)))
 }
 
-/// OpenAI's model calling tool `name` as `id` with `arguments`.
-fn uses(id: &str, name: &str, arguments: Value) -> Answer {
-    let function = json!({"name": name, "arguments": arguments.to_string()});
-    let call = json!({"index": 0, "id": id, "function": function});
-    Answer::Stream(sse(&[
-        json!({"choices": [{"delta": {"tool_calls": [call]}}]}),
-        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
-        json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}),
-    ]))
-}
-
-/// OpenAI's model saying `text`.
-fn says(text: &str) -> Answer {
-    Answer::Stream(sse(&[
-        json!({"choices": [{"delta": {"content": text}}]}),
-        json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
-        json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}),
-    ]))
-}
-
 /// `call_tool` calling `name` with no arguments.
 fn calling(name: &str) -> Value {
     json!({"name": name, "arguments": {}})
@@ -70,10 +52,10 @@ fn calling(name: &str) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deferred_tool_is_found_and_called_the_same_way_on_openai() {
     let provider = serve(vec![
-        uses("t1", "tool_search", json!({"query": "alpha"})),
-        uses("t2", CALL_TOOL, calling("alpha")),
-        uses("t3", CALL_TOOL, calling("omega")),
-        says("Done."),
+        gpt_asks("t1", TOOL_SEARCH, json!({"query": "alpha"})),
+        gpt_asks("t2", CALL_TOOL, calling("alpha")),
+        gpt_asks("t3", CALL_TOOL, calling("omega")),
+        gpt_answer("Done."),
     ])
     .await;
     let catalog = catalog(
@@ -90,14 +72,10 @@ async fn a_deferred_tool_is_found_and_called_the_same_way_on_openai() {
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
     let sent = provider.sent();
-    let tools = sent[0]["tools"].as_array().unwrap().iter();
-    let names: Vec<&str> = tools
-        .map(|tool| tool["function"]["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["call_tool", "tool_search"]);
+    assert_eq!(tools(&sent[0]), ["call_tool", "tool_search"]);
     let messages = sent[1]["messages"].as_array().unwrap();
     let alpha = r#"{"description":"Does alpha.","input_schema":{"type":"object"},"name":"alpha"}"#;
-    let found = format!("Found tools, to call with call_tool:\n{alpha}");
+    let found = format!("Found tools:\n{alpha}");
     assert_eq!(messages.last().unwrap()["content"][0]["text"], found);
     let requests = provider.requests.lock().unwrap().clone();
     for at in 1..requests.len() {
@@ -126,7 +104,7 @@ impl OwnSearch {
         let agent = self.0.agent(&turn.branch.worker).await?;
         let limits = self.0.limits(&agent).await?;
         let mut settings = self.0.settings(&agent, &limits).await?;
-        settings.defer();
+        settings.defer(true);
         let schema = json!({"type": "object"});
         settings.offer(Tool::new(
             "find_tools",
@@ -193,4 +171,98 @@ async fn a_custom_worker_searches_its_own_way_and_runs_what_it_finds_with_call_t
     let results: Vec<&Message> = path.iter().filter(|m| m.role == Role::Tool).collect();
     assert_eq!(*results[0], Message::tool("t1", "alpha"));
     assert_eq!(*results[1], Message::tool("t2", ""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn call_tool_runs_only_a_deferred_tool_with_an_object() {
+    let provider = serve(vec![
+        gpt_asks("t1", CALL_TOOL, json!({"name": "alpha", "arguments": "{}"})),
+        gpt_asks("t2", CALL_TOOL, json!({"name": "alpha"})),
+        gpt_asks("t3", CALL_TOOL, calling(TOOL_SEARCH)),
+        gpt_answer("Done."),
+    ])
+    .await;
+    let catalog = catalog(&provider.url, Provider::Openai, "gpt-5.1", &["alpha"]).await;
+    let dir = tempdir().unwrap();
+    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let path = path(&host, SESSION).await;
+    let results: Vec<&Message> = path.iter().filter(|m| m.role == Role::Tool).collect();
+    let object = "call_tool takes alpha's arguments as an object";
+    assert_eq!(*results[0], Message::failed("t1", object));
+    assert_eq!(*results[1], Message::failed("t2", object));
+    let direct = "call tool_search directly, not with call_tool";
+    assert_eq!(*results[2], Message::failed("t3", direct));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
+    let provider = serve(vec![
+        gpt_asks("t1", TOOL_SEARCH, json!({"query": "alpha"})),
+        gpt_answer("Done."),
+    ])
+    .await;
+    let catalog = catalog(&provider.url, Provider::Openai, "gpt-5.1", &["alpha"]).await;
+    let small = [("default".into(), json!({"max_inline": 20}))].into();
+    catalog
+        .0
+        .lock()
+        .unwrap()
+        .agents
+        .get_mut("default")
+        .unwrap()
+        .workers = small;
+    let dir = tempdir().unwrap();
+    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let path = path(&host, SESSION).await;
+    let found = path.iter().find(|m| m.role == Role::Tool).unwrap();
+    assert!(matches!(found.content[0], Part::Text { shown: false, .. }));
+    let named = "is not shown. Read it with read_attachment";
+    let says = |part: &Part| matches!(part, Part::Text { text, .. } if text.contains(named));
+    assert!(says(&found.content[1]), "{found:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_made_again_defer_nothing_once_the_agent_stops_deferring() {
+    let provider = serve(vec![answer("One."), answer("Two.")]).await;
+    let deferring = Agent {
+        defer: true,
+        ..Agent::new("claude", "claude-opus-5-5")
+    };
+    let manifest = Manifest {
+        agents: HashMap::from([("default".into(), deferring)]),
+        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, &provider.url))]),
+        ..Manifest::default()
+    };
+    let catalog = Arc::new(Changing(Mutex::new(manifest)));
+    let dir = tempdir().unwrap();
+    let host = host_with(dir.path(), catalog.clone(), |t| Arc::new(Worker(t)), vec![]);
+    let offered =
+        json!({"config": {"tools": [{"name": "screen", "input_schema": {"type": "object"}}]}});
+    let mut updates = turn_in(&host, SESSION, "default", offered).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    send(&host, SESSION, "one", json!("One?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let plain = Agent::new("claude", "claude-sonnet-5");
+    catalog
+        .0
+        .lock()
+        .unwrap()
+        .agents
+        .insert("default".into(), plain);
+    send(&host, SESSION, "two", json!("Two?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let sent = provider.sent();
+    assert_eq!(tools(&sent[0]), ["call_tool", "tool_search"]);
+    assert_eq!(sent[1]["model"], "claude-sonnet-5");
+    assert_eq!(tools(&sent[1]), ["screen"]);
 }

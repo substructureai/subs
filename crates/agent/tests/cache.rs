@@ -1,6 +1,7 @@
 mod support;
 
-use substructure_agent::{Message, Provider, render};
+use serde_json::json;
+use substructure_agent::{CLIENT, Message, Provider, Tool, render};
 use support::*;
 
 const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
@@ -28,11 +29,21 @@ fn the_same_path_and_call_render_the_same_bytes() {
     }
 }
 
+/// With a deferred tool, and the search tools.
 #[test]
 fn appending_to_a_path_keeps_the_earlier_request_as_a_prefix() {
     for provider in PROVIDERS {
+        let mut given = settings(provider);
+        let grep = Tool::new("grep", "grep a path", json!({"type": "object"}), CLIENT);
+        given
+            .offer(Tool {
+                defer: true,
+                ..grep
+            })
+            .unwrap();
+        given.offer_search().unwrap();
         for (path, contents) in cases(provider) {
-            let requests = requests(&path, &settings(provider), provider, &contents);
+            let requests = requests(&path, &given, provider, &contents);
             assert_eq!(requests.len(), 5);
             for (i, earlier) in requests.iter().enumerate() {
                 for later in &requests[i + 1..] {

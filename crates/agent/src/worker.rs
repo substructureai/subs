@@ -6,8 +6,9 @@ use substructure::{Command, NodeId};
 
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Agent, CALL_TOOL, CLIENT, Config, Message, ModelCall, Rules, SUMMARISE, TOOL_SEARCH,
-    Toolbox, Turn, command, compacted, path, read_attachment, summarise, summarises, user,
+    Actions, Agent, CALL_TOOL, CLIENT, Config, Message, ModelCall, Rules, SUMMARISE, Settings,
+    TOOL_SEARCH, Tool, Toolbox, Turn, command, compacted, path, read_attachment, summarise,
+    summarises, user,
 };
 
 /// What the summary of a path cut short by an overflow says of the rest.
@@ -143,13 +144,7 @@ impl Worker {
             if change.get("tools").is_some() {
                 let made = [CLIENT, TOOL_SEARCH, CALL_TOOL];
                 settings.tools.retain(|tool| !made.contains(&&*tool.kind));
-                for tool in config.tools()? {
-                    settings.offer(tool)?;
-                }
-                if agent.defer {
-                    settings.defer();
-                }
-                settings.offer_search()?;
+                offer(&mut settings, config.tools()?, agent.defer)?;
             }
             state.settings = Some(self.0.store(&settings).await?);
         }
@@ -185,21 +180,13 @@ impl Worker {
                 };
                 let rules = Rules::of(&limits, agent)?;
                 let mut settings = self.0.settings(agent, &limits).await?;
-                for tool in client.into_iter().filter(|tool| tool.kind == CLIENT) {
-                    settings.offer(tool)?;
-                }
-                if rules.text.is_some() {
-                    settings.offer(read_attachment())?;
-                }
+                let mut tools: Vec<Tool> =
+                    client.into_iter().filter(|t| t.kind == CLIENT).collect();
+                tools.extend(rules.text.map(|_| read_attachment()));
                 if state.depth < rules.max_depth || state.forked {
-                    for tool in self.0.subagents(agent, rules.subagent_tools).await? {
-                        settings.offer(tool)?;
-                    }
+                    tools.extend(self.0.subagents(agent, rules.subagent_tools).await?);
                 }
-                if agent.defer {
-                    settings.defer();
-                }
-                settings.offer_search()?;
+                offer(&mut settings, tools, agent.defer)?;
                 (rules, self.0.store(&settings).await?)
             }
         };
@@ -269,7 +256,11 @@ impl Worker {
             match (closed.answer(), closed.summary(), tool_result(closed)) {
                 (Some(Ok(answer)), ..) => {
                     let offered = self.0.offered(closed).await?;
-                    actions.follow(&answer, &offered, state, rules.max_depth)
+                    for found in actions.follow(&answer, &offered, state, rules.max_depth) {
+                        let shown = &mut state.shown;
+                        let found = self.0.attach(found, |file| rules.not_shown(file, shown));
+                        actions.append(&found.await?);
+                    }
                 }
                 (Some(Err(reason)), ..) if closed.overflowed() => match state.fits.clone() {
                     Some(fits) => actions.compact(agent, call, SUMMARISE, Some(fits)),
@@ -321,6 +312,16 @@ impl Worker {
         rules.clamp(&mut actions.list);
         Ok(actions)
     }
+}
+
+/// Offers `tools`, defers MCP and client's tools as `defer` says, and
+/// offers the search tools if any is deferred.
+fn offer(settings: &mut Settings, tools: Vec<Tool>, defer: bool) -> Result<(), String> {
+    for tool in tools {
+        settings.offer(tool)?;
+    }
+    settings.defer(defer);
+    settings.offer_search()
 }
 
 #[async_trait]

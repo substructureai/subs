@@ -82,10 +82,9 @@ impl ModelExecutor {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
-        let stored = stored(&*self.blobs, &call.settings).await?;
-        let settings: Settings = serde_json::from_slice(&stored).map_err(say)?;
+        let settings = Settings::load(&*self.blobs, &call.settings).await?;
         let profile = self.catalog.model(&call.llm, &call.model).await?;
-        let target = Target::new(&llm, &profile, &settings, Settings::binding(&stored)?);
+        let target = Target::new(&llm, &profile, &settings, settings.binding());
         let path = path(run, run.call.from.as_ref()).await?;
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, &settings, &target, &contents).map_err(say)?;

@@ -71,10 +71,10 @@ impl Settings {
         parts.join("\n\n")
     }
 
-    /// Defers every MCP tool and every client's tool.
-    pub fn defer(&mut self) {
+    /// Defers every MCP tool and every client's tool if `on`, else none.
+    pub fn defer(&mut self, on: bool) {
         for tool in &mut self.tools {
-            tool.defer = [MCP, CLIENT].contains(&&*tool.kind);
+            tool.defer = on && [MCP, CLIENT].contains(&&*tool.kind);
         }
     }
 
@@ -110,15 +110,19 @@ impl Settings {
         serde_json::to_vec(&value).expect("plain data")
     }
 
-    /// The binding of the settings stored as `stored`, which a provider
-    /// binds reasoning to: the hash of their system text and tools as
-    /// stored.
-    pub fn binding(stored: &[u8]) -> Result<String, String> {
-        let stored: Value = serde_json::from_slice(stored).map_err(say)?;
-        let system = Self::deserialize(&stored).map_err(say)?.system_text();
+    /// What a provider binds reasoning to: the hash of the system text and
+    /// the tools a model is sent.
+    pub fn binding(&self) -> String {
+        let system = self.system_text();
         let system = (!system.is_empty()).then_some(system);
-        let bound = json!({"system": system, "tools": stored["tools"]});
-        Ok(Blob::new(bound.to_string().as_bytes()).hash)
+        let tools: Vec<Value> = self
+            .tools
+            .iter()
+            .filter(|t| !t.defer)
+            .map(Tool::seen)
+            .collect();
+        let bound = json!({"system": system, "tools": tools});
+        Blob::new(bound.to_string().as_bytes()).hash
     }
 }
 

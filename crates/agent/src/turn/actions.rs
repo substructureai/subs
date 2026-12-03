@@ -111,23 +111,24 @@ impl Actions {
 
     /// Appends the model's `answer`, then runs each tool call with the tool
     /// of that name in `settings`, or gives it a failed result if there is
-    /// none. A `tool_search` is answered at once, and a `call_tool` runs as
-    /// [`call_tool`](Self::call_tool) says. Subagents start as
-    /// `state` says, up to `max_depth`, a forked one at the node before the
-    /// answer. An answer with no tool calls finishes the request.
+    /// none. A `call_tool` runs as [`call_tool`](Self::call_tool) says.
+    /// Subagents start as `state` says, up to `max_depth`, a forked one at
+    /// the node before the answer. An answer with no tool calls finishes the
+    /// request. Returns each `tool_search`'s result, to append.
     pub fn follow(
         &mut self,
         answer: &Message,
         settings: &Settings,
         state: &mut State,
         max_depth: u64,
-    ) {
+    ) -> Vec<Message> {
         let before = self.tip.clone();
         self.append(answer);
         let tool_calls = answer.tool_calls();
         if tool_calls.is_empty() {
-            return self.finish(answer);
+            self.finish(answer);
         }
+        let mut found = Vec::new();
         for (id, name, arguments) in tool_calls {
             match settings.tool(name) {
                 Some(tool) if tool.kind == BRANCH => {
@@ -136,28 +137,30 @@ impl Actions {
                 }
                 Some(tool) if tool.kind == WAIT => self.wait(tool, id, &arguments, state),
                 Some(tool) if tool.kind == TOOL_SEARCH => {
-                    self.append(&search(id, &arguments, settings))
+                    found.push(search(id, &arguments, settings))
                 }
                 Some(tool) if tool.kind == CALL_TOOL => self.call_tool(id, &arguments, settings),
                 Some(tool) => self.run_tool(tool, id, &arguments),
                 None => self.append(&Message::failed(id, format!("no tool is named {name}"))),
             }
         }
+        found
     }
 
-    /// Runs the tool of `settings` that the `call_tool` call `id` names in
-    /// `arguments`, with the `arguments` they hold, as [`run_tool`] does,
-    /// however the model found it. One the worker answers itself, such as a
-    /// subagent, is called by its own name, and an unknown one fails.
+    /// Runs the tool `settings` defers that the `call_tool` call `id` names
+    /// in `arguments`, with the object `arguments.arguments`, as
+    /// [`run_tool`] does. Otherwise the result fails.
     ///
     /// [`run_tool`]: Self::run_tool
     pub fn call_tool(&mut self, id: &str, arguments: &Value, settings: &Settings) {
         let name = arguments["name"].as_str().unwrap_or_default();
-        let failed = match settings.tool(name) {
-            Some(tool) if [BRANCH, WAIT, TOOL_SEARCH, CALL_TOOL].contains(&&*tool.kind) => {
-                format!("call {name} itself, not with {CALL_TOOL}")
+        let input = &arguments["arguments"];
+        let failed = match settings.deferred().find(|tool| tool.name == name) {
+            Some(tool) if input.is_object() => return self.run_tool(tool, id, input),
+            Some(_) => format!("{CALL_TOOL} takes {name}'s arguments as an object"),
+            None if settings.tool(name).is_some() => {
+                format!("call {name} directly, not with {CALL_TOOL}")
             }
-            Some(tool) => return self.run_tool(tool, id, &arguments["arguments"]),
             None => format!("no tool is named {name}"),
         };
         self.append(&Message::failed(id, failed));
