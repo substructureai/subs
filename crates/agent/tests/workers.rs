@@ -13,8 +13,8 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome, Position, Reset};
 use substructure_agent::{
-    Actions, Agent, FILES, File, Kind, Lineage, MCP, Manifest, McpServer, Message, Provider, Role,
-    Settings, Tool, Toolbox, Turn, Worker, command, user,
+    Actions, Agent, FILES, File, Kind, MCP, Manifest, McpServer, Message, Provider, Role, Settings,
+    State, Tool, Toolbox, Turn, Worker, command, user,
 };
 use support::host::*;
 use support::llm;
@@ -54,7 +54,7 @@ impl ShowAll {
         }
         for closed in &turn.closed {
             match closed.answer() {
-                Some(Ok(answer)) => actions.follow(&answer, &settings, &mut Lineage::default()),
+                Some(Ok(answer)) => actions.follow(&answer, &settings, &mut State::default(), 0),
                 Some(Err(reason)) => actions.fail(reason),
                 None => {}
             }
@@ -97,7 +97,7 @@ impl SearchBig {
         for closed in &turn.closed {
             match (closed.answer(), closed.tool_result()) {
                 (Some(Ok(answer)), _) => {
-                    actions.follow(&answer, &settings, &mut Lineage::default())
+                    actions.follow(&answer, &settings, &mut State::default(), 0)
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, Some(result)) => actions.append(&result),
@@ -185,7 +185,7 @@ impl AskFirst {
             let asked = &closed.body;
             let id = asked["tool_call_id"].as_str().unwrap_or_default();
             match (closed.answer(), closed.call.kind.as_str()) {
-                (Some(Ok(answer)), _) => actions.follow(&answer, &ask, &mut Lineage::default()),
+                (Some(Ok(answer)), _) => actions.follow(&answer, &ask, &mut State::default(), 0),
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, INTERRUPT) if closed.outcome == Outcome::Ok => {
                     let name = asked["name"].as_str().unwrap_or_default();

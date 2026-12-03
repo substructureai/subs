@@ -283,10 +283,9 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
 
     let empty = "a model can't be sent an empty file".into();
     assert_eq!(refused, Err(Error::Failed(empty)));
-    let mut rules = Rules {
+    let rules = Rules {
         profile: Profile::default(),
         text: None,
-        shown: 0,
         max_depth: 2,
         subagent_tools: Default::default(),
     };
@@ -296,7 +295,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
         name: Some("empty.txt"),
         bytes: &[],
     };
-    let named = rules.not_shown(&empty);
+    let named = rules.not_shown(&empty, &mut 0);
     assert_eq!(
         named.as_deref(),
         Some("File empty.txt (text/plain) is empty.")

@@ -7,12 +7,14 @@ use actor_host::Blob;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    FILES, Lineage, MCP, MODEL, Manifest, Message, ModelCall, Part, Profile, Provider, Role, Rules,
-    Settings, Turn, Worker, read_attachment,
+    Context, FILES, MCP, MODEL, Manifest, Message, Mode, ModelCall, Part, Profile, Provider, Role,
+    Rules, Settings, State, Subagent, Turn, Worker, read_attachment, subagent_tools,
 };
 use support::host::{blobs, toolbox};
 use support::*;
 use tempfile::tempdir;
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// What the default worker does for request `turn` on `main` at `tip`.
 async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
@@ -25,16 +27,16 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     };
     let mut turn = Turn::new(branch, "turn".into(), context, new);
     turn.keep_answers(unanswered(context.iter().chain(new), tip));
-    let mut rules = Rules {
+    let rules = Rules {
         profile: Profile::default(),
         text: None,
-        shown: 0,
         max_depth: 2,
         subagent_tools: Default::default(),
     };
     blobs(dir.path()).put(offered().bytes()).await.unwrap();
-    let (call, mut lineage) = (model_call(), Lineage::default());
-    let actions = worker.turn(&turn, &call, &mut rules, &mut lineage).await;
+    blobs(dir.path()).put(PNG.to_vec()).await.unwrap();
+    let mut state = State::default();
+    let actions = worker.turn(&turn, &model_call(), &rules, &mut state).await;
     actions.unwrap().list
 }
 
@@ -65,10 +67,20 @@ fn unanswered<'a>(events: impl Iterator<Item = &'a Event>, tip: &str) -> Vec<Str
     calls.filter(|id| !answered.contains(id)).collect()
 }
 
-/// The settings the model is asked with.
+/// The settings the model is asked with, and a subagent `helper` forked
+/// from the caller's path.
 fn offered() -> Settings {
     let mut settings = settings(Provider::Anthropic);
     settings.offer(read_attachment()).unwrap();
+    let helper = Subagent {
+        agent: "helper".into(),
+        description: None,
+        context: Context::Fork,
+        mode: Mode::Blocking,
+    };
+    for tool in subagent_tools(&[helper], Default::default()) {
+        settings.offer(tool).unwrap();
+    }
     settings
 }
 
@@ -326,4 +338,32 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
 
     assert_eq!(appends(&actions), [Message::tool("t1", "one")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_counts_what_its_decision_showed_before_it_started() {
+    let (image, _) = blob(PNG, "image/png", "shot.png");
+    let forks = assistant(vec![Part::ToolCall {
+        id: "t3".into(),
+        name: "helper".into(),
+        arguments: json!({"task": "Look."}),
+    }]);
+    let mut context = asked();
+    context.push(opened(
+        call("m2", MODEL, Some("asked")),
+        json!(model_call()),
+    ));
+    let new = [
+        closed(call("c1", MCP, Some("asked")), Outcome::Ok, json!([image])),
+        closed(call("m2", MODEL, Some("asked")), Outcome::Ok, json!(forks)),
+    ];
+
+    let actions = decide(&context, &new, "asked").await;
+
+    let fork = actions.iter().find_map(|action| match action {
+        Action::Call(call) if call.kind == BRANCH => Some(call),
+        _ => None,
+    });
+    let base64 = (PNG.len() as u64).div_ceil(3) * 4;
+    assert_eq!(fork.expect("the fork is called").body["shown"], base64);
 }

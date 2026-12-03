@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use substructure::Command;
 
+use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Config, FILES, Lineage, Message, ModelCall, Rules, Toolbox, Turn, command,
-    read_attachment, user,
+    Actions, Config, Message, ModelCall, Rules, Toolbox, Turn, command, read_attachment, user,
 };
 
 /// The default worker. Each decision runs the agent its branch names, as
@@ -18,24 +18,25 @@ use crate::{
 pub struct Worker(pub Toolbox);
 
 /// The default worker's state on a branch.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct State {
+pub struct State {
     /// The branch's changes to its agent's settings.
-    config: Config,
-    /// The base64 bytes of the images and PDFs shown on the branch.
-    shown: u64,
-    /// Its depth, from its first request.
-    depth: u64,
+    pub config: Config,
+    /// The base64 bytes of the images and PDFs its path has shown, which a
+    /// forked subagent's path holds too.
+    pub shown: u64,
+    /// 0 for a branch asked from outside, else one below its caller's.
+    pub depth: u64,
     /// It started at a node, as a forked subagent does.
-    forked: bool,
+    pub forked: bool,
     /// The handles of the detached subagents it started whose answers it
     /// has not had.
-    working: Vec<String>,
+    pub working: Vec<String>,
     /// Others', such as a remote worker's built on this one, kept as they
     /// are.
     #[serde(flatten)]
-    other: Map<String, Value>,
+    pub other: Map<String, Value>,
 }
 
 impl Worker {
@@ -69,8 +70,7 @@ impl Worker {
         } else if turn.request.is_some() {
             let agent = self.0.agent(&turn.branch.worker).await?;
             let agent = state.config.apply(agent)?;
-            let profile = self.0.profile(&agent).await?;
-            let mut rules = Rules::of(&profile, &agent, state.shown)?;
+            let rules = Rules::of(&self.0.profile(&agent).await?, &agent)?;
             let mut settings = self.0.settings(&agent).await?;
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;
@@ -81,15 +81,7 @@ impl Worker {
                 }
             }
             let call = self.0.model_call(&agent, &settings, &run.session).await?;
-            let mut lineage = Lineage {
-                depth: state.depth,
-                max_depth: rules.max_depth,
-                shown: state.shown,
-                working: state.working.clone(),
-            };
-            actions = self.turn(&turn, &call, &mut rules, &mut lineage).await?;
-            state.shown = rules.shown;
-            state.working = lineage.working;
+            actions = self.turn(&turn, &call, &rules, &mut state).await?;
         }
         actions.state = Some(json!(state));
         Ok(actions)
@@ -98,16 +90,16 @@ impl Worker {
     /// Appends the request and asks the model with `call`; appends each
     /// tool result as it closes, a waited subagent's answer included;
     /// follows the model's answer with the tools it was offered, starting
-    /// subagents as `lineage` says; and asks the model again whenever the
+    /// subagents as `state` says; and asks the model again whenever the
     /// request is left idle. A request first answers the tool calls an
     /// earlier one left open, and a detached subagent's answer is its
-    /// subagent's no longer working.
+    /// subagent's no longer working. What is shown adds to `state.shown`.
     pub async fn turn(
         &self,
         turn: &Turn,
         call: &ModelCall,
-        rules: &mut Rules,
-        lineage: &mut Lineage,
+        rules: &Rules,
+        state: &mut State,
     ) -> Result<Actions, String> {
         let mut actions = Actions::new(turn);
         let Some(request) = &turn.request else {
@@ -119,34 +111,37 @@ impl Worker {
                 actions.append(&Message::failed(id, ended));
             }
             let handle = &request["subagent"]["handle"];
-            lineage.working.retain(|working| handle != working.as_str());
+            state.working.retain(|working| handle != working.as_str());
             match user(request) {
                 Ok(message) => {
-                    let message = self.0.attach(message, |file| rules.not_shown(file)).await?;
-                    actions.append(&message);
+                    let shown = &mut state.shown;
+                    let message = self.0.attach(message, |file| rules.not_shown(file, shown));
+                    actions.append(&message.await?);
                     actions.ask_model(call);
                 }
                 Err(reason) => actions.fail(reason),
             }
         }
         for closed in &turn.closed {
-            match (closed.answer(), rules.tool_result(closed)) {
+            match (closed.answer(), tool_result(closed)) {
                 (Some(Ok(answer)), _) => {
                     let offered = self.0.offered(closed).await?;
-                    actions.follow(&answer, &offered, lineage)
+                    actions.follow(&answer, &offered, state, rules.max_depth)
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
-                (None, Some(result)) if closed.call.kind == FILES => actions.append(&result),
+                (None, Some(result)) if reads_attachment(closed) => actions.append(&result),
                 (None, Some(result)) => {
-                    let result = self.0.attach(result, |file| rules.not_shown(file)).await?;
-                    actions.append(&result);
+                    let shown = &mut state.shown;
+                    let result = self.0.attach(result, |file| rules.not_shown(file, shown));
+                    actions.append(&result.await?);
                 }
                 (None, None) => {}
             }
         }
-        for result in actions.answer_waits(&turn.queued, lineage) {
-            let result = self.0.attach(result, |file| rules.not_shown(file)).await?;
-            actions.append(&result);
+        for result in actions.answer_waits(&turn.queued, state) {
+            let shown = &mut state.shown;
+            let result = self.0.attach(result, |file| rules.not_shown(file, shown));
+            actions.append(&result.await?);
         }
         actions.ask_if_idle(call);
         rules.clamp(&mut actions.list);
