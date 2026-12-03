@@ -133,7 +133,7 @@ async fn a_blob_uploaded_downloads_as_bytes_a_browser_never_runs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn progress_posted_for_an_open_call_reaches_subscribers_and_not_once_it_closes() {
     let dir = tempdir().unwrap();
-    let host = start(dir.path(), only(DECIDE, Answer(calls_a_tool)));
+    let host = start(dir.path(), only(DECIDE, CallsATool));
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
     act(&host, "main", Action::Send(call(BRANCH))).await;
@@ -143,7 +143,12 @@ async fn progress_posted_for_an_open_call_reaches_subscribers_and_not_once_it_cl
         let request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
         request.body(Body::from(r#"{"done":0.5}"#)).unwrap()
     };
-    while host.opened(SESSION, &"tool".into()).unwrap().is_none() {
+    while host
+        .opened(SESSION, &"tool".into())
+        .await
+        .unwrap()
+        .is_none()
+    {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 

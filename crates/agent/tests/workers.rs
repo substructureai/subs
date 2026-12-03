@@ -39,7 +39,7 @@ impl Executor for ShowAll {
 
 impl ShowAll {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
-        let turn = Turn::read(run)?;
+        let turn = Turn::read(run).await?;
         let agent = self.0.agent(&turn.branch.worker).await?;
         let settings = self.0.settings(&agent).await?;
         let call = self.0.model_call(&agent, &settings, &run.session);
@@ -80,7 +80,7 @@ impl Executor for SearchBig {
 
 impl SearchBig {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
-        let turn = Turn::read(run)?;
+        let turn = Turn::read(run).await?;
         let agent = self.toolbox.agent(&turn.branch.worker).await?;
         let mut settings = self.toolbox.settings(&agent).await?;
         settings.offer(search_file(self.kind))?;
@@ -160,7 +160,7 @@ impl Executor for AskFirst {
 
 impl AskFirst {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
-        let turn = Turn::read(run)?;
+        let turn = Turn::read(run).await?;
         let agent = self.0.agent(&turn.branch.worker).await?;
         let settings = self.0.settings(&agent).await?;
         let call = self.0.model_call(&agent, &settings, &run.session);
@@ -334,7 +334,7 @@ async fn a_worker_asks_before_each_tool_and_runs_only_those_allowed() {
     }
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let path = path(&host, SESSION);
+    let path = path(&host, SESSION).await;
     let roles: Vec<Role> = path.iter().map(|message| message.role).collect();
     use Role::*;
     assert_eq!(roles, [User, Assistant, Tool, Tool, Assistant]);
@@ -344,7 +344,7 @@ async fn a_worker_asks_before_each_tool_and_runs_only_those_allowed() {
         path[3].content[0],
         Message::user("contents of a").content[0]
     );
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let events = host.events(SESSION, 0, Position::MAX, None).await.unwrap();
     let made = |event: &&Event| matches!(event, Event::CallOpened { call, .. } if call.kind == MCP);
     assert_eq!(events.iter().filter(made).count(), 1);
 }
@@ -371,8 +371,14 @@ async fn survives(worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let main = "main".into();
-    let tip = host.branch(SESSION, &main).unwrap().unwrap().tip.unwrap();
-    let first = host.path(SESSION, &tip).unwrap()[0].id.clone();
+    let tip = host
+        .branch(SESSION, &main)
+        .await
+        .unwrap()
+        .unwrap()
+        .tip
+        .unwrap();
+    let first = host.path(SESSION, &tip).await.unwrap()[0].id.clone();
     let reset = Action::Reset(Reset {
         branch: main.clone(),
         tip: Some(first),

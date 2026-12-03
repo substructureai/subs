@@ -116,24 +116,28 @@ impl Executor for Asks {
         let events = run
             .host
             .events(&run.session, since, until, Some(&decision.branch));
-        let action = events.unwrap().into_iter().find_map(|event| match event {
-            Event::CallOpened { call, .. } if call.id == decision.current => {
-                Some(Action::Call(NewCall {
-                    id: CallId(format!("{}-question", call.id.0)),
-                    kind: "interrupt".into(),
-                    branch: decision.branch.clone(),
-                    body: json!("Go on?"),
-                    ..Default::default()
-                }))
-            }
-            Event::CallClosed { call, body, .. } if call.kind == "interrupt" => {
-                Some(Action::Close(Close {
-                    body,
-                    ..Close::new(decision.current.clone(), Outcome::Ok)
-                }))
-            }
-            _ => None,
-        });
+        let action = events
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|event| match event {
+                Event::CallOpened { call, .. } if call.id == decision.current => {
+                    Some(Action::Call(NewCall {
+                        id: CallId(format!("{}-question", call.id.0)),
+                        kind: "interrupt".into(),
+                        branch: decision.branch.clone(),
+                        body: json!("Go on?"),
+                        ..Default::default()
+                    }))
+                }
+                Event::CallClosed { call, body, .. } if call.kind == "interrupt" => {
+                    Some(Action::Close(Close {
+                        body,
+                        ..Close::new(decision.current.clone(), Outcome::Ok)
+                    }))
+                }
+                _ => None,
+            });
         Command::Decide {
             call: run.call.id,
             actions: action.into_iter().collect(),
@@ -164,7 +168,7 @@ async fn a_question_is_answered_with_the_next_line() {
         String::from_utf8(out).unwrap(),
         format!("session s1\n{question}{question}")
     );
-    let events = host.events("s1", 0, Position::MAX, None).unwrap();
+    let events = host.events("s1", 0, Position::MAX, None).await.unwrap();
     let answers: Vec<Value> = events
         .into_iter()
         .filter_map(|event| match event {

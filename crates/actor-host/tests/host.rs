@@ -1,9 +1,11 @@
 mod support;
 
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{Arc, mpsc};
+use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
-use actor_host::{Executor, Executors, Host, Registry};
+use actor_host::{Executor, Executors, Host, Registry, Run};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use substructure::{
@@ -11,14 +13,14 @@ use substructure::{
 };
 use support::*;
 use tempfile::tempdir;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::Notify;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
     let dir = tempdir().unwrap();
     let tool = Answer(|_| Command::Act(close("tool", json!(42))));
-    let worker = Answer(calls_a_tool);
+    let worker = CallsATool;
     let host = start(dir.path(), tool_and_worker(tool, worker));
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
@@ -27,10 +29,10 @@ async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
 
     let answer = closed(&mut updates, BRANCH).await;
     assert_eq!(answer, (Outcome::Ok, Some(json!(42))));
-    let path = host.path(SESSION, &"answer".into()).unwrap();
+    let path = host.path(SESSION, &"answer".into()).await.unwrap();
     let path: Vec<NodeId> = path.into_iter().map(|node| node.id).collect();
     assert_eq!(path, ["question", "answer"].map(NodeId::from));
-    let events = host.events(SESSION, 0, Position::MAX, None);
+    let events = host.events(SESSION, 0, Position::MAX, None).await;
     let events = events.unwrap();
     let dispatched = events.iter().filter_map(|event| match event {
         Event::CallDispatched { call, attempt, .. } => Some((call.kind.as_str(), *attempt)),
@@ -57,7 +59,7 @@ async fn each_call_runs_on_the_executor_found_when_it_runs() {
     let later = Later(executors.clone());
     let host = Host::start(dir.path().join("sessions.db"), later).unwrap();
     let tool = Answer(|_| Command::Act(close("tool", json!(42))));
-    *executors.lock().unwrap() = tool_and_worker(tool, Answer(calls_a_tool));
+    *executors.lock().unwrap() = tool_and_worker(tool, CallsATool);
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
@@ -72,7 +74,7 @@ async fn cancelling_a_request_stops_its_running_calls() {
     let dir = tempdir().unwrap();
     let stopped = Arc::new(Notify::new());
     let tool = Hang(stopped.clone());
-    let worker = Answer(calls_a_tool);
+    let worker = CallsATool;
     let host = start(dir.path(), tool_and_worker(tool, worker));
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
@@ -171,6 +173,89 @@ fn a_restart_runs_an_open_call_again() {
     });
 }
 
+/// Answers with its attempt. The first sends progress and, when told to
+/// go, forks a branch, then waits a moment, as a client's retry would.
+struct ForksThenWaits(Arc<Notify>, mpsc::Sender<()>);
+
+#[async_trait::async_trait]
+impl Executor for ForksThenWaits {
+    async fn run(&self, run: Run) -> Command {
+        if run.attempt == 1 {
+            run.host
+                .progress(&run.session, &run.call.id, json!("running"));
+            self.0.notified().await;
+            self.1.send(()).unwrap();
+            let other = Command::Act(fork("other"));
+            run.host
+                .apply(&run.session, &"other".into(), other)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        Command::Act(close("tool", json!(run.attempt)))
+    }
+}
+
+struct Woken(mpsc::Sender<()>);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.send(());
+    }
+}
+
+/// A wait that ends when `runtime` stops its timers, as it does when it
+/// shuts down.
+fn timers_stopped(runtime: Handle) -> impl FnOnce() + Send {
+    let (woken, wait) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Woken(woken)));
+    let _runtime = runtime.enter();
+    let mut an_hour = Box::pin(tokio::time::sleep(Duration::from_secs(3600)));
+    let polled = an_hour.as_mut().poll(&mut Context::from_waker(&waker));
+    assert!(polled.is_pending());
+    move || {
+        wait.recv().unwrap();
+        drop(an_hour);
+    }
+}
+
+#[test]
+fn a_call_mid_write_as_its_runtime_stops_runs_again_on_restart() {
+    let dir = tempdir().unwrap();
+    let (go, (writing, written)) = (Arc::new(Notify::new()), mpsc::channel());
+    let first = Runtime::new().unwrap();
+    first.block_on(async {
+        let tool = ForksThenWaits(go.clone(), writing);
+        let host = start(dir.path(), only("tool", tool));
+        act(&host, "main", fork("main")).await;
+        let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+        act(&host, "main", Action::Send(call("tool"))).await;
+        progress(&mut updates).await;
+    });
+    let db = Connection::open(dir.path().join("sessions.db")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    go.notify_one();
+    written.recv().unwrap();
+    // Gives the write time to start waiting for the lock.
+    std::thread::sleep(Duration::from_millis(50));
+    let timers_stopped = timers_stopped(first.handle().clone());
+    let release = std::thread::spawn(move || {
+        timers_stopped();
+        db.execute_batch("ROLLBACK").unwrap();
+    });
+    drop(first);
+    release.join().unwrap();
+
+    Runtime::new().unwrap().block_on(async {
+        let (go, (writing, _)) = (Arc::new(Notify::new()), mpsc::channel());
+        let host = start(dir.path(), only("tool", ForksThenWaits(go, writing)));
+        let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+
+        let tool = closed(&mut updates, "tool").await;
+        assert_eq!(tool, (Outcome::Ok, Some(json!(2))));
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_past_its_deadline_times_out() {
     let dir = tempdir().unwrap();
@@ -215,9 +300,9 @@ async fn a_call_reads_back_as_the_event_that_opened_it_and_where() {
     act(&host, "main", fork("main")).await;
     act(&host, "main", Action::Send(call("tool"))).await;
 
-    let (position, opened) = host.opened(SESSION, &"tool".into()).unwrap().unwrap();
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let (position, opened) = host.opened(SESSION, &"tool".into()).await.unwrap().unwrap();
+    let events = host.events(SESSION, 0, Position::MAX, None).await.unwrap();
     assert_eq!(events[position], opened);
     assert!(matches!(opened, Event::CallOpened { call, .. } if call.id == "tool".into()));
-    assert_eq!(host.opened(SESSION, &"other".into()).unwrap(), None);
+    assert_eq!(host.opened(SESSION, &"other".into()).await.unwrap(), None);
 }

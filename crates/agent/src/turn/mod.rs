@@ -51,22 +51,23 @@ pub struct Closed {
 impl Turn {
     /// The turn of the decision `run` asks for, read from where its request
     /// opened.
-    pub fn read(run: &Run) -> Result<Self, String> {
+    pub async fn read(run: &Run) -> Result<Self, String> {
         let decision: Decision = serde_json::from_value(run.body.clone()).map_err(say)?;
         let (host, session) = (&run.host, &run.session);
-        let branch = host.branch(session, &decision.branch).map_err(say)?;
+        let branch = host.branch(session, &decision.branch).await.map_err(say)?;
         let branch = branch.ok_or("the branch is gone")?;
-        let Some((start, _)) = host.opened(session, &decision.current).map_err(say)? else {
+        let opened = host.opened(session, &decision.current).await.map_err(say)?;
+        let Some((start, _)) = opened else {
             return Ok(Self::new(branch, decision.current, &[], &[]));
         };
-        let events = |since, until| {
+        let events = async |since, until| {
             let events = host.events(session, since, until, Some(&branch.name));
-            events.map_err(say)
+            events.await.map_err(say)
         };
-        let context = events(start, decision.since)?;
-        let new = events(decision.since, decision.until)?;
+        let context = events(start, decision.since).await?;
+        let new = events(decision.since, decision.until).await?;
         let mut turn = Self::new(branch, decision.current, &context, &new);
-        turn.keep_answers(unanswered(host, session, turn.branch.tip.clone())?);
+        turn.keep_answers(unanswered(host, session, turn.branch.tip.clone()).await?);
         Ok(turn)
     }
 
@@ -214,11 +215,11 @@ impl Closed {
 }
 
 /// The messages on the path `run`'s call was made from.
-pub fn path(run: &Run) -> Result<Vec<Message>, String> {
+pub async fn path(run: &Run) -> Result<Vec<Message>, String> {
     let Some(tip) = &run.call.from else {
         return Ok(Vec::new());
     };
-    let nodes = run.host.path(&run.session, tip).map_err(say)?;
+    let nodes = run.host.path(&run.session, tip).await.map_err(say)?;
     let messages = nodes
         .into_iter()
         .map(|node| serde_json::from_value(node.body));
@@ -260,11 +261,15 @@ pub fn user(request: &Value) -> Result<Message, String> {
 /// The tool calls of the last answer on the path to `tip` that no tool
 /// result after it answers, read back from the tip a node at a time. A node
 /// that is not a message is passed over.
-fn unanswered(host: &Host, session: &str, tip: Option<NodeId>) -> Result<Vec<String>, String> {
+async fn unanswered(
+    host: &Host,
+    session: &str,
+    tip: Option<NodeId>,
+) -> Result<Vec<String>, String> {
     let mut answered = Vec::new();
     let mut next = tip;
     while let Some(id) = next {
-        let node = host.node(session, &id).map_err(say)?;
+        let node = host.node(session, &id).await.map_err(say)?;
         let node = node.ok_or_else(|| format!("no node {id}"))?;
         next = node.parent;
         let Ok(message) = Message::deserialize(&node.body) else {

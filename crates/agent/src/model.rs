@@ -70,7 +70,7 @@ impl ModelExecutor {
         let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
         let settings = Settings::load(&*self.blobs, &call.settings).await?;
-        let path = path(run)?;
+        let path = path(run).await?;
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, &settings, llm.provider, &contents);
         let body = body.map_err(say)?;

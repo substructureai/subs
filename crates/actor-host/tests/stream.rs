@@ -37,7 +37,7 @@ async fn a_catch_up_longer_than_a_page_sees_every_event_once_and_in_order_as_com
         read.push(next(&mut updates).await);
     }
     writer.await.unwrap();
-    let events = host.events(SESSION, 0, Position::MAX, None);
+    let events = host.events(SESSION, 0, Position::MAX, None).await;
     let events = events.unwrap().into_iter().enumerate();
     let expected = events.map(|(position, event)| Update::Event {
         position,

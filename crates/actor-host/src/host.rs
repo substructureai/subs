@@ -14,20 +14,20 @@ use substructure::{
 };
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
-use tokio::task::{AbortHandle, block_in_place};
+use tokio::task::AbortHandle;
 
+use crate::store::blocking;
 use crate::stream::{PAGE, Page, Subscribers, numbered};
 use crate::{Database, Registry, Run, StoreError, Update, Updates};
 
 pub type Error = substructure::Error<StoreError>;
 
 /// Runs every session in one database, until its tokio runtime shuts down.
-/// It needs tokio's multi-thread runtime.
 pub struct Host {
     path: PathBuf,
     executors: Box<dyn Registry>,
     runtime: Handle,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
     subscribers: std::sync::Mutex<Subscribers>,
 }
 
@@ -46,16 +46,16 @@ impl Host {
         executors: impl Registry + 'static,
     ) -> Result<Arc<Self>, StoreError> {
         let path = path.into();
-        let db = block_in_place(|| Database::open(&path))?;
-        let open = block_in_place(|| db.open_calls())?;
+        let db = Database::open(&path)?;
+        let open = db.open_calls()?;
         let host = Arc::new(Self {
             path,
             executors: Box::new(executors),
             runtime: Handle::current(),
-            state: Mutex::new(State {
+            state: Arc::new(Mutex::new(State {
                 db,
                 tasks: HashMap::new(),
-            }),
+            })),
             subscribers: Default::default(),
         });
         let mut state = host.state.try_lock().expect("no one else has the host yet");
@@ -75,58 +75,76 @@ impl Host {
         branch: &BranchName,
         command: Command,
     ) -> Result<Vec<Event>, Error> {
-        let mut state = self.state.lock().await;
-        block_in_place(|| {
-            let mut actor = Actor::open(state.db.session(session)).map_err(Error::Store)?;
+        let mut state = self.state.clone().lock_owned().await;
+        let host = self.clone();
+        let session = session.to_owned();
+        let branch = branch.clone();
+        let apply = move || {
+            let mut actor = Actor::open(state.db.session(&session)).map_err(Error::Store)?;
             let at = actor.head();
-            let events = actor.apply(now(), branch, command)?;
-            let mut subscribers = self.subscribers();
+            let events = actor.apply(now(), &branch, command)?;
+            let mut subscribers = host.subscribers();
             for (position, event) in (at..).zip(events.iter().cloned()) {
                 let event = event.into();
-                subscribers.publish(session, Update::Event { position, event });
+                subscribers.publish(&session, Update::Event { position, event });
             }
             drop(subscribers);
             for event in &events {
-                self.start_or_stop_task(&mut state, session, event);
+                host.start_or_stop_task(&mut state, &session, event);
             }
             Ok(events)
-        })
+        };
+        blocking(apply).await.map_err(Error::Store)?
     }
 
     /// Where the session's next event will go.
-    pub fn head(&self, session: &str) -> Result<Position, StoreError> {
-        self.read(|db| db.session(session).head())
+    pub async fn head(&self, session: &str) -> Result<Position, StoreError> {
+        let session = session.to_owned();
+        self.read(move |db| db.session(&session).head()).await
     }
 
-    pub fn branch(&self, session: &str, name: &BranchName) -> Result<Option<Branch>, StoreError> {
-        self.read(|db| db.session(session).branch(name))
+    pub async fn branch(
+        &self,
+        session: &str,
+        name: &BranchName,
+    ) -> Result<Option<Branch>, StoreError> {
+        let (session, name) = (session.to_owned(), name.clone());
+        self.read(move |db| db.session(&session).branch(&name))
+            .await
     }
 
-    pub fn node(&self, session: &str, id: &NodeId) -> Result<Option<Node>, StoreError> {
-        self.read(|db| db.session(session).node(id))
+    pub async fn node(&self, session: &str, id: &NodeId) -> Result<Option<Node>, StoreError> {
+        let (session, id) = (session.to_owned(), id.clone());
+        self.read(move |db| db.session(&session).node(&id)).await
     }
 
-    pub fn path(&self, session: &str, tip: &NodeId) -> Result<Vec<Node>, StoreError> {
-        self.read(|db| db.session(session).path(tip))
+    pub async fn path(&self, session: &str, tip: &NodeId) -> Result<Vec<Node>, StoreError> {
+        let (session, tip) = (session.to_owned(), tip.clone());
+        self.read(move |db| db.session(&session).path(&tip)).await
     }
 
-    pub fn events(
+    pub async fn events(
         &self,
         session: &str,
         since: Position,
         until: Position,
         branch: Option<&BranchName>,
     ) -> Result<Vec<Event>, StoreError> {
-        self.read(|db| db.session(session).events(since, until, branch))
+        let (session, branch) = (session.to_owned(), branch.cloned());
+        let events =
+            move |db: &Database| db.session(&session).events(since, until, branch.as_ref());
+        self.read(events).await
     }
 
     /// The event that opened `call`, and its position.
-    pub fn opened(
+    pub async fn opened(
         &self,
         session: &str,
         call: &CallId,
     ) -> Result<Option<(Position, Event)>, StoreError> {
-        self.read(|db| db.session(session).opened(call))
+        let (session, call) = (session.to_owned(), call.clone());
+        self.read(move |db| db.session(&session).opened(&call))
+            .await
     }
 
     /// The stored events from `since`, then events and progress as they
@@ -158,19 +176,27 @@ impl Host {
     /// The stored events from `since`. A short page is the last: what was
     /// stored after it is read, and the live feed joined, under the lock
     /// commits publish under.
-    async fn page(&self, session: &str, since: Position) -> Result<Page, StoreError> {
+    async fn page(self: &Arc<Self>, session: &str, since: Position) -> Result<Page, StoreError> {
         let until = since.saturating_add(PAGE);
-        let page = self.events(session, since, until, None)?;
+        let page = self.events(session, since, until, None).await?;
         if page.len() == PAGE {
             let updates = stream::iter(numbered(since, page)).boxed();
             let next = Some(until);
             return Ok(Page { updates, next });
         }
-        let state = self.state.lock().await;
-        let rest = since + page.len();
-        let rest = block_in_place(|| state.db.session(session).events(rest, Position::MAX, None))?;
-        let stored = numbered(since, page.into_iter().chain(rest));
-        let updates = self.subscribers().add(session, since, stored);
+        let state = self.state.clone().lock_owned().await;
+        let host = self.clone();
+        let session = session.to_owned();
+        let join = move || -> Result<Updates, StoreError> {
+            let rest = since + page.len();
+            let rest = state
+                .db
+                .session(&session)
+                .events(rest, Position::MAX, None)?;
+            let stored = numbered(since, page.into_iter().chain(rest));
+            Ok(host.subscribers().add(&session, since, stored))
+        };
+        let updates = blocking(join).await??;
         Ok(Page {
             updates,
             next: None,
@@ -187,25 +213,31 @@ impl Host {
     /// Shows `body` as `progress` does, if `call` is open. Under the lock,
     /// so it never follows the call's close.
     pub async fn progress_if_open(
-        &self,
+        self: &Arc<Self>,
         session: &str,
         call: &CallId,
         body: Value,
     ) -> Result<bool, StoreError> {
-        let state = self.state.lock().await;
-        let open = block_in_place(|| state.db.session(session).is_open(call))?;
-        if open {
-            self.progress(session, call, body);
-        }
-        Ok(open)
+        let state = self.state.clone().lock_owned().await;
+        let host = self.clone();
+        let (session, call) = (session.to_owned(), call.clone());
+        let progress = move || {
+            let open = state.db.session(&session).is_open(&call)?;
+            if open {
+                host.progress(&session, &call, body);
+            }
+            Ok(open)
+        };
+        blocking(progress).await?
     }
 
     /// Runs `read` on a connection of its own.
-    fn read<T>(
+    async fn read<T: Send + 'static>(
         &self,
-        read: impl FnOnce(&Database) -> Result<T, StoreError>,
+        read: impl FnOnce(&Database) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
-        block_in_place(|| read(&Database::open_read_only(&self.path)?))
+        let path = self.path.clone();
+        blocking(move || read(&Database::open_read_only(&path)?)).await?
     }
 
     fn subscribers(&self) -> MutexGuard<'_, Subscribers> {
@@ -250,7 +282,8 @@ impl Host {
             return Ok(());
         };
 
-        let attempts = self.read(|db| db.session(session).attempts(&call.id));
+        let (name, id) = (session.to_owned(), call.id.clone());
+        let attempts = self.read(move |db| db.session(&name).attempts(&id)).await;
         let attempt = attempts.map_err(Error::Store)? + 1;
         let dispatched = Command::Dispatched {
             call: call.id.clone(),
@@ -314,7 +347,7 @@ impl Host {
     }
 
     async fn close_overdue_calls(self: &Arc<Self>) -> Result<(), StoreError> {
-        let overdue = self.read(|db| db.overdue_calls(now()))?;
+        let overdue = self.read(|db| db.overdue_calls(now())).await?;
         for (session, opened) in overdue {
             let Event::CallOpened { call, .. } = opened else {
                 continue;
@@ -333,8 +366,8 @@ fn closes(events: &[Event], id: &CallId) -> bool {
 }
 
 fn now() -> Time {
-    let since_epoch = SystemTime::UNIX_EPOCH.elapsed();
-    Time(since_epoch.expect("the clock is past 1970").as_millis() as u64)
+    let since_epoch = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    Time(since_epoch.as_millis() as u64)
 }
 
 fn panic_message(panic: Box<dyn Any + Send>) -> String {

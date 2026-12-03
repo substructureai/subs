@@ -128,7 +128,7 @@ async fn a_turn_calls_two_tools_and_answers() {
         body,
         Some(serde_json::to_value(Message::assistant("Both are small.")).unwrap())
     );
-    let path = path(&host, SESSION);
+    let path = path(&host, SESSION).await;
     let roles: Vec<Role> = path.iter().map(|m| m.role).collect();
     use Role::*;
     assert_eq!(roles, [User, Assistant, Tool, Tool, Assistant]);
@@ -256,7 +256,7 @@ async fn a_busy_overloaded_or_cut_off_provider_is_sent_the_same_request_again() 
         json!({"text": "Hello."}),
     ];
     assert_eq!(progress, restarted);
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let events = host.events(SESSION, 0, Position::MAX, None).await.unwrap();
     let attempts = events
         .iter()
         .filter(|event| matches!(event, Event::CallDispatched { call, .. } if call.kind == MODEL));
@@ -319,15 +319,15 @@ async fn two_sessions_of_one_agent_share_its_settings_and_keep_their_own_cache_k
         assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     }
 
-    let call = |session: &str| {
-        let events = host.events(session, 0, Position::MAX, None).unwrap();
+    let call = async |session: &str| {
+        let events = host.events(session, 0, Position::MAX, None).await.unwrap();
         let body = events.into_iter().find_map(|event| match event {
             Event::CallOpened { call, body, .. } if call.kind == MODEL => Some(body),
             _ => None,
         });
         body.unwrap()
     };
-    let (a, b) = (call("a"), call("b"));
+    let (a, b) = (call("a").await, call("b").await);
     assert_eq!(a["settings"], b["settings"]);
     assert_eq!(
         (&a["cache_key"], &b["cache_key"]),
@@ -439,8 +439,13 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
         tools[1]["input_schema"]["properties"]["path"]["type"],
         "string"
     );
-    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
-    let path = host.path(SESSION, &tip.unwrap()).unwrap().into_iter();
+    let tip = host
+        .branch(SESSION, &"main".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .tip;
+    let path = host.path(SESSION, &tip.unwrap()).await.unwrap().into_iter();
     let path = path.map(|node| serde_json::from_value(node.body).unwrap());
     let second = serde_json::from_slice(&requests[1]).unwrap();
     (outcome, path.collect(), second)
@@ -579,8 +584,15 @@ async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
     assert_eq!(image["type"], "image");
     let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="});
     assert_eq!(image["source"], source);
-    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
-    let first = host.path(SESSION, &tip.unwrap()).unwrap()[0].body.clone();
+    let tip = host
+        .branch(SESSION, &"main".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .tip;
+    let first = host.path(SESSION, &tip.unwrap()).await.unwrap()[0]
+        .body
+        .clone();
     assert_eq!(first, asked);
 }
 
@@ -742,8 +754,15 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
         .as_str()
         .unwrap();
     assert!(named.ends_with(&format!("read_attachment, blob {notes_hash}.")));
-    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
-    let first = host.path(SESSION, &tip.unwrap()).unwrap()[0].body.clone();
+    let tip = host
+        .branch(SESSION, &"main".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .tip;
+    let first = host.path(SESSION, &tip.unwrap()).await.unwrap()[0]
+        .body
+        .clone();
     assert_eq!(first["content"][1]["hash"], json!(notes_hash));
     assert_eq!(first["content"][1]["shown"], json!(false));
     assert_eq!(first["content"][2]["text"], json!(named));
@@ -783,8 +802,13 @@ async fn refused_then_answered(body: Value) -> (Outcome, Option<Value>) {
     send(&host, SESSION, "next", json!("Hi.")).await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
-    let path = host.path(SESSION, &tip.unwrap()).unwrap();
+    let tip = host
+        .branch(SESSION, &"main".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .tip;
+    let path = host.path(SESSION, &tip.unwrap()).await.unwrap();
     assert_eq!(path.len(), 2);
     refused
 }
@@ -843,12 +867,12 @@ async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment
 
     let (_, body) = closed(&mut updates, MCP).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let asked = &path(&host, SESSION)[3].content[1];
+    let asked = &path(&host, SESSION).await[3].content[1];
     let as_given = json!({"type": "tool_call", "id": "t3", "name": "read_attachment", "arguments": {"blob": hash}});
     assert_eq!(json!(asked), as_given);
     let kept = json!({"type": "text", "blob": hash, "size": big.len()});
     assert_eq!(body, Some(json!([kept])));
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let events = host.events(SESSION, 0, Position::MAX, None).await.unwrap();
     let longest = events.iter().map(|event| json!(event).to_string().len());
     assert!(longest.max().unwrap() < MAX_TEXT_PART as usize);
     let sent = provider.sent();
@@ -896,7 +920,7 @@ async fn model_calls_name_their_settings_by_hash_and_share_the_cache() {
     let mut updates = turn(&host, "Read a and b.").await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
+    let events = host.events(SESSION, 0, Position::MAX, None).await.unwrap();
     let bodies = events.into_iter().filter_map(|event| match event {
         Event::CallOpened { call, body, .. } if call.kind == MODEL => Some(body),
         _ => None,

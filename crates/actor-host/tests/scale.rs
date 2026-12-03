@@ -17,7 +17,7 @@ async fn turn(host: &Arc<Host>, branch: &str, nodes: &[NodeId]) {
         ..call(BRANCH)
     };
     act(host, branch, Action::Send(request)).await;
-    let opened = host.branch(SESSION, &branch.into()).unwrap();
+    let opened = host.branch(SESSION, &branch.into()).await.unwrap();
     let call = opened.unwrap().decision.unwrap().id;
     let append = |node: &NodeId| Action::Append {
         node: node.clone(),
@@ -33,7 +33,7 @@ async fn turn(host: &Arc<Host>, branch: &str, nodes: &[NodeId]) {
 }
 
 async fn path(host: &Arc<Host>, tip: &NodeId) -> Vec<NodeId> {
-    let path = host.path(SESSION, tip).unwrap();
+    let path = host.path(SESSION, tip).await.unwrap();
     path.into_iter().map(|node| node.id).collect()
 }
 

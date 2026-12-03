@@ -1,13 +1,13 @@
 use std::error::Error;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::task::block_in_place;
 
+use crate::store::blocking;
 use crate::{Database, StoreError};
 
 /// Bytes by their hash, stored once. What they are is said where they are
@@ -50,16 +50,15 @@ impl From<StoreError> for BlobError {
 
 /// Blobs in the sessions' database, on a connection of their own: the
 /// executors that use them are made before the host whose connection they
-/// would share. Each is at most `max` bytes. It needs tokio's multi-thread
-/// runtime.
+/// would share. Each is at most `max` bytes.
 pub struct SqliteBlobs {
-    db: Mutex<Database>,
+    db: Arc<Mutex<Database>>,
     max: u64,
 }
 
 impl SqliteBlobs {
     pub fn open(path: impl AsRef<Path>, max: u64) -> Result<Self, StoreError> {
-        let db = Mutex::new(Database::open(path)?);
+        let db = Arc::new(Mutex::new(Database::open(path)?));
         Ok(Self { db, max })
     }
 }
@@ -71,13 +70,19 @@ impl Blobs for SqliteBlobs {
             return Err(BlobError::TooBig(self.max));
         }
         let blob = Blob::new(&bytes);
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        block_in_place(|| db.put_blob(&blob.hash, &bytes))?;
+        let db = self.db.clone();
+        let hash = blob.hash.clone();
+        blocking(move || lock(&db).put_blob(&hash, &bytes)).await??;
         Ok(blob)
     }
 
     async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
-        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(block_in_place(|| db.blob(hash))?)
+        let db = self.db.clone();
+        let hash = hash.to_owned();
+        Ok(blocking(move || lock(&db).blob(&hash)).await??)
     }
+}
+
+fn lock(db: &Mutex<Database>) -> MutexGuard<'_, Database> {
+    db.lock().unwrap_or_else(PoisonError::into_inner)
 }

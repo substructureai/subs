@@ -110,7 +110,7 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
     let answered = Message::assistant("Caching has two papers.");
     let ok = (Outcome::Ok, Some(serde_json::to_value(answered).unwrap()));
     assert_eq!(ended(&mut updates, "turn").await, ok);
-    let path = path(&host, SESSION);
+    let path = path(&host, SESSION).await;
     assert_eq!(path.len(), 4);
     assert_eq!(path[2], Message::tool("t1", "Two papers."));
     let sent = provider.sent();
@@ -183,7 +183,10 @@ async fn a_branch_at_max_depth_is_offered_no_subagents() {
         offered,
         [vec!["lead"], vec!["lead"], none, vec!["lead"], vec!["lead"]]
     );
-    assert_eq!(path(&host, SESSION)[2], Message::tool("t1", "Middle."));
+    assert_eq!(
+        path(&host, SESSION).await[2],
+        Message::tool("t1", "Middle.")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -235,7 +238,7 @@ async fn a_failed_subagent_gives_an_error_result_and_the_turn_goes_on() {
 
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     let failed = Message::failed("t1", "400 Bad Request: no such model");
-    assert_eq!(path(&host, SESSION)[2], failed);
+    assert_eq!(path(&host, SESSION).await[2], failed);
     let sent = provider.sent();
     let result = &sent[2]["messages"][2]["content"][0];
     assert_eq!(result["is_error"], true);

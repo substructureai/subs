@@ -44,7 +44,7 @@ impl Worker {
     /// turn. A new branch takes its depth, and what it counts as shown,
     /// from its first request, as a subagent's says.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
-        let turn = Turn::read(run)?;
+        let turn = Turn::read(run).await?;
         let state = turn.branch.state.clone().unwrap_or_default();
         let mut state: State = serde_json::from_value(state).unwrap_or_default();
         if turn.branch.state.is_none() {

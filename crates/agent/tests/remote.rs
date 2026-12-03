@@ -198,13 +198,13 @@ struct CallsOnce(&'static str);
 #[async_trait]
 impl Executor for CallsOnce {
     async fn run(&self, run: Run) -> Command {
-        command(&run, self.decide(&run))
+        command(&run, self.decide(&run).await)
     }
 }
 
 impl CallsOnce {
-    fn decide(&self, run: &Run) -> Result<Actions, String> {
-        let turn = Turn::read(run)?;
+    async fn decide(&self, run: &Run) -> Result<Actions, String> {
+        let turn = Turn::read(run).await?;
         let mut actions = Actions::new(&turn);
         match turn.closed.first() {
             Some(closed) => actions.finish(&closed.result),

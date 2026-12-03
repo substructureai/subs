@@ -35,7 +35,7 @@ impl DecideExecutor {
     /// none keeps it.
     async fn ask(&self, run: &Run) -> Result<Option<Command>, String> {
         let decision: Decision = serde_json::from_value(run.body.clone()).map_err(say)?;
-        let branch = run.host.branch(&run.session, &decision.branch);
+        let branch = run.host.branch(&run.session, &decision.branch).await;
         let branch = branch.map_err(say)?.ok_or("the branch is gone")?;
         let Some(agent) = self.catalog.agent(&branch.worker).await? else {
             return Ok(None);

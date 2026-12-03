@@ -111,9 +111,14 @@ pub async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
 }
 
 /// The messages on `main` in `session`.
-pub fn path(host: &Host, session: &str) -> Vec<Message> {
-    let tip = host.branch(session, &"main".into()).unwrap().unwrap().tip;
-    let path = host.path(session, &tip.unwrap()).unwrap().into_iter();
+pub async fn path(host: &Host, session: &str) -> Vec<Message> {
+    let tip = host
+        .branch(session, &"main".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .tip;
+    let path = host.path(session, &tip.unwrap()).await.unwrap().into_iter();
     path.map(|node| serde_json::from_value(node.body).unwrap())
         .collect()
 }

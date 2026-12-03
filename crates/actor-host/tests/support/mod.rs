@@ -48,10 +48,23 @@ impl Executor for Hang {
 }
 
 /// Calls a tool, then closes the request with what the tool answered.
-pub fn calls_a_tool(run: &Run) -> Command {
+pub struct CallsATool;
+
+#[async_trait]
+impl Executor for CallsATool {
+    async fn run(&self, run: Run) -> Command {
+        calls_a_tool(&run).await
+    }
+}
+
+async fn calls_a_tool(run: &Run) -> Command {
     let decision: Decision = serde_json::from_value(run.body.clone()).unwrap();
     let Decision { since, until, .. } = decision;
-    let new = run.host.events(&run.session, since, until, None).unwrap();
+    let new = run
+        .host
+        .events(&run.session, since, until, None)
+        .await
+        .unwrap();
     let answer = new.into_iter().find_map(|event| match event {
         Event::CallClosed { call, body, .. } if call.kind == "tool" => body,
         _ => None,

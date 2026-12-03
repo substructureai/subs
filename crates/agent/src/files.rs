@@ -37,7 +37,7 @@ impl FilesExecutor {
         let hash = arguments["blob"]
             .as_str()
             .ok_or("blob is the file's hash")?;
-        let path = path(run)?;
+        let path = path(run).await?;
         let parts = path.iter().flat_map(|message| &message.content);
         let mime = parts.into_iter().find_map(|part| match part {
             Part::Blob { hash: h, mime, .. } if h == hash => Some(mime.as_str()),

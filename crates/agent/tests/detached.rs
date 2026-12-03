@@ -114,9 +114,9 @@ async fn ended(updates: &mut Updates) -> Outcome {
 }
 
 /// Every event in the session.
-fn events(host: &Host) -> Vec<Event> {
-    let head = host.head(SESSION).unwrap();
-    host.events(SESSION, 0, head, None).unwrap()
+async fn events(host: &Host) -> Vec<Event> {
+    let head = host.head(SESSION).await.unwrap();
+    host.events(SESSION, 0, head, None).await.unwrap()
 }
 
 fn text(message: &Message) -> &str {
@@ -149,7 +149,7 @@ async fn a_detached_answer_after_the_turn_starts_a_turn_that_shows_it() {
     live.push(LEAD, answer("Noted."));
 
     assert_eq!(answered(&mut updates).await, Outcome::Ok);
-    let path = path(&host, SESSION);
+    let path = path(&host, SESSION).await;
     assert!(text(&path[2]).contains(&format!("as {handle}")), "{path:?}");
     let sent = live.sent(LEAD);
     assert_eq!(sent.len(), 3);
@@ -175,9 +175,12 @@ async fn a_wait_is_answered_by_the_answer_and_merges_it() {
 
     assert_eq!(answered(&mut updates).await, Outcome::Ok);
     assert_eq!(ended(&mut updates).await, Outcome::Ok);
-    assert_eq!(path(&host, SESSION)[4], Message::tool("w1", "Two papers."));
+    assert_eq!(
+        path(&host, SESSION).await[4],
+        Message::tool("w1", "Two papers.")
+    );
     assert_eq!(live.sent(LEAD).len(), 3);
-    let merged = events(&host).into_iter().any(|event| {
+    let merged = events(&host).await.into_iter().any(|event| {
         matches!(event, Event::CallClosed { call, by: Some(_), .. } if answer_to_main(&call))
     });
     assert!(merged, "a decision closes the answer's request");
@@ -204,8 +207,11 @@ async fn a_wait_for_an_answer_already_queued_is_answered_at_once() {
 
     let wait = opened(&mut updates, WAIT).await;
     assert_eq!(ended(&mut updates).await, Outcome::Ok);
-    assert_eq!(path(&host, SESSION)[4], Message::tool("w1", "Two papers."));
-    let closed_at_once = events(&host).into_iter().any(|event| {
+    assert_eq!(
+        path(&host, SESSION).await[4],
+        Message::tool("w1", "Two papers.")
+    );
+    let closed_at_once = events(&host).await.into_iter().any(|event| {
         matches!(&event, Event::CallClosed { call, outcome: Outcome::Ok, by: Some(_), .. } if call.id == wait.id)
     });
     assert!(closed_at_once);
@@ -237,10 +243,11 @@ async fn a_subagent_that_may_run_either_way_is_detached_as_the_model_asks() {
     assert_eq!([&tools[0]["name"], &tools[1]["name"]], ["researcher", WAIT]);
     let detach = &tools[0]["input_schema"]["properties"]["detach"]["type"];
     assert_eq!(detach, "boolean");
-    let path = path(&host, SESSION);
+    let path = path(&host, SESSION).await;
     assert!(text(&path[2]).contains("is working on it as"), "{path:?}");
     assert_eq!(path[3], Message::tool("t1", "Found it."));
     let made: Vec<bool> = events(&host)
+        .await
         .into_iter()
         .filter_map(|event| match event {
             Event::CallOpened { call, .. }
@@ -294,7 +301,7 @@ async fn one_subagent_tool_starts_blocking_and_detached_subagents() {
     let description = tools[0]["description"].as_str().unwrap();
     assert!(description.contains("- researcher: Finds sources."));
     assert!(description.contains("- writer: Writes notes. It runs detached."));
-    let path = path(&host, SESSION);
+    let path = path(&host, SESSION).await;
     assert!(text(&path[2]).starts_with("writer is working on it as"));
     assert_eq!(path[3], Message::tool("t1", "Found it."));
     assert!(last_said(&sent[2]).ends_with("finished:\n\nWrote it."));
@@ -324,7 +331,7 @@ async fn cancelling_a_waiting_turn_cancels_the_wait_but_not_the_subagent() {
     let sent = live.sent(LEAD);
     assert!(last_said(&sent[2]).ends_with("finished:\n\nLate."));
     let ended = Message::failed("w1", "The request ended before this call did.");
-    assert_eq!(path(&host, SESSION)[4], ended);
+    assert_eq!(path(&host, SESSION).await[4], ended);
 }
 
 /// A long answer is kept in a blob and named, as `max_inline` says,
@@ -349,7 +356,7 @@ async fn a_long_answer_is_kept_and_named_blocking_or_waited() {
         live.push(LEAD, answer("Done."));
 
         assert_eq!(ended(&mut updates).await, Outcome::Ok);
-        let path = path(&host, SESSION);
+        let path = path(&host, SESSION).await;
         let result = path.iter().rev().find(|m| m.role == Role::Tool).unwrap();
         let kept = matches!(
             &result.content[0],
@@ -380,7 +387,7 @@ async fn two_waits_for_one_handle_are_both_answered() {
     live.push(LEAD, answer("Done."));
 
     assert_eq!(ended(&mut updates).await, Outcome::Ok);
-    let path = path(&host, SESSION);
+    let path = path(&host, SESSION).await;
     assert_eq!(path[4], Message::tool("w1", "Two papers."));
     assert_eq!(path[5], Message::tool("w2", "Two papers."));
 }
@@ -406,14 +413,14 @@ async fn a_wait_for_an_answer_shown_already_or_for_no_subagent_fails_at_once() {
     live.push(RESEARCHER, answer("Two papers."));
 
     assert_eq!(answered(&mut updates).await, Outcome::Ok);
-    let path = path(&host, SESSION);
+    let path = path(&host, SESSION).await;
     let shown =
         format!("No subagent {handle} is working: its answer has come already, or there is none.");
     assert_eq!(path[6], Message::failed("w1", shown));
     let none = "No subagent nobody is working: its answer has come already, or there is none.";
     assert_eq!(path[7], Message::failed("w2", none));
     let made = |event: &Event| matches!(event, Event::CallOpened { call, .. } if call.kind == WAIT);
-    assert!(!events(&host).iter().any(made));
+    assert!(!events(&host).await.iter().any(made));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -426,7 +433,12 @@ async fn a_reset_that_keeps_a_running_subagent_call_keeps_its_result() {
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
     forked(&mut updates).await;
 
-    let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
+    let tip = host
+        .branch(SESSION, &"main".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .tip;
     let reset = Action::Reset(Reset {
         branch: "main".into(),
         tip,
@@ -438,7 +450,10 @@ async fn a_reset_that_keeps_a_running_subagent_call_keeps_its_result() {
     live.push(LEAD, answer("Done."));
 
     assert_eq!(ended(&mut updates).await, Outcome::Ok);
-    assert_eq!(path(&host, SESSION)[2], Message::tool("t1", "Two papers."));
+    assert_eq!(
+        path(&host, SESSION).await[2],
+        Message::tool("t1", "Two papers.")
+    );
 }
 
 /// A subagent at `max_depth` is offered none, and a later request from

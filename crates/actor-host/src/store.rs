@@ -9,6 +9,7 @@ use substructure::{
     Branch, BranchName, CallId, Commit, Event, Fenced, Id, Node, NodeId, Position, Store, Time,
 };
 use thiserror::Error;
+use tokio::task::{JoinError, spawn_blocking};
 
 /// One SQLite file that holds every session.
 pub struct Database(Connection);
@@ -21,6 +22,16 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Fenced(#[from] Fenced),
+    #[error(transparent)]
+    Blocking(#[from] JoinError),
+}
+
+/// Runs `work` on tokio's blocking pool. A task waiting for it stops at
+/// the await if its runtime shuts down; the work runs to the end.
+pub async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, StoreError> {
+    Ok(spawn_blocking(work).await?)
 }
 
 /// The schema's versions, oldest first. `PRAGMA user_version` counts those
