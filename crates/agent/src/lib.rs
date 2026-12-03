@@ -55,7 +55,7 @@ pub use mcp::{MCP, McpExecutor};
 pub use message::{Message, Part, Role};
 pub use model::{MODEL, ModelExecutor};
 pub use output::close_with_parts;
-pub use profile::{Input, Price, Profile};
+pub use profile::{Input, Limits, Price, Profile};
 pub use render::render;
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;

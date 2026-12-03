@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use serde::{Deserialize, Deserializer, de::Error};
 
 const SIZES: [(&str, u64); 4] = [("B", 1), ("KB", 1 << 10), ("MB", 1 << 20), ("GB", 1 << 30)];
 const MILLIS: [(&str, u64); 4] = [("ms", 1), ("s", 1000), ("m", 60_000), ("h", 3_600_000)];
@@ -10,15 +10,19 @@ pub fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error>
     read_size(String::deserialize(deserializer)?)
 }
 
-/// A size, or null.
+/// A size in bytes, or written as [`size`] reads it, or null.
 pub fn some_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    let text = Option::<String>::deserialize(deserializer)?;
-    text.map(read_size).transpose()
-}
-
-/// A size as [`some_size`] reads it.
-pub fn some_bytes<S: Serializer>(size: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
-    size.map(|size| format!("{size}B")).serialize(serializer)
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Size {
+        Bytes(u64),
+        Text(String),
+    }
+    match Option::<Size>::deserialize(deserializer)? {
+        Some(Size::Bytes(bytes)) => Ok(Some(bytes)),
+        Some(Size::Text(text)) => read_size(text).map(Some),
+        None => Ok(None),
+    }
 }
 
 fn read_size<E: Error>(text: String) -> Result<u64, E> {

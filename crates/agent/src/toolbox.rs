@@ -5,11 +5,11 @@ use actor_host::Blobs;
 use crate::attachment::{File, file, output};
 use crate::error::say;
 use crate::{
-    Agent, Catalog, Closed, McpExecutor, Message, ModelCall, Part, Profile, Role, Settings,
+    Agent, Catalog, Closed, Limits, McpExecutor, Message, ModelCall, Part, Role, Settings,
     Subagent, SubagentTools, Tool, subagent_tools,
 };
 
-/// What workers are built from: settings and models' profiles by name,
+/// What workers are built from: settings and models' limits by name,
 /// MCP servers' tools, and the blobs.
 #[derive(Clone)]
 pub struct Toolbox {
@@ -34,16 +34,17 @@ impl Toolbox {
         agent.ok_or_else(|| format!("no agent is named {name}"))
     }
 
-    /// The profile of `agent`'s model, as the catalog has it now.
-    pub async fn profile(&self, agent: &Agent) -> Result<Profile, String> {
-        self.catalog.model(&agent.llm, &agent.model).await
+    /// The limits of `agent`'s model, as the catalog has them now.
+    pub async fn limits(&self, agent: &Agent) -> Result<Limits, String> {
+        let profile = self.catalog.model(&agent.llm, &agent.model).await?;
+        Ok(profile.limits(&agent.llm, &agent.model))
     }
 
     /// `agent`'s settings: its prompt, effort, cache TTL, MCP servers'
-    /// tools, and `max_tokens`, by default its model's most, as `profile`
+    /// tools, and `max_tokens`, by default its model's most, as `limits`
     /// says. Refused if its model does not take its cache TTL.
-    pub async fn settings(&self, agent: &Agent, profile: &Profile) -> Result<Settings, String> {
-        if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &profile.cache)
+    pub async fn settings(&self, agent: &Agent, limits: &Limits) -> Result<Settings, String> {
+        if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &limits.cache)
             && !cache.contains(ttl)
         {
             let (model, cache) = (&agent.model, cache.join(" or "));
@@ -51,7 +52,7 @@ impl Toolbox {
         }
         let mut settings = Settings {
             system: agent.system.clone(),
-            max_tokens: agent.max_tokens.or(profile.max_output),
+            max_tokens: agent.max_tokens.or(limits.max_output),
             effort: agent.effort.clone(),
             cache_ttl: agent.cache_ttl.clone(),
             ..Settings::default()

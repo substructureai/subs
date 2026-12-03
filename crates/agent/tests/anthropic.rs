@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Delta, Error, File, Message, Part, Profile, Provider, Rules, Settings, Stop, Usage, render,
+    Delta, Error, File, Limits, Message, Part, Provider, Rules, Settings, Stop, Usage, render,
 };
 use support::*;
 
@@ -295,7 +295,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
     let empty = "a model can't be sent an empty file".into();
     assert_eq!(refused, Err(Error::Failed(empty)));
     let rules = Rules {
-        profile: Profile::default(),
+        limits: Limits::default(),
         text: None,
         max_depth: 2,
         subagent_tools: Default::default(),

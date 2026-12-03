@@ -20,13 +20,12 @@ use crate::{
 pub const MODEL: &str = "model";
 
 /// Anthropic's API version.
-pub const VERSION: &str = "2023-06-01";
+const VERSION: &str = "2023-06-01";
 
 /// Runs `model` calls on the model blocks they name, as the catalog has
 /// them, with their settings and the files on their paths from the blobs.
-/// A request larger than its model takes is refused unsent. A call closes
-/// with its token counts, and its cost at its model's price, if the price
-/// covers them. OpenAI's API also serves OpenRouter.
+/// A call closes with its token counts, and its cost at its model's price,
+/// if the price covers them. OpenAI's API also serves OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
     catalog: Arc<dyn Catalog>,
@@ -75,15 +74,6 @@ impl ModelExecutor {
         let body = render(&path, &call, &settings, llm.provider, &contents);
         let body = body.map_err(say)?;
         let profile = self.catalog.model(&call.llm, &call.model).await?;
-        if let Some(max) = profile.max_request
-            && body.len() as u64 > max
-        {
-            let size = body.len();
-            let model = call.model;
-            return Err(format!(
-                "the request is {size} bytes, and {model} takes at most {max}"
-            ));
-        }
         let mut tried = 0;
         loop {
             tried += 1;

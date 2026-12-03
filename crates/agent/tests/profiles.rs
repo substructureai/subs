@@ -3,13 +3,15 @@ mod support;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use actor_host::{Update, Updates};
+use actor_host::{Executor, Run, Update, Updates};
+use async_trait::async_trait;
 use serde_json::{Value, json};
-use substructure::{BRANCH, Event, Outcome};
+use substructure::{BRANCH, Command, Event, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Input, Llm, MODEL, Manifest, Price, Profile, Provider, Usage, Worker,
+    Agent, Catalog, Context, Input, Limits, Llm, MODEL, Manifest, Mode, Price, Profile, Provider,
+    State, Subagent, Usage, Worker,
 };
-use support::host::{SESSION, closed, host_with, next, send, turn_in};
+use support::host::{SESSION, closed, delegates, host_with, next, send, turn_in};
 use support::provider::{Answer, serve};
 use support::{Changing, assert_extends, llm, sse, tools};
 use tempfile::tempdir;
@@ -56,6 +58,10 @@ async fn a_known_providers_model_is_as_models_dev_says() {
             "router",
             block(Provider::Openai, Some("https://openrouter.ai/api/v1")),
         ),
+        (
+            "eu",
+            block(Provider::Openai, Some("https://eu.openrouter.ai/api/v1")),
+        ),
     ]);
     let profile = async |llm, model| manifest.model(llm, model).await.unwrap();
 
@@ -76,7 +82,7 @@ async fn a_known_providers_model_is_as_models_dev_says() {
         Profile {
             context: Some(400_000),
             max_output: Some(128_000),
-            inputs: Some(vec![Text, Image]),
+            inputs: Some(vec![Text, Image, Pdf]),
             price: price(1.25, 10.0, 0.125, None),
             ..Profile::default()
         }
@@ -91,6 +97,10 @@ async fn a_known_providers_model_is_as_models_dev_says() {
             ..Profile::default()
         }
     );
+    assert_eq!(
+        profile("eu", "qwen/qwen3-coder").await,
+        profile("router", "qwen/qwen3-coder").await
+    );
     let unknown = profile("claude", "claude-next").await;
     assert_eq!(
         (unknown.context, unknown.max_output, unknown.price),
@@ -99,6 +109,21 @@ async fn a_known_providers_model_is_as_models_dev_says() {
     assert_eq!(profile("gpt", "gpt-next").await, Profile::default());
     let missing = manifest.model("nowhere", "gpt-5.1").await;
     assert_eq!(missing, Err("no llm is named nowhere".into()));
+}
+
+#[tokio::test]
+async fn openais_api_takes_pdfs_with_any_model_that_takes_images() {
+    let listed: Value = serde_json::from_str(include_str!("../models.json")).unwrap();
+    let manifest = manifest(vec![("gpt", block(Provider::Openai, None))]);
+
+    for model in ["gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.4-mini"] {
+        let input = &listed["openai"][model]["modalities"]["input"];
+        assert_eq!(*input, json!(["text", "image"]), "{model}");
+        let profile = manifest.model("gpt", model).await.unwrap();
+        assert_eq!(profile.inputs, Some(vec![Text, Image, Pdf]), "{model}");
+    }
+    let embedding = manifest.model("gpt", "text-embedding-3-small").await;
+    assert_eq!(embedding.unwrap().inputs, Some(vec![Text]));
 }
 
 #[tokio::test]
@@ -275,52 +300,186 @@ async fn a_model_call_closes_with_its_cost_at_its_blocks_price() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_branch_keeps_its_profile_when_the_catalogs_changes() {
-    let provider = serve(vec![cached("One."), cached("Two."), cached("New.")]).await;
-    let opus = "claude-opus-5-5";
-    let first = Profile {
+/// A host whose default worker runs on `catalog`.
+fn host_on(dir: &std::path::Path, catalog: Arc<dyn Catalog>) -> Arc<actor_host::Host> {
+    host_with(
+        dir,
+        catalog,
+        |toolbox| Arc::new(Worker(toolbox)),
+        Vec::new(),
+    )
+}
+
+/// `catalog`'s profile of `model` on block `claude` is now `profile`.
+fn change(catalog: &Changing, model: &str, profile: Profile) {
+    let mut manifest = catalog.0.lock().unwrap();
+    let claude = manifest.llms.get_mut("claude").unwrap();
+    claude.models.insert(model.into(), profile);
+}
+
+fn writing(max_output: u64) -> Profile {
+    Profile {
         context: Some(1_000_000),
-        max_output: Some(1000),
+        max_output: Some(max_output),
         ..Profile::default()
-    };
-    let block = saying(llm(Provider::Anthropic, &provider.url), opus, first);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_keeps_its_limits_until_its_model_changes() {
+    let answers = ["One.", "Two.", "Three.", "Four.", "Five.", "New."];
+    let provider = serve(answers.map(cached).into()).await;
+    let opus = "claude-opus-5-5";
+    let block = saying(llm(Provider::Anthropic, &provider.url), opus, writing(1000));
     let mut manifest = manifest(vec![("claude", block)]);
     let agent = Agent::new("claude", opus);
     manifest.agents.insert("default".into(), agent);
     let catalog = Arc::new(Changing(Mutex::new(manifest)));
     let dir = tempdir().unwrap();
-    let host = host_with(
-        dir.path(),
-        catalog.clone(),
-        |toolbox| Arc::new(Worker(toolbox)),
-        Vec::new(),
-    );
-
+    let host = host_on(dir.path(), catalog.clone());
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let then = Profile {
         max_output: Some(2000),
         ..Profile::default()
     };
-    {
-        let mut manifest = catalog.0.lock().unwrap();
-        let claude = manifest.llms.get_mut("claude").unwrap();
-        claude.models.insert(opus.into(), then);
-    }
-    send(&host, SESSION, "two", json!("Two?")).await;
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    change(&catalog, opus, then);
+    let mut ask = async |id: &str, body: Value| {
+        send(&host, SESSION, id, body).await;
+        assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    };
+
+    ask("two", json!("Two?")).await;
+    ask("low", json!({"config": {"effort": "low"}})).await;
+    ask("three", json!("Three?")).await;
+    ask("sonnet", json!({"config": {"model": "claude-sonnet-5"}})).await;
+    ask("four", json!("Four?")).await;
+    ask("back", json!({"config": {"model": null}})).await;
+    ask("five", json!("Five?")).await;
     let mut updates = turn_in(&host, "fresh", "default", json!("New?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
     let sent = provider.sent();
     assert_eq!(tools(&sent[0]), ["read_attachment"]);
     assert_eq!(tools(&sent[1]), tools(&sent[0]));
-    assert_eq!(sent[1]["max_tokens"], 1000);
     let requests = provider.requests.lock().unwrap();
     assert_extends(&requests[1], &requests[0]);
+    let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
+    assert_eq!(max_tokens, [1000, 1000, 1000, 64_000, 2000, 2000]);
+    assert_eq!(tools(&sent[5]), Vec::<&str>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forked_subagent_on_its_callers_model_keeps_its_callers_limits() {
+    let provider = serve(vec![
+        cached("One."),
+        delegates("default", "Look."),
+        cached("Looked."),
+        cached("Done."),
+    ])
+    .await;
+    let opus = "claude-opus-5-5";
+    let block = saying(llm(Provider::Anthropic, &provider.url), opus, writing(1000));
+    let mut manifest = manifest(vec![("claude", block)]);
+    let itself = Subagent {
+        agent: "default".into(),
+        description: None,
+        context: Context::Fork,
+        mode: Mode::Blocking,
+    };
+    let agent = Agent {
+        subagents: vec![itself],
+        ..Agent::new("claude", opus)
+    };
+    manifest.agents.insert("default".into(), agent);
+    let catalog = Arc::new(Changing(Mutex::new(manifest)));
+    let dir = tempdir().unwrap();
+    let host = host_on(dir.path(), catalog.clone());
+    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    change(&catalog, opus, writing(2000));
+
+    send(&host, SESSION, "two", json!("Look at it.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let sent = provider.sent();
+    let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
+    assert_eq!(max_tokens, [1000, 1000, 1000, 1000]);
+    assert_eq!(tools(&sent[2]), tools(&sent[1]));
+}
+
+#[test]
+fn a_kept_state_holds_limits_as_plain_numbers_and_reads_fields_it_does_not_know() {
+    let state = State {
+        limits: Some(Limits {
+            llm: "claude".into(),
+            model: "claude-opus-5-5".into(),
+            max_image: Some(5 << 20),
+            max_request: Some(32 << 20),
+            ..Limits::default()
+        }),
+        depth: 1,
+        ..State::default()
+    };
+    let saved = serde_json::to_value(&state).unwrap();
     assert_eq!(
-        (tools(&sent[2]), &sent[2]["max_tokens"]),
-        (Vec::<&str>::new(), &json!(2000))
+        saved["limits"],
+        json!({"llm": "claude", "model": "claude-opus-5-5", "max_image": 5 << 20, "max_request": 32 << 20})
+    );
+    assert_eq!(serde_json::from_value::<State>(saved).unwrap(), state);
+
+    let later = json!({
+        "config": {"effort": "high"},
+        "depth": 2,
+        "working": ["h1"],
+        "limits": {"context": 1000, "max_audio": 100, "price": {"input": 1.0, "reasoning": 2.0}},
+    });
+    let state: State = serde_json::from_value(later).unwrap();
+    assert_eq!((state.depth, state.working), (2, vec!["h1".to_owned()]));
+    assert_eq!(state.config.0["effort"], "high");
+    assert_eq!(state.limits.unwrap().context, Some(1000));
+}
+
+/// The default worker, whose every state it spoils.
+struct Spoils(Worker);
+
+#[async_trait]
+impl Executor for Spoils {
+    async fn run(&self, run: Run) -> Command {
+        match self.0.run(run).await {
+            Command::Decide { call, actions, .. } => Command::Decide {
+                call,
+                actions,
+                state: Some(json!({"depth": "two"})),
+            },
+            failed => failed,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_that_cant_be_read_fails_the_decision() {
+    let provider = serve(vec![cached("One.")]).await;
+    let mut manifest = manifest(vec![("claude", llm(Provider::Anthropic, &provider.url))]);
+    let agent = Agent::new("claude", "claude-opus-5-5");
+    manifest.agents.insert("default".into(), agent);
+    let dir = tempdir().unwrap();
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest),
+        |toolbox| Arc::new(Spoils(Worker(toolbox))),
+        Vec::new(),
+    );
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
+
+    let (outcome, reason) = closed(&mut updates, BRANCH).await;
+    assert_eq!(outcome, Outcome::Error);
+    let reason = reason.unwrap();
+    let reason = reason.as_str().unwrap();
+    assert!(
+        reason.starts_with("the branch's state can't be read: invalid type"),
+        "{reason}"
     );
 }

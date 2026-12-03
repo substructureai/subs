@@ -662,33 +662,6 @@ async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_over_what_the_model_takes_is_refused_unsent() {
-    let provider = serve(Vec::new()).await;
-    let dir = tempdir().unwrap();
-    let mut manifest = manifest(&provider.url);
-    let small = Profile {
-        max_request: Some(100),
-        ..Profile::default()
-    };
-    let claude = manifest.llms.get_mut("claude").unwrap();
-    claude.models.insert("claude-opus-5-5".into(), small);
-    let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
-
-    let mut updates = turn(&host, "Hi.").await;
-
-    let (outcome, reason) = closed(&mut updates, MODEL).await;
-    assert_eq!(outcome, Outcome::Error);
-    let reason = reason.unwrap();
-    let reason = reason.as_str().unwrap();
-    assert!(reason.starts_with("the request is "), "{reason}");
-    assert!(
-        reason.ends_with(" bytes, and claude-opus-5-5 takes at most 100"),
-        "{reason}"
-    );
-    assert!(provider.requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn files_shown_on_a_branch_leave_room_in_what_the_model_takes() {
     let provider = serve(vec![answer("One."), answer("Two.")]).await;
     let dir = tempdir().unwrap();

@@ -42,10 +42,10 @@ fn opus(dir: &Path) -> Toolbox {
     toolbox(Arc::new(manifest), blobs(dir))
 }
 
-/// `agent`'s settings on its model's profile.
+/// `agent`'s settings on its model's limits.
 async fn settings_of(toolbox: &Toolbox, agent: &Agent) -> Result<Settings, String> {
-    let profile = toolbox.profile(agent).await?;
-    toolbox.settings(agent, &profile).await
+    let limits = toolbox.limits(agent).await?;
+    toolbox.settings(agent, &limits).await
 }
 
 fn tool(name: &str, schema: &str) -> Tool {

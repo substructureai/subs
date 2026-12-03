@@ -7,7 +7,7 @@ use actor_host::Blob;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Branch, Call, Event, NewCall, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    Context, FILES, File, MCP, MODEL, Manifest, Message, Mode, ModelCall, Part, Profile, Provider,
+    Context, FILES, File, Limits, MCP, MODEL, Manifest, Message, Mode, ModelCall, Part, Provider,
     Role, Rules, Settings, State, Subagent, Turn, Worker, read_attachment, subagent_tools,
 };
 use support::host::{blobs, toolbox};
@@ -28,7 +28,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let mut turn = Turn::new(branch, "turn".into(), context, new);
     turn.keep_answers(unanswered(context.iter().chain(new), tip));
     let rules = Rules {
-        profile: Profile::default(),
+        limits: Limits::default(),
         text: None,
         max_depth: 2,
         subagent_tools: Default::default(),
@@ -371,9 +371,9 @@ async fn a_fork_counts_what_its_decision_showed_before_it_started() {
 #[test]
 fn counts_past_the_largest_number_saturate() {
     let rules = Rules {
-        profile: Profile {
+        limits: Limits {
             max_request: Some(1 << 20),
-            ..Profile::default()
+            ..Limits::default()
         },
         text: None,
         max_depth: 2,

@@ -3,18 +3,18 @@ use serde_json::json;
 use substructure::{Action, Outcome};
 
 use crate::error::say;
-use crate::{Agent, Closed, FILES, File, Input, Kind, Message, Part, Profile, SubagentTools};
+use crate::{Agent, Closed, FILES, File, Input, Kind, Limits, Message, Part, SubagentTools};
 
 /// The most lines one `read_attachment` reads.
 const LINES: u64 = 2000;
 
 /// The default worker's rules for what a model sees.
 pub struct Rules {
-    /// The model's profile. An image or PDF is shown if the model takes it,
+    /// The model's limits. An image or PDF is shown if the model takes it,
     /// its base64 is within the model's `max_image` or `max_pdf`, and the
     /// base64 shown on the branch stays within 80% of its `max_request`,
     /// leaving room for text.
-    pub profile: Profile,
+    pub limits: Limits,
     /// The largest text file sent whole, in bytes; none sends any whole.
     /// A larger one is named, and read with `read_attachment`.
     pub text: Option<u64>,
@@ -36,10 +36,10 @@ struct WorkerSettings {
 }
 
 impl Rules {
-    /// The rules for `agent` on its model, `profile`. Text is sent whole up
+    /// The rules for `agent` on its model's `limits`. Text is sent whole up
     /// to `max_inline`, by default a tenth of the model's context at about
     /// 4 bytes a token. `max_depth` is 2 unless given.
-    pub fn of(profile: &Profile, agent: &Agent) -> Result<Self, String> {
+    pub fn of(limits: &Limits, agent: &Agent) -> Result<Self, String> {
         let settings = agent.workers.get("default").cloned();
         let settings = serde_json::from_value(settings.unwrap_or(json!({})));
         let WorkerSettings {
@@ -47,9 +47,9 @@ impl Rules {
             max_depth,
             subagent_tools,
         } = settings.map_err(|e| format!("[default] {}", say(e)))?;
-        let tenth = profile.context.map(|tokens| tokens / 10 * 4);
+        let tenth = limits.context.map(|tokens| tokens / 10 * 4);
         Ok(Self {
-            profile: profile.clone(),
+            limits: limits.clone(),
             text: max_inline.or(tenth),
             max_depth: max_depth.unwrap_or(2),
             subagent_tools,
@@ -62,9 +62,9 @@ impl Rules {
         let size = file.bytes.len() as u64;
         let base64 = size.div_ceil(3) * 4;
         let total = shown.saturating_add(base64);
-        let room = self.profile.max_request.map(|max| max / 5 * 4);
+        let room = self.limits.max_request.map(|max| max / 5 * 4);
         let fits = |input, max: Option<u64>| {
-            self.profile.takes(input)
+            self.limits.takes(input)
                 && max.is_none_or(|max| base64 <= max)
                 && room.is_none_or(|room| total <= room)
                 && file.looks_right()
@@ -81,8 +81,8 @@ impl Rules {
                     "{name} ({mime}, {size} bytes) is not shown. Read it with read_attachment, blob {hash}."
                 ));
             }
-            Some(Kind::Image) => fits(Input::Image, self.profile.max_image),
-            Some(Kind::Pdf) => fits(Input::Pdf, self.profile.max_pdf),
+            Some(Kind::Image) => fits(Input::Image, self.limits.max_image),
+            Some(Kind::Pdf) => fits(Input::Pdf, self.limits.max_pdf),
             None => false,
         };
         if !fits {

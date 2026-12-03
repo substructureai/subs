@@ -4,7 +4,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::units::{some_bytes, some_size};
+use crate::units::some_size;
 use crate::{Llm, Provider, Usage};
 
 /// What a model is, as far as it is known. It only describes it.
@@ -20,13 +20,13 @@ pub struct Profile {
     #[serde(default)]
     pub inputs: Option<Vec<Input>>,
     /// The largest image it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size", serialize_with = "some_bytes")]
+    #[serde(default, deserialize_with = "some_size")]
     pub max_image: Option<u64>,
     /// The largest PDF it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size", serialize_with = "some_bytes")]
+    #[serde(default, deserialize_with = "some_size")]
     pub max_pdf: Option<u64>,
     /// The largest request it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size", serialize_with = "some_bytes")]
+    #[serde(default, deserialize_with = "some_size")]
     pub max_request: Option<u64>,
     /// The cache TTLs it takes, such as `5m` and `1h`.
     #[serde(default)]
@@ -70,11 +70,51 @@ impl Price {
     }
 }
 
-impl Profile {
+/// What the default worker keeps of the profile of `model` on `llm`: all
+/// but its price.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Limits {
+    pub llm: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<Input>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_image: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_pdf: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_request: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache: Option<Vec<String>>,
+}
+
+impl Limits {
     /// It takes `input`, or its inputs are not known.
     pub fn takes(&self, input: Input) -> bool {
         let inputs = self.inputs.as_ref();
         inputs.is_none_or(|inputs| inputs.contains(&input))
+    }
+}
+
+impl Profile {
+    /// Its limits, as those of `model` on `llm`.
+    pub fn limits(self, llm: &str, model: &str) -> Limits {
+        Limits {
+            llm: llm.into(),
+            model: model.into(),
+            context: self.context,
+            max_output: self.max_output,
+            inputs: self.inputs,
+            max_image: self.max_image,
+            max_pdf: self.max_pdf,
+            max_request: self.max_request,
+            cache: self.cache,
+        }
     }
 
     /// Each field this has, else `under`'s. A price is taken whole.
@@ -96,9 +136,8 @@ impl Profile {
     /// what `llm`'s API takes of any model.
     pub fn built_in(llm: &Llm, model: &str) -> Profile {
         let known = provider(llm.url()).and_then(|provider| KNOWN.get(provider)?.get(model));
-        known
-            .map_or_else(Profile::default, from_models_dev)
-            .or(defaults(llm.provider))
+        let known = known.map_or_else(Profile::default, from_models_dev);
+        with_defaults(llm.provider, known)
     }
 }
 
@@ -113,7 +152,7 @@ fn provider(url: &str) -> Option<&'static str> {
     match Url::parse(url).ok()?.host_str()? {
         "api.anthropic.com" => Some("anthropic"),
         "api.openai.com" => Some("openai"),
-        "openrouter.ai" => Some("openrouter"),
+        host if host == "openrouter.ai" || host.ends_with(".openrouter.ai") => Some("openrouter"),
         _ => None,
     }
 }
@@ -132,17 +171,26 @@ fn from_models_dev(known: &Value) -> Profile {
     }
 }
 
-/// What each provider's API takes of any model, as its documentation
-/// says. Anthropic needs `max_tokens`, and every current model takes
-/// 64,000.
-fn defaults(provider: Provider) -> Profile {
+/// `profile` with what each provider's API takes of any model, as its
+/// documentation says. Anthropic needs `max_tokens`, and every current
+/// model takes 64,000. OpenAI's takes PDFs with any model that takes
+/// images.
+fn with_defaults(provider: Provider, mut profile: Profile) -> Profile {
     match provider {
-        Provider::Anthropic => Profile {
+        Provider::Anthropic => profile.or(Profile {
             max_output: Some(64_000),
             max_request: Some(32 << 20),
             cache: Some(vec!["5m".into(), "1h".into()]),
             ..Profile::default()
-        },
-        Provider::Openai => Profile::default(),
+        }),
+        Provider::Openai => {
+            if let Some(inputs) = &mut profile.inputs
+                && inputs.contains(&Input::Image)
+                && !inputs.contains(&Input::Pdf)
+            {
+                inputs.push(Input::Pdf);
+            }
+            profile
+        }
     }
 }

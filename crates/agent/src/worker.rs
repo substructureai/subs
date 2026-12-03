@@ -6,13 +6,14 @@ use substructure::Command;
 
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Config, Message, ModelCall, Profile, Rules, Toolbox, Turn, command, read_attachment,
+    Actions, Config, Limits, Message, ModelCall, Rules, Toolbox, Turn, command, read_attachment,
     user,
 };
 
 /// The default worker. Each decision runs the agent its branch names, as
 /// the catalog has it now, with the branch's changes to its settings, on
-/// its model's profile as it was at the branch's first turn. An
+/// its model's limits as they were at the branch's first turn on that
+/// model, or as its caller kept them for a forked subagent. An
 /// agent whose text has a limit always offers `read_attachment`, and on a
 /// branch less deep than `max_depth`, or forked from its caller's path,
 /// its subagents, so its tools stay the same through a session and a
@@ -25,9 +26,9 @@ pub struct Worker(pub Toolbox);
 pub struct State {
     /// The branch's changes to its agent's settings.
     pub config: Config,
-    /// Its model's profile, read at its first turn, and again after its
-    /// settings change, so its tools and limits stay the same.
-    pub profile: Option<Profile>,
+    /// Its model's limits, read at its first turn on that model, so its
+    /// tools and limits stay the same.
+    pub limits: Option<Limits>,
     /// The base64 bytes of the images and PDFs its path has shown, which a
     /// forked subagent's path holds too.
     pub shown: u64,
@@ -46,19 +47,25 @@ pub struct State {
 
 impl Worker {
     /// A request with a `config` body changes the settings; any other is a
-    /// turn. A new branch takes its depth, and what it counts as shown,
-    /// from its first request, as a subagent's says.
+    /// turn. A new branch takes its depth, what it counts as shown, and
+    /// its caller's limits from its first request, as a subagent's says.
+    /// Refused if the branch's state can't be read.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
-        let state = turn.branch.state.clone().unwrap_or_default();
-        let mut state: State = serde_json::from_value(state).unwrap_or_default();
-        if turn.branch.state.is_none() {
-            let request = turn.request.as_ref();
-            let shown = request.and_then(|request| request["shown"].as_u64());
-            state.shown = shown.unwrap_or(0);
-            state.depth = turn.depth();
-            state.forked = turn.branch.tip.is_some();
-        }
+        let mut state = match &turn.branch.state {
+            Some(kept) => State::deserialize(kept)
+                .map_err(|error| format!("the branch's state can't be read: {error}"))?,
+            None => {
+                let request = turn.request.as_ref().unwrap_or(&Value::Null);
+                State {
+                    shown: request["shown"].as_u64().unwrap_or(0),
+                    limits: Limits::deserialize(&request["limits"]).ok(),
+                    depth: turn.depth(),
+                    forked: turn.branch.tip.is_some(),
+                    ..State::default()
+                }
+            }
+        };
         let mut actions = Actions::new(&turn);
         let change = turn
             .request
@@ -68,7 +75,6 @@ impl Worker {
             match state.config.merge(change) {
                 Ok(merged) => {
                     state.config = merged;
-                    state.profile = None;
                     actions.finish(&state.config);
                 }
                 Err(reason) => actions.fail(reason),
@@ -76,13 +82,13 @@ impl Worker {
         } else if turn.request.is_some() {
             let agent = self.0.agent(&turn.branch.worker).await?;
             let agent = state.config.apply(agent)?;
-            let profile = match &state.profile {
-                Some(profile) => profile.clone(),
-                None => self.0.profile(&agent).await?,
+            let limits = match state.limits.take() {
+                Some(kept) if (&kept.llm, &kept.model) == (&agent.llm, &agent.model) => kept,
+                _ => self.0.limits(&agent).await?,
             };
-            let rules = Rules::of(&profile, &agent)?;
-            let mut settings = self.0.settings(&agent, &profile).await?;
-            state.profile = Some(profile);
+            let rules = Rules::of(&limits, &agent)?;
+            let mut settings = self.0.settings(&agent, &limits).await?;
+            state.limits = Some(limits);
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;
             }

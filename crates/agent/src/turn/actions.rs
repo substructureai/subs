@@ -112,7 +112,8 @@ impl Actions {
     /// the tool is named after, for the model's tool call `id`, on a new
     /// branch: an empty root, or for a forked one, at node `at`. It is
     /// sent the tool call, its depth, one below `state`'s, and what its
-    /// path has shown: `state.shown` for a forked one, else 0. A blocking
+    /// path has shown: `state.shown` for a forked one, else 0. A forked one
+    /// is sent `state.limits`, which it keeps if it runs that model. A blocking
     /// one is called. A detached one is sent this branch as `reply_to`, its
     /// handle, the branch's name, is added to `state.working`, and a tool
     /// result naming it is appended at once. At `max_depth` none
@@ -148,6 +149,9 @@ impl Actions {
             "depth": state.depth + 1,
             "shown": if forked { state.shown } else { 0 },
         });
+        if forked && let Some(limits) = &state.limits {
+            body["limits"] = json!(limits);
+        }
         if !subagent.detached(arguments) {
             return self.call_on(handle, BRANCH, body);
         }
