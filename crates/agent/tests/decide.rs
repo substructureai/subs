@@ -5,10 +5,10 @@ use std::sync::Arc;
 use actor_host::Blob;
 
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Branch, Call, Event, Node, NodeId, Outcome, Time};
+use substructure::{Action, BRANCH, Branch, Call, Event, NewCall, Node, NodeId, Outcome, Time};
 use substructure_agent::{
-    Context, FILES, MCP, MODEL, Manifest, Message, Mode, ModelCall, Part, Profile, Provider, Role,
-    Rules, Settings, State, Subagent, Turn, Worker, read_attachment, subagent_tools,
+    Context, FILES, File, MCP, MODEL, Manifest, Message, Mode, ModelCall, Part, Profile, Provider,
+    Role, Rules, Settings, State, Subagent, Turn, Worker, read_attachment, subagent_tools,
 };
 use support::host::{blobs, toolbox};
 use support::*;
@@ -366,4 +366,39 @@ async fn a_fork_counts_what_its_decision_showed_before_it_started() {
     });
     let base64 = (PNG.len() as u64).div_ceil(3) * 4;
     assert_eq!(fork.expect("the fork is called").body["shown"], base64);
+}
+
+#[test]
+fn counts_past_the_largest_number_saturate() {
+    let rules = Rules {
+        profile: Profile {
+            max_request: Some(1 << 20),
+            ..Profile::default()
+        },
+        text: None,
+        max_depth: 2,
+        subagent_tools: Default::default(),
+    };
+    let png = File {
+        hash: "h",
+        mime: "image/png",
+        name: None,
+        bytes: PNG,
+    };
+    let named = rules.not_shown(&png, &mut { u64::MAX });
+    assert_eq!(
+        named.as_deref(),
+        Some("A file (image/png, 8 bytes) is not shown.")
+    );
+    let read = json!({"name": "read_attachment", "arguments": {"start_line": u64::MAX}});
+    let mut actions = [Action::Call(NewCall {
+        kind: FILES.into(),
+        body: read,
+        ..Default::default()
+    })];
+    rules.clamp(&mut actions);
+    let Action::Call(call) = &actions[0] else {
+        unreachable!()
+    };
+    assert_eq!(call.body["arguments"]["end_line"], u64::MAX);
 }

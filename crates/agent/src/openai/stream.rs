@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -8,7 +10,7 @@ use crate::{Delta, Error, Message, Part, Reply, Role, Stop, Usage};
 #[derive(Default)]
 pub struct Stream {
     text: String,
-    calls: Vec<Call>,
+    calls: BTreeMap<usize, Call>,
     stop: Option<Stop>,
     usage: Option<Usage>,
 }
@@ -95,7 +97,9 @@ impl Stream {
             let details = counts.prompt_tokens_details.unwrap_or_default();
             let (read, write) = (details.cached_tokens, details.cache_write_tokens);
             self.usage = Some(Usage {
-                input: counts.prompt_tokens.saturating_sub(read + write),
+                input: counts
+                    .prompt_tokens
+                    .saturating_sub(read.saturating_add(write)),
                 output: counts.completion_tokens,
                 cache_read: read,
                 cache_write: write,
@@ -128,10 +132,7 @@ impl Stream {
             deltas.push(Delta::Text(text));
         }
         for part in delta.tool_calls.into_iter().flatten() {
-            if self.calls.len() <= part.index {
-                self.calls.resize_with(part.index + 1, Call::default);
-            }
-            let call = &mut self.calls[part.index];
+            let call = self.calls.entry(part.index).or_default();
             let function = part.function.unwrap_or_default();
             if let Some(id) = part.id {
                 call.id = id;
@@ -150,7 +151,7 @@ impl Stream {
             return Err(ended());
         };
         let text = Some(self.text).filter(|t| !t.is_empty()).map(Part::text);
-        let calls = self.calls.into_iter().map(|c| Part::ToolCall {
+        let calls = self.calls.into_values().map(|c| Part::ToolCall {
             id: c.id,
             name: c.name,
             arguments: arguments(c.arguments),

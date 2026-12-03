@@ -61,11 +61,12 @@ impl Rules {
     pub fn not_shown(&self, file: &File, shown: &mut u64) -> Option<String> {
         let size = file.bytes.len() as u64;
         let base64 = size.div_ceil(3) * 4;
+        let total = shown.saturating_add(base64);
         let room = self.profile.max_request.map(|max| max / 5 * 4);
         let fits = |input, max: Option<u64>| {
             self.profile.takes(input)
                 && max.is_none_or(|max| base64 <= max)
-                && room.is_none_or(|room| *shown + base64 <= room)
+                && room.is_none_or(|room| total <= room)
                 && file.looks_right()
         };
         let name = file
@@ -87,7 +88,7 @@ impl Rules {
         if !fits {
             return Some(format!("{name} ({mime}, {size} bytes) is not shown."));
         }
-        *shown += base64;
+        *shown = total;
         None
     }
 
@@ -103,7 +104,7 @@ impl Rules {
                 let arguments = &mut call.body["arguments"];
                 let line = |key: &str| arguments[key].as_u64();
                 let start = line("start_line").unwrap_or(1).max(1);
-                let most = start + LINES - 1;
+                let most = start.saturating_add(LINES - 1);
                 let end = line("end_line").map_or(most, |end| end.min(most));
                 arguments["start_line"] = json!(start);
                 arguments["end_line"] = json!(end);

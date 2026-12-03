@@ -133,6 +133,17 @@ fn a_turn_renders_in_the_order_it_was_produced() {
 }
 
 #[test]
+fn a_last_block_that_is_not_an_object_takes_no_breakpoint() {
+    let mut message = Message::user("Hi");
+    message.content.push(Part::Reasoning {
+        provider: Provider::Anthropic,
+        block: json!("thought"),
+    });
+    let request = request(&[message], &settings(Provider::Anthropic));
+    assert_eq!(request["messages"][0]["content"][1], "thought");
+}
+
+#[test]
 fn a_streamed_reply_renders_back_as_the_next_assistant_turn() {
     let (deltas, reply) =
         parse(Provider::Anthropic, include_str!("streams/anthropic.sse")).unwrap();

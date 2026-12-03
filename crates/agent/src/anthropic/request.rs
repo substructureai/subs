@@ -78,8 +78,8 @@ pub fn render(
 }
 
 fn breakpoint(block: Option<&mut Value>, cache: &Value) {
-    if let Some(block) = block {
-        block["cache_control"] = cache.clone();
+    if let Some(Value::Object(block)) = block {
+        block.insert("cache_control".into(), cache.clone());
     }
 }
 

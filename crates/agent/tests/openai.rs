@@ -88,6 +88,28 @@ fn a_delta_may_carry_both_reasoning_fields() {
 }
 
 #[test]
+fn any_index_and_token_count_parse() {
+    let mut parser = Parser::new(Provider::Openai);
+    let max = u64::MAX;
+    let call =
+        json!({"index": max, "id": "call_01", "function": {"name": "ls", "arguments": "{}"}});
+    let chunk = json!({
+        "choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1,
+            "prompt_tokens_details": {"cached_tokens": max, "cache_write_tokens": max}},
+    });
+    parser.line(&format!("data: {chunk}")).unwrap();
+    let reply = parser.finish().unwrap();
+    let called = Part::ToolCall {
+        id: "call_01".into(),
+        name: "ls".into(),
+        arguments: json!({}),
+    };
+    assert_eq!(reply.message.content, [called]);
+    assert_eq!(reply.usage.input, 0);
+}
+
+#[test]
 fn a_tool_results_images_follow_the_tool_results_as_a_user_message() {
     let (path, contents) = attached(Provider::Openai);
     let given = settings(Provider::Openai);
