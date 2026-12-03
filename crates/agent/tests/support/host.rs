@@ -163,6 +163,11 @@ pub fn tool_use(index: usize, id: &str, name: &str, arguments: Value) -> [Value;
 }
 
 /// The model calling the tools of `uses`.
+/// The model calling subagent `agent` as `t1`.
+pub fn delegates(agent: &str, task: &str) -> Answer {
+    asks(&[tool_use(0, "t1", agent, json!({ "task": task }))])
+}
+
 pub fn asks(uses: &[[Value; 2]]) -> Answer {
     let start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}});
     let stop = json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}});

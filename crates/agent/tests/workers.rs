@@ -226,13 +226,6 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
     }
 }
 
-/// What each request the provider was sent says.
-fn sent(provider: &support::provider::Provider) -> Vec<Value> {
-    let requests = provider.requests.lock().unwrap();
-    let requests = requests.iter().map(|r| serde_json::from_slice(r).unwrap());
-    requests.collect()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_that_shows_everything_sends_a_big_text_file_whole() {
     let provider = serve(vec![answer("Four lines.")]).await;
@@ -245,7 +238,7 @@ async fn a_worker_that_shows_everything_sends_a_big_text_file_whole() {
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let content = &sent(&provider)[0]["messages"][0]["content"];
+    let content = &provider.sent()[0]["messages"][0]["content"];
     assert_eq!(content[1]["type"], "document");
     assert_eq!(content[1]["source"]["data"], "one\ntwo\nthree\nfour\n");
     assert_eq!(content.as_array().unwrap().len(), 2);
@@ -278,7 +271,7 @@ async fn search(kind: &'static str, searches: bool) -> (Vec<Value>, Value) {
 
     let (_, result) = closed(&mut updates, kind).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    (sent(&provider), result.unwrap())
+    (provider.sent(), result.unwrap())
 }
 
 #[tokio::test(flavor = "multi_thread")]

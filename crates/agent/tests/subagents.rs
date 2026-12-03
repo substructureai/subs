@@ -15,9 +15,8 @@ use substructure_agent::{
     Worker,
 };
 use support::host::*;
-use support::llm;
 use support::provider::{Answer, serve};
-use support::{assert_extends, mcp, sse};
+use support::{assert_extends, llm, mcp, sse, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -78,11 +77,6 @@ impl Executor for Gives {
     }
 }
 
-/// The model calling subagent `agent` as `t1`.
-fn delegates(agent: &str, task: &str) -> Answer {
-    asks(&[tool_use(0, "t1", agent, json!({ "task": task }))])
-}
-
 /// Waits for call `id` to close.
 async fn ended(updates: &mut Updates, id: &str) -> (Outcome, Option<Value>) {
     loop {
@@ -98,18 +92,6 @@ async fn ended(updates: &mut Updates, id: &str) -> (Outcome, Option<Value>) {
             return (outcome, body);
         }
     }
-}
-
-fn sent(provider: &support::provider::Provider) -> Vec<Value> {
-    let requests = provider.requests.lock().unwrap();
-    let requests = requests.iter().map(|r| serde_json::from_slice(r).unwrap());
-    requests.collect()
-}
-
-fn tools(request: &Value) -> Vec<&str> {
-    let tools = request["tools"].as_array().map(Vec::as_slice);
-    let tools = tools.unwrap_or_default().iter();
-    tools.map(|tool| tool["name"].as_str().unwrap()).collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -131,7 +113,7 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
     let path = path(&host, SESSION);
     assert_eq!(path.len(), 4);
     assert_eq!(path[2], Message::tool("t1", "Two papers."));
-    let sent = sent(&provider);
+    let sent = provider.sent();
     assert_eq!(tools(&sent[0]), ["researcher"]);
     let description = &sent[0]["tools"][0]["description"];
     assert_eq!(description, "Finds and summarises sources.");
@@ -194,7 +176,7 @@ async fn a_branch_at_max_depth_is_offered_no_subagents() {
     let mut updates = turn_in(&host, SESSION, "lead", json!("Dig.")).await;
 
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
-    let sent = sent(&provider);
+    let sent = provider.sent();
     let offered: Vec<Vec<&str>> = sent.iter().map(tools).collect();
     let none: Vec<&str> = Vec::new();
     assert_eq!(
@@ -254,7 +236,7 @@ async fn a_failed_subagent_gives_an_error_result_and_the_turn_goes_on() {
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     let failed = Message::failed("t1", "400 Bad Request: no such model");
     assert_eq!(path(&host, SESSION)[2], failed);
-    let sent = sent(&provider);
+    let sent = provider.sent();
     let result = &sent[2]["messages"][2]["content"][0];
     assert_eq!(result["is_error"], true);
 }
@@ -293,7 +275,7 @@ async fn a_forked_subagent_counts_what_its_parents_path_has_shown() {
     let mut updates = turn_in(&host, SESSION, "lead", asked).await;
 
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
-    let sent = sent(&provider);
+    let sent = provider.sent();
     assert_eq!(sent[1]["messages"][0]["content"][1]["type"], "document");
     let result = &sent[2]["messages"][2]["content"][0]["content"];
     let named = "File two.pdf (application/pdf, 20000000 bytes) is not shown.";

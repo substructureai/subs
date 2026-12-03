@@ -29,6 +29,19 @@ pub struct Provider {
     pub looked_up: Arc<Mutex<Vec<String>>>,
 }
 
+impl Provider {
+    /// The requests it was sent, in order.
+    pub fn sent(&self) -> Vec<Value> {
+        parsed(&self.requests)
+    }
+}
+
+fn parsed(requests: &Mutex<Vec<Bytes>>) -> Vec<Value> {
+    let requests = requests.lock().unwrap();
+    let requests = requests.iter().map(|r| serde_json::from_slice(r).unwrap());
+    requests.collect()
+}
+
 type Script = Arc<Mutex<(VecDeque<Answer>, Arc<Mutex<Vec<Bytes>>>)>>;
 
 /// A provider that knows no models.
@@ -108,10 +121,7 @@ impl Live {
 
     /// The requests sent for `model`, in order.
     pub fn sent(&self, model: &str) -> Vec<Value> {
-        let requests = self.requests.lock().unwrap();
-        let requests = requests
-            .iter()
-            .map(|r| serde_json::from_slice::<Value>(r).unwrap());
+        let requests = parsed(&self.requests).into_iter();
         requests
             .filter(|request| request["model"] == model)
             .collect()

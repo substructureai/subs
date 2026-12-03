@@ -14,8 +14,8 @@ use substructure_agent::{
     Agent, Context, Manifest, Message, Mode, Part, Provider, Role, Subagent, WAIT, Worker,
 };
 use support::host::*;
-use support::llm;
 use support::provider::{Answer, Live, serve_live};
+use support::{llm, tools};
 use tempfile::tempdir;
 
 const LEAD: &str = "claude-opus-5-5";
@@ -327,11 +327,6 @@ async fn cancelling_a_waiting_turn_cancels_the_wait_but_not_the_subagent() {
     assert_eq!(path(&host, SESSION)[4], ended);
 }
 
-/// The model calling subagent `agent` as `t1`.
-fn delegates(agent: &str, task: &str) -> Answer {
-    asks(&[tool_use(0, "t1", agent, json!({ "task": task }))])
-}
-
 /// A long answer is kept in a blob and named, as `max_inline` says,
 /// whether it comes back blocking or through `wait`.
 #[tokio::test(flavor = "multi_thread")]
@@ -480,10 +475,4 @@ async fn a_branchs_depth_is_fixed_by_its_first_request() {
 
     let offered: Vec<usize> = live.sent(LEAD).iter().map(|r| tools(r).len()).collect();
     assert_eq!(offered, [1, 0, 1, 0]);
-}
-
-fn tools(request: &Value) -> Vec<&str> {
-    let tools = request["tools"].as_array().map(Vec::as_slice);
-    let tools = tools.unwrap_or_default().iter();
-    tools.map(|tool| tool["name"].as_str().unwrap()).collect()
 }

@@ -238,6 +238,13 @@ pub fn requests(
         .collect()
 }
 
+/// The names of the tools a request offers.
+pub fn tools(request: &Value) -> Vec<&str> {
+    let tools = request["tools"].as_array().map(Vec::as_slice);
+    let tools = tools.unwrap_or_default().iter();
+    tools.map(|tool| tool["name"].as_str().unwrap()).collect()
+}
+
 /// A stream of SSE data lines.
 pub fn sse(events: &[Value]) -> String {
     events.iter().map(|e| format!("data: {e}\n")).collect()

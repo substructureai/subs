@@ -564,16 +564,6 @@ async fn a_request_to_an_unknown_agent_fails_saying_so() {
     );
 }
 
-/// The messages of each request the provider was sent.
-fn sent(provider: &support::provider::Provider) -> Vec<Value> {
-    let requests = provider.requests.lock().unwrap();
-    let requests = requests.iter().map(|request| {
-        let mut request: Value = serde_json::from_slice(request).unwrap();
-        request["messages"].take()
-    });
-    requests.collect()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
     let provider = serve(vec![answer("A cat.")]).await;
@@ -585,7 +575,7 @@ async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
     let mut updates = turn_in(&host, SESSION, "default", asked.clone()).await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let image = &sent(&provider)[0][0]["content"][1];
+    let image = &provider.sent()[0]["messages"][0]["content"][1];
     assert_eq!(image["type"], "image");
     let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="});
     assert_eq!(image["source"], source);
@@ -701,11 +691,11 @@ async fn files_shown_on_a_branch_leave_room_in_what_the_model_takes() {
     send(&host, SESSION, "next", asking("And this?", vec![two])).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
-    let sent = sent(&provider);
-    assert_eq!(sent[0][0]["content"][1]["type"], "document");
-    assert_eq!(sent[1][0]["content"][1]["type"], "document");
+    let sent = provider.sent();
+    assert_eq!(sent[0]["messages"][0]["content"][1]["type"], "document");
+    assert_eq!(sent[1]["messages"][0]["content"][1]["type"], "document");
     let named = "File two.pdf (application/pdf, 20000000 bytes) is not shown.";
-    assert_eq!(sent[1][2]["content"][1]["text"], named);
+    assert_eq!(sent[1]["messages"][2]["content"][1]["text"], named);
 }
 
 /// A tool call reading `arguments`, as the `index`th block.
@@ -747,15 +737,17 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let sent = sent(&provider);
-    let named = sent[0][0]["content"][1]["text"].as_str().unwrap();
+    let sent = provider.sent();
+    let named = sent[0]["messages"][0]["content"][1]["text"]
+        .as_str()
+        .unwrap();
     assert!(named.ends_with(&format!("read_attachment, blob {notes_hash}.")));
     let tip = host.branch(SESSION, &"main".into()).unwrap().unwrap().tip;
     let first = host.path(SESSION, &tip.unwrap()).unwrap()[0].body.clone();
     assert_eq!(first["content"][1]["hash"], json!(notes_hash));
     assert_eq!(first["content"][1]["shown"], json!(false));
     assert_eq!(first["content"][2]["text"], json!(named));
-    let results = sent[1][2]["content"].as_array().unwrap().iter();
+    let results = sent[1]["messages"][2]["content"].as_array().unwrap().iter();
     let results = results.map(|result| {
         let content = result["content"].as_array().unwrap().iter();
         let texts: Vec<Value> = content.map(|block| block["text"].clone()).collect();
@@ -859,13 +851,13 @@ async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment
     let events = host.events(SESSION, 0, Position::MAX, None).unwrap();
     let longest = events.iter().map(|event| json!(event).to_string().len());
     assert!(longest.max().unwrap() < MAX_TEXT_PART as usize);
-    let sent = sent(&provider);
-    let named = &sent[1][2]["content"][0]["content"];
+    let sent = provider.sent();
+    let named = &sent[1]["messages"][2]["content"][0]["content"];
     let words = format!(
         "A file (text/plain, 204800 bytes) is not shown. Read it with read_attachment, blob {hash}."
     );
     assert_eq!(named, &json!([{"type": "text", "text": words}]));
-    let results = sent[2][4]["content"].as_array().unwrap();
+    let results = sent[2]["messages"][4]["content"].as_array().unwrap();
     let result = |id: &str| {
         let result = results.iter().find(|result| result["tool_use_id"] == id);
         result.unwrap()["content"].clone()
