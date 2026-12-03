@@ -477,7 +477,7 @@ async fn a_state_that_cant_be_read_fails_the_decision() {
     let (outcome, reason) = closed(&mut updates, BRANCH).await;
     assert_eq!(outcome, Outcome::Error);
     let reason = reason.unwrap();
-    let reason = reason.as_str().unwrap();
+    let reason = reason["message"].as_str().unwrap();
     assert!(
         reason.starts_with("the branch's state can't be read: invalid type"),
         "{reason}"

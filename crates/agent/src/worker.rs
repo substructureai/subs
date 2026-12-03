@@ -2,14 +2,17 @@ use actor_host::{Executor, Run};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use substructure::Command;
+use substructure::{Command, NodeId};
 
 use crate::rules::{reads_attachment, tool_result};
-use crate::turn::summarises;
 use crate::{
     Actions, Config, Limits, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
-    compacted, read_attachment, shows, summarise, user,
+    compacted, path, read_attachment, summarise, summarises, user,
 };
+
+/// What the summary of a path cut short by an overflow says of the rest.
+const LEFT_OUT: &str = "It leaves out the last steps, which made the conversation too long \
+    for the model.";
 
 /// The default worker. Each decision runs the agent its branch names, as
 /// the catalog has it now, with the branch's changes to its settings, on
@@ -43,6 +46,12 @@ pub struct State {
     /// The tokens its last model call used, input, cache and output; 0
     /// once it is compacted.
     pub used: u64,
+    /// The node its last answered model call was made from, whose path is
+    /// known to fit the model's context; none once it is compacted.
+    pub fits: Option<NodeId>,
+    /// Since it was last compacted, the tokens its first model call used,
+    /// or 0 before that call; none if it never was.
+    pub compacted: Option<u64>,
     /// Others', such as a remote worker's built on this one, kept as they
     /// are.
     #[serde(flatten)]
@@ -105,7 +114,7 @@ impl Worker {
                 }
             }
             let call = self.0.model_call(&agent, &settings, &run.session).await?;
-            actions = self.turn(&turn, &call, &rules, &mut state).await?;
+            actions = self.turn(run, &turn, &call, &rules, &mut state).await?;
         }
         actions.state = Some(json!(state));
         Ok(actions)
@@ -119,13 +128,16 @@ impl Worker {
     /// earlier one left open, and a detached subagent's answer is its
     /// subagent's no longer working. What is shown adds to `state.shown`.
     ///
-    /// It compacts the branch instead of asking the model when the last
-    /// call used more than `compact_at` of the context, and when a call
-    /// fails as too long, once a request: it asks for a summary, and then
-    /// starts the branch again from the summary, the path's files, named,
-    /// and the request's last message if it is a user's.
+    /// It compacts the branch instead of asking the model when
+    /// [`Rules::compacts`] says so after the last call, and when a call
+    /// fails as too long: it asks for a summary of the path to the tip, or
+    /// after an overflow to the node the last answered call was made from,
+    /// whose request fit; with none since the last compaction, the request
+    /// fails. Then it starts the branch again from the summary, the path's
+    /// files, named, and the request's message if the path ends with it.
     pub async fn turn(
         &self,
+        run: &Run,
         turn: &Turn,
         call: &ModelCall,
         rules: &Rules,
@@ -155,27 +167,43 @@ impl Worker {
         for closed in &turn.closed {
             if let Some(usage) = closed.usage() {
                 state.used = usage.total();
+                state.fits = closed.call.from.clone();
+                if state.compacted == Some(0) {
+                    state.compacted = Some(state.used);
+                }
             }
             match (closed.answer(), closed.summary(), tool_result(closed)) {
                 (Some(Ok(answer)), ..) => {
                     let offered = self.0.offered(closed).await?;
                     actions.follow(&answer, &offered, state, rules.max_depth)
                 }
-                (Some(Err(_)), ..) if closed.overflowed() && turn.overflows() == 1 => {
-                    actions.compact(agent, call, SUMMARISE)
-                }
+                (Some(Err(reason)), ..) if closed.overflowed() => match state.fits.clone() {
+                    Some(fits) => actions.compact(agent, call, SUMMARISE, Some(fits)),
+                    None => actions.fail(reason),
+                },
                 (Some(Err(reason)), ..) | (_, Some(Err(reason)), _) => actions.fail(reason),
                 (_, Some(Ok(summary)), _) => {
-                    let summary = format!("The conversation so far, in summary:\n\n{summary}");
-                    let path = turn.path().await?;
+                    let mut summary = format!("The conversation so far, in summary:\n\n{summary}");
+                    if closed.call.from != turn.branch.tip {
+                        summary = format!("{summary}\n\n{LEFT_OUT}");
+                    }
+                    let path = path(run, turn.branch.tip.as_ref()).await?;
                     let (summary, last) = compacted(Message::user(summary), &path);
                     let summary = self.0.attach(summary, |file| Some(rules.name(file)));
                     actions.reset(None);
                     actions.append(&summary.await?);
-                    state.shown = last.as_ref().map_or(0, shows);
+                    state.shown = 0;
                     state.used = 0;
-                    if let Some(last) = last {
-                        actions.append(&last);
+                    state.fits = None;
+                    state.compacted = Some(0);
+                    // A path that ends with a user's message ends with the
+                    // request's, attached again on the new root.
+                    if last.is_some() {
+                        let shown = &mut state.shown;
+                        let message = self
+                            .0
+                            .attach(user(request)?, |file| rules.not_shown(file, shown));
+                        actions.append(&message.await?);
                     }
                 }
                 (_, _, Some(result)) if reads_attachment(closed) => actions.append(&result),
@@ -192,8 +220,8 @@ impl Worker {
             let result = self.0.attach(result, |file| rules.not_shown(file, shown));
             actions.append(&result.await?);
         }
-        if actions.idle() && rules.compacts(state.used) {
-            actions.compact(agent, call, SUMMARISE);
+        if actions.idle() && rules.compacts(state.used, state.compacted) {
+            actions.compact(agent, call, SUMMARISE, actions.tip());
         }
         actions.ask_if_idle(call);
         rules.clamp(&mut actions.list);

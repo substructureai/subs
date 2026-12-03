@@ -169,7 +169,7 @@ impl Executor for Remote {
             }
             Err((outcome, reason)) => Close {
                 outcome,
-                ..Close::failed(id, reason)
+                ..Close::failed(id, reason, None)
             },
         };
         Command::Act(Action::Close(close))

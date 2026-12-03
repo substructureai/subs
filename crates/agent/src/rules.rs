@@ -24,7 +24,7 @@ pub struct Rules {
     pub max_depth: u64,
     pub subagent_tools: SubagentTools,
     /// The share of the model's context a model call may use before the
-    /// branch is compacted.
+    /// branch is compacted: above 0 and at most 1.
     pub compact_at: f64,
 }
 
@@ -52,21 +52,34 @@ impl Rules {
             subagent_tools,
             compact_at,
         } = settings.map_err(|e| format!("[default] {}", say(e)))?;
+        let compact_at = compact_at.unwrap_or(0.8);
+        if !(compact_at > 0.0 && compact_at <= 1.0) {
+            let range = "a share of the context, above 0 and at most 1";
+            return Err(format!("[default] compact_at is {range}, not {compact_at}"));
+        }
         let tenth = limits.context.map(|tokens| tokens / 10 * 4);
         Ok(Self {
             limits: limits.clone(),
             text: max_inline.or(tenth),
             max_depth: max_depth.unwrap_or(2),
             subagent_tools,
-            compact_at: compact_at.unwrap_or(0.8),
+            compact_at,
         })
     }
 
-    /// A model call that used `used` tokens used more than `compact_at` of
-    /// the model's context. Never with no context known.
-    pub fn compacts(&self, used: u64) -> bool {
-        let context = self.limits.context;
-        context.is_some_and(|context| used as f64 > self.compact_at * context as f64)
+    /// The branch is compacted after a model call that used `used` tokens:
+    /// more than `compact_at` of the model's context. If the first call
+    /// after its last compaction used `first`, and that was more too, only
+    /// once it has grown by a quarter of the context since. Never with no
+    /// context known.
+    pub fn compacts(&self, used: u64, first: Option<u64>) -> bool {
+        let Some(context) = self.limits.context else {
+            return false;
+        };
+        let over = |used: u64| used as f64 > self.compact_at * context as f64;
+        let grown =
+            first.is_none_or(|first| !over(first) || used >= first.saturating_add(context / 4));
+        over(used) && grown
     }
 
     /// The text that names `file`, not shown, and says how to read it if
@@ -134,18 +147,6 @@ impl Rules {
             }
         }
     }
-}
-
-/// The base64 bytes of the images and PDFs `message` shows, as
-/// [`Rules::not_shown`] counts them.
-pub fn shows(message: &Message) -> u64 {
-    let sizes = message.content.iter().filter_map(|part| match part {
-        Part::Blob {
-            size, mime, shown, ..
-        } if *shown && matches!(Kind::of(mime), Some(Kind::Image | Kind::Pdf)) => Some(*size),
-        _ => None,
-    });
-    sizes.map(|size| size.div_ceil(3) * 4).sum()
 }
 
 /// `closed` is a `read_attachment` call.

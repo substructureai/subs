@@ -302,7 +302,10 @@ async fn a_worker_names_big_files_its_own_way_and_searches_them_with_its_own_too
 async fn a_file_tool_the_files_executor_has_not_fails_its_call() {
     let (_, result) = search(FILES, false).await;
 
-    assert_eq!(result, json!("no file tool is named search_file"));
+    assert_eq!(
+        result,
+        json!({"message": "no file tool is named search_file"})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

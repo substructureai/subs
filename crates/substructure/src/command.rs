@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::{BranchName, CallId, NodeId, Outcome, Position, Time};
@@ -88,10 +88,14 @@ impl Close {
         }
     }
 
-    /// Closes `call` as an error, with `reason` as its body.
-    pub fn failed(call: CallId, reason: impl Into<Value>) -> Self {
+    /// Closes `call` as an error, with `{message, code?}` as its body.
+    pub fn failed(call: CallId, message: impl Into<String>, code: Option<&str>) -> Self {
+        let mut body = json!({ "message": message.into() });
+        if let Some(code) = code {
+            body["code"] = json!(code);
+        }
         Self {
-            body: Some(reason.into()),
+            body: Some(body),
             ..Self::new(call, Outcome::Error)
         }
     }

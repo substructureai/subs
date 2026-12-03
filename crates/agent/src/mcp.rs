@@ -181,7 +181,7 @@ impl Executor for McpExecutor {
             Ok((outcome, parts)) => {
                 close_with_parts(blobs, self.max_text_part, id, outcome, parts).await
             }
-            Err(reason) => Close::failed(id, reason),
+            Err(reason) => Close::failed(id, reason, None),
         };
         Command::Act(Action::Close(close))
     }

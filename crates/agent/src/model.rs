@@ -12,8 +12,8 @@ use tokio::time::timeout;
 use crate::blob::{shown, stored};
 use crate::error::say;
 use crate::{
-    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Provider, Reply, Settings,
-    path, render,
+    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Price, Provider, Reply,
+    Settings, path, render,
 };
 
 /// Runs model calls.
@@ -60,12 +60,6 @@ impl Failed {
     }
 }
 
-impl From<String> for Failed {
-    fn from(reason: String) -> Self {
-        Self::new(reason, false)
-    }
-}
-
 impl ModelExecutor {
     pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, http: reqwest::Client) -> Self {
         Self {
@@ -75,24 +69,31 @@ impl ModelExecutor {
         }
     }
 
-    /// Sends the call's request until it is answered, or fails for good,
-    /// and what the answer cost, if its price is known.
-    async fn call(&self, run: &Run) -> Result<(Reply, Option<f64>), Failed> {
+    /// The call's block, request body and price.
+    async fn request(&self, run: &Run) -> Result<(Llm, Vec<u8>, Option<Price>), String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
         let settings = Settings::load(&*self.blobs, &call.settings).await?;
-        let path = path(run).await?;
+        let path = path(run, run.call.from.as_ref()).await?;
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, &settings, llm.provider, &contents);
         let body = body.map_err(say)?;
         let profile = self.catalog.model(&call.llm, &call.model).await?;
+        Ok((llm, body, profile.price))
+    }
+
+    /// Sends the call's request until it is answered, or fails for good,
+    /// and what the answer cost, if its price is known.
+    async fn call(&self, run: &Run) -> Result<(Reply, Option<f64>), Failed> {
+        let request = self.request(run).await;
+        let (llm, body, price) = request.map_err(|reason| Failed::new(reason, false))?;
         let mut tried = 0;
         loop {
             tried += 1;
             let failed = match self.try_once(run, &llm, &body).await {
                 Ok(reply) => {
-                    let cost = profile.price.and_then(|price| price.cost(&reply.usage));
+                    let cost = price.and_then(|price| price.cost(&reply.usage));
                     return Ok((reply, cost));
                 }
                 Err(failed) if failed.retry && tried <= llm.retries => failed,
@@ -236,13 +237,7 @@ impl Executor for ModelExecutor {
                     ..Close::new(run.call.id, Outcome::Ok)
                 }
             }
-            Err(Failed { reason, code, .. }) => {
-                let mut failed = json!({ "message": reason });
-                if let Some(code) = code {
-                    failed["code"] = json!(code);
-                }
-                Close::failed(run.call.id, failed)
-            }
+            Err(Failed { reason, code, .. }) => Close::failed(run.call.id, reason, code),
         };
         Command::Act(Action::Close(close))
     }
@@ -276,9 +271,18 @@ async fn failure(response: Response) -> (String, Option<&'static str>) {
 }
 
 /// The error says the request was too long for the model's context, as
-/// Anthropic, OpenAI and OpenRouter each say it.
+/// Anthropic, OpenAI and OpenRouter each say it, or as the provider
+/// OpenRouter passes on says it in `metadata.raw`.
 fn overflowed(error: &Value, message: &str) -> bool {
+    let said = [
+        "prompt is too long",
+        "exceed context limit",
+        "maximum context length",
+        "context_length_exceeded",
+    ];
+    let raw = error["metadata"]["raw"].as_str().unwrap_or_default();
     error["code"] == "context_length_exceeded"
-        || message.starts_with("prompt is too long")
-        || message.contains("maximum context length")
+        || said
+            .iter()
+            .any(|said| message.contains(said) || raw.contains(said))
 }

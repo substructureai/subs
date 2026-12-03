@@ -431,7 +431,7 @@ async fn a_remote_worker_that_fails_is_asked_again_and_then_its_decision_fails()
 
     assert_eq!(once, (Outcome::Ok, Some(json!("Fixed."))));
     assert_eq!(asked_once, 2);
-    let failed = json!("worker fixed answered 500 Internal Server Error");
+    let failed = json!({"message": "worker fixed answered 500 Internal Server Error"});
     assert_eq!(decision, (Outcome::Error, Some(failed.clone())));
     assert_eq!(
         closed(&mut updates, BRANCH).await,
@@ -551,7 +551,10 @@ async fn a_remote_executors_big_text_is_kept_in_a_blob_and_too_big_a_reply_fails
     let huge = "x".repeat(MAX_BLOB as usize);
     let (outcome, body) = answered(json!({"outcome": "ok", "body": huge})).await;
     let reason = format!("executor big sent a reply over {MAX_BLOB} bytes");
-    assert_eq!((outcome, body), (Outcome::Error, Some(json!(reason))));
+    assert_eq!(
+        (outcome, body),
+        (Outcome::Error, Some(json!({ "message": reason })))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -579,7 +582,10 @@ async fn a_remote_workers_timeout_bounds_its_retries() {
     let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
     let decision = closed(&mut updates, DECIDE).await;
 
-    let failed = (Outcome::Error, Some(json!("worker slow timed out")));
+    let failed = (
+        Outcome::Error,
+        Some(json!({"message": "worker slow timed out"})),
+    );
     assert_eq!(decision, failed);
     let took = started.elapsed();
     assert!(took < Duration::from_millis(1500), "took {took:?}");
@@ -645,7 +651,10 @@ async fn a_remote_executor_that_never_answers_times_out() {
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
 
-    let timed_out = (Outcome::TimedOut, Some(json!("executor silent timed out")));
+    let timed_out = (
+        Outcome::TimedOut,
+        Some(json!({"message": "executor silent timed out"})),
+    );
     assert_eq!(closed(&mut updates, "silent").await, timed_out);
 }
 
@@ -679,7 +688,7 @@ async fn a_remote_is_not_followed_where_it_redirects() {
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
 
-    let refused = json!("executor go answered 307 Temporary Redirect");
+    let refused = json!({"message": "executor go answered 307 Temporary Redirect"});
     assert_eq!(
         closed(&mut updates, "go").await,
         (Outcome::Error, Some(refused))

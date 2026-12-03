@@ -364,10 +364,13 @@ fn mime(path: &Path, bytes: &[u8]) -> &'static str {
     }
 }
 
+/// A failed close's `message`, or its body.
 fn said(body: Option<Value>) -> String {
     match body {
         Some(Value::String(text)) => text,
-        Some(body) => body.to_string(),
+        Some(body) => body["message"]
+            .as_str()
+            .map_or_else(|| body.to_string(), str::to_owned),
         None => String::new(),
     }
 }

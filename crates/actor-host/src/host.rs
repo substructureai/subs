@@ -316,23 +316,18 @@ impl Host {
             },
             Err(panic) => panic_message(panic),
         };
-        let reason = Some(reason.into());
-        self.close(session, call, Outcome::Error, reason).await
+        self.close(session, call, Close::failed(call.id.clone(), reason, None))
+            .await
     }
 
     async fn close(
         self: &Arc<Self>,
         session: &str,
         call: &Call,
-        outcome: Outcome,
-        body: Option<Value>,
+        close: Close,
     ) -> Result<(), Error> {
-        let close = Action::Close(Close {
-            body,
-            ..Close::new(call.id.clone(), outcome)
-        });
-        self.apply(session, &call.branch, Command::Act(close))
-            .await?;
+        let close = Command::Act(Action::Close(close));
+        self.apply(session, &call.branch, close).await?;
         Ok(())
     }
 
@@ -352,7 +347,8 @@ impl Host {
             let Event::CallOpened { call, .. } = opened else {
                 continue;
             };
-            if let Err(error) = self.close(&session, &call, Outcome::TimedOut, None).await {
+            let timed_out = Close::new(call.id.clone(), Outcome::TimedOut);
+            if let Err(error) = self.close(&session, &call, timed_out).await {
                 tracing::error!(%error, session, call = %call.id, "could not close an overdue call");
             }
         }

@@ -152,14 +152,14 @@ async fn a_provider_error_fails_the_model_call_and_the_turn() {
 
     let mut updates = turn(&host, "Hi.").await;
 
-    let reason = json!("400 Bad Request: max_tokens is too large");
+    let reason = "400 Bad Request: max_tokens is too large";
     assert_eq!(
         closed(&mut updates, MODEL).await,
         (Outcome::Error, Some(json!({ "message": reason })))
     );
     assert_eq!(
         closed(&mut updates, BRANCH).await,
-        (Outcome::Error, Some(reason))
+        (Outcome::Error, Some(json!({ "message": reason })))
     );
 }
 
@@ -529,7 +529,7 @@ async fn two_servers_of_one_agent_may_not_offer_one_tool() {
 
     let mut updates = turn(&host, "Hi.").await;
 
-    let refused = json!("one and two both offer tool ls");
+    let refused = json!({"message": "one and two both offer tool ls"});
     assert_eq!(
         closed(&mut updates, BRANCH).await,
         (Outcome::Error, Some(refused))
@@ -549,7 +549,10 @@ async fn a_config_request_needs_no_mcp_server_but_a_turn_does() {
     assert_eq!(outcome, Outcome::Error);
     let reason = body.unwrap();
     assert!(
-        reason.as_str().unwrap().starts_with("server files: "),
+        reason["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("server files: "),
         "{reason}"
     );
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -562,7 +565,7 @@ async fn a_request_to_an_unknown_agent_fails_saying_so() {
 
     let mut updates = turn_in(&host, SESSION, "asistant", json!("Hi.")).await;
 
-    let reason = json!("no agent is named asistant");
+    let reason = json!({"message": "no agent is named asistant"});
     assert_eq!(
         closed(&mut updates, BRANCH).await,
         (Outcome::Error, Some(reason))
@@ -802,12 +805,15 @@ async fn a_request_naming_an_unstored_blob_fails_and_the_branch_goes_on() {
     let refused = refused_then_answered(asking("Read it.", vec![unstored])).await;
 
     let reason = format!("blob {} is not stored", "0".repeat(64));
-    assert_eq!(refused, (Outcome::Error, Some(json!(reason))));
+    assert_eq!(
+        refused,
+        (Outcome::Error, Some(json!({ "message": reason })))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_is_not_text_and_files_fails_and_the_branch_goes_on() {
-    let reason = json!("a request is text, or a user message of text and files");
+    let reason = json!({"message": "a request is text, or a user message of text and files"});
     let tool_call = asking("Call it.", vec![call("c1", "x")]);
     let assistant = json!(Message::assistant("Hi."));
     for body in [tool_call, assistant, json!(7)] {

@@ -128,7 +128,8 @@ async fn a_call_whose_answer_fails_closes_with_error_and_the_reason() {
     for (kind, _, reason) in tools {
         let mut updates = host.subscribe(SESSION, 0).await.unwrap();
         let closed = closed(&mut updates, kind).await;
-        assert_eq!(closed, (Outcome::Error, Some(json!(reason))), "{kind}");
+        let failed = json!({ "message": reason });
+        assert_eq!(closed, (Outcome::Error, Some(failed)), "{kind}");
     }
 }
 

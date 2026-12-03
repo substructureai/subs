@@ -2,15 +2,17 @@ mod support;
 
 use std::sync::Arc;
 
-use actor_host::Blob;
+use actor_host::{Blob, Run};
 
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Branch, Call, Event, NewCall, Node, NodeId, Outcome, Time};
+use substructure::{
+    Action, BRANCH, Branch, Call, DECIDE, Event, NewCall, Node, NodeId, Outcome, Time,
+};
 use substructure_agent::{
     Context, FILES, File, Limits, MCP, MODEL, Manifest, Message, Mode, ModelCall, Part, Provider,
     Role, Rules, Settings, State, Subagent, Turn, Worker, read_attachment, subagent_tools,
 };
-use support::host::{blobs, toolbox};
+use support::host::{SESSION, blobs, host_with, toolbox};
 use support::*;
 use tempfile::tempdir;
 
@@ -36,8 +38,22 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     };
     blobs(dir.path()).put(offered().bytes()).await.unwrap();
     blobs(dir.path()).put(PNG.to_vec()).await.unwrap();
+    let run = Run {
+        host: host_with(
+            dir.path(),
+            Arc::new(Manifest::default()),
+            |t| Arc::new(Worker(t)),
+            vec![],
+        ),
+        session: SESSION.into(),
+        call: call("decision", DECIDE, None),
+        body: Value::Null,
+        attempt: 1,
+    };
     let mut state = State::default();
-    let actions = worker.turn(&turn, &model_call(), &rules, &mut state).await;
+    let actions = worker
+        .turn(&run, &turn, &model_call(), &rules, &mut state)
+        .await;
     actions.unwrap().list
 }
 

@@ -72,6 +72,12 @@ impl Actions {
         self.in_flight.is_empty() && !self.closed
     }
 
+    /// The node the next call is made from: the branch's tip, as the
+    /// appends so far move it.
+    pub fn tip(&self) -> Option<NodeId> {
+        self.tip.clone()
+    }
+
     /// Points the branch at node `tip`, or at none, so the next append
     /// starts a new root.
     pub fn reset(&mut self, tip: Option<NodeId>) {
@@ -82,19 +88,19 @@ impl Actions {
         self.tip = tip;
     }
 
-    /// Asks agent `worker`'s model, with `call`, to summarise the branch
-    /// as `task` says: forks a branch at the tip, and calls it with
-    /// `{compact: true, task, call}`. Its request extends the branch's
-    /// last one, so it shares its cache.
-    pub fn compact(&mut self, worker: &str, call: &ModelCall, task: &str) {
+    /// Asks agent `worker`'s model, with `call`, to summarise the path to
+    /// node `at` as `task` says: forks a branch at `at`, and calls it, from
+    /// `at`, with `{compact: true, task, call}`. Its request extends the
+    /// one made from `at`, so it shares its cache.
+    pub fn compact(&mut self, worker: &str, call: &ModelCall, task: &str, at: Option<NodeId>) {
         let branch = BranchName(Uuid::new_v4().to_string());
         self.list.push(Action::Fork(Fork {
             branch: branch.clone(),
-            tip: self.tip.clone(),
+            tip: at.clone(),
             worker: worker.into(),
         }));
         let body = json!({"compact": true, "task": task, "call": call});
-        self.call_on(branch, BRANCH, body);
+        self.call_on(branch, BRANCH, body, at);
     }
 
     /// Appends the model's `answer`, then runs each tool call with the tool
@@ -183,7 +189,7 @@ impl Actions {
             body["limits"] = json!(limits);
         }
         if !subagent.detached(arguments) {
-            return self.call_on(handle, BRANCH, body);
+            return self.call_on(handle, BRANCH, body, self.tip.clone());
         }
         body["reply_to"] = json!(self.branch);
         self.send(handle.clone(), body);
@@ -231,11 +237,13 @@ impl Actions {
             }
             let ok = answer["outcome"] == "ok";
             let said = said(&answer["text"]);
-            let outcome = if ok { Outcome::Ok } else { Outcome::Error };
             for (wait, body) in waits {
-                self.list.push(Action::Close(Close {
-                    body: Some(json!(said)),
-                    ..Close::new(wait.clone(), outcome)
+                self.list.push(Action::Close(match ok {
+                    true => Close {
+                        body: Some(json!(said)),
+                        ..Close::new(wait.clone(), Outcome::Ok)
+                    },
+                    false => Close::failed(wait.clone(), &said, None),
                 }));
                 self.in_flight.retain(|(_, call, _)| call != &wait);
                 let id = body["tool_call_id"].as_str().unwrap_or_default();
@@ -253,17 +261,17 @@ impl Actions {
 
     /// Makes a call of `kind`, such as an `interrupt`.
     pub fn call(&mut self, kind: &str, body: Value) {
-        self.call_on(self.branch.clone(), kind, body);
+        self.call_on(self.branch.clone(), kind, body, self.tip.clone());
     }
 
-    fn call_on(&mut self, branch: BranchName, kind: &str, body: Value) {
+    fn call_on(&mut self, branch: BranchName, kind: &str, body: Value, from: Option<NodeId>) {
         let id = CallId(Uuid::new_v4().to_string());
         self.in_flight.push((kind.into(), id.clone(), body.clone()));
         self.list.push(Action::Call(NewCall {
             id,
             kind: kind.into(),
             branch,
-            from: self.tip.clone(),
+            from,
             body,
             ..Default::default()
         }));
@@ -284,26 +292,30 @@ impl Actions {
     /// answer to the branch it was started from.
     pub fn finish(&mut self, body: impl Serialize) {
         let body = serde_json::to_value(body).expect("plain data");
-        self.close(Outcome::Ok, body);
+        let text = said(&body);
+        let close = Close {
+            body: Some(body),
+            ..Close::new(self.request.clone(), Outcome::Ok)
+        };
+        self.close(close, text);
     }
 
-    pub fn fail(&mut self, reason: impl Into<Value>) {
-        self.close(Outcome::Error, reason.into());
+    /// Fails the request with `{message}`.
+    pub fn fail(&mut self, reason: impl Into<String>) {
+        let reason = reason.into();
+        self.close(Close::failed(self.request.clone(), &reason, None), reason);
     }
 
-    fn close(&mut self, outcome: Outcome, body: Value) {
+    fn close(&mut self, close: Close, text: String) {
         if let Some(reply_to) = self.reply_to.clone() {
             let answer = json!({"subagent": {
                 "handle": self.branch,
-                "outcome": outcome,
-                "text": said(&body),
+                "outcome": close.outcome,
+                "text": text,
             }});
             self.send(reply_to, answer);
         }
-        self.list.push(Action::Close(Close {
-            body: Some(body),
-            ..Close::new(self.request.clone(), outcome)
-        }));
+        self.list.push(Action::Close(close));
         self.closed = true;
     }
 }
@@ -317,6 +329,9 @@ pub fn command(run: &Run, decided: Result<Actions, String>) -> Command {
             actions: actions.list,
             state: actions.state,
         },
-        Err(reason) => Command::Act(Action::Close(Close::failed(run.call.id.clone(), reason))),
+        Err(reason) => {
+            let failed = Close::failed(run.call.id.clone(), reason, None);
+            Command::Act(Action::Close(failed))
+        }
     }
 }

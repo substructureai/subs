@@ -15,13 +15,12 @@ pub async fn close_with_parts(
     outcome: Outcome,
     parts: Vec<Part>,
 ) -> Close {
-    let (outcome, body) = match keep(blobs, max_text_part, parts).await {
-        Ok(parts) => (outcome, json!(parts)),
-        Err(error) => (Outcome::Error, json!(say(error))),
-    };
-    Close {
-        body: Some(body),
-        ..Close::new(id, outcome)
+    match keep(blobs, max_text_part, parts).await {
+        Ok(parts) => Close {
+            body: Some(json!(parts)),
+            ..Close::new(id, outcome)
+        },
+        Err(error) => Close::failed(id, say(error), None),
     }
 }
 

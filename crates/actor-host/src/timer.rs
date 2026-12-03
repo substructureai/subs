@@ -22,6 +22,7 @@ impl Executor for Timer {
             None => Close::failed(
                 run.call.id,
                 "a timer's body is {\"at\": ms since the epoch}",
+                None,
             ),
         };
         Command::Act(Action::Close(close))

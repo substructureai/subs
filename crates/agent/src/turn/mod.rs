@@ -2,8 +2,6 @@ mod actions;
 
 pub use actions::{Actions, command};
 
-use std::sync::Arc;
-
 use actor_host::{Host, Run};
 use serde::Deserialize;
 use serde_json::Value;
@@ -36,9 +34,6 @@ pub struct Turn {
     made: Vec<(Call, Value)>,
     ended: Vec<CallId>,
     decisions: Vec<CallId>,
-    overflows: usize,
-    /// Where [`Turn::read`] read it from.
-    session: Option<(Arc<Host>, String)>,
 }
 
 /// A call under the request that closed.
@@ -73,7 +68,6 @@ impl Turn {
         let new = events(decision.since, decision.until).await?;
         let mut turn = Self::new(branch, decision.current, &context, &new);
         turn.keep_answers(unanswered(host, session, turn.branch.tip.clone()).await?);
-        turn.session = Some((host.clone(), session.clone()));
         Ok(turn)
     }
 
@@ -104,8 +98,6 @@ impl Turn {
             made: Vec::new(),
             ended: Vec::new(),
             decisions: Vec::new(),
-            overflows: 0,
-            session: None,
         };
         let mut requests = Vec::new();
         // How many of the calls made came before the last reset.
@@ -138,9 +130,6 @@ impl Turn {
                     ..
                 } if turn.under(call) => {
                     turn.ended.push(call.id.clone());
-                    if call.kind == MODEL && body.as_ref().is_some_and(overflowed) {
-                        turn.overflows += 1;
-                    }
                     if by.as_ref().is_some_and(|by| turn.decisions.contains(by)) {
                         continue;
                     }
@@ -186,27 +175,6 @@ impl Turn {
         self.made.iter().any(|(_, body)| summarises(body))
     }
 
-    /// How many of the request's model calls failed as too long for the
-    /// model's context.
-    pub fn overflows(&self) -> usize {
-        self.overflows
-    }
-
-    /// The messages on the branch's path, the whole of it. Refused for a
-    /// turn not read from a host.
-    pub async fn path(&self) -> Result<Vec<Message>, String> {
-        let (host, session) = self.session.as_ref().ok_or("the turn has no host")?;
-        let Some(tip) = &self.branch.tip else {
-            return Ok(Vec::new());
-        };
-        let nodes = host.path(session, tip).await.map_err(say)?;
-        let messages = nodes
-            .into_iter()
-            .map(|node| Message::deserialize(node.body));
-        let messages = messages.filter_map(Result::ok);
-        Ok(messages.collect())
-    }
-
     /// How deep the branch is: the `depth` its request was called with,
     /// as a subagent's is, or 0.
     pub fn depth(&self) -> u64 {
@@ -225,15 +193,13 @@ impl Turn {
 }
 
 impl Closed {
-    /// A model call's answer, or why it has none: the failure's message.
-    /// None for any other call.
-    pub fn answer(&self) -> Option<Result<Message, Value>> {
+    /// A model call's answer, or why it has none. None for any other call.
+    pub fn answer(&self) -> Option<Result<Message, String>> {
         if self.call.kind != MODEL {
             return None;
         }
         if self.outcome != Outcome::Ok {
-            let message = self.result.get("message").filter(|m| m.is_string());
-            return Some(Err(message.unwrap_or(&self.result).clone()));
+            return Some(Err(reason(&self.result)));
         }
         let answer = serde_json::from_value(self.result.clone());
         Some(answer.map_err(|_| "the model's answer is unreadable".into()))
@@ -250,30 +216,35 @@ impl Closed {
 
     /// A model call failed as too long for the model's context.
     pub fn overflowed(&self) -> bool {
-        self.call.kind == MODEL && overflowed(&self.result)
+        self.call.kind == MODEL && self.result["code"] == CONTEXT_OVERFLOW
     }
 
     /// A summary's text, or why there is none. None for any other call.
-    pub fn summary(&self) -> Option<Result<String, Value>> {
+    pub fn summary(&self) -> Option<Result<String, String>> {
         if !summarises(&self.body) {
             return None;
         }
         if self.outcome != Outcome::Ok {
-            return Some(Err(self.result.clone()));
+            return Some(Err(reason(&self.result)));
         }
         Some(Ok(said(&self.result)))
     }
 
     /// A tool call's result, answering the `tool_call_id` it was made
-    /// with, as [`content`] reads it. None for a call with no
-    /// `tool_call_id`.
+    /// with: a failure's `message`, or else the close body as [`content`]
+    /// reads it. None for a call with no `tool_call_id`.
     pub fn tool_result(&self) -> Option<Message> {
         let id = self.body["tool_call_id"].as_str()?;
+        let failed = self.outcome != Outcome::Ok;
+        let content = match self.result["message"].as_str() {
+            Some(message) if failed => vec![Part::text(message)],
+            _ => content(&self.result),
+        };
         Some(Message {
             role: Role::Tool,
-            content: content(&self.result),
+            content,
             tool_call_id: Some(id.to_owned()),
-            error: self.outcome != Outcome::Ok,
+            error: failed,
         })
     }
 }
@@ -283,9 +254,11 @@ pub fn summarises(body: &Value) -> bool {
     body["compact"] == true
 }
 
-/// A failed model call's close body: too long for the model's context.
-fn overflowed(body: &Value) -> bool {
-    body["code"] == CONTEXT_OVERFLOW
+/// A failed close body's `message`, or else its text.
+fn reason(body: &Value) -> String {
+    body["message"]
+        .as_str()
+        .map_or_else(|| text(body), str::to_owned)
 }
 
 /// A close body's text, as [`content`] reads it, a text part a line.
@@ -298,9 +271,9 @@ pub fn said(body: &Value) -> String {
     text.collect::<Vec<_>>().join("\n")
 }
 
-/// The messages on the path `run`'s call was made from.
-pub async fn path(run: &Run) -> Result<Vec<Message>, String> {
-    let Some(tip) = &run.call.from else {
+/// The messages on the path to node `tip` in `run`'s session.
+pub async fn path(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Message>, String> {
+    let Some(tip) = tip else {
         return Ok(Vec::new());
     };
     let nodes = run.host.path(&run.session, tip).await.map_err(say)?;
