@@ -256,6 +256,13 @@ fn a_name_that_is_not_defined_is_refused() {
         "agent default uses subagent critic, which is not defined"
     );
     assert_eq!(
+        refused(
+            "{agent = \"default\", description",
+            "{agent = \"researcher\", description"
+        ),
+        "agent default forks researcher: a fork keeps default's config"
+    );
+    assert_eq!(
         refused("effort", "system = \"You help.\"\neffort"),
         "agent default has both system and system_file"
     );

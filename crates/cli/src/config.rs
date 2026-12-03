@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use substructure::DECIDE;
 use substructure_agent::{
-    AGENT, Agent, FILES, Llm, MCP, MODEL, Manifest, McpServer, Provider, RemoteExecutor,
-    RemoteWorker, Secret, TIMER, size,
+    AGENT, Agent, Context, FILES, Llm, MCP, MODEL, Manifest, McpServer, Provider, RemoteExecutor,
+    RemoteWorker, Secret, Subagent, TIMER, size,
 };
 
 #[derive(Debug, Deserialize)]
@@ -70,10 +70,11 @@ impl Config {
     }
 
     /// Refused if it has a top-level `[model]`, or names an llm, mcp
-    /// server, worker or subagent it does not define, or defines a remote
-    /// executor of a built-in kind or a remote worker named `default`, or
-    /// gives an agent both `system` and `system_file`, or a field that is
-    /// not a table of a worker's settings.
+    /// server, worker or subagent it does not define, or gives an agent a
+    /// forked subagent that is another agent, or defines a remote executor
+    /// of a built-in kind or a remote worker named `default`, or gives an
+    /// agent both `system` and `system_file`, or a field that is not a
+    /// table of a worker's settings.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
         if config.old_model.is_some() {
@@ -95,6 +96,13 @@ impl Config {
                 bail!(
                     "agent {name} uses subagent {}, which is not defined",
                     subagent.agent
+                );
+            }
+            let forks = |sub: &&Subagent| sub.context == Context::Fork && sub.agent != *name;
+            if let Some(fork) = agent.subagents.iter().find(forks) {
+                bail!(
+                    "agent {name} forks {}: a fork keeps {name}'s config",
+                    fork.agent
                 );
             }
             if agent.worker != "default" && !config.worker.contains_key(&agent.worker) {
