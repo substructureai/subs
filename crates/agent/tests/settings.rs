@@ -3,7 +3,6 @@ mod support;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use actor_host::Blobs;
 
@@ -55,11 +54,7 @@ fn tool(name: &str, schema: &str) -> Tool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn equal_settings_have_one_hash_however_they_are_written() {
-    let server = |url| McpServer {
-        url,
-        headers: Default::default(),
-        timeout: Duration::from_secs(10),
-    };
+    let server = |url: String| McpServer::new(&url);
     let one = mcp::serve_tools(vec!["b".into(), "a".into()]).await;
     let two = mcp::serve_tools(vec!["d".into(), "c".into()]).await;
     let manifest = Manifest {

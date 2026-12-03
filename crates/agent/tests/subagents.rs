@@ -261,11 +261,7 @@ async fn a_forked_subagent_counts_what_its_parents_path_has_shown() {
         mcp: vec!["files".into()],
         ..agent("claude-opus-5-5", "You lead.", &[("lead", Context::Fork)])
     };
-    let server = McpServer {
-        url: mcp::serve().await,
-        headers: Default::default(),
-        timeout: Duration::from_secs(10),
-    };
+    let server = McpServer::new(&mcp::serve().await);
     let manifest = Manifest {
         mcp: HashMap::from([("files".into(), server)]),
         ..manifest(&provider.url, HashMap::from([("lead".into(), lead)]))

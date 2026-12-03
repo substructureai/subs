@@ -65,16 +65,22 @@ impl ServerHandler for Files {
     }
 }
 
-/// Tools that answer nothing, by name.
+/// Tools that answer nothing, by name, of a server that may say what it
+/// is for.
 #[derive(Clone)]
 struct Named {
     tool_router: ToolRouter<Self>,
+    instructions: Option<String>,
 }
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Named {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        let info = ServerInfo::new(ServerCapabilities::builder().enable_tools().build());
+        match &self.instructions {
+            Some(instructions) => info.with_instructions(instructions),
+            None => info,
+        }
     }
 }
 
@@ -88,6 +94,13 @@ pub async fn serve() -> String {
 
 /// Serves tools named `names` on a local port, and returns its URL.
 pub async fn serve_tools(names: Vec<String>) -> String {
+    serve_saying(names, None).await
+}
+
+/// Serves tools named `names` of a server whose instructions are
+/// `instructions` on a local port, and returns its URL.
+pub async fn serve_saying(names: Vec<String>, instructions: Option<&str>) -> String {
+    let instructions = instructions.map(str::to_owned);
     on_a_port(move || {
         let mut tool_router = ToolRouter::new();
         for name in &names {
@@ -96,7 +109,10 @@ pub async fn serve_tools(names: Vec<String>) -> String {
             let tool = Tool::new(name.clone(), format!("Does {name}."), schema);
             tool_router.add_route(ToolRoute::new(tool, String::new));
         }
-        Named { tool_router }
+        Named {
+            tool_router,
+            instructions: instructions.clone(),
+        }
     })
     .await
 }

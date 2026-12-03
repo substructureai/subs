@@ -108,7 +108,7 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
             } => {
                 calls.push(json!({"id": id, "type": "function", "function": {"name": name, "arguments": arguments}}));
             }
-            Sent::Reasoning { .. } => {}
+            Sent::Reasoning { .. } | Sent::ToolReference(_) => {}
         }
     }
     let mut files = Vec::new();

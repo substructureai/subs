@@ -208,11 +208,7 @@ async fn a_branch_keeps_the_tools_an_mcp_server_had_and_a_gone_one_fails() {
     ])
     .await;
     let before = mcp::serve_tools(vec!["keep".into(), "drop".into()]).await;
-    let server = |url: String| McpServer {
-        url,
-        headers: Default::default(),
-        timeout: std::time::Duration::from_secs(10),
-    };
+    let server = |url: String| McpServer::new(&url);
     let with_tools = Agent {
         mcp: vec!["tools".into()],
         ..agent("You use tools.")

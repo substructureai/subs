@@ -5,8 +5,8 @@ use actor_host::Blobs;
 use crate::attachment::{File, file, output};
 use crate::error::say;
 use crate::{
-    Agent, Catalog, Closed, Limits, McpExecutor, Message, ModelCall, Part, Role, Settings,
-    Subagent, SubagentTools, Tool, subagent_tools,
+    Agent, Catalog, Closed, Limits, McpExecutor, McpServer, Message, ModelCall, Part, Role,
+    Settings, Subagent, SubagentTools, Tool, subagent_tools,
 };
 
 /// What workers are built from: settings and models' limits by name,
@@ -40,9 +40,10 @@ impl Toolbox {
         Ok(profile.limits(&agent.llm, &agent.model))
     }
 
-    /// `agent`'s settings: its prompt, effort, cache TTL, MCP servers'
-    /// tools, and `max_tokens`, by default its model's most, as `limits`
-    /// says. Refused if its model does not take its cache TTL.
+    /// `agent`'s settings: its [`system`](Self::system) text, effort,
+    /// cache TTL, MCP servers' [`tools`](Self::tools), and `max_tokens`, by
+    /// default its model's most, as `limits` says. Refused if its model
+    /// does not take its cache TTL, or two tools have one name.
     pub async fn settings(&self, agent: &Agent, limits: &Limits) -> Result<Settings, String> {
         if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &limits.cache)
             && !cache.contains(ttl)
@@ -51,7 +52,7 @@ impl Toolbox {
             return Err(format!("{model} takes cache_ttl {cache}, not {ttl}"));
         }
         let mut settings = Settings {
-            system: agent.system.clone(),
+            system: self.system(agent).await?,
             max_tokens: agent.max_tokens.or(limits.max_output),
             effort: agent.effort.clone(),
             cache_ttl: agent.cache_ttl.clone(),
@@ -60,11 +61,58 @@ impl Toolbox {
         let mut servers = agent.mcp.clone();
         servers.sort();
         for server in servers {
-            for tool in self.mcp.tools(&server).await? {
+            for tool in self.tools(&server).await? {
                 settings.offer(tool)?;
             }
         }
         Ok(settings)
+    }
+
+    /// The tools of MCP server `name`, as its settings say: those it
+    /// `include`s, or all, but those it `exclude`s, each named with its
+    /// `prefix`.
+    pub async fn tools(&self, name: &str) -> Result<Vec<Tool>, String> {
+        let server = self.server(name).await?;
+        let tools = self.mcp.tools(name).await?.into_iter().filter(|tool| {
+            (server.include.is_empty() || server.include.contains(&tool.name))
+                && !server.exclude.contains(&tool.name)
+        });
+        let named = tools.map(|tool| match &server.prefix {
+            Some(prefix) => Tool {
+                name: format!("{prefix}{}", tool.name),
+                original: Some(tool.name.clone()),
+                ..tool
+            },
+            None => tool,
+        });
+        Ok(named.collect())
+    }
+
+    /// `agent`'s system text, then a section that lists each of its MCP
+    /// servers with what it is for: its `description`, or else what it
+    /// said of itself. A server with neither is left out.
+    pub async fn system(&self, agent: &Agent) -> Result<String, String> {
+        let mut servers = agent.mcp.clone();
+        servers.sort();
+        let mut listed = Vec::new();
+        for name in servers {
+            let about = match self.server(&name).await?.description {
+                Some(description) => Some(description),
+                None => self.mcp.instructions(&name).await?,
+            };
+            if let Some(about) = about {
+                listed.push(format!("- {name}: {}", about.trim()));
+            }
+        }
+        let section = (!listed.is_empty()).then(|| format!("MCP servers:\n{}", listed.join("\n")));
+        let parts = [Some(agent.system.clone()), section].into_iter().flatten();
+        let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
+        Ok(parts.join("\n\n"))
+    }
+
+    async fn server(&self, name: &str) -> Result<McpServer, String> {
+        let server = self.catalog.mcp(name).await?;
+        server.ok_or_else(|| format!("no mcp server is named {name}"))
     }
 
     /// The tools that call `agent`'s subagents, as [`subagent_tools`]

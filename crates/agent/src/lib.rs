@@ -12,8 +12,9 @@
 //! reuse or replace any of them: [`Worker::turn`] is how they fit.
 //!
 //! A tool names the kind of call that runs it: `mcp` for MCP tools,
-//! `files` for file tools, `branch` for subagents, or a custom worker's
-//! own kind and executor.
+//! `files` for file tools, `tool_search` for the search of deferred tools,
+//! `branch` for subagents, `client` for a client's own, which the client
+//! closes, or a custom worker's own kind and executor.
 
 mod anthropic;
 mod attachment;
@@ -36,6 +37,7 @@ mod remote;
 mod render;
 mod reply;
 mod rules;
+mod search;
 mod subagent;
 mod toolbox;
 mod turn;
@@ -49,7 +51,7 @@ pub use catalog::{
     Agent, Base, Catalog, Headers, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker, Secret,
 };
 pub use compact::{SUMMARISE, compacted, summarise};
-pub use config::Config;
+pub use config::{CLIENT, Config};
 pub use error::Error;
 pub use executors::{AgentExecutors, TIMER, executors};
 pub use files::{FILES, FilesExecutor};
@@ -61,6 +63,7 @@ pub use profile::{Input, Limits, Price, Profile};
 pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use rules::Rules;
+pub use search::{SearchExecutor, TOOL_SEARCH, search, tool_search};
 pub use subagent::{Context, Mode, Subagent, SubagentTools, WAIT, subagent_tools};
 pub use toolbox::Toolbox;
 pub use turn::{Actions, Closed, Turn, command, path, said, summarises, user};

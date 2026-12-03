@@ -6,8 +6,8 @@ use substructure::{Command, NodeId};
 
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, Agent, Config, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
-    compacted, path, read_attachment, summarise, summarises, user,
+    Actions, Agent, CLIENT, Config, Message, ModelCall, Rules, SUMMARISE, Toolbox, Turn, command,
+    compacted, path, read_attachment, summarise, summarises, tool_search, user,
 };
 
 /// What the summary of a path cut short by an overflow says of the rest.
@@ -22,7 +22,9 @@ const LEFT_OUT: &str = "It leaves out the last steps, which made the conversatio
 /// compacted. So a catalog edit or an MCP server's new tools reach new
 /// branches only. An agent whose text has a limit offers
 /// `read_attachment`, and on a branch less deep than `max_depth`, or forked
-/// from its caller's path, its subagents.
+/// from its caller's path, its subagents. A branch's client's tools join
+/// them. On a model that takes deferred tools, the tools its agent defers
+/// are, and `tool_search` finds them.
 pub struct Worker(pub Toolbox);
 
 /// The default worker's state on a branch.
@@ -118,8 +120,9 @@ impl Worker {
 
     /// Merges `change` into the branch's config. The settings `state`
     /// keeps take the system text and effort `change` names, as `agent`
-    /// has them with it, and keep the rest. An llm or model it names makes
-    /// them again at the next model call.
+    /// has them with it, and the client's tools it names, and keep the
+    /// rest. An llm or model it names makes them again at the next model
+    /// call.
     pub async fn configure(
         &self,
         agent: &str,
@@ -131,10 +134,16 @@ impl Worker {
             let agent = config.apply(self.0.agent(agent).await?)?;
             let mut settings = self.0.load(kept).await?;
             if change.get("system").is_some() {
-                settings.system = agent.system;
+                settings.system = self.0.system(&agent).await?;
             }
             if change.get("effort").is_some() {
                 settings.effort = agent.effort;
+            }
+            if change.get("tools").is_some() {
+                settings.tools.retain(|tool| tool.kind != CLIENT);
+                for tool in config.tools()? {
+                    settings.offer(tool)?;
+                }
             }
             state.settings = Some(self.0.store(&settings).await?);
         }
@@ -165,6 +174,9 @@ impl Worker {
                 };
                 let rules = Rules::of(&limits, agent)?;
                 let mut settings = self.0.settings(agent, &limits).await?;
+                for tool in state.config.tools()? {
+                    settings.offer(tool)?;
+                }
                 if rules.text.is_some() {
                     settings.offer(read_attachment())?;
                 }
@@ -172,6 +184,9 @@ impl Worker {
                     for tool in self.0.subagents(agent, rules.subagent_tools).await? {
                         settings.offer(tool)?;
                     }
+                }
+                if limits.defer_loading == Some(true) && settings.defer(&agent.defer) {
+                    settings.offer(tool_search())?;
                 }
                 (rules, self.0.store(&settings).await?)
             }

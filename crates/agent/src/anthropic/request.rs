@@ -59,7 +59,7 @@ pub fn render(
         "" => Vec::new(),
         text => vec![json!({"type": "text", "text": text})],
     };
-    let mut tools: Vec<Value> = settings.tools.iter().map(Tool::seen).collect();
+    let mut tools: Vec<Value> = settings.tools.iter().map(seen).collect();
     let mut messages = turns(path, &target.binding, contents)?;
     for (at, turn) in messages.iter().enumerate() {
         let after_user = at > 0 && messages[at - 1].role == "user";
@@ -86,7 +86,8 @@ pub fn render(
         }
     }
     breakpoint(system.last_mut(), &cache);
-    breakpoint(tools.last_mut(), &cache);
+    let loaded = settings.tools.iter().rposition(|tool| !tool.defer);
+    breakpoint(loaded.and_then(|at| tools.get_mut(at)), &cache);
 
     let request = Request {
         model: &call.model,
@@ -105,6 +106,15 @@ pub fn render(
         messages,
     };
     Ok(serde_json::to_vec(&request).expect("a request serializes"))
+}
+
+/// A deferred tool is marked so; it takes no breakpoint.
+fn seen(tool: &Tool) -> Value {
+    let mut seen = tool.seen();
+    if tool.defer {
+        seen["defer_loading"] = json!(true);
+    }
+    seen
 }
 
 fn breakpoint(block: Option<&mut Value>, cache: &Value) {
@@ -204,6 +214,7 @@ fn blocks<'a>(
                 binding: made,
             } if made.is_none_or(|made| made == binding) => block.clone(),
             Sent::Reasoning { .. } => return None,
+            Sent::ToolReference(name) => json!({"type": "tool_reference", "tool_name": name}),
         }))
     });
     Ok(blocks.collect())

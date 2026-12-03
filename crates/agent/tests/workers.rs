@@ -216,11 +216,7 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
         workers: [("default".into(), json!({"max_inline": 10}))].into(),
         ..Agent::new("claude", model(Provider::Anthropic))
     };
-    let mcp = mcp.map(|url| McpServer {
-        url,
-        headers: Default::default(),
-        timeout: Duration::from_secs(10),
-    });
+    let mcp = mcp.map(|url| McpServer::new(&url));
     Manifest {
         agents: HashMap::from([("default".into(), agent)]),
         llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),

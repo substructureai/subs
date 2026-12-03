@@ -56,6 +56,18 @@ impl Settings {
         Ok(())
     }
 
+    /// Defers each tool `names` names, by its name or its MCP server's.
+    /// Whether any is.
+    pub fn defer(&mut self, names: &[String]) -> bool {
+        let mut any = false;
+        for tool in &mut self.tools {
+            let named = |name: &String| *name == tool.name || tool.server.as_ref() == Some(name);
+            tool.defer = names.iter().any(named);
+            any |= tool.defer;
+        }
+        any
+    }
+
     /// The settings stored as `hash`.
     pub async fn load(blobs: &dyn Blobs, hash: &str) -> Result<Self, String> {
         serde_json::from_slice(&stored(blobs, hash).await?).map_err(say)
@@ -96,6 +108,12 @@ pub struct Tool {
     /// The MCP server that offers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// The name its server gives it, if the model is sent another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+    /// Its definition is loaded only once a search finds it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer: bool,
     /// The subagents a `branch` tool may start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<Subagent>,
@@ -119,6 +137,8 @@ impl Tool {
             input_schema,
             kind: kind.into(),
             server: None,
+            original: None,
+            defer: false,
             subagents: Vec::new(),
         }
     }

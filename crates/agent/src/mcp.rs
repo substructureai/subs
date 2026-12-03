@@ -45,6 +45,8 @@ struct Server {
     session: Mutex<Arc<Session>>,
     /// Its tools, as listed when it connected.
     tools: Vec<Tool>,
+    /// What it said of itself when it connected.
+    instructions: Option<String>,
 }
 
 type Session = RunningService<RoleClient, ClientInfo>;
@@ -62,6 +64,11 @@ impl McpExecutor {
     /// The tools of server `name`.
     pub async fn tools(&self, name: &str) -> Result<Vec<Tool>, String> {
         Ok(self.server(name).await?.tools.clone())
+    }
+
+    /// What server `name` said of itself.
+    pub async fn instructions(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.server(name).await?.instructions.clone())
     }
 
     /// Server `name`, connected with its settings in the catalog.
@@ -90,10 +97,14 @@ impl McpExecutor {
                 ..Tool::new(&tool.name, description, schema, MCP)
             }
         });
+        let instructions = session
+            .peer_info()
+            .and_then(|info| info.instructions.clone());
         let server = Arc::new(Server {
             settings,
             session: Mutex::new(Arc::new(session)),
             tools: tools.collect(),
+            instructions,
         });
         let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
         servers.insert(name.to_owned(), server.clone());

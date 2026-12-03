@@ -61,6 +61,7 @@ pub enum Sent<'a> {
         block: &'a Value,
         binding: Option<&'a str>,
     },
+    ToolReference(&'a str),
 }
 
 /// The parts of `content` a model is shown, with their bytes from
@@ -100,6 +101,7 @@ pub fn sent<'a>(content: &'a [Part], contents: &'a Contents) -> Result<Vec<Sent<
                 block,
                 binding: binding.as_deref(),
             }),
+            Part::ToolReference { name } => Ok(Sent::ToolReference(name)),
         })
         .collect()
 }

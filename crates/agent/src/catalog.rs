@@ -45,6 +45,10 @@ pub struct Agent {
     /// The MCP servers whose tools it has.
     #[serde(default)]
     pub mcp: Vec<String>,
+    /// The MCP servers and tools whose definitions are loaded only once a
+    /// search finds them, on a model that takes that.
+    #[serde(default)]
+    pub defer: Vec<String>,
     /// The agents it may call.
     #[serde(default)]
     pub subagents: Vec<Subagent>,
@@ -68,6 +72,7 @@ impl Agent {
             max_tokens: None,
             cache_ttl: None,
             mcp: Vec::new(),
+            defer: Vec::new(),
             subagents: Vec::new(),
             worker: default(),
             workers: BTreeMap::new(),
@@ -163,6 +168,33 @@ pub struct McpServer {
     /// The longest connecting, or listing tools, may take.
     #[serde(default = "mcp_timeout", deserialize_with = "duration")]
     pub timeout: Duration,
+    /// What a model is told it is for, if not what it says of itself.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The only tools of its a model is sent, if any are named.
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Tools of its a model is not sent.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// What a model sees before each of its tools' names.
+    #[serde(default)]
+    pub prefix: Option<String>,
+}
+
+impl McpServer {
+    /// A server at `url`, with the usual settings.
+    pub fn new(url: &str) -> Self {
+        Self {
+            url: url.into(),
+            headers: Headers::default(),
+            timeout: mcp_timeout(),
+            description: None,
+            include: Vec::new(),
+            exclude: Vec::new(),
+            prefix: None,
+        }
+    }
 }
 
 fn mcp_timeout() -> Duration {

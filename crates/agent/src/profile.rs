@@ -34,6 +34,9 @@ pub struct Profile {
     /// It takes `system` messages.
     #[serde(default)]
     pub system_messages: Option<bool>,
+    /// It takes tools with `defer_loading`, found by a search.
+    #[serde(default)]
+    pub defer_loading: Option<bool>,
     #[serde(default)]
     pub price: Option<Price>,
 }
@@ -96,6 +99,8 @@ pub struct Limits {
     pub cache: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_messages: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defer_loading: Option<bool>,
 }
 
 impl Limits {
@@ -120,6 +125,7 @@ impl Profile {
             max_request: self.max_request,
             cache: self.cache,
             system_messages: self.system_messages,
+            defer_loading: self.defer_loading,
         }
     }
 
@@ -134,6 +140,7 @@ impl Profile {
             max_request: self.max_request.or(under.max_request),
             cache: self.cache.or(under.cache),
             system_messages: self.system_messages.or(under.system_messages),
+            defer_loading: self.defer_loading.or(under.defer_loading),
             price: self.price.or(under.price),
         }
     }
@@ -189,6 +196,24 @@ const SYSTEM_MESSAGES: [&str; 6] = [
     "claude-haiku-5-5",
 ];
 
+/// The Anthropic models that take tools with `defer_loading`, by id as
+/// for `SYSTEM_MESSAGES`.
+const DEFER_LOADING: [&str; 13] = [
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-mythos-preview",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-haiku-5-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+];
+
 /// `profile` with what each provider's API takes of `model`, as its
 /// documentation says. Anthropic needs `max_tokens`, and every current
 /// model takes 64,000. OpenAI's takes PDFs with any model that takes
@@ -200,6 +225,7 @@ fn with_defaults(provider: Provider, model: &str, mut profile: Profile) -> Profi
             max_request: Some(32 << 20),
             cache: Some(vec!["5m".into(), "1h".into()]),
             system_messages: Some(SYSTEM_MESSAGES.iter().any(|id| model.starts_with(id))),
+            defer_loading: Some(DEFER_LOADING.iter().any(|id| model.starts_with(id))),
             ..Profile::default()
         }),
         Provider::Openai => {

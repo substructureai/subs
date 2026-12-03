@@ -6,7 +6,10 @@ use substructure::DECIDE;
 
 use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};
-use crate::{Catalog, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor, Toolbox};
+use crate::{
+    Catalog, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor, SearchExecutor,
+    TOOL_SEARCH, Toolbox,
+};
 
 pub const TIMER: &str = "timer";
 
@@ -21,7 +24,7 @@ pub struct AgentExecutors {
     client: Client,
 }
 
-/// The executors of timers; of model, MCP and file calls on `catalog` and
+/// The executors of timers; of model, MCP, file and tool search calls on `catalog` and
 /// `blobs`, with text over `max_text_part` bytes in a tool's output kept
 /// in `blobs`; of decisions, by the default worker, `worker` made from their
 /// toolbox, or a remote one; and of any other kind the catalog names a
@@ -52,6 +55,7 @@ pub fn executors(
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
         (MCP.to_owned(), mcp),
         (FILES.to_owned(), Arc::new(files)),
+        (TOOL_SEARCH.to_owned(), Arc::new(SearchExecutor)),
         (DECIDE.to_owned(), Arc::new(decide)),
         (TIMER.to_owned(), Arc::new(Timer)),
     ]);

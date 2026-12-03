@@ -406,9 +406,8 @@ async fn an_agent_changed_in_the_catalog_runs_as_changed_from_the_next_turn() {
 /// tools of all of them.
 fn on_mcp(provider: &str, url: &str, names: &[&str]) -> Manifest {
     let server = McpServer {
-        url: url.into(),
         headers: Headers([("authorization".into(), "Bearer secret".into())].into()),
-        timeout: Duration::from_secs(10),
+        ..McpServer::new(url)
     };
     let mcp = names.iter().map(|name| (name.to_string(), server.clone()));
     let agent = agent("claude", "claude-opus-5-5", names);
@@ -889,11 +888,7 @@ async fn model_calls_name_their_settings_by_hash_and_share_the_cache() {
     let provider = serve(vec![asks(&both), answer("Both.")]).await;
     let names = (0..50).map(|n| format!("tool_{n:02}")).collect();
     let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
-    let many = McpServer {
-        url: mcp::serve_tools(names).await,
-        headers: Default::default(),
-        timeout: Duration::from_secs(10),
-    };
+    let many = McpServer::new(&mcp::serve_tools(names).await);
     manifest.mcp.insert("many".into(), many);
     let agent = manifest.agents.get_mut("default").unwrap();
     agent.mcp.push("many".into());
