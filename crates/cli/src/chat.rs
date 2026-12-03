@@ -37,7 +37,7 @@ pub async fn chat(
     writeln!(out, "session {session}")?;
     let url = url.trim_end_matches('/');
     let session = Session {
-        http: Client::new(),
+        http: Client::builder().build()?,
         url: format!("{url}/sessions/{session}"),
         blobs: format!("{url}/blobs"),
     };

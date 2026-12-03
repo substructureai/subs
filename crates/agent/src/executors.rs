@@ -34,21 +34,22 @@ pub fn executors(
     max_text_part: u64,
     max_reply: u64,
     worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
-) -> AgentExecutors {
+) -> Result<AgentExecutors, reqwest::Error> {
+    let http = reqwest::Client::builder().build()?;
     let mcp = Arc::new(McpExecutor::new(
         catalog.clone(),
         blobs.clone(),
         max_text_part,
     ));
-    let profiles = Arc::new(Profiles::new(catalog.clone(), reqwest::Client::new()));
+    let profiles = Arc::new(Profiles::new(catalog.clone(), http.clone()));
     let toolbox = Toolbox::new(
         catalog.clone(),
         blobs.clone(),
         mcp.clone(),
         profiles.clone(),
     );
-    let model = ModelExecutor::new(catalog.clone(), blobs.clone(), profiles);
-    let client = Client::new(max_reply);
+    let model = ModelExecutor::new(catalog.clone(), blobs.clone(), profiles, http);
+    let client = Client::new(max_reply)?;
     let decide = DecideExecutor {
         default: worker(toolbox),
         catalog: catalog.clone(),
@@ -62,13 +63,13 @@ pub fn executors(
         (DECIDE.to_owned(), Arc::new(decide)),
         (TIMER.to_owned(), Arc::new(Timer)),
     ]);
-    AgentExecutors {
+    Ok(AgentExecutors {
         built_in,
         catalog,
         blobs,
         max_text_part,
         client,
-    }
+    })
 }
 
 #[async_trait]

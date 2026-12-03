@@ -30,9 +30,12 @@ enum Cli {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    match Cli::parse() {
+fn main() -> Result<()> {
+    tokio::runtime::Runtime::new()?.block_on(run(Cli::parse()))
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    match cli {
         Cli::Serve { config } => {
             let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
             let logs = tracing_subscriber::fmt().with_env_filter(filter);

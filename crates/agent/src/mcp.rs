@@ -1,11 +1,12 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::redirect::Policy;
 use rmcp::ServiceError;
 use rmcp::model::{
     AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock, ImageContent,
@@ -67,7 +68,12 @@ impl McpExecutor {
     async fn server(&self, name: &str) -> Result<Arc<Server>, String> {
         let settings = self.catalog.mcp(name).await?;
         let settings = settings.ok_or_else(|| format!("no mcp server is named {name}"))?;
-        let kept = self.servers.lock().unwrap().get(name).cloned();
+        let kept = self
+            .servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned();
         if let Some(server) = kept.filter(|server| server.settings == settings) {
             return Ok(server);
         }
@@ -89,7 +95,7 @@ impl McpExecutor {
             session: Mutex::new(Arc::new(session)),
             tools: tools.collect(),
         });
-        let mut servers = self.servers.lock().unwrap();
+        let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
         servers.insert(name.to_owned(), server.clone());
         Ok(server)
     }
@@ -184,11 +190,15 @@ impl Executor for McpExecutor {
 impl Server {
     /// Reopens the connection once if it dropped.
     async fn call(&self, params: CallToolRequestParams) -> Result<CallToolResult, String> {
-        let session = self.session.lock().unwrap().clone();
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         match session.call_tool(params.clone()).await {
             Err(ServiceError::TransportClosed | ServiceError::TransportSend(_)) => {
                 let session = Arc::new(open(&self.settings).await?);
-                *self.session.lock().unwrap() = session.clone();
+                *self.session.lock().unwrap_or_else(PoisonError::into_inner) = session.clone();
                 session.call_tool(params).await.map_err(say)
             }
             result => result.map_err(say),
@@ -209,7 +219,11 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
     }
     let config = StreamableHttpClientTransportConfig::with_uri(settings.url.as_str())
         .custom_headers(headers);
-    let transport = StreamableHttpClientTransport::from_config(config);
+    let http = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .redirect(Policy::none())
+        .build();
+    let transport = StreamableHttpClientTransport::with_client(http.map_err(say)?, config);
     let lifecycle = ClientLifecycleMode::Auto {
         preferred_versions: vec![PREFERRED, LEGACY],
         legacy_version: Some(LEGACY),

@@ -27,12 +27,11 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(max_reply: u64) -> Self {
-        let http = reqwest::Client::builder().redirect(Policy::none()).build();
-        Self {
-            http: http.expect("a client with no redirects"),
-            max_reply,
-        }
+    pub fn new(max_reply: u64) -> Result<Self, reqwest::Error> {
+        let http = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .build()?;
+        Ok(Self { http, max_reply })
     }
 
     /// Posts `body` to a remote, `what`, until it answers or `deadline`

@@ -17,7 +17,7 @@ pub async fn serve(
     let blobs = Arc::new(SqliteBlobs::open(&config.database, config.max_blob)?);
     let worker = |toolbox| Arc::new(Worker(toolbox)) as Arc<dyn Executor>;
     let (max_text_part, max_blob) = (config.max_text_part, config.max_blob);
-    let executors = executors(catalog, blobs.clone(), max_text_part, max_blob, worker);
+    let executors = executors(catalog, blobs.clone(), max_text_part, max_blob, worker)?;
     let host = Host::start(&config.database, executors)?;
     tracing::info!(address = %listener.local_addr()?, "serving");
     axum::serve(listener, router(host, blobs, config.max_blob)).await?;

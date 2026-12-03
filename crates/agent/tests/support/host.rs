@@ -38,7 +38,7 @@ pub fn host_with(
     worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
     more: Vec<(&str, Arc<dyn Executor>)>,
 ) -> Arc<Host> {
-    let usual = executors(catalog, blobs(dir), MAX_TEXT_PART, MAX_BLOB, worker);
+    let usual = executors(catalog, blobs(dir), MAX_TEXT_PART, MAX_BLOB, worker).unwrap();
     let more = more.into_iter().map(|(kind, run)| (kind.to_owned(), run));
     let executors = Over(more.collect(), usual);
     Host::start(dir.join("sessions.db"), executors).unwrap()

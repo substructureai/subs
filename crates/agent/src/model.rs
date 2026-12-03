@@ -55,9 +55,14 @@ impl Failed {
 }
 
 impl ModelExecutor {
-    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, profiles: Arc<Profiles>) -> Self {
+    pub fn new(
+        catalog: Arc<dyn Catalog>,
+        blobs: Arc<dyn Blobs>,
+        profiles: Arc<Profiles>,
+        http: reqwest::Client,
+    ) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http,
             catalog,
             blobs,
             profiles,

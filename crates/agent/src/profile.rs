@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::{RequestBuilder, Url};
@@ -103,7 +103,12 @@ impl Profiles {
     async fn found(&self, llm: &Llm, model: &str) -> Profile {
         let key = (llm.url().to_owned(), model.to_owned());
         let defaults = defaults(llm.provider);
-        match self.found.lock().unwrap().get(&key) {
+        match self
+            .found
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+        {
             Some(Ok(found)) => return found.clone(),
             Some(Err(failed)) if failed.elapsed() < RETRY => return defaults,
             _ => {}
@@ -115,7 +120,10 @@ impl Profiles {
             tracing::warn!(model, url, "could not look the model up: {reason}");
             Instant::now()
         });
-        self.found.lock().unwrap().insert(key, found.clone());
+        self.found
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, found.clone());
         found.unwrap_or(defaults)
     }
 
