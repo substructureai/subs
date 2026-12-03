@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use subs_v2::Config;
-use substructure_agent::{Base, Catalog, Context, Input, Mode, Profile, Provider, Subagent};
+use substructure_agent::{Base, Catalog, Context, Input, Mode, Price, Profile, Provider, Subagent};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
@@ -55,11 +55,21 @@ url = "http://localhost:8931/mcp"
 headers = { authorization = "Bearer token" }
 timeout = "30s"
 
-[model."claude-opus-5-5"]
+[llm.claude.model."claude-opus-5-5"]
 context = 200000
 inputs = ["text", "pdf"]
 max_image = "1MB"
 cache = ["5m"]
+price = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 }
+
+[llm.local]
+provider = "openai"
+base_url = "http://gpu-box:8000/v1"
+
+[llm.local.model."qwen3-coder"]
+context = 128000
+inputs = ["text"]
+price = { input = 0, output = 0 }
 "#;
 
 /// The example, in a directory with its prompt.
@@ -126,7 +136,7 @@ fn the_example_parses() {
     assert_eq!(files.url, "http://localhost:8931/mcp");
     assert_eq!(files.headers.0["authorization"], "Bearer token");
     assert_eq!(files.timeout, Duration::from_secs(30));
-    let opus = &config.model["claude-opus-5-5"];
+    let opus = &claude.models["claude-opus-5-5"];
     assert_eq!(
         *opus,
         Profile {
@@ -134,9 +144,23 @@ fn the_example_parses() {
             inputs: Some(vec![Input::Text, Input::Pdf]),
             max_image: Some(1 << 20),
             cache: Some(vec!["5m".into()]),
+            price: Some(Price {
+                input: Some(4.0),
+                output: Some(20.0),
+                cache_read: Some(0.4),
+                cache_write: Some(5.0),
+            }),
             ..Profile::default()
         }
     );
+    let local = &config.llm["local"];
+    let free = Price {
+        input: Some(0.0),
+        output: Some(0.0),
+        ..Price::default()
+    };
+    assert_eq!(local.models["qwen3-coder"].price, Some(free));
+    assert_eq!(local.profile("qwen3-coder"), local.models["qwen3-coder"]);
 }
 
 #[test]
@@ -252,8 +276,8 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
     );
     assert!(format!("{claude:?}").contains(r#"key: "***""#));
     let opus = manifest.model("claude", "claude-opus-5-5").await.unwrap();
-    assert_eq!(opus.and_then(|opus| opus.context), Some(200_000));
-    assert_eq!(manifest.model("gpt", "gpt-5.1").await.unwrap(), None);
+    assert_eq!(opus.context, Some(200_000));
+    assert_eq!(opus.max_output, Some(128_000));
     let missing = manifest.llm("gpt").await.err().unwrap();
     assert_eq!(missing.to_string(), "the llm gpt needs OPENAI_API_KEY set");
 }

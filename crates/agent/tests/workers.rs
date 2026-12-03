@@ -41,7 +41,8 @@ impl ShowAll {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
         let agent = self.0.agent(&turn.branch.worker).await?;
-        let settings = self.0.settings(&agent).await?;
+        let profile = self.0.profile(&agent).await?;
+        let settings = self.0.settings(&agent, &profile).await?;
         let call = self.0.model_call(&agent, &settings, &run.session);
         let call = call.await?;
         let mut actions = Actions::new(&turn);
@@ -82,7 +83,8 @@ impl SearchBig {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
         let agent = self.toolbox.agent(&turn.branch.worker).await?;
-        let mut settings = self.toolbox.settings(&agent).await?;
+        let profile = self.toolbox.profile(&agent).await?;
+        let mut settings = self.toolbox.settings(&agent, &profile).await?;
         settings.offer(search_file(self.kind))?;
         let call = self.toolbox.model_call(&agent, &settings, &run.session);
         let call = call.await?;
@@ -162,7 +164,8 @@ impl AskFirst {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
         let agent = self.0.agent(&turn.branch.worker).await?;
-        let settings = self.0.settings(&agent).await?;
+        let profile = self.0.profile(&agent).await?;
+        let settings = self.0.settings(&agent, &profile).await?;
         let call = self.0.model_call(&agent, &settings, &run.session);
         let call = call.await?;
         let asking = |tool: &Tool| Tool {

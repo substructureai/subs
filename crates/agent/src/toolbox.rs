@@ -5,35 +5,27 @@ use actor_host::Blobs;
 use crate::attachment::{File, file, output};
 use crate::error::say;
 use crate::{
-    Agent, Catalog, Closed, McpExecutor, Message, ModelCall, Part, Profile, Profiles, Role,
-    Settings, Subagent, SubagentTools, Tool, subagent_tools,
+    Agent, Catalog, Closed, McpExecutor, Message, ModelCall, Part, Profile, Role, Settings,
+    Subagent, SubagentTools, Tool, subagent_tools,
 };
 
-/// What workers are built from: settings by name, models' profiles, MCP
-/// servers' tools, and the blobs.
+/// What workers are built from: settings and models' profiles by name,
+/// MCP servers' tools, and the blobs.
 #[derive(Clone)]
 pub struct Toolbox {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
     mcp: Arc<McpExecutor>,
-    profiles: Arc<Profiles>,
 }
 
 impl Toolbox {
     /// `mcp` lists servers' tools, and is best the executor that runs
-    /// `mcp` calls, so they share connections; `profiles` is best the
-    /// model executor's, so a model is looked up once.
-    pub fn new(
-        catalog: Arc<dyn Catalog>,
-        blobs: Arc<dyn Blobs>,
-        mcp: Arc<McpExecutor>,
-        profiles: Arc<Profiles>,
-    ) -> Self {
+    /// `mcp` calls, so they share connections.
+    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, mcp: Arc<McpExecutor>) -> Self {
         Self {
             catalog,
             blobs,
             mcp,
-            profiles,
         }
     }
 
@@ -42,16 +34,15 @@ impl Toolbox {
         agent.ok_or_else(|| format!("no agent is named {name}"))
     }
 
-    /// The profile of `agent`'s model.
+    /// The profile of `agent`'s model, as the catalog has it now.
     pub async fn profile(&self, agent: &Agent) -> Result<Profile, String> {
-        self.profiles.profile(&agent.llm, &agent.model).await
+        self.catalog.model(&agent.llm, &agent.model).await
     }
 
     /// `agent`'s settings: its prompt, effort, cache TTL, MCP servers'
-    /// tools, and `max_tokens`, by default its model's most. Refused if
-    /// its model does not take its cache TTL.
-    pub async fn settings(&self, agent: &Agent) -> Result<Settings, String> {
-        let profile = self.profile(agent).await?;
+    /// tools, and `max_tokens`, by default its model's most, as `profile`
+    /// says. Refused if its model does not take its cache TTL.
+    pub async fn settings(&self, agent: &Agent, profile: &Profile) -> Result<Settings, String> {
         if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &profile.cache)
             && !cache.contains(ttl)
         {

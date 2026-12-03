@@ -1,17 +1,14 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::LazyLock;
 
-use reqwest::{RequestBuilder, Url};
-use serde::Deserialize;
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::say;
-use crate::units::some_size;
-use crate::{Catalog, Llm, Provider};
+use crate::units::{some_bytes, some_size};
+use crate::{Llm, Provider, Usage};
 
 /// What a model is, as far as it is known. It only describes it.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     /// Its context window, in tokens.
@@ -23,25 +20,54 @@ pub struct Profile {
     #[serde(default)]
     pub inputs: Option<Vec<Input>>,
     /// The largest image it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size")]
+    #[serde(default, deserialize_with = "some_size", serialize_with = "some_bytes")]
     pub max_image: Option<u64>,
     /// The largest PDF it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size")]
+    #[serde(default, deserialize_with = "some_size", serialize_with = "some_bytes")]
     pub max_pdf: Option<u64>,
     /// The largest request it takes, in bytes.
-    #[serde(default, deserialize_with = "some_size")]
+    #[serde(default, deserialize_with = "some_size", serialize_with = "some_bytes")]
     pub max_request: Option<u64>,
     /// The cache TTLs it takes, such as `5m` and `1h`.
     #[serde(default)]
     pub cache: Option<Vec<String>>,
+    #[serde(default)]
+    pub price: Option<Price>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Input {
     Text,
     Image,
     Pdf,
+}
+
+/// Dollars per million tokens of each count in [`Usage`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+}
+
+impl Price {
+    /// What `usage` costs, in dollars, unless a count it has is not priced.
+    pub fn cost(&self, usage: &Usage) -> Option<f64> {
+        let counts = [
+            (usage.input, self.input),
+            (usage.output, self.output),
+            (usage.cache_read, self.cache_read),
+            (usage.cache_write, self.cache_write),
+        ];
+        let costs = counts.into_iter().map(|(tokens, price)| match tokens {
+            0 => Some(0.0),
+            tokens => Some(tokens as f64 * price? / 1e6),
+        });
+        costs.sum()
+    }
 }
 
 impl Profile {
@@ -51,8 +77,8 @@ impl Profile {
         inputs.is_none_or(|inputs| inputs.contains(&input))
     }
 
-    /// Each field this has, else `under`'s.
-    fn or(self, under: Profile) -> Profile {
+    /// Each field this has, else `under`'s. A price is taken whole.
+    pub fn or(self, under: Profile) -> Profile {
         Profile {
             context: self.context.or(under.context),
             max_output: self.max_output.or(under.max_output),
@@ -61,160 +87,62 @@ impl Profile {
             max_pdf: self.max_pdf.or(under.max_pdf),
             max_request: self.max_request.or(under.max_request),
             cache: self.cache.or(under.cache),
+            price: self.price.or(under.price),
         }
+    }
+
+    /// What is known of `model` on `llm` without asking: what models.dev
+    /// says of it, if `llm`'s URL is a provider models.dev knows, over
+    /// what `llm`'s API takes of any model.
+    pub fn built_in(llm: &Llm, model: &str) -> Profile {
+        let known = provider(llm.url()).and_then(|provider| KNOWN.get(provider)?.get(model));
+        known
+            .map_or_else(Profile::default, from_models_dev)
+            .or(defaults(llm.provider))
     }
 }
 
-/// The longest looking a model up may take.
-const LOOKUP: Duration = Duration::from_secs(10);
-/// How long after a failed lookup a model is looked up again.
-const RETRY: Duration = Duration::from_secs(60);
+/// A copy of models.dev's data on the providers `provider` names.
+static KNOWN: LazyLock<Value> = LazyLock::new(|| {
+    let known = serde_json::from_str(include_str!("../models.json"));
+    known.unwrap_or_default()
+});
 
-/// Models' profiles. Each is its provider's defaults, under what the
-/// provider says of the model, under the catalog's overrides. A provider is
-/// asked the first time a model is used, and its answer kept. A failed
-/// lookup is logged, and tried again when the model is next used, at most
-/// once a minute.
-pub struct Profiles {
-    catalog: Arc<dyn Catalog>,
-    http: reqwest::Client,
-    /// What each provider said of each model, or when asking last failed.
-    found: Mutex<HashMap<(String, String), Result<Profile, Instant>>>,
-}
-
-impl Profiles {
-    pub fn new(catalog: Arc<dyn Catalog>, http: reqwest::Client) -> Self {
-        Self {
-            catalog,
-            http,
-            found: Mutex::default(),
-        }
-    }
-
-    /// The profile of `model` on model block `llm`.
-    pub async fn profile(&self, llm: &str, model: &str) -> Result<Profile, String> {
-        let block = self.catalog.llm(llm).await?;
-        let block = block.ok_or_else(|| format!("no llm is named {llm}"))?;
-        let found = self.found(&block, model).await;
-        let given = self.catalog.model(llm, model).await?;
-        Ok(given.unwrap_or_default().or(found))
-    }
-
-    async fn found(&self, llm: &Llm, model: &str) -> Profile {
-        let key = (llm.url().to_owned(), model.to_owned());
-        let defaults = defaults(llm.provider);
-        match self
-            .found
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
-            Some(Ok(found)) => return found.clone(),
-            Some(Err(failed)) if failed.elapsed() < RETRY => return defaults,
-            _ => {}
-        }
-        let found = self.look_up(llm, model, &defaults).await;
-        let found = found.map(|found| found.or(defaults.clone()));
-        let found = found.map_err(|reason| {
-            let url = llm.url();
-            tracing::warn!(model, url, "could not look the model up: {reason}");
-            Instant::now()
-        });
-        self.found
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, found.clone());
-        found.unwrap_or(defaults)
-    }
-
-    /// What the provider says of `model`: Anthropic and OpenRouter say,
-    /// and OpenAI doesn't.
-    async fn look_up(&self, llm: &Llm, model: &str, defaults: &Profile) -> Result<Profile, String> {
-        let url = llm.url();
-        match llm.provider {
-            Provider::Anthropic => {
-                let request = self.http.get(format!("{url}/models/{model}"));
-                let request = request
-                    .header("x-api-key", &llm.key.0)
-                    .header("anthropic-version", crate::model::VERSION);
-                Ok(from_anthropic(&get(request).await?, defaults))
-            }
-            Provider::Openai if openrouter(url) => {
-                let request = self
-                    .http
-                    .get(format!("{url}/models"))
-                    .bearer_auth(&llm.key.0);
-                let listed = get(request).await?;
-                let models = listed["data"].as_array().into_iter().flatten();
-                let found = models.into_iter().find(|listed| listed["id"] == model);
-                Ok(from_openrouter(found.ok_or("it is not listed")?))
-            }
-            Provider::Openai => Ok(Profile::default()),
-        }
+/// The provider models.dev knows at `url`.
+fn provider(url: &str) -> Option<&'static str> {
+    match Url::parse(url).ok()?.host_str()? {
+        "api.anthropic.com" => Some("anthropic"),
+        "api.openai.com" => Some("openai"),
+        "openrouter.ai" => Some("openrouter"),
+        _ => None,
     }
 }
 
-/// What each provider's models take, as its documentation says.
+fn from_models_dev(known: &Value) -> Profile {
+    let inputs = known["modalities"]["input"].as_array().map(|inputs| {
+        let inputs = inputs.iter().cloned().map(serde_json::from_value);
+        inputs.filter_map(Result::ok).collect()
+    });
+    Profile {
+        context: known["limit"]["context"].as_u64(),
+        max_output: known["limit"]["output"].as_u64(),
+        inputs,
+        price: serde_json::from_value(known["cost"].clone()).ok(),
+        ..Profile::default()
+    }
+}
+
+/// What each provider's API takes of any model, as its documentation
+/// says. Anthropic needs `max_tokens`, and every current model takes
+/// 64,000.
 fn defaults(provider: Provider) -> Profile {
-    use Input::*;
     match provider {
         Provider::Anthropic => Profile {
             max_output: Some(64_000),
-            inputs: Some(vec![Text, Image, Pdf]),
             max_request: Some(32 << 20),
             cache: Some(vec!["5m".into(), "1h".into()]),
             ..Profile::default()
         },
-        Provider::Openai => Profile {
-            inputs: Some(vec![Text, Image, Pdf]),
-            ..Profile::default()
-        },
+        Provider::Openai => Profile::default(),
     }
-}
-
-fn openrouter(url: &str) -> bool {
-    let url = Url::parse(url).ok();
-    let host = url.as_ref().and_then(Url::host_str).unwrap_or_default();
-    host == "openrouter.ai" || host.ends_with(".openrouter.ai")
-}
-
-fn from_anthropic(found: &Value, defaults: &Profile) -> Profile {
-    let no_image = found["capabilities"]["image_input"]["supported"] == false;
-    let inputs = defaults.inputs.as_ref().filter(|_| no_image).map(|inputs| {
-        let inputs = inputs.iter().copied();
-        inputs.filter(|input| *input != Input::Image).collect()
-    });
-    Profile {
-        context: found["max_input_tokens"].as_u64(),
-        max_output: found["max_tokens"].as_u64(),
-        inputs,
-        ..Profile::default()
-    }
-}
-
-/// `file` is a PDF.
-fn from_openrouter(found: &Value) -> Profile {
-    let inputs = found["architecture"]["input_modalities"].as_array();
-    let inputs = inputs.map(|inputs| {
-        let inputs = inputs.iter().filter_map(|input| match input.as_str()? {
-            "text" => Some(Input::Text),
-            "image" => Some(Input::Image),
-            "file" => Some(Input::Pdf),
-            _ => None,
-        });
-        inputs.collect()
-    });
-    Profile {
-        context: found["context_length"].as_u64(),
-        max_output: found["top_provider"]["max_completion_tokens"].as_u64(),
-        inputs,
-        ..Profile::default()
-    }
-}
-
-async fn get(request: RequestBuilder) -> Result<Value, String> {
-    let failed = |error: reqwest::Error| say(error.without_url());
-    let response = request.timeout(LOOKUP).send().await.map_err(failed)?;
-    let response = response.error_for_status().map_err(failed)?;
-    response.json().await.map_err(failed)
 }

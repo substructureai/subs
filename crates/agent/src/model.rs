@@ -12,8 +12,8 @@ use tokio::time::timeout;
 use crate::blob::{shown, stored};
 use crate::error::say;
 use crate::{
-    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Profiles, Provider, Reply,
-    Settings, path, render,
+    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Provider, Reply, Settings,
+    path, render,
 };
 
 /// Runs model calls.
@@ -24,13 +24,13 @@ pub const VERSION: &str = "2023-06-01";
 
 /// Runs `model` calls on the model blocks they name, as the catalog has
 /// them, with their settings and the files on their paths from the blobs.
-/// A request larger than its model takes is refused unsent. OpenAI's API
-/// also serves OpenRouter.
+/// A request larger than its model takes is refused unsent. A call closes
+/// with its token counts, and its cost at its model's price, if the price
+/// covers them. OpenAI's API also serves OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
-    profiles: Arc<Profiles>,
 }
 
 /// Why a try failed, whether another could succeed, how long the
@@ -55,22 +55,17 @@ impl Failed {
 }
 
 impl ModelExecutor {
-    pub fn new(
-        catalog: Arc<dyn Catalog>,
-        blobs: Arc<dyn Blobs>,
-        profiles: Arc<Profiles>,
-        http: reqwest::Client,
-    ) -> Self {
+    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, http: reqwest::Client) -> Self {
         Self {
             http,
             catalog,
             blobs,
-            profiles,
         }
     }
 
-    /// Sends the call's request until it is answered, or fails for good.
-    async fn call(&self, run: &Run) -> Result<Reply, String> {
+    /// Sends the call's request until it is answered, or fails for good,
+    /// and what the answer cost, if its price is known.
+    async fn call(&self, run: &Run) -> Result<(Reply, Option<f64>), String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let llm = self.catalog.llm(&call.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", call.llm))?;
@@ -79,7 +74,7 @@ impl ModelExecutor {
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, &settings, llm.provider, &contents);
         let body = body.map_err(say)?;
-        let profile = self.profiles.profile(&call.llm, &call.model).await?;
+        let profile = self.catalog.model(&call.llm, &call.model).await?;
         if let Some(max) = profile.max_request
             && body.len() as u64 > max
         {
@@ -93,7 +88,10 @@ impl ModelExecutor {
         loop {
             tried += 1;
             let failed = match self.try_once(run, &llm, &body).await {
-                Ok(reply) => return Ok(reply),
+                Ok(reply) => {
+                    let cost = profile.price.and_then(|price| price.cost(&reply.usage));
+                    return Ok((reply, cost));
+                }
                 Err(failed) if failed.retry && tried <= llm.retries => failed,
                 Err(failed) => return Err(failed.reason),
             };
@@ -214,13 +212,19 @@ impl ModelExecutor {
 impl Executor for ModelExecutor {
     async fn run(&self, run: Run) -> Command {
         let close = match self.call(&run).await {
-            Ok(Reply {
-                message,
-                stop,
-                usage,
-            }) => {
+            Ok((
+                Reply {
+                    message,
+                    stop,
+                    usage,
+                },
+                cost,
+            )) => {
                 let mut attributes = serde_json::to_value(usage).expect("plain data");
                 attributes["stop"] = serde_json::to_value(stop).expect("plain data");
+                if let Some(cost) = cost {
+                    attributes["cost"] = Value::from(cost);
+                }
                 Close {
                     body: Some(serde_json::to_value(message).expect("plain data")),
                     attributes: Some(attributes),

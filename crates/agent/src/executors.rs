@@ -6,9 +6,7 @@ use substructure::DECIDE;
 
 use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};
-use crate::{
-    Catalog, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor, Profiles, Toolbox,
-};
+use crate::{Catalog, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor, Toolbox};
 
 pub const TIMER: &str = "timer";
 
@@ -41,14 +39,8 @@ pub fn executors(
         blobs.clone(),
         max_text_part,
     ));
-    let profiles = Arc::new(Profiles::new(catalog.clone(), http.clone()));
-    let toolbox = Toolbox::new(
-        catalog.clone(),
-        blobs.clone(),
-        mcp.clone(),
-        profiles.clone(),
-    );
-    let model = ModelExecutor::new(catalog.clone(), blobs.clone(), profiles, http);
+    let toolbox = Toolbox::new(catalog.clone(), blobs.clone(), mcp.clone());
+    let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);
     let client = Client::new(max_reply)?;
     let decide = DecideExecutor {
         default: worker(toolbox),

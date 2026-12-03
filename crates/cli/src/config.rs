@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use substructure::DECIDE;
 use substructure_agent::{
-    Agent, FILES, Llm, MCP, MODEL, Manifest, McpServer, Profile, Provider, RemoteExecutor,
-    RemoteWorker, Secret, TIMER, size,
+    Agent, FILES, Llm, MCP, MODEL, Manifest, McpServer, Provider, RemoteExecutor, RemoteWorker,
+    Secret, TIMER, size,
 };
 
 #[derive(Debug, Deserialize)]
@@ -26,9 +26,6 @@ pub struct Config {
     pub agent: BTreeMap<String, AgentBlock>,
     #[serde(default)]
     pub mcp: BTreeMap<String, McpServer>,
-    /// Models' profiles over what is found, by model id.
-    #[serde(default)]
-    pub model: BTreeMap<String, Profile>,
     #[serde(default)]
     pub worker: BTreeMap<String, RemoteWorker>,
     /// Remote executors, by the kind of call they run.
@@ -122,7 +119,6 @@ impl Config {
     pub fn manifest(&self, env: impl Fn(&str) -> Option<String>) -> Result<Manifest> {
         let mut manifest = Manifest {
             mcp: self.mcp.clone().into_iter().collect(),
-            models: self.model.clone().into_iter().collect(),
             workers: self.worker.clone().into_iter().collect(),
             executors: self.executor.clone().into_iter().collect(),
             ..Manifest::default()

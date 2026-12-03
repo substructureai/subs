@@ -15,8 +15,8 @@ pub trait Catalog: Send + Sync {
     async fn agent(&self, name: &str) -> Result<Option<Agent>, String>;
     async fn llm(&self, name: &str) -> Result<Option<Llm>, String>;
     async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String>;
-    /// What it says of `model` on model block `llm`, over what is found.
-    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String>;
+    /// The profile of `model` on model block `llm`.
+    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String>;
     async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String>;
     /// The remote executor of calls of `kind`.
     async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String>;
@@ -97,6 +97,9 @@ pub struct Llm {
     /// The variable that holds its key, if not the provider's usual one.
     #[serde(default)]
     pub api_key_env: Option<String>,
+    /// Profiles of its models, by id, over what is built in.
+    #[serde(default, rename = "model")]
+    pub models: BTreeMap<String, Profile>,
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]
     pub key: Secret,
@@ -128,6 +131,7 @@ impl Llm {
             max_retry_wait: max_retry_wait(),
             stream_timeout: stream_timeout(),
             api_key_env: None,
+            models: BTreeMap::new(),
             key: Secret::default(),
         }
     }
@@ -139,6 +143,12 @@ impl Llm {
             Provider::Openai => "https://api.openai.com/v1",
         });
         url.trim_end_matches('/')
+    }
+
+    /// The profile of `model`: its own here, over what is built in.
+    pub fn profile(&self, model: &str) -> Profile {
+        let own = self.models.get(model).cloned().unwrap_or_default();
+        own.or(Profile::built_in(self, model))
     }
 }
 
@@ -231,8 +241,6 @@ pub struct Manifest {
     pub agents: HashMap<String, Agent>,
     pub llms: HashMap<String, Llm>,
     pub mcp: HashMap<String, McpServer>,
-    /// Models' profiles over what is found, by model id, on any block.
-    pub models: HashMap<String, Profile>,
     pub workers: HashMap<String, RemoteWorker>,
     /// Remote executors, by the kind of call they run.
     pub executors: HashMap<String, RemoteExecutor>,
@@ -257,8 +265,10 @@ impl Catalog for Manifest {
         Ok(self.mcp.get(name).cloned())
     }
 
-    async fn model(&self, _llm: &str, model: &str) -> Result<Option<Profile>, String> {
-        Ok(self.models.get(model).cloned())
+    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
+        let block = self.llm(llm).await?;
+        let block = block.ok_or_else(|| format!("no llm is named {llm}"))?;
+        Ok(block.profile(model))
     }
 
     async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {

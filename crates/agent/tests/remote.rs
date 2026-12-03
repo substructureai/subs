@@ -492,7 +492,7 @@ impl Catalog for ExecutorsDown {
         self.0.mcp(name).await
     }
 
-    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String> {
+    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
         self.0.model(llm, model).await
     }
 

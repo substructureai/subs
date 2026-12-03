@@ -37,7 +37,7 @@ impl Catalog for Changing {
         manifest.mcp(name).await
     }
 
-    async fn model(&self, llm: &str, model: &str) -> Result<Option<Profile>, String> {
+    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
         let manifest = self.0.lock().unwrap().clone();
         manifest.model(llm, model).await
     }

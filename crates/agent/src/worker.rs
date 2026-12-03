@@ -70,8 +70,9 @@ impl Worker {
         } else if turn.request.is_some() {
             let agent = self.0.agent(&turn.branch.worker).await?;
             let agent = state.config.apply(agent)?;
-            let rules = Rules::of(&self.0.profile(&agent).await?, &agent)?;
-            let mut settings = self.0.settings(&agent).await?;
+            let profile = self.0.profile(&agent).await?;
+            let rules = Rules::of(&profile, &agent)?;
+            let mut settings = self.0.settings(&agent, &profile).await?;
             if rules.text.is_some() {
                 settings.offer(read_attachment())?;
             }

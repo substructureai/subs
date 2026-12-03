@@ -7,10 +7,8 @@ use std::time::Duration;
 
 use actor_host::Blobs;
 
-use serde_json::{Value, json};
-use substructure_agent::{Agent, Manifest, McpServer, Provider, Settings, Tool, Toolbox};
+use substructure_agent::{Agent, Manifest, McpServer, Profile, Provider, Settings, Tool, Toolbox};
 use support::host::{blobs, toolbox};
-use support::provider::serve_models;
 use support::{Memory, llm, mcp};
 use tempfile::tempdir;
 
@@ -22,28 +20,32 @@ fn agent(mcp: &[&str]) -> Agent {
     }
 }
 
-/// Model block `claude`, on a provider that knows `models`.
-async fn claude_knowing(models: Vec<Value>) -> Manifest {
-    let llm = llm(
-        Provider::Anthropic,
-        &serve_models(Vec::new(), models).await.url,
-    );
+/// Model block `claude`, at a URL whose models nothing is built in for.
+fn claude() -> Manifest {
+    let llm = llm(Provider::Anthropic, "http://127.0.0.1:1/v1");
     Manifest {
         llms: HashMap::from([("claude".into(), llm)]),
         ..Manifest::default()
     }
 }
 
-/// Model block `claude`, on a provider that knows no models.
-async fn claude() -> Manifest {
-    claude_knowing(Vec::new()).await
+/// A toolbox on block `claude`, which says what `claude-opus-5-5` is.
+fn opus(dir: &Path) -> Toolbox {
+    let mut manifest = claude();
+    let opus = Profile {
+        context: Some(1_000_000),
+        max_output: Some(128_000),
+        ..Profile::default()
+    };
+    let claude = manifest.llms.get_mut("claude").unwrap();
+    claude.models.insert("claude-opus-5-5".into(), opus);
+    toolbox(Arc::new(manifest), blobs(dir))
 }
 
-/// A toolbox on block `claude`, which knows `claude-opus-5-5`.
-async fn opus(dir: &Path) -> Toolbox {
-    let opus =
-        json!({"id": "claude-opus-5-5", "max_input_tokens": 1_000_000, "max_tokens": 128_000});
-    toolbox(Arc::new(claude_knowing(vec![opus]).await), blobs(dir))
+/// `agent`'s settings on its model's profile.
+async fn settings_of(toolbox: &Toolbox, agent: &Agent) -> Result<Settings, String> {
+    let profile = toolbox.profile(agent).await?;
+    toolbox.settings(agent, &profile).await
 }
 
 fn tool(name: &str, schema: &str) -> Tool {
@@ -62,7 +64,7 @@ async fn equal_settings_have_one_hash_however_they_are_written() {
     let two = mcp::serve_tools(vec!["d".into(), "c".into()]).await;
     let manifest = Manifest {
         mcp: HashMap::from([("one".into(), server(one)), ("two".into(), server(two))]),
-        ..claude().await
+        ..claude()
     };
     let dir = tempdir().unwrap();
     let toolbox = toolbox(Arc::new(manifest), blobs(dir.path()));
@@ -72,10 +74,10 @@ async fn equal_settings_have_one_hash_however_they_are_written() {
     };
 
     let (first, then) = (agent(&["one", "two"]), agent(&["two", "one"]));
-    let settings = toolbox.settings(&first).await.unwrap();
+    let settings = settings_of(&toolbox, &first).await.unwrap();
     let names: Vec<&str> = settings.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["a", "b", "c", "d"]);
-    let same = toolbox.settings(&then).await.unwrap();
+    let same = settings_of(&toolbox, &then).await.unwrap();
     assert_eq!(hash(&first, &settings).await, hash(&then, &same).await);
 
     let written = Settings {
@@ -105,9 +107,9 @@ async fn equal_settings_have_one_hash_however_they_are_written() {
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_are_stored_again_after_the_store_loses_them() {
     let blobs = Arc::new(Memory::default());
-    let toolbox = toolbox(Arc::new(claude().await), blobs.clone());
+    let toolbox = toolbox(Arc::new(claude()), blobs.clone());
     let agent = agent(&[]);
-    let settings = toolbox.settings(&agent).await.unwrap();
+    let settings = settings_of(&toolbox, &agent).await.unwrap();
 
     let first = toolbox
         .model_call(&agent, &settings, "session")
@@ -126,8 +128,8 @@ async fn settings_are_stored_again_after_the_store_loses_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn max_tokens_is_the_models_most_unless_the_agent_says() {
     let dir = tempdir().unwrap();
-    let toolbox = opus(dir.path()).await;
-    let max_tokens = async |agent| toolbox.settings(&agent).await.unwrap().max_tokens;
+    let toolbox = opus(dir.path());
+    let max_tokens = async |agent| settings_of(&toolbox, &agent).await.unwrap().max_tokens;
 
     assert_eq!(max_tokens(agent(&[])).await, Some(128_000));
     let brief = Agent {
@@ -140,19 +142,19 @@ async fn max_tokens_is_the_models_most_unless_the_agent_says() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cache_ttl_the_model_does_not_take_is_refused() {
     let dir = tempdir().unwrap();
-    let toolbox = opus(dir.path()).await;
+    let toolbox = opus(dir.path());
     let caching = |ttl: &str| Agent {
         cache_ttl: Some(ttl.into()),
         ..agent(&[])
     };
 
-    let refused = toolbox.settings(&caching("24h")).await;
+    let refused = settings_of(&toolbox, &caching("24h")).await;
     assert_eq!(
         refused,
         Err("claude-opus-5-5 takes cache_ttl 5m or 1h, not 24h".into())
     );
-    let hour = toolbox.settings(&caching("1h")).await.unwrap();
+    let hour = settings_of(&toolbox, &caching("1h")).await.unwrap();
     assert_eq!(hour.cache_ttl.as_deref(), Some("1h"));
-    let unset = toolbox.settings(&agent(&[])).await.unwrap();
+    let unset = settings_of(&toolbox, &agent(&[])).await.unwrap();
     assert_eq!(unset.cache_ttl, None);
 }

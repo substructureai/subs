@@ -7,9 +7,7 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
-use substructure_agent::{
-    AgentExecutors, Catalog, McpExecutor, Message, Part, Profiles, Toolbox, executors,
-};
+use substructure_agent::{AgentExecutors, Catalog, McpExecutor, Message, Part, Toolbox, executors};
 
 use super::provider::Answer;
 use super::sse;
@@ -26,8 +24,7 @@ pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
 /// A toolbox on `catalog` and `blobs`.
 pub fn toolbox(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>) -> Toolbox {
     let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
-    let profiles = Profiles::new(catalog.clone(), reqwest::Client::new());
-    Toolbox::new(catalog, blobs, Arc::new(mcp), Arc::new(profiles))
+    Toolbox::new(catalog, blobs, Arc::new(mcp))
 }
 
 /// A host in `dir` on `catalog`, whose decisions `worker` makes, with the

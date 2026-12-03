@@ -16,7 +16,7 @@ use substructure_agent::{
 };
 use support::host::*;
 use support::llm;
-use support::provider::{Answer, serve, serve_models};
+use support::provider::{Answer, serve};
 use support::*;
 use tempfile::tempdir;
 use tokio::sync::Notify;
@@ -598,17 +598,19 @@ async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
-    let opus = json!({"id": "claude-opus-5-5", "max_input_tokens": 100, "max_tokens": 128_000});
-    let provider = serve_models(vec![answer("ok")], vec![opus]).await;
+    let provider = serve(vec![answer("ok")]).await;
     let dir = tempdir().unwrap();
     let mut manifest = manifest(&provider.url);
     manifest.agents.get_mut("default").unwrap().max_tokens = None;
     let small = Profile {
+        context: Some(100),
+        max_output: Some(128_000),
         inputs: Some(vec![Input::Text, Input::Image]),
         max_image: Some(100),
         ..Profile::default()
     };
-    manifest.models.insert("claude-opus-5-5".into(), small);
+    let claude = manifest.llms.get_mut("claude").unwrap();
+    claude.models.insert("claude-opus-5-5".into(), small);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
     let file = async |bytes: &[u8], mime, name| attach(dir.path(), bytes, mime, name).await;
     let log = "a line of the log\n".repeat(3);
@@ -668,7 +670,8 @@ async fn a_request_over_what_the_model_takes_is_refused_unsent() {
         max_request: Some(100),
         ..Profile::default()
     };
-    manifest.models.insert("claude-opus-5-5".into(), small);
+    let claude = manifest.llms.get_mut("claude").unwrap();
+    claude.models.insert("claude-opus-5-5".into(), small);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
 
     let mut updates = turn(&host, "Hi.").await;
