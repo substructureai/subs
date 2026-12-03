@@ -9,8 +9,8 @@ use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use rmcp::ServiceError;
 use rmcp::model::{
-    AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ClientRequest, ContentBlock,
-    ImageContent, PingRequest, ProtocolVersion, ResourceContents, SubscriptionFilter,
+    AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock, ImageContent,
+    ProtocolVersion, ResourceContents, SubscriptionFilter,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
@@ -80,19 +80,6 @@ impl McpExecutor {
                 ..Tool::new(&tool.name, description, schema, MCP)
             }
         });
-        let ping = ClientRequest::PingRequest(PingRequest {
-            method: Default::default(),
-            extensions: Default::default(),
-        });
-        if !matches!(
-            timeout(settings.timeout, session.send_request(ping)).await,
-            Ok(Ok(_))
-        ) {
-            tracing::warn!(
-                server = name,
-                "unreachable: its tools are as it last listed them"
-            );
-        }
         let instructions = session
             .peer_info()
             .and_then(|info| info.instructions.clone());
