@@ -29,10 +29,10 @@ struct Reply {
 
 impl DecideExecutor {
     /// Asks the remote worker that decides for `run`, unless it is the
-    /// default. It is sent the session, the decision, the state and, with
-    /// base `default`, the default worker's proposal, whose state is the
-    /// one sent; else the branch's is. The reply's state replaces it, and
-    /// none keeps it.
+    /// default. It is sent the session, the decision, the decision's
+    /// events, those in its range that concern its branch, the branch's
+    /// state and, with base `default`, the default worker's proposal. The
+    /// reply's state replaces it, and none keeps it.
     async fn ask(&self, run: &Run) -> Result<Option<Command>, String> {
         let decision: Decision = serde_json::from_value(run.body.clone()).map_err(say)?;
         let branch = run.host.branch(&run.session, &decision.branch).await;
@@ -47,18 +47,18 @@ impl DecideExecutor {
         let remote = self.catalog.worker(&name).await?;
         let remote = remote.ok_or_else(|| format!("no worker is named {name}"))?;
         let deadline = Instant::now() + remote.timeout;
-        let mut asked = json!({"session": run.session, "decision": run.body});
-        let mut state = branch.state;
+        let events = run.host.events(
+            &run.session,
+            decision.since,
+            decision.until,
+            Some(&decision.branch),
+        );
+        let events = events.await.map_err(say)?;
+        let mut asked = json!({"session": run.session, "decision": run.body, "events": events});
+        let state = branch.state;
         if remote.base == Some(Base::Default) {
             match self.default.run(run.clone()).await {
-                Command::Decide {
-                    actions,
-                    state: proposed,
-                    ..
-                } => {
-                    asked["proposal"] = json!(actions);
-                    state = proposed.or(state);
-                }
+                Command::Decide { actions, .. } => asked["proposal"] = json!(actions),
                 failed => return Ok(Some(failed)),
             }
         }

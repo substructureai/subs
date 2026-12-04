@@ -7,8 +7,8 @@ use actor_host::{Host, Update, Updates};
 use serde_json::{Value, json};
 use substructure::{BRANCH, Event, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Config, Context, Error, Llm, MODEL, Manifest, McpServer, Message, Mode,
-    Profile, Provider, Role, Subagent, Target, Worker, render,
+    Agent, Catalog, Config, Context, Error, Llm, MODEL, Manifest, McpServer, Message, Profile,
+    Provider, Role, Subagent, Target, Worker, render,
 };
 use support::host::{
     SESSION, answer, asking, attach, closed, host_with, next, path, send, turn_in,
@@ -150,7 +150,7 @@ async fn a_config_change_replaces_only_the_fields_it_names() {
     ask(&host, &mut updates, "three", "Three?").await;
 
     let sent = provider.sent();
-    assert_eq!(tools(&sent[0]), ["default"]);
+    assert_eq!(tools(&sent[0]), ["subagent"]);
     assert_eq!(sent[1]["output_config"]["effort"], "low");
     assert_eq!(sent[1]["system"], sent[0]["system"]);
     assert_eq!(tools(&sent[1]), tools(&sent[0]));
@@ -295,7 +295,7 @@ async fn a_forked_subagent_of_another_agent_fails_the_agent_call() {
 async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_reasoning() {
     let provider = serve(vec![
         says("T1", "One."),
-        calls("T2", "default", r#"{"task": "Look."}"#),
+        calls("T2", "subagent", r#"{"agent": "default", "task": "Look."}"#),
         says("C1", "Looked."),
         says("T3", "Done."),
     ])
@@ -341,7 +341,6 @@ fn forked(agent: &str) -> Subagent {
         agent: agent.into(),
         description: None,
         context: Context::Fork,
-        mode: Mode::Blocking,
     }
 }
 

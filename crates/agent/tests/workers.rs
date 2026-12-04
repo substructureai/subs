@@ -53,7 +53,7 @@ impl ShowAll {
         for closed in &turn.closed {
             match closed.answer() {
                 Some(Ok(answer)) => {
-                    let follow = self.0.follow(run, &mut actions, &answer, &config);
+                    let follow = self.0.follow(&mut actions, &answer, &config);
                     follow.await?;
                 }
                 Some(Err(reason)) => actions.fail(reason),
@@ -82,7 +82,7 @@ async fn start(
         return Ok(None);
     };
     edit(&mut config)?;
-    actions.config(&config, true);
+    actions.config(&config, true)?;
     Ok(Some(config))
 }
 
@@ -120,7 +120,7 @@ impl SearchBig {
         for closed in &turn.closed {
             match (closed.answer(), closed.tool_result()) {
                 (Some(Ok(answer)), _) => {
-                    let follow = self.toolbox.follow(run, &mut actions, &answer, &config);
+                    let follow = self.toolbox.follow(&mut actions, &answer, &config);
                     follow.await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
@@ -208,7 +208,7 @@ impl AskFirst {
             let id = asked["tool_call_id"].as_str().unwrap_or_default();
             match (closed.answer(), closed.call.kind.as_str()) {
                 (Some(Ok(answer)), _) => {
-                    let follow = self.0.follow(run, &mut actions, &answer, &ask);
+                    let follow = self.0.follow(&mut actions, &answer, &ask);
                     follow.await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
@@ -434,4 +434,43 @@ async fn each_worker_fails_with_the_model_and_asks_again_after_a_reset() {
     })
     .await;
     survives(|t| Arc::new(AskFirst(t))).await;
+}
+
+/// Finishes each request with how many decisions it made before, which it
+/// keeps as the branch's state.
+struct Counts;
+
+#[async_trait]
+impl Executor for Counts {
+    async fn run(&self, run: Run) -> Command {
+        let turn = Turn::read(&run).await.unwrap();
+        let count = turn.branch.state.as_ref().and_then(Value::as_u64);
+        let count = count.unwrap_or(0);
+        let mut actions = Actions::new(&turn);
+        if turn.request.is_some() {
+            actions.finish(json!(count));
+        }
+        Command::Decide {
+            call: run.call.id.clone(),
+            actions: actions.list,
+            state: Some(json!(count + 1)),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_worker_keeps_its_own_state_through_the_core() {
+    let dir = tempdir().unwrap();
+    let manifest = Arc::new(manifest("", None));
+    let host = host_with(dir.path(), manifest, |_| Arc::new(Counts), vec![]);
+    let mut updates = turn_in(&host, SESSION, "default", json!("One.")).await;
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Ok, Some(json!(0)))
+    );
+    send(&host, SESSION, "two", json!("Two.")).await;
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Ok, Some(json!(1)))
+    );
 }

@@ -9,9 +9,7 @@ use actor_host::{Host, Update, Updates};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
-use substructure_agent::{
-    Agent, Context, MODEL, Manifest, Message, Mode, Provider, Subagent, Worker,
-};
+use substructure_agent::{Agent, Context, MODEL, Manifest, Message, Provider, Subagent, Worker};
 use support::host::*;
 use support::provider::{Answer, serve};
 use support::{assert_extends, llm, sse, tools};
@@ -24,7 +22,6 @@ fn agent(model: &str, system: &str, subagents: &[(&str, Context)]) -> Agent {
         agent: agent.to_string(),
         description: None,
         context: *context,
-        mode: Mode::Blocking,
     });
     Agent {
         system: system.into(),
@@ -98,9 +95,11 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
     assert_eq!(path.len(), 4);
     assert_eq!(path[2], Message::tool("t1", "Two papers."));
     let sent = provider.sent();
-    assert_eq!(tools(&sent[0]), ["researcher"]);
+    assert_eq!(tools(&sent[0]), ["subagent"]);
     let description = &sent[0]["tools"][0]["description"];
-    assert_eq!(description, "Finds and summarises sources.");
+    let listed =
+        "Give a task to another agent. The agents:\n- researcher: Finds and summarises sources.";
+    assert_eq!(description, listed);
     assert_eq!(sent[1]["model"], "claude-sonnet-5-5");
     assert_eq!(sent[1]["system"][0]["text"], "You research.");
     let task = &sent[1]["messages"];
@@ -165,7 +164,13 @@ async fn a_branch_at_max_depth_is_offered_no_subagents() {
     let none: Vec<&str> = Vec::new();
     assert_eq!(
         offered,
-        [vec!["lead"], vec!["lead"], none, vec!["lead"], vec!["lead"]]
+        [
+            vec!["subagent"],
+            vec!["subagent"],
+            none,
+            vec!["subagent"],
+            vec!["subagent"]
+        ]
     );
     assert_eq!(
         path(&host, SESSION).await[2],
@@ -273,4 +278,63 @@ async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
         .collect();
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0]["config"], json!({"depth": 1}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn three_blocking_subagents_run_at_once_and_their_results_extend_the_prefix() {
+    let task = |index, id: &str| {
+        let asked = json!({"agent": "researcher", "task": format!("Find {id}.")});
+        tool_use(index, id, "subagent", asked)
+    };
+    let provider = serve(vec![
+        asks(&[task(0, "t1"), task(1, "t2"), task(2, "t3")]),
+        answer("Found."),
+        answer("Found."),
+        answer("Found."),
+        answer("All found."),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), &provider.url, lead_and_researcher());
+
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
+
+    let ok = (Outcome::Ok, Some(finished("All found.")));
+    assert_eq!(ended(&mut updates, "turn").await, ok);
+    let path = path(&host, SESSION).await;
+    let mut answered: Vec<&str> = path[2..5]
+        .iter()
+        .map(|result| {
+            assert_eq!(result.content, Message::tool("", "Found.").content);
+            result.tool_call_id.as_deref().unwrap()
+        })
+        .collect();
+    answered.sort();
+    assert_eq!(answered, ["t1", "t2", "t3"]);
+    let requests = provider.requests.lock().unwrap();
+    assert_extends(&requests[4], &requests[0]);
+}
+
+/// A request's close carries its answer's `tokens`, and a blocking child's
+/// result on its caller's path has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn tokens_reach_the_close_but_not_a_callers_result() {
+    let provider = serve(vec![
+        delegates("researcher", "Go."),
+        answer("Found."),
+        answer("Done."),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), &provider.url, lead_and_researcher());
+
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
+
+    let (outcome, body) = ended(&mut updates, "turn").await;
+    assert_eq!(outcome, Outcome::Ok);
+    assert_eq!(body.unwrap()["tokens"], 15);
+    let main = host.branch(SESSION, &"main".into()).await.unwrap().unwrap();
+    let nodes = host.path(SESSION, &main.tip.unwrap()).await.unwrap();
+    let result = nodes.iter().find(|n| n.body["role"] == "tool").unwrap();
+    assert!(result.body.get("tokens").is_none(), "{:?}", result.body);
 }

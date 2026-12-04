@@ -15,10 +15,12 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{Map, Value, json};
-use substructure::{Action, BRANCH, CallId, Close, Command, DECIDE, Event, Node, Outcome};
+use substructure::{
+    Action, BRANCH, CallId, Close, Command, DECIDE, Decision, Event, Fork, NewCall, Node, Outcome,
+};
 use substructure_agent::{
     Actions, Agent, Base, Catalog, Config, Headers, Llm, Manifest, McpServer, Message, Part,
-    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Tool, Turn, Worker, command,
+    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Tool, Turn, Worker, command, said,
 };
 use support::host::*;
 use support::provider::serve;
@@ -179,6 +181,60 @@ async fn fixed_worker(State(remote): State<Remote>, Json(asked): Json<Value>) ->
     Json(json!({ "actions": [Action::Close(close)] })).into_response()
 }
 
+/// Gives `helper` each request in the background, with only `fork`,
+/// `call` and `append`, and finishes with its answer, all read from the
+/// events it is sent.
+async fn delegating_worker(State(remote): State<Remote>, Json(asked): Json<Value>) -> Json<Value> {
+    remote.asked.lock().unwrap().push(asked.clone());
+    let decision: Decision = serde_json::from_value(asked["decision"].clone()).unwrap();
+    let events: Vec<Event> = serde_json::from_value(asked["events"].clone()).unwrap();
+    let mut actions = Vec::new();
+    for event in events {
+        match event {
+            Event::CallOpened { call, body, .. } if call.id == decision.current => {
+                let task = body.as_str().unwrap();
+                actions.extend([
+                    Action::Append {
+                        node: "asked".into(),
+                        body: json!(Message::user(task)),
+                    },
+                    Action::Fork(Fork {
+                        branch: "helper".into(),
+                        tip: None,
+                        worker: "helper".into(),
+                    }),
+                    Action::Call(NewCall {
+                        id: "task".into(),
+                        kind: BRANCH.into(),
+                        branch: "helper".into(),
+                        body: json!({"task": task, "depth": 1}),
+                        ..Default::default()
+                    }),
+                ]);
+            }
+            Event::CallClosed { call, body, .. } if call.id.0 == "task" => {
+                let heard = format!("helper answered: {}", said(&body.unwrap()));
+                let message = Message {
+                    call_id: Some("task".into()),
+                    ..Message::user(&heard)
+                };
+                actions.extend([
+                    Action::Append {
+                        node: "heard".into(),
+                        body: json!(message),
+                    },
+                    Action::Close(Close {
+                        body: Some(json!(heard)),
+                        ..Close::new(decision.current.clone(), Outcome::Ok)
+                    }),
+                ]);
+            }
+            _ => {}
+        }
+    }
+    Json(json!({ "actions": actions }))
+}
+
 /// Sends progress through the host, then closes.
 async fn counter(State(remote): State<Remote>, Json(asked): Json<Value>) -> Json<Value> {
     let (session, call) = (&asked["session"], &asked["call"]["id"]);
@@ -320,7 +376,7 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     for asked in remote.asked() {
         let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
         keys.sort();
-        assert_eq!(keys, ["decision", "proposal", "session", "state"]);
+        assert_eq!(keys, ["decision", "events", "proposal", "session", "state"]);
     }
     let read = &reads.asked()[0];
     assert_eq!(
@@ -378,6 +434,58 @@ async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
     assert_eq!(config.system, "You read files.");
     assert_eq!(config.effort.as_deref(), Some("low"));
     assert_eq!(config.max_inline, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_subagent() {
+    let dir = tempdir().unwrap();
+    let provider = serve(vec![answer("Two papers.")]).await;
+    let (listener, host_url) = bind().await;
+    let remote = Remote::new(&host_url);
+    let delegates = Router::new().route("/", post(delegating_worker));
+    let delegates = listen(delegates.with_state(remote.clone())).await;
+    let mut manifest = manifest(&provider.url, "delegates");
+    let helper = Agent::new("claude", model(Provider::Anthropic));
+    manifest.agents.insert("helper".into(), helper);
+    manifest.workers = HashMap::from([("delegates".into(), worker(&delegates, None))]);
+    let host = host_with(
+        dir.path(),
+        Arc::new(manifest),
+        |t| Arc::new(Worker(t)),
+        vec![],
+    );
+    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Find sources.")).await;
+
+    let heard = json!("helper answered: Two papers.");
+    assert_eq!(
+        closed(&mut updates, BRANCH).await.0,
+        Outcome::Ok,
+        "the helper's"
+    );
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Ok, Some(heard))
+    );
+    let asked = remote.asked();
+    assert_eq!(asked.len(), 2);
+    for asked in asked {
+        let decision: Decision = serde_json::from_value(asked["decision"].clone()).unwrap();
+        let (since, until) = (decision.since, decision.until);
+        let events = format!("/sessions/{SESSION}/events?since={since}&until={until}&branch=main");
+        let events: Value = remote.get(&events).await.json().await.unwrap();
+        assert_eq!(asked["events"], events);
+        let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["decision", "events", "session", "state"]);
+    }
+    let path = path(&host, SESSION).await;
+    assert_eq!(path[1].call_id.as_deref(), Some("task"));
+    assert_eq!(
+        provider.sent()[0]["messages"][0]["content"][0]["text"],
+        "Find sources."
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -19,10 +19,9 @@ pub struct Message {
     /// output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
-    /// The handle of the detached subagent it started, on the tool result
-    /// that says so, or whose answer it is.
+    /// A background subagent's answer's: the id of the call it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subagent: Option<String>,
+    pub call_id: Option<String>,
 }
 
 impl Message {
@@ -78,7 +77,7 @@ impl Message {
             tool_call_id: None,
             error: false,
             tokens: None,
-            subagent: None,
+            call_id: None,
         }
     }
 }

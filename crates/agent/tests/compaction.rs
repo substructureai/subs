@@ -12,11 +12,11 @@ use actor_host::{Executor, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Close, Command, Event, Outcome};
+use substructure::{Action, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Actions, Agent, AgentExecutor, Context, Llm, MODEL, Manifest, McpExecutor, Message, Mode,
-    ModelCall, Part, Profile, Provider, SUMMARISE, Subagent, Toolbox, Turn, WAIT, Worker, command,
-    compacted, summarise, summarises, user,
+    Actions, Agent, AgentExecutor, Context, Llm, MODEL, Manifest, McpExecutor, Message, ModelCall,
+    Part, Profile, Provider, SUMMARISE, Subagent, Toolbox, Turn, Worker, command, compacted,
+    summarise, summarises, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
@@ -279,7 +279,6 @@ async fn a_forked_subagent_compacts_from_its_inherited_path() {
             agent: "lead".into(),
             description: None,
             context: Context::Fork,
-            mode: Mode::Blocking,
         }],
         ..agent(LEAD)
     };
@@ -360,19 +359,23 @@ async fn a_compacted_path_names_the_old_files_and_reads_them() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn after_compaction_a_wait_fails_and_the_detached_answer_comes_as_a_message() {
+async fn a_background_answer_still_arrives_after_a_compaction() {
     let live = serve_live().await;
-    let task = json!({"task": "Find sources."});
+    let task = json!({"agent": "researcher", "task": "Find sources.", "background": true});
+    let nothing = [tool_use(0, "t2", "nothing", json!({}))];
     live.push(
         LEAD,
-        reply(10, &[tool_use(0, "t1", "researcher", task)], "tool_use"),
+        reply(10, &[tool_use(0, "t1", "subagent", task)], "tool_use"),
     );
+    live.push(LEAD, reply(900, &nothing, "tool_use"));
+    live.push(LEAD, answer("A researcher is on it."));
+    live.push(LEAD, answer("Waiting."));
+    live.push(LEAD, answer("Done."));
     let lead = Agent {
         subagents: vec![Subagent {
             agent: "researcher".into(),
             description: None,
             context: Context::Fresh,
-            mode: Mode::Detached,
         }],
         ..agent(LEAD)
     };
@@ -385,45 +388,38 @@ async fn after_compaction_a_wait_fails_and_the_detached_answer_comes_as_a_messag
     let host = host_with(dir.path(), manifest, |t| Arc::new(Worker(t)), vec![]);
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
-    let handle = loop {
-        if let Update::Event { event, .. } = next(&mut updates).await
-            && let Event::BranchForked { branch, .. } = *event
-            && branch.0 != "main"
-        {
-            break branch.0;
-        }
-    };
-    live.push(LEAD, says("A researcher is on it.", 900));
-    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
-    live.push(LEAD, answer("A researcher is on it."));
-    let wait = [tool_use(0, "w1", WAIT, json!({ "handle": handle }))];
-    live.push(LEAD, reply(10, &wait, "tool_use"));
-    live.push(LEAD, answer("It will come."));
-    send(&host, SESSION, "again", json!("Wait for it.")).await;
-    assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
-
-    live.push(RESEARCHER, answer("Two papers."));
-    live.push(LEAD, answer("Done."));
+    let mut handle = None;
     loop {
-        if let Update::Event { event, .. } = next(&mut updates).await
-            && let Event::CallClosed { call, .. } = *event
-            && call.kind == BRANCH
-            && call.branch.0 == "main"
-        {
-            break;
+        match next(&mut updates).await {
+            Update::Event { event, .. } => match *event {
+                Event::BranchForked { branch, .. } if branch.0 != "main" => {
+                    handle.get_or_insert(branch.0);
+                }
+                Event::BranchReset { .. } => break,
+                _ => {}
+            },
+            Update::Progress { .. } => {}
         }
     }
+    live.push(RESEARCHER, answer("Two papers."));
+
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    let handle = handle.unwrap();
     let path = path(&host, SESSION).await;
-    assert_eq!(path[0], Message::user(summary("A researcher is on it.")));
-    let none =
-        format!("No subagent {handle} is working: its answer has come already, or there is none.");
-    assert_eq!(path[3], Message::failed("w1", none));
-    let finished = Message {
-        subagent: Some(handle.clone()),
-        ..Message::user(format!("Subagent {handle} finished:\n\nTwo papers."))
-    };
-    assert_eq!(path[5], finished);
-    assert_eq!(path.len(), 7);
+    let heard = path[2].call_id.clone();
+    assert_eq!(
+        path,
+        [
+            Message::user(summary("A researcher is on it.")),
+            Message::assistant("Waiting."),
+            Message {
+                call_id: heard,
+                ..Message::user(format!("{handle} answered: Two papers."))
+            },
+            Message::assistant("Done."),
+        ]
+    );
+    assert!(path[2].call_id.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -555,7 +551,7 @@ impl Compacts {
         for closed in &turn.closed {
             match (closed.answer(), closed.summary()) {
                 (Some(Ok(answer)), _) => {
-                    let follow = self.0.follow(run, &mut actions, &answer, &config);
+                    let follow = self.0.follow(&mut actions, &answer, &config);
                     follow.await?;
                 }
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
@@ -564,7 +560,7 @@ impl Compacts {
                     let path = substructure_agent::path(run, turn.branch.tip.as_ref()).await?;
                     let (before, last) = compacted(before, &path);
                     actions.reset(None);
-                    actions.config(&config, true);
+                    actions.config(&config, true)?;
                     actions.append(&before);
                     actions.append(&last.ok_or("the request is last")?);
                 }
@@ -608,13 +604,14 @@ async fn a_custom_worker_compacts_its_own_way_with_the_toolbox() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_path_over_compact_at_with_one_answer_since_a_summary_is_not_compacted_again() {
+async fn a_path_over_compact_at_since_a_summary_compacts_again_once_grown_by_a_quarter() {
     let provider = serve(vec![
         answer("Hello."),
         says("Fine.", 900),
         answer("They said hi."),
         says("Still.", 900),
         says("Over.", 950),
+        says("Grown.", 1150),
         answer("Summed again."),
         answer("Done."),
     ])
@@ -629,6 +626,7 @@ async fn a_path_over_compact_at_with_one_answer_since_a_summary_is_not_compacted
         ("3", "More."),
         ("4", "Again."),
         ("5", "Last."),
+        ("6", "Final."),
     ] {
         send(&host, SESSION, id, json!(text)).await;
         assert_eq!(ended(&mut updates, id).await.0, Outcome::Ok);
@@ -640,14 +638,14 @@ async fn a_path_over_compact_at_with_one_answer_since_a_summary_is_not_compacted
         .map(|r| last_said(r).to_owned())
         .collect();
     let asked = [
-        "Hi.", "Next.", SUMMARISE, "More.", "Again.", SUMMARISE, "Last.",
+        "Hi.", "Next.", SUMMARISE, "More.", "Again.", "Last.", SUMMARISE, "Final.",
     ];
     assert_eq!(said, asked);
     assert_eq!(
         path(&host, SESSION).await,
         [
             Message::user(summary("Summed again.")),
-            Message::user("Last."),
+            Message::user("Final."),
             Message::assistant("Done."),
         ]
     );

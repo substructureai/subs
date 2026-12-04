@@ -7,7 +7,7 @@ use actor_host::{Update, Updates};
 use serde_json::{Value, json};
 use substructure::{BRANCH, Event, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Context, Input, Llm, MODEL, Manifest, Mode, Price, Profile, Provider, Subagent,
+    Agent, Catalog, Context, Input, Llm, MODEL, Manifest, Price, Profile, Provider, Subagent,
     Usage, Worker,
 };
 use support::host::{SESSION, closed, delegates, host_with, next, send, turn_in};
@@ -390,7 +390,6 @@ async fn a_forked_subagent_keeps_its_callers_config() {
         agent: "default".into(),
         description: None,
         context: Context::Fork,
-        mode: Mode::Blocking,
     };
     let agent = Agent {
         subagents: vec![itself],

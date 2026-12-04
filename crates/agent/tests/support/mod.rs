@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use substructure_agent::{
     Agent, Catalog, Config, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message,
     ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
-    SubagentTools, Target, Tool, render,
+    Target, Tool, render,
 };
 
 /// A catalog whose settings may change while it is used.
@@ -125,7 +125,6 @@ pub fn config(provider: Provider) -> Config {
         max_inline: None,
         depth: 0,
         max_depth: 2,
-        subagent_tools: SubagentTools::default(),
         compact_at: 0.8,
         subagents: Vec::new(),
     }

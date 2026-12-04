@@ -3,13 +3,14 @@ use std::sync::Arc;
 use actor_host::{Executor, Run};
 use async_trait::async_trait;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use substructure::{Action, Close, Command, Outcome};
 
+use crate::error::say;
 use crate::rules::set_rules;
 use crate::{
-    Agent, Catalog, Config, Context, McpExecutor, SubagentTools, Tool, call_tool, config,
-    read_attachment, subagent_tools, tool_search,
+    Agent, Catalog, Config, Context, McpExecutor, Tool, call_tool, config, read_attachment,
+    subagent_tool, tool_search,
 };
 
 /// Reads an agent.
@@ -43,7 +44,7 @@ impl AgentExecutor {
     /// is less; a section saying what each of its MCP servers is for; their
     /// tools, all deferred if it defers, then `tool_search` and
     /// `call_tool`; `read_attachment` if its text has a limit; below
-    /// `max_depth`, its subagents' tools, each described; its rules; and
+    /// `max_depth`, the `subagent` tool, describing each; its rules; and
     /// the depth. Tools are kept by name.
     ///
     /// Refused if it, or a subagent of its, is not an agent, a forked
@@ -86,7 +87,6 @@ impl AgentExecutor {
             max_inline: None,
             depth: read.depth,
             max_depth: config::max_depth(),
-            subagent_tools: SubagentTools::default(),
             compact_at: config::compact_at(),
             subagents: agent.subagents.clone(),
         };
@@ -107,10 +107,10 @@ impl AgentExecutor {
         if config.max_inline.is_some() {
             config.offer(read_attachment(), false)?;
         }
-        if read.depth < config.max_depth {
-            for tool in subagent_tools(&agent.subagents, config.subagent_tools) {
-                config.offer(tool, false)?;
-            }
+        if let Some(tool) =
+            subagent_tool(&agent.subagents).filter(|_| read.depth < config.max_depth)
+        {
+            config.offer(tool, false)?;
         }
         if !config.deferred.is_empty() {
             config.offer(tool_search(), false)?;
@@ -150,9 +150,10 @@ impl AgentExecutor {
 impl Executor for AgentExecutor {
     async fn run(&self, run: Run) -> Command {
         let id = run.call.id;
-        let close = match self.read(&run.body).await {
+        let read = async { serde_json::to_value(self.read(&run.body).await?).map_err(say) };
+        let close = match read.await {
             Ok(config) => Close {
-                body: Some(json!(config)),
+                body: Some(config),
                 ..Close::new(id, Outcome::Ok)
             },
             Err(reason) => Close::failed(id, reason, None),

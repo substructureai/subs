@@ -4,7 +4,7 @@ use substructure::{Action, Node, NodeId, Outcome};
 
 use crate::config;
 use crate::error::say;
-use crate::{Agent, Closed, Config, FILES, File, Input, Kind, Message, Part, SubagentTools};
+use crate::{Agent, Closed, Config, FILES, File, Input, Kind, Message, Part};
 
 /// The most lines one `read_attachment` reads.
 const LINES: u64 = 2000;
@@ -15,8 +15,6 @@ const LINES: u64 = 2000;
 struct WorkerSettings {
     max_inline: Option<u64>,
     max_depth: Option<u64>,
-    #[serde(default)]
-    subagent_tools: SubagentTools,
     compact_at: Option<f64>,
 }
 
@@ -30,7 +28,6 @@ pub fn set_rules(config: &mut Config, agent: &Agent) -> Result<(), String> {
     let WorkerSettings {
         max_inline,
         max_depth,
-        subagent_tools,
         compact_at,
     } = settings.map_err(|e| format!("[default] {}", say(e)))?;
     let compact_at = compact_at.unwrap_or(config::compact_at());
@@ -41,7 +38,6 @@ pub fn set_rules(config: &mut Config, agent: &Agent) -> Result<(), String> {
     let tenth = config.limits.context.map(|tokens| tokens / 10 * 4);
     config.max_inline = max_inline.or(tenth);
     config.max_depth = max_depth.unwrap_or(config::max_depth());
-    config.subagent_tools = subagent_tools;
     config.compact_at = compact_at;
     Ok(())
 }
@@ -49,20 +45,24 @@ pub fn set_rules(config: &mut Config, agent: &Agent) -> Result<(), String> {
 impl Config {
     /// Where the path `nodes` is compacted before the model is asked again,
     /// if it is: at its tip once its last answer's `tokens` are more than
-    /// `compact_at` of the model's context, and after an `overflow`, at
-    /// that answer's parent, whose request fit. Never on a path with fewer
-    /// than two answers, so one still too long after a summary is not
-    /// summarised again.
+    /// `compact_at` of the model's context and, if its first answer's were
+    /// too, at least a quarter of the context more than those; and after an
+    /// `overflow`, at the last answer's parent, whose request fit, if
+    /// another answer comes before it.
     pub fn compacts(&self, nodes: &[Node], overflow: bool) -> Option<NodeId> {
         let mut answers = nodes.iter().filter(|node| node.body["role"] == "assistant");
-        let last = answers.next_back()?;
-        answers.next_back()?;
+        let first = answers.next()?;
+        let last = answers.next_back();
         if overflow {
-            return last.parent.clone();
+            return last?.parent.clone();
         }
-        let (tokens, context) = (last.body["tokens"].as_u64()?, self.limits.context?);
-        let over = tokens as f64 > self.compact_at * context as f64;
-        nodes.last().filter(|_| over).map(|tip| tip.id.clone())
+        let tokens = |node: &Node| node.body["tokens"].as_u64();
+        let (first, last) = (tokens(first)?, tokens(last.unwrap_or(first))?);
+        let context = self.limits.context?;
+        let over = |tokens: u64| tokens as f64 > self.compact_at * context as f64;
+        let grown = !over(first) || last >= first.saturating_add(context / 4);
+        let compacts = over(last) && grown;
+        nodes.last().filter(|_| compacts).map(|tip| tip.id.clone())
     }
 
     /// The text that names `file`, not shown, and says how to read it if

@@ -18,15 +18,15 @@ pub struct Turn {
     /// The request's body, once it has opened.
     pub request: Option<Value>,
     /// The calls under the request that closed in the decision's range, in
-    /// order, but for those the request's own decisions closed, which knew.
-    /// [`Turn::read`] keeps a tool result only if it answers one of
-    /// `unanswered`, once; any other call is kept only if it was made after
-    /// the branch was last reset.
+    /// order, but for those the request's own decisions closed, which knew,
+    /// and background subagents'. [`Turn::read`] keeps a tool result only
+    /// if it answers one of `unanswered`, once; any other call is kept only
+    /// if it was made after the branch was last reset.
     /// Each is new to this decision.
     pub closed: Vec<Closed>,
-    /// The requests waiting in the branch's queue, oldest first, with their
-    /// bodies.
-    pub queued: Vec<(Call, Value)>,
+    /// The background subagent calls under the request that closed, whose
+    /// answers no node appended under it names: see [`background`].
+    pub pending: Vec<Closed>,
     /// The tool calls of the last answer on the branch's path that no
     /// result after it answers, as [`Turn::keep_answers`] sets them.
     pub unanswered: Vec<String>,
@@ -92,14 +92,14 @@ impl Turn {
             branch,
             request: None,
             closed: Vec::new(),
-            queued: Vec::new(),
+            pending: Vec::new(),
             unanswered: Vec::new(),
             id,
             made: Vec::new(),
             ended: Vec::new(),
             decisions: Vec::new(),
         };
-        let mut requests = Vec::new();
+        let mut heard = Vec::new();
         // How many of the calls made came before the last reset.
         let mut stale = 0;
         let events = context.iter().map(|event| (event, false));
@@ -113,11 +113,6 @@ impl Turn {
                 {
                     turn.decisions.push(call.id.clone())
                 }
-                Event::CallOpened { call, body, .. }
-                    if call.kind == BRANCH && call.branch == turn.branch.name =>
-                {
-                    requests.push((call.clone(), body.clone()))
-                }
                 Event::CallOpened { call, body, .. } if turn.under(call) => {
                     turn.made.push((call.clone(), body.clone()))
                 }
@@ -130,18 +125,25 @@ impl Turn {
                     ..
                 } if turn.under(call) => {
                     turn.ended.push(call.id.clone());
-                    if by.as_ref().is_some_and(|by| turn.decisions.contains(by)) {
-                        continue;
-                    }
                     let made = turn.made.iter().find(|(made, _)| made.id == call.id);
+                    let made = made.map_or(Value::Null, |(_, body)| body.clone());
+                    let own = by.as_ref().is_some_and(|by| turn.decisions.contains(by));
+                    let into = match background(&call.kind, &made) {
+                        true => &mut turn.pending,
+                        false if is_new && !own => &mut turn.closed,
+                        false => continue,
+                    };
                     let outcome_json = || serde_json::to_value(outcome).expect("plain data");
-                    turn.closed.extend(is_new.then(|| Closed {
+                    into.push(Closed {
                         call: call.clone(),
-                        body: made.map_or(Value::Null, |(_, body)| body.clone()),
+                        body: made,
                         outcome: *outcome,
                         result: body.clone().unwrap_or_else(outcome_json),
                         attributes: attributes.clone(),
-                    }));
+                    });
+                }
+                Event::NodeAppended { node, branch, .. } if branch == &turn.branch.name => {
+                    heard.extend(node.body["call_id"].as_str().map(str::to_owned))
                 }
                 Event::BranchReset { branch, .. } if branch == &turn.branch.name => {
                     stale = turn.made.len()
@@ -155,9 +157,8 @@ impl Turn {
                 || current.iter().any(|(call, _)| call.id == closed.call.id)
         };
         turn.closed.retain(fits);
-        let queue = &turn.branch.queue;
-        requests.retain(|(request, _)| queue.iter().any(|call| call.id == request.id));
-        turn.queued = requests;
+        turn.pending
+            .retain(|closed| !heard.contains(&closed.call.id.0));
         turn
     }
 
@@ -180,10 +181,18 @@ impl Turn {
         self.made.iter().any(|(_, body)| summarises(body))
     }
 
-    fn in_flight(&self) -> Vec<(Call, Value)> {
-        let made = self.made.iter();
-        let open = made.filter(|(call, _)| !self.ended.contains(&call.id));
-        open.cloned().collect()
+    /// How many calls under the request are open: those it waits for,
+    /// and background subagents.
+    fn open(&self) -> (usize, usize) {
+        let open = self
+            .made
+            .iter()
+            .filter(|(call, _)| !self.ended.contains(&call.id));
+        let working = open
+            .clone()
+            .filter(|(call, body)| background(&call.kind, body));
+        let working = working.count();
+        (open.count() - working, working)
     }
 }
 
@@ -191,6 +200,21 @@ impl Closed {
     /// Why it failed: its close body's `message`, or else its text.
     pub fn reason(&self) -> String {
         reason(&self.result)
+    }
+
+    /// A background subagent's answer, as a user message naming its call:
+    /// `HANDLE answered: TEXT`, or `HANDLE failed: REASON`, the handle
+    /// being its branch.
+    pub fn heard(&self) -> Message {
+        let handle = &self.call.branch;
+        let text = match self.outcome {
+            Outcome::Ok => format!("{handle} answered: {}", said(&self.result)),
+            _ => format!("{handle} failed: {}", self.reason()),
+        };
+        Message {
+            call_id: Some(self.call.id.0.clone()),
+            ..Message::user(text)
+        }
     }
 
     /// A model call's answer, with the `tokens` it used, or why it has
@@ -264,6 +288,13 @@ pub fn summarises(body: &Value) -> bool {
     body["compact"] == true
 }
 
+/// A call of `kind` with `body` is a background subagent's: a `branch`
+/// call that answers no tool call and is not a summary. The request waits
+/// for its answer, but asks the model meanwhile.
+pub fn background(kind: &str, body: &Value) -> bool {
+    kind == BRANCH && body.get("tool_call_id").is_none() && !summarises(body)
+}
+
 /// A failed close body's `message`, or else its text.
 fn reason(body: &Value) -> String {
     body["message"]
@@ -295,34 +326,23 @@ pub async fn path(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Message>, Strin
     messages.collect::<Result<_, _>>().map_err(say)
 }
 
-/// A request as a user message: its text, a subagent call's task, a
-/// detached subagent's answer, naming its handle, or a user message of
-/// text and files.
+/// A request as a user message: its text, a subagent call's `task`, or a
+/// user message of text and files.
 pub fn user(request: &Value) -> Result<Message, String> {
     if let Value::String(text) = request {
         return Ok(Message::user(text));
     }
-    if let Some(result) = request.get("subagent") {
-        let handle = result["handle"].as_str().unwrap_or_default();
-        let text = result["text"].as_str().unwrap_or_default();
-        let said = match result["outcome"] == "ok" {
-            true => format!("Subagent {handle} finished:\n\n{text}"),
-            false => format!("Subagent {handle} failed: {text}"),
-        };
-        return Ok(Message {
-            subagent: Some(handle.to_owned()),
-            ..Message::user(said)
-        });
-    }
-    if request.get("tool_call_id").is_some() {
-        let task = request["arguments"]["task"].as_str();
-        return task.map(Message::user).ok_or("a task is text".into());
+    if let Some(task) = request.get("task") {
+        return task
+            .as_str()
+            .map(Message::user)
+            .ok_or("a task is text".into());
     }
     match serde_json::from_value::<Message>(request.clone()) {
         Ok(message)
             if message.role == Role::User
                 && message.tool_call_id.is_none()
-                && message.subagent.is_none()
+                && message.call_id.is_none()
                 && !message.error
                 && message.content.iter().all(text_or_file) =>
         {

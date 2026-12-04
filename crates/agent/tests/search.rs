@@ -115,7 +115,7 @@ impl OwnSearch {
                 config.tools.retain(|tool| tool.kind != TOOL_SEARCH);
                 let find = Tool::new("find_tools", "Finds tools.", json!({}), "find_tools");
                 config.offer(find, false)?;
-                actions.config(&config, true);
+                actions.config(&config, true)?;
                 config
             }
         };

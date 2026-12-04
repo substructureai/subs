@@ -9,8 +9,8 @@ use substructure::{
     Action, BRANCH, Branch, Call, DECIDE, Event, NewCall, Node, NodeId, Outcome, Time,
 };
 use substructure_agent::{
-    Actions, Config, Context, FILES, MCP, MODEL, Manifest, Message, Mode, Part, Provider, Role,
-    Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tools,
+    Actions, Config, Context, FILES, MCP, MODEL, Manifest, Message, Part, Provider, Role, Subagent,
+    Toolbox, Turn, Worker, read_attachment, subagent_tool,
 };
 use support::host::{SESSION, blobs, host_with};
 use support::*;
@@ -85,11 +85,9 @@ fn offered() -> Config {
         agent: "helper".into(),
         description: None,
         context: Context::Fork,
-        mode: Mode::Blocking,
     };
-    for tool in subagent_tools(std::slice::from_ref(&helper), Default::default()) {
-        config.offer(tool, false).unwrap();
-    }
+    let tool = subagent_tool(std::slice::from_ref(&helper)).unwrap();
+    config.offer(tool, false).unwrap();
     config.subagents.push(helper);
     config
 }
@@ -354,4 +352,102 @@ fn a_read_from_the_largest_line_saturates() {
         unreachable!()
     };
     assert_eq!(call.body["arguments"]["end_line"], u64::MAX);
+}
+
+/// A turn whose model gave `helper` a task in the background as `t1`, made
+/// as `b1` on branch `h1`, and was asked again, as `m2`, from its result.
+fn started() -> Vec<Event> {
+    let task = json!({"agent": "helper", "task": "Look.", "background": true});
+    let answer = assistant(vec![Part::ToolCall {
+        id: "t1".into(),
+        name: "subagent".into(),
+        arguments: task.to_string(),
+    }]);
+    vec![
+        opened(call("turn", BRANCH, None), json!("Look into it.")),
+        appended("question", &Message::user("Look into it.")),
+        opened(call("m1", MODEL, Some("question")), json!(model_call())),
+        closed(
+            call("m1", MODEL, Some("question")),
+            Outcome::Ok,
+            json!(answer),
+        ),
+        appended("asked", &answer),
+        opened(helper(), json!({"task": "Look.", "depth": 1})),
+        appended("started", &Message::tool("t1", "helper is working as h1.")),
+        opened(call("m2", MODEL, Some("started")), json!(model_call())),
+    ]
+}
+
+fn helper() -> Call {
+    Call {
+        branch: "h1".into(),
+        parent: Some("turn".into()),
+        ..call("b1", BRANCH, None)
+    }
+}
+
+fn heard() -> Message {
+    Message {
+        call_id: Some("b1".into()),
+        ..Message::user("h1 answered: Two papers.")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_answer_waits_out_a_model_call_and_comes_after_its_answer() {
+    let answered = closed(
+        helper(),
+        Outcome::Ok,
+        json!(Message::assistant("Two papers.")),
+    );
+    let actions = decide(&started(), std::slice::from_ref(&answered), "started").await;
+    assert_eq!(actions, [], "m2 is in flight");
+
+    let mut context = started();
+    context.push(answered);
+    let noted = Message::assistant("Noted.");
+    let new = [closed(
+        call("m2", MODEL, Some("started")),
+        Outcome::Ok,
+        json!(noted),
+    )];
+    let actions = decide(&context, &new, "started").await;
+
+    assert_eq!(appends(&actions), [noted, heard()]);
+    assert!(matches!(&actions[2], Action::Call(model) if model.kind == MODEL));
+    assert_eq!(actions.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_waits_for_its_background_subagent_and_ends_once_it_is_heard() {
+    let noted = Message::assistant("Noted.");
+    let m2 = call("m2", MODEL, Some("started"));
+    let new = [closed(m2.clone(), Outcome::Ok, json!(noted))];
+    let actions = decide(&started(), &new, "started").await;
+    assert_eq!(appends(&actions), std::slice::from_ref(&noted));
+    assert_eq!(actions.len(), 1, "no close and no model call");
+
+    let mut context = started();
+    context.extend([
+        closed(m2, Outcome::Ok, json!(noted)),
+        appended("noted", &noted),
+        closed(
+            helper(),
+            Outcome::Ok,
+            json!(Message::assistant("Two papers.")),
+        ),
+        appended("heard", &heard()),
+        opened(call("m3", MODEL, Some("heard")), json!(model_call())),
+    ]);
+    let done = Message::assistant("Done.");
+    let new = [closed(
+        call("m3", MODEL, Some("heard")),
+        Outcome::Ok,
+        json!(done),
+    )];
+    let actions = decide(&context, &new, "heard").await;
+
+    assert_eq!(appends(&actions), [done]);
+    assert!(matches!(&actions[1], Action::Close(close) if close.call.0 == "turn"));
 }

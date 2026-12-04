@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Call, Command, Fork, NodeId, Outcome};
 use substructure_agent::{
     AGENT, Actions, Agent, AgentExecutor, Catalog, Config, Context, Manifest, McpExecutor,
-    McpServer, Mode, ModelCall, Profile, Provider, Subagent, Turn, Worker, command, fold, user,
+    McpServer, ModelCall, Profile, Provider, Subagent, Turn, Worker, command, fold, user,
 };
 use support::host::*;
 use support::mcp::Changes;
@@ -198,7 +198,6 @@ async fn a_worker_edits_a_subagents_proposed_config_and_its_request_uses_it() {
         agent: "helper".into(),
         description: Some("Helps.".into()),
         context: Context::Fresh,
-        mode: Mode::Blocking,
     };
     let lead = manifest.agents.get_mut("default").unwrap();
     lead.subagents = vec![helper];
@@ -247,7 +246,7 @@ impl Plain {
         }
         for closed in &turn.closed {
             if closed.call.kind == AGENT {
-                actions.config(&closed.result, true);
+                actions.config(&closed.result, true)?;
                 actions.append(&user(request)?);
                 let call = ModelCall {
                     cache_key: Some(run.session.clone()),
@@ -264,6 +263,50 @@ impl Plain {
     }
 }
 
+/// Starts its path with its agent's config, whole, but `compact_at` null.
+struct NullCompactAt;
+
+#[async_trait]
+impl Executor for NullCompactAt {
+    async fn run(&self, run: Run) -> Command {
+        command(&run, self.decide(&run).await)
+    }
+}
+
+impl NullCompactAt {
+    async fn decide(&self, run: &Run) -> Result<Actions, String> {
+        let turn = Turn::read(run).await?;
+        let mut actions = Actions::new(&turn);
+        if turn.request.is_some() && !turn.made(AGENT) {
+            actions.call(AGENT, json!({"agent": turn.branch.worker, "depth": 0}));
+        }
+        for closed in turn.closed.iter().filter(|c| c.call.kind == AGENT) {
+            let mut config = closed.result.clone();
+            config["compact_at"] = Value::Null;
+            actions.config(&config, true)?;
+            actions.finish("Started.");
+        }
+        Ok(actions)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_null_in_a_whole_config_takes_the_field_out() {
+    let dir = tempdir().unwrap();
+    let catalog = Arc::new(manifest("", None));
+    let host = host_with(dir.path(), catalog, |_| Arc::new(NullCompactAt), vec![]);
+    let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let main = tip(&host, SESSION, "main").await;
+    let config = fold(&run(&host, SESSION), main.as_ref()).await.unwrap();
+    assert_eq!(config.unwrap().compact_at, 0.8);
+    assert_eq!(
+        configs(&host, SESSION).await[0]["config"]["compact_at"],
+        Value::Null
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_agent_call() {
     let provider = serve(vec![answer("One."), answer("One.")]).await;
@@ -273,7 +316,6 @@ async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_
         agent: "helper".into(),
         description: None,
         context: Context::Fresh,
-        mode: Mode::Detached,
     };
     let lead = manifest.agents.get_mut("default").unwrap();
     (lead.defer, lead.subagents) = (true, vec![helper]);
@@ -294,7 +336,7 @@ async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_
     }
 
     let sent = &provider.sent()[0];
-    assert_eq!(tools(sent), ["call_tool", "helper", "tool_search", "wait"]);
+    assert_eq!(tools(sent), ["call_tool", "subagent", "tool_search"]);
     assert!(sent["system"].to_string().contains("- one: Lists files."));
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests[0], requests[1]);

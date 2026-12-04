@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use substructure::NodeId;
 
 use crate::error::say;
-use crate::{Profile, Subagent, SubagentTools, Tool};
+use crate::{Profile, Subagent, Tool};
 
 /// The kind of a tool a client offers. No executor runs it: the client
 /// closes its calls.
@@ -55,13 +55,11 @@ pub struct Config {
     /// Subagents start only on a path less deep than this.
     #[serde(default = "max_depth")]
     pub max_depth: u64,
-    #[serde(default)]
-    pub subagent_tools: SubagentTools,
     /// The share of the model's context a model call may use before the
     /// path is compacted: above 0 and at most 1.
     #[serde(default = "compact_at")]
     pub compact_at: f64,
-    /// The subagents its `branch` tools may start.
+    /// The subagents its `subagent` tool may start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<Subagent>,
 }
@@ -76,8 +74,8 @@ pub fn compact_at() -> f64 {
 
 /// The config of the path to node `tip` in `run`'s session, from its config
 /// nodes in order: `{"config": {...}, "full": true}` is a whole config, and
-/// `{"config": {...}}` an update whose fields replace the config's, `null`
-/// taking one out. None for a path with no config node.
+/// `{"config": {...}}` an update whose fields replace the config's. In
+/// either, `null` takes a field out. None for a path with no config node.
 pub async fn fold(run: &Run, tip: Option<&NodeId>) -> Result<Option<Config>, String> {
     let Some(tip) = tip else {
         return Ok(None);
@@ -90,10 +88,10 @@ pub async fn fold(run: &Run, tip: Option<&NodeId>) -> Result<Option<Config>, Str
         let Value::Object(fields) = fields.clone() else {
             return Err("a config node's config is an object".into());
         };
-        match &mut config {
-            Some(config) if node.body["full"] != true => merge(config, fields),
-            _ => config = Some(fields),
-        }
+        let full = node.body["full"] == true;
+        let mut merged = config.take().filter(|_| !full).unwrap_or_default();
+        merge(&mut merged, fields);
+        config = Some(merged);
     }
     let config = config.map(|config| Config::deserialize(Value::Object(config)));
     config

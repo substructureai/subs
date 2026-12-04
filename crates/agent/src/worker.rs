@@ -57,7 +57,7 @@ impl Worker {
         let depth = turn.request.as_ref().and_then(|r| r["depth"].as_u64());
         if let Some(mut config) = fold(run, turn.branch.tip.as_ref()).await? {
             if let Some(depth) = depth.filter(|depth| *depth != config.depth) {
-                actions.config(json!({ "depth": depth }), false);
+                actions.config(json!({ "depth": depth }), false)?;
                 config.depth = depth;
             }
             return Ok(Some(config));
@@ -66,7 +66,7 @@ impl Worker {
         let Some(config) = self.0.read_agent(turn, actions, read)? else {
             return Ok(None);
         };
-        actions.config(&config, true);
+        actions.config(&config, true)?;
         Ok(Some(config))
     }
 
@@ -155,20 +155,22 @@ impl Worker {
             return Err(format!("{model} writes at most {most} tokens, not {asked}"));
         }
         if full {
-            actions.config(&base, true);
+            actions.config(&base, true)?;
         }
         if !update.is_empty() {
-            actions.config(&update, false);
+            actions.config(&update, false)?;
         }
         actions.finish(update);
         Ok(())
     }
 
     /// Appends the request and asks the model; appends each tool result
-    /// as it closes, a waited subagent's answer included; follows the
+    /// as it closes, a blocking subagent's answer included; follows the
     /// model's answer, with its `tokens`, with the tools of `config`, the
-    /// path's; and asks the model again whenever the request is left idle.
-    /// A request first answers the tool calls an earlier one left open.
+    /// path's; appends background subagents' answers once idle; and asks
+    /// the model again whenever the request is left idle, unless the path
+    /// ends with its answer, which waits for a background subagent. A
+    /// request first answers the tool calls an earlier one left open.
     ///
     /// It compacts the branch instead of asking the model when
     /// [`Config::compacts`] says so of the path, and when a call fails as
@@ -202,7 +204,7 @@ impl Worker {
         let agent = &turn.branch.worker;
         for closed in &turn.closed {
             match (closed.answer(), closed.summary(), tool_result(closed)) {
-                (Some(Ok(answer)), ..) => self.0.follow(run, actions, &answer, config).await?,
+                (Some(Ok(answer)), ..) => self.0.follow(actions, &answer, config).await?,
                 (Some(Err(reason)), ..) if closed.overflowed() => {
                     let nodes = actions.nodes(run).await?;
                     match config.compacts(&nodes, true) {
@@ -220,7 +222,7 @@ impl Worker {
                     let (summary, last) = compacted(Message::user(summary), &path);
                     let summary = self.0.attach(summary, |file| Some(config.name(file)));
                     actions.reset(None);
-                    actions.config(config, true);
+                    actions.config(config, true)?;
                     actions.append(&summary.await?);
                     // A path that ends with a user's message ends with the
                     // request's, attached again on the new root.
@@ -233,16 +235,18 @@ impl Worker {
                 _ => {}
             }
         }
-        for result in actions.answer_waits(&turn.queued) {
-            actions.append(&attach(result).await?);
-        }
+        actions.hear();
         if actions.idle() {
             let nodes = actions.nodes(run).await?;
-            if let Some(at) = config.compacts(&nodes, false) {
-                actions.compact(agent, call, SUMMARISE, Some(at));
+            let answered = nodes
+                .last()
+                .is_some_and(|tip| tip.body["role"] == "assistant");
+            match config.compacts(&nodes, false) {
+                _ if answered => {}
+                Some(at) => actions.compact(agent, call, SUMMARISE, Some(at)),
+                None => actions.ask_model(call),
             }
         }
-        actions.ask_if_idle(call);
         config.clamp(&mut actions.list);
         Ok(())
     }
