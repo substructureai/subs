@@ -4,6 +4,7 @@
 mod support;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{Map, Value, json};
 use substructure::{
-    Action, BRANCH, CallId, Close, Command, DECIDE, Decision, Event, Fork, NewCall, Node, Outcome,
+    Action, BRANCH, BranchName, CallId, Close, Command, DECIDE, Decision, Event, Fork, NewCall,
+    Node, NodeId, Outcome, Reset,
 };
 use substructure_agent::{
     Actions, Agent, Base, Catalog, Config, Headers, Llm, Manifest, McpServer, Message, Part,
@@ -27,6 +29,7 @@ use support::provider::serve;
 use support::{Changing, assert_extends, model};
 use tempfile::tempdir;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 /// The size over which the `files` worker names a text file.
 const BIG: u64 = 50 << 10;
@@ -235,6 +238,190 @@ async fn delegating_worker(State(remote): State<Remote>, Json(asked): Json<Value
     Json(json!({ "actions": actions }))
 }
 
+/// The manifest, as a catalog that can hold a remote worker's lookup: a
+/// decision's events end at `until` before it, and its branch is read
+/// after.
+struct Holding(Manifest, Hold);
+
+#[async_trait]
+impl Catalog for Holding {
+    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
+        self.0.agent(name).await
+    }
+
+    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
+        self.0.llm(name).await
+    }
+
+    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
+        self.0.mcp(name).await
+    }
+
+    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
+        self.0.model(llm, model).await
+    }
+
+    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
+        if self.1.armed.swap(false, Ordering::SeqCst) {
+            self.1.held.notify_one();
+            self.1.go.notified().await;
+        }
+        self.0.worker(name).await
+    }
+
+    async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String> {
+        self.0.executor(kind).await
+    }
+}
+
+/// Holds the next worker lookup once armed, until let go.
+#[derive(Clone, Default)]
+struct Hold {
+    armed: Arc<AtomicBool>,
+    held: Arc<Notify>,
+    go: Arc<Notify>,
+}
+
+impl Hold {
+    fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    async fn held(&self) {
+        let held = tokio::time::timeout(Duration::from_secs(10), self.held.notified());
+        held.await.expect("a held lookup");
+    }
+
+    fn release(&self) {
+        self.go.notify_one();
+    }
+}
+
+/// A remote worker's copies of its branches' paths, how many times it read
+/// a path whole, and for each decision what it was sent, its branch as it
+/// read it, and the copy it decided from.
+#[derive(Clone)]
+struct Copier {
+    remote: Remote,
+    kept: Arc<Mutex<Kept>>,
+}
+
+#[derive(Default)]
+struct Kept {
+    copies: HashMap<BranchName, Vec<Node>>,
+    reads: u32,
+    seen: Vec<(Value, Value, Vec<Node>)>,
+}
+
+/// Keeps its own copy of each branch's path: extends it from the events it
+/// is sent, and reads the path again only when the copy doesn't end at the
+/// branch's tip. Appends `<request>-said` and finishes.
+async fn copying_worker(State(copier): State<Copier>, Json(asked): Json<Value>) -> Json<Value> {
+    let decision: Decision = serde_json::from_value(asked["decision"].clone()).unwrap();
+    let events: Vec<Event> = serde_json::from_value(asked["events"].clone()).unwrap();
+    let tip: Option<NodeId> = serde_json::from_value(asked["branch"]["tip"].clone()).unwrap();
+    let branch = format!("/sessions/{SESSION}/branches/{}", decision.branch);
+    let branch: Value = copier.remote.get(&branch).await.json().await.unwrap();
+    let copy = copier.kept.lock().unwrap().copies.remove(&decision.branch);
+    let copy = match (copy.and_then(|copy| extended(copy, events)), &tip) {
+        (Some(copy), tip) if copy.last().map(|node| &node.id) == tip.as_ref() => copy,
+        (_, None) => Vec::new(),
+        (_, Some(tip)) => {
+            copier.kept.lock().unwrap().reads += 1;
+            let path = format!("/sessions/{SESSION}/nodes/{tip}/path");
+            copier.remote.get(&path).await.json().await.unwrap()
+        }
+    };
+    let said = format!("{}-said", decision.current);
+    let mut kept = copier.kept.lock().unwrap();
+    kept.seen.push((asked, branch, copy.clone()));
+    kept.copies.insert(decision.branch, copy);
+    let actions = [
+        Action::Append {
+            node: said.as_str().into(),
+            body: json!(Message::user(&said)),
+        },
+        Action::Close(Close::new(decision.current, Outcome::Ok)),
+    ];
+    Json(json!({ "actions": actions }))
+}
+
+/// `path` with `events` applied, or none if a reset or fork moved its tip
+/// off it.
+fn extended(mut path: Vec<Node>, events: Vec<Event>) -> Option<Vec<Node>> {
+    for event in events {
+        match event {
+            Event::NodeAppended { node, .. } => path.push(node),
+            Event::BranchReset { tip, .. } | Event::BranchForked { tip, .. } => {
+                let kept = match tip {
+                    Some(tip) => path.iter().position(|node| node.id == tip)? + 1,
+                    None => 0,
+                };
+                path.truncate(kept);
+            }
+            _ => {}
+        }
+    }
+    Some(path)
+}
+
+/// Decides from events alone, reading its request's earlier events from
+/// `current_since`. On the request's first decision it makes `slow`,
+/// `nudge-1` and `nudge-2`, which are answered from outside, and it
+/// finishes with `slow`'s answer once it hears it. Records each decision's
+/// post and the calls it found open.
+async fn stateless_worker(State(remote): State<Remote>, Json(asked): Json<Value>) -> Json<Value> {
+    let decision: Decision = serde_json::from_value(asked["decision"].clone()).unwrap();
+    let (opened, branch) = (&asked["current_since"], &decision.branch);
+    let earlier = format!(
+        "/sessions/{SESSION}/events?since={opened}&until={}&branch={branch}",
+        decision.since
+    );
+    let mut events: Vec<Event> = remote.get(&earlier).await.json().await.unwrap();
+    events.extend(serde_json::from_value::<Vec<Event>>(asked["events"].clone()).unwrap());
+    let (mut made, mut open, mut answer) = (false, Vec::new(), None);
+    for event in events {
+        match event {
+            Event::CallOpened { call, .. }
+                if call.parent.as_ref() == Some(&decision.current) && call.kind != DECIDE =>
+            {
+                made = true;
+                open.push(call.id);
+            }
+            Event::CallClosed { call, body, .. } => {
+                open.retain(|id| id != &call.id);
+                if call.id.0 == "slow" {
+                    answer = body;
+                }
+            }
+            _ => {}
+        }
+    }
+    let call = |id: &str| {
+        Action::Call(NewCall {
+            id: id.into(),
+            kind: "outside".into(),
+            branch: decision.branch.clone(),
+            body: json!({}),
+            ..Default::default()
+        })
+    };
+    let actions = match (made, answer) {
+        (false, _) => vec![call("slow"), call("nudge-1"), call("nudge-2")],
+        (true, Some(answer)) => vec![Action::Close(Close {
+            body: Some(answer),
+            ..Close::new(decision.current.clone(), Outcome::Ok)
+        })],
+        (true, None) => Vec::new(),
+    };
+    remote
+        .asked
+        .lock()
+        .unwrap()
+        .push(json!({"asked": asked, "open": open}));
+    Json(json!({ "actions": actions }))
+}
+
 /// Sends progress through the host, then closes.
 async fn counter(State(remote): State<Remote>, Json(asked): Json<Value>) -> Json<Value> {
     let (session, call) = (&asked["session"], &asked["call"]["id"]);
@@ -376,7 +563,15 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     for asked in remote.asked() {
         let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
         keys.sort();
-        assert_eq!(keys, ["decision", "events", "proposal", "session", "state"]);
+        let sent = [
+            "branch",
+            "current_since",
+            "decision",
+            "events",
+            "proposal",
+            "session",
+        ];
+        assert_eq!(keys, sent);
     }
     let read = &reads.asked()[0];
     assert_eq!(
@@ -437,6 +632,192 @@ async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_remote_worker_keeps_its_own_copy_of_the_path_from_its_events_and_the_branchs_tip() {
+    let dir = tempdir().unwrap();
+    let (listener, host_url) = bind().await;
+    let copier = Copier {
+        remote: Remote::new(&host_url),
+        kept: Arc::default(),
+    };
+    let copying = Router::new().route("/", post(copying_worker));
+    let copying = listen(copying.with_state(copier.clone())).await;
+    let mut manifest = manifest("http://127.0.0.1:1", "copying");
+    manifest.workers = HashMap::from([("copying".into(), worker(&copying, None))]);
+    let hold = Hold::default();
+    let catalog = Arc::new(Holding(manifest, hold.clone()));
+    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    let act = async |branch: &str, action: Action| {
+        let command = Command::Act(action);
+        host.apply(SESSION, &branch.into(), command).await.unwrap();
+    };
+    let reset = |tip: &str| {
+        Action::Reset(Reset {
+            branch: "main".into(),
+            tip: Some(tip.into()),
+        })
+    };
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("One.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    send(&host, SESSION, "two", json!("Two.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let fork = Fork {
+        branch: "side".into(),
+        tip: Some("turn-said".into()),
+        worker: "default".into(),
+    };
+    act("side", Action::Fork(fork)).await;
+    let aside = NewCall {
+        id: "aside".into(),
+        kind: BRANCH.into(),
+        branch: "side".into(),
+        body: json!("Aside."),
+        ..Default::default()
+    };
+    act("side", Action::Send(aside)).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    act("main", reset("aside-said")).await;
+    for (id, text) in [("three", "Three."), ("four", "Four.")] {
+        send(&host, SESSION, id, json!(text)).await;
+        assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    }
+    act("main", reset("turn-said")).await;
+    send(&host, SESSION, "five", json!("Five.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    hold.arm();
+    send(&host, SESSION, "six", json!("Six.")).await;
+    hold.held().await;
+    act("main", reset("three-said")).await;
+    hold.release();
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    send(&host, SESSION, "seven", json!("Seven.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let (reads, seen) = {
+        let kept = copier.kept.lock().unwrap();
+        (kept.reads, kept.seen.clone())
+    };
+    let tips: Vec<&Value> = seen
+        .iter()
+        .map(|(asked, ..)| &asked["branch"]["tip"])
+        .collect();
+    let tips: Vec<Option<&str>> = tips.into_iter().map(Value::as_str).collect();
+    assert_eq!(
+        tips,
+        [
+            None,
+            Some("turn-said"),
+            Some("turn-said"),
+            Some("aside-said"),
+            Some("three-said"),
+            Some("turn-said"),
+            Some("three-said"),
+            Some("six-said"),
+        ]
+    );
+    assert_eq!(
+        reads, 3,
+        "the side's first decision, main's after the reset to it, and six's, \
+         whose reset came after its events"
+    );
+    let resets = |asked: &Value| {
+        let events: Vec<Event> = serde_json::from_value(asked["events"].clone()).unwrap();
+        let resets = events.iter();
+        resets
+            .filter(|event| matches!(event, Event::BranchReset { .. }))
+            .count()
+    };
+    assert_eq!(resets(&seen[6].0), 0, "six's reset is not in its events");
+    for (asked, branch, copy) in seen {
+        let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
+        keys.sort();
+        let sent = ["branch", "current_since", "decision", "events", "session"];
+        assert_eq!(keys, sent);
+        let read =
+            json!({"tip": branch["tip"], "worker": branch["worker"], "state": branch["state"]});
+        assert_eq!(asked["branch"], read);
+        let current: CallId = serde_json::from_value(asked["decision"]["current"].clone()).unwrap();
+        let opened = host.opened(SESSION, &current).await.unwrap();
+        assert_eq!(asked["current_since"], json!(opened.unwrap().0));
+        let path = match asked["branch"]["tip"].as_str() {
+            Some(tip) => host.path(SESSION, &tip.into()).await.unwrap(),
+            None => Vec::new(),
+        };
+        assert_eq!(copy, path);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stateless_remote_worker_reads_its_request_from_where_it_opened_and_hears_late_closes() {
+    let dir = tempdir().unwrap();
+    let (listener, host_url) = bind().await;
+    let remote = Remote::new(&host_url);
+    let stateless = Router::new().route("/", post(stateless_worker));
+    let stateless = listen(stateless.with_state(remote.clone())).await;
+    let mut manifest = manifest("http://127.0.0.1:1", "stateless");
+    manifest.workers = HashMap::from([("stateless".into(), worker(&stateless, None))]);
+    let hold = Hold::default();
+    let catalog = Arc::new(Holding(manifest, hold.clone()));
+    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    let answer = async |id: &str, body: &str| {
+        let close = Close {
+            body: Some(json!(body)),
+            ..Close::new(id.into(), Outcome::Ok)
+        };
+        let close = Command::Act(Action::Close(close));
+        host.apply(SESSION, &"main".into(), close).await.unwrap();
+    };
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    assert_eq!(closed(&mut updates, DECIDE).await.0, Outcome::Ok);
+    answer("nudge-1", "One.").await;
+    assert_eq!(closed(&mut updates, DECIDE).await.0, Outcome::Ok);
+    hold.arm();
+    answer("nudge-2", "Two.").await;
+    hold.held().await;
+    answer("slow", "Late.").await;
+    hold.release();
+
+    assert_eq!(
+        closed(&mut updates, BRANCH).await,
+        (Outcome::Ok, Some(json!("Late.")))
+    );
+    let asked = remote.asked();
+    let open: Vec<&Value> = asked.iter().map(|asked| &asked["open"]).collect();
+    let open_then = [
+        json!([]),
+        json!(["slow", "nudge-2"]),
+        json!(["slow"]),
+        json!([]),
+    ];
+    assert_eq!(open, open_then.iter().collect::<Vec<_>>());
+    let slow = |asked: &Value| {
+        let events: Vec<Event> = serde_json::from_value(asked["asked"]["events"].clone()).unwrap();
+        let slow = events.into_iter().filter_map(|event| match event {
+            Event::CallOpened { call, .. } if call.id.0 == "slow" => Some("opened"),
+            Event::CallClosed { call, .. } if call.id.0 == "slow" => Some("closed"),
+            _ => None,
+        });
+        slow.collect::<Vec<_>>()
+    };
+    let sent: Vec<Vec<&str>> = asked.iter().map(slow).collect();
+    assert_eq!(
+        sent,
+        [vec![], vec!["opened"], vec![], vec!["closed"]],
+        "the third decision found slow open before its since, and heard it close only next"
+    );
+    let opened = host.opened(SESSION, &"turn".into()).await.unwrap();
+    for asked in &asked {
+        assert_eq!(
+            asked["asked"]["current_since"],
+            json!(opened.as_ref().unwrap().0)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_subagent() {
     let dir = tempdir().unwrap();
     let provider = serve(vec![answer("Two papers.")]).await;
@@ -478,7 +859,10 @@ async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_suba
         assert_eq!(asked["events"], events);
         let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
         keys.sort();
-        assert_eq!(keys, ["decision", "events", "session", "state"]);
+        assert_eq!(
+            keys,
+            ["branch", "current_since", "decision", "events", "session"]
+        );
     }
     let path = path(&host, SESSION).await;
     assert_eq!(path[1].call_id.as_deref(), Some("task"));
@@ -754,7 +1138,7 @@ async fn a_remote_worker_on_the_default_keeps_its_own_state() {
     let kept = asked.clone();
     let mine = move |Json(asked): Json<Value>| async move {
         kept.lock().unwrap().push(asked.clone());
-        let mut state = asked["state"].clone();
+        let mut state = asked["branch"]["state"].clone();
         state["mine"] = json!(1);
         Json(json!({"actions": asked["proposal"], "state": state}))
     };
@@ -777,7 +1161,7 @@ async fn a_remote_worker_on_the_default_keeps_its_own_state() {
     let sent: Value = serde_json::from_slice(&provider.requests.lock().unwrap()[0]).unwrap();
     assert_eq!(sent["system"][0]["text"], "Changed system.");
     let asked = asked.lock().unwrap();
-    assert_eq!(asked[1]["state"]["mine"], 1);
+    assert_eq!(asked[1]["branch"]["state"]["mine"], 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

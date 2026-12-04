@@ -29,10 +29,11 @@ struct Reply {
 
 impl DecideExecutor {
     /// Asks the remote worker that decides for `run`, unless it is the
-    /// default. It is sent the session, the decision, the decision's
-    /// events, those in its range that concern its branch, the branch's
-    /// state and, with base `default`, the default worker's proposal. The
-    /// reply's state replaces it, and none keeps it.
+    /// default. It is sent the session, the decision, the events in its
+    /// range that concern its branch, where its request opened, the
+    /// branch's tip, worker and state as they are when it is asked, and,
+    /// with base `default`, the default worker's proposal. The reply's
+    /// state replaces the branch's, and none keeps it.
     async fn ask(&self, run: &Run) -> Result<Option<Command>, String> {
         let decision: Decision = serde_json::from_value(run.body.clone()).map_err(say)?;
         let branch = run.host.branch(&run.session, &decision.branch).await;
@@ -55,7 +56,6 @@ impl DecideExecutor {
         );
         let events = serde_json::to_value(events.await.map_err(say)?).map_err(say)?;
         let mut asked = json!({"session": run.session, "decision": run.body, "events": events});
-        let state = branch.state;
         if remote.base == Some(Base::Default) {
             match self.default.run(run.clone()).await {
                 Command::Decide { actions, .. } => {
@@ -64,7 +64,12 @@ impl DecideExecutor {
                 failed => return Ok(Some(failed)),
             }
         }
-        asked["state"] = json!(state);
+        let opened = run.host.opened(&run.session, &decision.current).await;
+        asked["current_since"] = json!(opened.map_err(say)?.map(|(at, _)| at));
+        let branch = run.host.branch(&run.session, &decision.branch).await;
+        let branch = branch.map_err(say)?.ok_or("the branch is gone")?;
+        let state = branch.state;
+        asked["branch"] = json!({"tip": branch.tip, "worker": branch.worker, "state": state});
         let (url, headers, what) = (&remote.url, &remote.headers, format!("worker {name}"));
         let reply = self
             .client
