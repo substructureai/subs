@@ -82,7 +82,7 @@ impl ModelExecutor {
     async fn request(&self, run: &Run) -> Result<Request, String> {
         let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
         let from = run.call.from.as_ref();
-        let config = fold(run, &*self.blobs, from).await?;
+        let config = fold(run, from).await?;
         let config = config.ok_or("the path has no config")?;
         let llm = self.catalog.llm(&config.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", config.llm))?;

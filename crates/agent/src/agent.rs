@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
-use actor_host::{Blobs, Executor, Run};
+use actor_host::{Executor, Run};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 
-use crate::error::say;
 use crate::rules::set_rules;
 use crate::{
     Agent, Catalog, Config, Context, McpExecutor, SubagentTools, Tool, call_tool, config,
@@ -28,12 +27,11 @@ struct Read {
 }
 
 /// Runs `agent` calls, `{"agent": NAME, "depth": n, "llm"?, "model"?}`:
-/// closes with `{"blob": HASH}`, the [`Config`] the default worker starts a
-/// path with, stored in `blobs`, as the catalog has the agent now and its
-/// MCP servers list their tools, through the MCP executor's cache.
+/// closes with the [`Config`] the default worker starts a path with, as the
+/// catalog has the agent now and its MCP servers list their tools, through
+/// the MCP executor's cache.
 pub struct AgentExecutor {
     pub catalog: Arc<dyn Catalog>,
-    pub blobs: Arc<dyn Blobs>,
     pub mcp: Arc<McpExecutor>,
 }
 
@@ -152,15 +150,9 @@ impl AgentExecutor {
 impl Executor for AgentExecutor {
     async fn run(&self, run: Run) -> Command {
         let id = run.call.id;
-        let read = async {
-            let config = serde_json::to_value(self.read(&run.body).await?).map_err(say)?;
-            let config = serde_json::to_vec(&config).map_err(say)?;
-            let stored = self.blobs.put(config).await.map_err(say)?;
-            Ok::<_, String>(stored.hash)
-        };
-        let close = match read.await {
-            Ok(hash) => Close {
-                body: Some(json!({ "blob": hash })),
+        let close = match self.read(&run.body).await {
+            Ok(config) => Close {
+                body: Some(json!(config)),
                 ..Close::new(id, Outcome::Ok)
             },
             Err(reason) => Close::failed(id, reason, None),

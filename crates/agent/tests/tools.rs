@@ -280,7 +280,6 @@ async fn read(catalog: Arc<Changing>) -> Result<Config, String> {
     let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
     let reader = AgentExecutor {
         catalog,
-        blobs,
         mcp: Arc::new(mcp),
     };
     reader.read(&json!({"agent": "default"})).await

@@ -45,7 +45,6 @@ pub fn executors(
     let toolbox = Toolbox::new(blobs.clone());
     let agent = AgentExecutor {
         catalog: catalog.clone(),
-        blobs: blobs.clone(),
         mcp: mcp.clone(),
     };
     let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);

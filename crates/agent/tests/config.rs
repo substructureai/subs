@@ -105,9 +105,8 @@ async fn a_full_config_and_its_updates_fold_and_a_fork_inherits_them() {
     let fork = Command::Act(fork);
     host.apply(SESSION, &"child".into(), fork).await.unwrap();
 
-    let blobs = blobs(dir.path());
     let read = run(&host, SESSION);
-    let config = fold(&read, &*blobs, main.as_ref()).await.unwrap().unwrap();
+    let config = fold(&read, main.as_ref()).await.unwrap().unwrap();
     assert_eq!(
         (
             config.system.as_str(),
@@ -118,7 +117,7 @@ async fn a_full_config_and_its_updates_fold_and_a_fork_inherits_them() {
     );
     assert_eq!(config.model, "claude-opus-5-5");
     let child = tip(&host, SESSION, "child").await;
-    let inherited = fold(&read, &*blobs, child.as_ref()).await.unwrap();
+    let inherited = fold(&read, child.as_ref()).await.unwrap();
     assert_eq!(inherited, Some(config));
     let full = configs(&host, SESSION).await;
     let full: Vec<bool> = full.iter().map(|node| node["full"] == true).collect();
@@ -173,11 +172,9 @@ impl Executor for Retargets {
                 && body["full"] == true
                 && helper
             {
-                let toolbox = &self.0.0;
-                let hash = body["config"].as_str().unwrap();
-                let mut config: Config = toolbox.load(hash).await.unwrap();
+                let mut config: Config = serde_json::from_value(body["config"].clone()).unwrap();
                 config.model = "claude-sonnet-5".into();
-                body["config"] = json!(toolbox.store(&config).await.unwrap());
+                body["config"] = json!(config);
             }
         }
         Command::Decide {
@@ -250,7 +247,7 @@ impl Plain {
         }
         for closed in &turn.closed {
             if closed.call.kind == AGENT {
-                actions.config(closed.result["blob"].as_str().unwrap(), true);
+                actions.config(&closed.result, true);
                 actions.append(&user(request)?);
                 let call = ModelCall {
                     cache_key: Some(run.session.clone()),
@@ -304,13 +301,8 @@ async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_
 }
 
 /// Reads agent `default` of `catalog`, through `mcp`.
-async fn read_agent(catalog: Arc<dyn Catalog>, mcp: Arc<McpExecutor>, dir: &Path) -> Vec<String> {
-    let blobs = blobs(dir);
-    let reader = AgentExecutor {
-        catalog,
-        blobs,
-        mcp,
-    };
+async fn read_agent(catalog: Arc<dyn Catalog>, mcp: Arc<McpExecutor>) -> Vec<String> {
+    let reader = AgentExecutor { catalog, mcp };
     let read = reader.read(&json!({"agent": "default"})).await.unwrap();
     read.tools.into_iter().map(|tool| tool.name).collect()
 }
@@ -333,11 +325,11 @@ async fn an_agent_call_lists_a_server_again_only_once_its_ttl_is_past() {
         let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
         let mcp = Arc::new(mcp);
 
-        read_agent(catalog.clone(), mcp.clone(), dir.path()).await;
-        read_agent(catalog.clone(), mcp.clone(), dir.path()).await;
+        read_agent(catalog.clone(), mcp.clone()).await;
+        read_agent(catalog.clone(), mcp.clone()).await;
         assert_eq!(server.lists.load(Ordering::SeqCst), within, "{ttl_ms:?}");
         tokio::time::sleep(Duration::from_millis(400)).await;
-        read_agent(catalog, mcp, dir.path()).await;
+        read_agent(catalog, mcp).await;
         assert_eq!(
             server.lists.load(Ordering::SeqCst),
             within + 1,
@@ -406,9 +398,9 @@ async fn start(host: &Arc<Host>, body: Value) -> Outcome {
 }
 
 /// The config of `session`'s main branch.
-async fn config_of(host: &Arc<Host>, dir: &Path, session: &str) -> Config {
+async fn config_of(host: &Arc<Host>, session: &str) -> Config {
     let main = tip(host, session, "main").await;
-    let config = fold(&run(host, session), &*blobs(dir), main.as_ref()).await;
+    let config = fold(&run(host, session), main.as_ref()).await;
     config.unwrap().unwrap()
 }
 
@@ -461,13 +453,13 @@ async fn a_model_switch_takes_the_new_models_limits() {
     let dir = tempdir().unwrap();
     let host = default_worker(dir.path(), Arc::new(catalog));
     assert_eq!(start(&host, json!("One?")).await, Outcome::Ok);
-    let config = config_of(&host, dir.path(), SESSION).await;
+    let config = config_of(&host, SESSION).await;
     assert_eq!(config.max_inline, Some(400_000));
 
     let small = json!({"config": {"model": "small", "max_depth": 3}});
     assert_eq!(ask(&host, SESSION, "small", small).await, Outcome::Ok);
     assert_eq!(ask(&host, SESSION, "two", json!("Two?")).await, Outcome::Ok);
-    let config = config_of(&host, dir.path(), SESSION).await;
+    let config = config_of(&host, SESSION).await;
     assert_eq!(config.limits.context, Some(100_000));
     assert_eq!((config.max_depth, config.max_inline), (3, Some(400_000)));
     let more = json!({"config": {"model": "big", "max_tokens": 200_000}});
@@ -492,7 +484,7 @@ async fn a_model_switch_takes_the_new_models_limits() {
             (&json!("big"), &json!(50_000))
         ]
     );
-    let config = config_of(&host, dir.path(), SESSION).await;
+    let config = config_of(&host, SESSION).await;
     assert_eq!(config.limits.context, Some(1_000_000));
     assert_eq!(config.limits.price, None);
 }
@@ -544,7 +536,7 @@ async fn an_agent_call_lists_a_restarted_server_and_keeps_a_list_whose_server_is
         let dir = tempdir().unwrap();
         let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
         let mcp = Arc::new(mcp);
-        read_agent(catalog.clone(), mcp.clone(), dir.path()).await;
+        read_agent(catalog.clone(), mcp.clone()).await;
 
         serving.abort();
         let _ = serving.await;
@@ -553,7 +545,7 @@ async fn an_agent_call_lists_a_restarted_server_and_keeps_a_list_whose_server_is
             let listener = tokio::net::TcpListener::bind(address).await.unwrap();
             server.serve_on(listener);
         }
-        let tools = read_agent(catalog, mcp, dir.path()).await;
+        let tools = read_agent(catalog, mcp).await;
         assert_eq!(tools, ["a"], "{ttl_ms:?}");
     }
 }

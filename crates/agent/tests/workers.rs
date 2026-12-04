@@ -74,15 +74,15 @@ async fn start(
     actions: &mut Actions,
     edit: impl FnOnce(&mut Config) -> Result<(), String>,
 ) -> Result<Option<Config>, String> {
-    if let Some(config) = fold(run, toolbox.blobs(), turn.branch.tip.as_ref()).await? {
+    if let Some(config) = fold(run, turn.branch.tip.as_ref()).await? {
         return Ok(Some(config));
     }
     let read = json!({"agent": turn.branch.worker});
-    let Some((_, mut config)) = toolbox.read_agent(turn, actions, read).await? else {
+    let Some(mut config) = toolbox.read_agent(turn, actions, read)? else {
         return Ok(None);
     };
     edit(&mut config)?;
-    toolbox.configure(actions, &config, true).await?;
+    actions.config(&config, true);
     Ok(Some(config))
 }
 

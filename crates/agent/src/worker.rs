@@ -55,20 +55,18 @@ impl Worker {
         actions: &mut Actions,
     ) -> Result<Option<Config>, String> {
         let depth = turn.request.as_ref().and_then(|r| r["depth"].as_u64());
-        if let Some(mut config) = fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await? {
+        if let Some(mut config) = fold(run, turn.branch.tip.as_ref()).await? {
             if let Some(depth) = depth.filter(|depth| *depth != config.depth) {
-                self.0
-                    .configure(actions, &json!({ "depth": depth }), false)
-                    .await?;
+                actions.config(json!({ "depth": depth }), false);
                 config.depth = depth;
             }
             return Ok(Some(config));
         }
         let read = json!({"agent": turn.branch.worker, "depth": depth.unwrap_or(0)});
-        let Some((hash, config)) = self.0.read_agent(turn, actions, read).await? else {
+        let Some(config) = self.0.read_agent(turn, actions, read)? else {
             return Ok(None);
         };
-        actions.config(&hash, true);
+        actions.config(&config, true);
         Ok(Some(config))
     }
 
@@ -98,7 +96,7 @@ impl Worker {
         if update.contains_key("limits") {
             return Err("limits are the model's, read with it".into());
         }
-        let path = fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await?;
+        let path = fold(run, turn.branch.tip.as_ref()).await?;
         let depth = path.as_ref().map_or(0, |path| path.depth);
         let name = named.as_deref().unwrap_or(&turn.branch.worker);
         let mut read = json!({"agent": name, "depth": depth});
@@ -120,9 +118,9 @@ impl Worker {
         }
         let switch = update.contains_key("llm") || update.contains_key("model");
         let (full, base) = match path {
-            Some(path) if named.is_none() && !switch => (None, path),
+            Some(path) if named.is_none() && !switch => (false, path),
             path => {
-                let Some((hash, config)) = self.0.read_agent(turn, actions, read).await? else {
+                let Some(config) = self.0.read_agent(turn, actions, read)? else {
                     return Ok(());
                 };
                 match path {
@@ -133,12 +131,12 @@ impl Worker {
                                 update.insert(key.into(), read[key].clone());
                             }
                         }
-                        (None, path)
+                        (false, path)
                     }
                     _ => {
                         update.remove("llm");
                         update.remove("model");
-                        (Some(hash), config)
+                        (true, config)
                     }
                 }
             }
@@ -156,11 +154,11 @@ impl Worker {
             let model = &changed.model;
             return Err(format!("{model} writes at most {most} tokens, not {asked}"));
         }
-        if let Some(hash) = full {
-            actions.config(&hash, true);
+        if full {
+            actions.config(&base, true);
         }
         if !update.is_empty() {
-            self.0.configure(actions, &update, false).await?;
+            actions.config(&update, false);
         }
         actions.finish(update);
         Ok(())
@@ -222,7 +220,7 @@ impl Worker {
                     let (summary, last) = compacted(Message::user(summary), &path);
                     let summary = self.0.attach(summary, |file| Some(config.name(file)));
                     actions.reset(None);
-                    self.0.configure(actions, config, true).await?;
+                    actions.config(config, true);
                     actions.append(&summary.await?);
                     // A path that ends with a user's message ends with the
                     // request's, attached again on the new root.

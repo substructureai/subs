@@ -4,15 +4,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use actor_host::Blobs;
 use serde_json::json;
 
 use substructure_agent::{
     Agent, AgentExecutor, Catalog, Config, Manifest, McpExecutor, McpServer, Profile, Provider,
-    Tool, Toolbox,
 };
 use support::host::{MAX_TEXT_PART, blobs};
-use support::{Memory, llm, mcp};
+use support::{llm, mcp};
 use tempfile::tempdir;
 
 fn agent(mcp: &[&str]) -> Agent {
@@ -54,21 +52,12 @@ async fn config_of(manifest: &Manifest, agent: &Agent, dir: &Path) -> Result<Con
     let blobs = blobs(dir);
     let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
     let mcp = Arc::new(mcp);
-    let reader = AgentExecutor {
-        catalog,
-        blobs,
-        mcp,
-    };
+    let reader = AgentExecutor { catalog, mcp };
     reader.read(&json!({"agent": "default"})).await
 }
 
-fn tool(name: &str, schema: &str) -> Tool {
-    let schema = serde_json::from_str(schema).unwrap();
-    Tool::new(name, format!("Does {name}."), schema, "custom")
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn equal_configs_have_one_hash_however_their_keys_are_written() {
+async fn an_agents_tools_are_kept_by_name_whatever_order_its_servers_are_in() {
     let server = |url: String| McpServer::new(&url);
     let one = mcp::serve_tools(vec!["b".into(), "a".into()]).await;
     let two = mcp::serve_tools(vec!["d".into(), "c".into()]).await;
@@ -77,52 +66,13 @@ async fn equal_configs_have_one_hash_however_their_keys_are_written() {
         ..claude()
     };
     let dir = tempdir().unwrap();
-    let toolbox = Toolbox::new(blobs(dir.path()));
-    let hash = async |config: &Config| toolbox.store(config).await.unwrap();
 
     let (first, then) = (agent(&["one", "two"]), agent(&["two", "one"]));
-    let settings = config_of(&manifest, &first, dir.path()).await.unwrap();
-    let names: Vec<&str> = settings.tools.iter().map(|t| t.name.as_str()).collect();
+    let config = config_of(&manifest, &first, dir.path()).await.unwrap();
+    let names: Vec<&str> = config.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["a", "b", "c", "d"]);
     let same = config_of(&manifest, &then, dir.path()).await.unwrap();
-    assert_eq!(hash(&settings).await, hash(&same).await);
-
-    let written = Config {
-        tools: vec![
-            tool(
-                "x",
-                r#"{"type": "object", "properties": {"a": {}, "b": {}}}"#,
-            ),
-            tool("y", r#"{"type": "object"}"#),
-        ],
-        ..settings.clone()
-    };
-    let rewritten = Config {
-        tools: vec![
-            tool(
-                "x",
-                r#"{"properties": {"b": {}, "a": {}}, "type": "object"}"#,
-            ),
-            tool("y", r#"{"type": "object"}"#),
-        ],
-        ..settings
-    };
-    assert_eq!(hash(&written).await, hash(&rewritten).await);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_config_is_stored_again_after_the_store_loses_it() {
-    let blobs = Arc::new(Memory::default());
-    let toolbox = Toolbox::new(blobs.clone());
-    let dir = tempdir().unwrap();
-    let config = config_of(&claude(), &agent(&[]), dir.path()).await.unwrap();
-
-    let first = toolbox.store(&config).await.unwrap();
-    blobs.wipe();
-    let again = toolbox.store(&config).await.unwrap();
-
-    assert_eq!(first, again);
-    assert!(blobs.get(&again).await.unwrap().is_some());
+    assert_eq!(json!(config).to_string(), json!(same).to_string());
 }
 
 #[tokio::test(flavor = "multi_thread")]

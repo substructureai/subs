@@ -105,18 +105,17 @@ impl OwnSearch {
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
-        let config = match fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await? {
+        let config = match fold(run, turn.branch.tip.as_ref()).await? {
             Some(config) => config,
             None => {
                 let read = json!({"agent": turn.branch.worker});
-                let Some((_, mut config)) = self.0.read_agent(&turn, &mut actions, read).await?
-                else {
+                let Some(mut config) = self.0.read_agent(&turn, &mut actions, read)? else {
                     return Ok(actions);
                 };
                 config.tools.retain(|tool| tool.kind != TOOL_SEARCH);
                 let find = Tool::new("find_tools", "Finds tools.", json!({}), "find_tools");
                 config.offer(find, false)?;
-                self.0.configure(&mut actions, &config, true).await?;
+                actions.config(&config, true);
                 config
             }
         };

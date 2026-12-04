@@ -7,14 +7,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use actor_host::{Blob, Executor, Run, Update, router};
+use actor_host::{Executor, Run, Update, router};
 use async_trait::async_trait;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, DECIDE, Event, Node, Outcome};
 use substructure_agent::{
     Actions, Agent, Base, Catalog, Config, Headers, Llm, Manifest, McpServer, Message, Part,
@@ -57,30 +57,14 @@ impl Remote {
         let response = self.http.get(format!("{}{path}", self.host)).send();
         response.await.unwrap().error_for_status().unwrap()
     }
+}
 
-    /// The config stored as `hash`, with `read_file` for
-    /// `read_attachment`, stored.
-    async fn with_read_file(&self, hash: &str) -> String {
-        let bytes = self.get(&format!("/blobs/{hash}")).await.bytes().await;
-        let mut config: Config = serde_json::from_slice(&bytes.unwrap()).unwrap();
-        config.tools.retain(|tool| tool.name != "read_attachment");
-        config.offer(read_file(), false).unwrap();
-        self.store(&config).await
-    }
-
-    /// Stores `value` as JSON, and gives its hash.
-    async fn store(&self, value: &impl serde::Serialize) -> String {
-        let stored = self.http.post(format!("{}/blobs", self.host));
-        let stored = stored.body(serde_json::to_vec(value).unwrap());
-        stored
-            .send()
-            .await
-            .unwrap()
-            .json::<Blob>()
-            .await
-            .unwrap()
-            .hash
-    }
+/// `config` with `read_file` for `read_attachment`.
+fn with_read_file(config: Value) -> Value {
+    let mut config: Config = serde_json::from_value(config).unwrap();
+    config.tools.retain(|tool| tool.name != "read_attachment");
+    config.offer(read_file(), false).unwrap();
+    json!(config)
 }
 
 fn read_file() -> Tool {
@@ -106,8 +90,7 @@ async fn files_worker(State(remote): State<Remote>, Json(asked): Json<Value>) ->
     for action in proposal {
         actions.push(match action {
             Action::Append { node, mut body } if body["full"] == true => {
-                let hash = body["config"].as_str().unwrap();
-                body["config"] = json!(remote.with_read_file(hash).await);
+                body["config"] = with_read_file(body["config"].take());
                 Action::Append { node, body }
             }
             Action::Append { node, body } => {
@@ -345,6 +328,56 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
         (&json!(SESSION), &json!(1))
     );
     assert_eq!(read["call"]["kind"], "read_file");
+}
+
+/// A path's config from its nodes alone, folded as the spec's TypeScript
+/// does.
+fn folded(path: &[Node]) -> Map<String, Value> {
+    let mut config = Map::new();
+    for node in path {
+        let Some(Value::Object(fields)) = node.body.get("config") else {
+            continue;
+        };
+        if node.body["full"] == true {
+            config.clear();
+        }
+        for (key, value) in fields {
+            match value {
+                Value::Null => config.remove(key),
+                value => config.insert(key.clone(), value.clone()),
+            };
+        }
+    }
+    config
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
+    let dir = tempdir().unwrap();
+    let provider = serve(vec![answer("One.")]).await;
+    let manifest = Arc::new(manifest(&provider.url, "default"));
+    let host = host_with(dir.path(), manifest, |t| Arc::new(Worker(t)), vec![]);
+    let (listener, host_url) = bind().await;
+    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let change = json!({"config": {"effort": "low", "max_inline": null}});
+    send(&host, SESSION, "less", change).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let main = host.branch(SESSION, &"main".into()).await.unwrap().unwrap();
+    let path = format!("/sessions/{SESSION}/nodes/{}/path", main.tip.unwrap().0);
+    let path: Vec<Node> = Remote::new(&host_url)
+        .get(&path)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let config: Config = serde_json::from_value(Value::Object(folded(&path))).unwrap();
+
+    assert_eq!(config.system, "You read files.");
+    assert_eq!(config.effort.as_deref(), Some("low"));
+    assert_eq!(config.max_inline, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -133,11 +133,12 @@ impl Actions {
         self.call_on(branch, BRANCH, body, at);
     }
 
-    /// Appends a config node: `{"config": hash, "full": true}` for the
-    /// config stored as `hash`, or without `full`, an update of the fields
-    /// stored there. See [`fold`](crate::fold).
-    pub fn config(&mut self, hash: &str, full: bool) {
-        let mut body = json!({ "config": hash });
+    /// Appends a config node: `{"config": config, "full": true}` for a
+    /// whole config, or without `full`, an update of the fields `config`
+    /// has. See [`fold`](crate::fold).
+    pub fn config(&mut self, config: impl Serialize, full: bool) {
+        let config = serde_json::to_value(config).expect("plain data");
+        let mut body = json!({ "config": config });
         if full {
             body["full"] = json!(true);
         }

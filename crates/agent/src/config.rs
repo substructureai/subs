@@ -1,9 +1,8 @@
-use actor_host::{Blob, Blobs, Run};
+use actor_host::{Blob, Run};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use substructure::NodeId;
 
-use crate::blob::stored;
 use crate::error::say;
 use crate::{Profile, Subagent, SubagentTools, Tool};
 
@@ -76,24 +75,21 @@ pub fn compact_at() -> f64 {
 }
 
 /// The config of the path to node `tip` in `run`'s session, from its config
-/// nodes in order: `{"config": HASH, "full": true}` is the config stored as
-/// `HASH`, and `{"config": HASH}` an update whose fields replace the
-/// config's, `null` taking one out. None for a path with no config node.
-pub async fn fold(
-    run: &Run,
-    blobs: &dyn Blobs,
-    tip: Option<&NodeId>,
-) -> Result<Option<Config>, String> {
+/// nodes in order: `{"config": {...}, "full": true}` is a whole config, and
+/// `{"config": {...}}` an update whose fields replace the config's, `null`
+/// taking one out. None for a path with no config node.
+pub async fn fold(run: &Run, tip: Option<&NodeId>) -> Result<Option<Config>, String> {
     let Some(tip) = tip else {
         return Ok(None);
     };
     let mut config: Option<Map<String, Value>> = None;
     for node in run.host.path(&run.session, tip).await.map_err(say)? {
-        let Some(hash) = node.body["config"].as_str() else {
+        let Some(fields) = node.body.get("config") else {
             continue;
         };
-        let fields: Map<String, Value> = serde_json::from_slice(&stored(blobs, hash).await?)
-            .map_err(|error| format!("config {hash}: {error}"))?;
+        let Value::Object(fields) = fields.clone() else {
+            return Err("a config node's config is an object".into());
+        };
         match &mut config {
             Some(config) if node.body["full"] != true => merge(config, fields),
             _ => config = Some(fields),

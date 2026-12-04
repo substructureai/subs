@@ -1,14 +1,11 @@
 use std::sync::Arc;
 
 use actor_host::{Blobs, Run};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::Value;
 use substructure::{BRANCH, Outcome};
 
 use crate::attachment::{File, file, output};
-use crate::blob::stored;
-use crate::error::say;
 use crate::{
     AGENT, Actions, CALL_TOOL, Config, Message, Part, Role, TOOL_SEARCH, Turn, WAIT, search,
 };
@@ -29,45 +26,22 @@ impl Toolbox {
         &*self.blobs
     }
 
-    /// Stores `value` as JSON, keys sorted, and gives its hash: equal values
-    /// have one.
-    pub async fn store(&self, value: &impl Serialize) -> Result<String, String> {
-        let value = serde_json::to_value(value).map_err(say)?;
-        let bytes = serde_json::to_vec(&value).map_err(say)?;
-        Ok(self.blobs.put(bytes).await.map_err(say)?.hash)
-    }
-
-    /// The JSON stored as `hash`.
-    pub async fn load<T: DeserializeOwned>(&self, hash: &str) -> Result<T, String> {
-        serde_json::from_slice(&stored(&*self.blobs, hash).await?).map_err(say)
-    }
-
-    /// Appends `config` to the path: a full config, or an update of the
-    /// fields it has.
-    pub async fn configure(
-        &self,
-        actions: &mut Actions,
-        config: &impl Serialize,
-        full: bool,
-    ) -> Result<(), String> {
-        actions.config(&self.store(config).await?, full);
-        Ok(())
-    }
-
     /// The config an `agent` call with `body` under the turn's request
-    /// closed with, and its hash: none while it runs, after making it if it
-    /// is not made. Refused if it failed.
-    pub async fn read_agent(
+    /// closed with: none while it runs, after making it if it is not made.
+    /// Refused if it failed.
+    pub fn read_agent(
         &self,
         turn: &Turn,
         actions: &mut Actions,
         body: Value,
-    ) -> Result<Option<(String, Config)>, String> {
+    ) -> Result<Option<Config>, String> {
         let read = turn.closed.iter().find(|closed| closed.call.kind == AGENT);
         match read {
             Some(read) if read.outcome == Outcome::Ok => {
-                let hash = read.result["blob"].as_str().unwrap_or_default();
-                Ok(Some((hash.to_owned(), self.load(hash).await?)))
+                let config = Config::deserialize(&read.result);
+                Ok(Some(
+                    config.map_err(|error| format!("the agent's config: {error}"))?,
+                ))
             }
             Some(read) => Err(read.reason()),
             None if turn.made(AGENT) => Ok(None),

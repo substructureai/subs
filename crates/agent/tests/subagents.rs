@@ -266,14 +266,11 @@ async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
         .unwrap()
         .into_iter()
         .filter_map(|event| match event {
-            Event::NodeAppended { node, .. } if node.body["config"].is_string() => Some(node.body),
+            Event::NodeAppended { node, .. } if node.body["config"].is_object() => Some(node.body),
             _ => None,
         })
         .filter(|body| body["full"] != true)
         .collect();
     assert_eq!(updates.len(), 1);
-    let hash = updates[0]["config"].as_str().unwrap();
-    let update: Value =
-        serde_json::from_slice(&blobs(dir.path()).get(hash).await.unwrap().unwrap()).unwrap();
-    assert_eq!(update, json!({"depth": 1}));
+    assert_eq!(updates[0]["config"], json!({"depth": 1}));
 }

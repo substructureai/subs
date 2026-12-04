@@ -564,7 +564,7 @@ impl Compacts {
                     let path = substructure_agent::path(run, turn.branch.tip.as_ref()).await?;
                     let (before, last) = compacted(before, &path);
                     actions.reset(None);
-                    self.0.configure(&mut actions, &config, true).await?;
+                    actions.config(&config, true);
                     actions.append(&before);
                     actions.append(&last.ok_or("the request is last")?);
                 }
@@ -738,11 +738,7 @@ async fn compact_at_is_a_share_above_0_and_at_most_1() {
         let blobs = blobs(dir.path());
         let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
         let mcp = Arc::new(mcp);
-        let reader = AgentExecutor {
-            catalog,
-            blobs,
-            mcp,
-        };
+        let reader = AgentExecutor { catalog, mcp };
         reader.read(&json!({"agent": "lead"})).await
     };
     for refused in [-1.0, 0.0, 1.5] {

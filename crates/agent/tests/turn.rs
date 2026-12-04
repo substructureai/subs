@@ -865,10 +865,8 @@ async fn model_calls_render_their_paths_config_and_share_the_cache() {
     assert_eq!(bodies[0], bodies[1]);
     assert!(bodies[0].to_string().len() < 1024, "{}", bodies[0]);
     assert_eq!(bodies[0]["cache_key"], SESSION);
-    let config = &configs(&host, SESSION).await[0];
-    let hash = config["config"].as_str().unwrap();
-    let config = blobs(dir.path()).get(hash).await.unwrap().unwrap();
-    let config: Config = serde_json::from_slice(&config).unwrap();
+    let config = configs(&host, SESSION).await[0]["config"].clone();
+    let config: Config = serde_json::from_value(config).unwrap();
     assert_eq!((config.system.len(), config.tools.len()), (20_000, 52));
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
