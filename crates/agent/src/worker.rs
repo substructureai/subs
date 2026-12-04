@@ -7,7 +7,7 @@ use substructure::Command;
 use crate::error::say;
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, CLIENT, Config, Message, ModelCall, SUMMARISE, Tool, Toolbox, Turn, command,
+    Actions, CLIENT, Config, Message, ModelCall, Role, SUMMARISE, Tool, Toolbox, Turn, command,
     compacted, fold, path, summarise, summarises, user,
 };
 
@@ -167,16 +167,17 @@ impl Worker {
     /// Appends the request and asks the model; appends each tool result
     /// as it closes, a blocking subagent's answer included; follows the
     /// model's answer, with its `tokens`, with the tools of `config`, the
-    /// path's; appends background subagents' answers once idle; and asks
-    /// the model again whenever the request is left idle, unless the path
-    /// ends with its answer, which waits for a background subagent. A
+    /// path's; appends background subagents' answers, attached, once idle;
+    /// and whenever the request is left idle, waits for a background
+    /// subagent if the path ends with an answer, or else finishes with an
+    /// answer that has no tool calls, or else asks the model again. A
     /// request first answers the tool calls an earlier one left open.
     ///
     /// It compacts the branch instead of asking the model when
     /// [`Config::compacts`] says so of the path, and when a call fails as
     /// too long, or else the request fails. Then it starts the branch
     /// again from `config`, whole, the summary, the path's files, named,
-    /// and the request's message if the path ends with it.
+    /// and the path's last message if it is a user's.
     pub async fn turn(
         &self,
         run: &Run,
@@ -224,10 +225,8 @@ impl Worker {
                     actions.reset(None);
                     actions.config(config, true)?;
                     actions.append(&summary.await?);
-                    // A path that ends with a user's message ends with the
-                    // request's, attached again on the new root.
-                    if last.is_some() {
-                        actions.append(&attach(user(request)?).await?);
+                    if let Some(last) = last {
+                        actions.append(&last);
                     }
                 }
                 (_, _, Some(result)) if reads_attachment(closed) => actions.append(&result),
@@ -235,16 +234,20 @@ impl Worker {
                 _ => {}
             }
         }
-        actions.hear();
         if actions.idle() {
+            for closed in &turn.pending {
+                actions.append(&attach(closed.heard()).await?);
+            }
             let nodes = actions.nodes(run).await?;
-            let answered = nodes
+            let answer = nodes
                 .last()
-                .is_some_and(|tip| tip.body["role"] == "assistant");
-            match config.compacts(&nodes, false) {
-                _ if answered => {}
-                Some(at) => actions.compact(agent, call, SUMMARISE, Some(at)),
-                None => actions.ask_model(call),
+                .and_then(|tip| Message::deserialize(&tip.body).ok());
+            let answer = answer.filter(|answer| answer.role == Role::Assistant);
+            match (answer, config.compacts(&nodes, false)) {
+                (Some(_), _) if actions.waits() => {}
+                (Some(answer), _) if answer.tool_calls().is_empty() => actions.finish(answer),
+                (_, Some(at)) => actions.compact(agent, call, SUMMARISE, Some(at)),
+                _ => actions.ask_model(call),
             }
         }
         config.clamp(&mut actions.list);

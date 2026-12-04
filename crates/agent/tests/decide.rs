@@ -373,7 +373,10 @@ fn started() -> Vec<Event> {
             json!(answer),
         ),
         appended("asked", &answer),
-        opened(helper(), json!({"task": "Look.", "depth": 1})),
+        opened(
+            helper(),
+            json!({"task": "Look.", "depth": 1, "background": true}),
+        ),
         appended("started", &Message::tool("t1", "helper is working as h1.")),
         opened(call("m2", MODEL, Some("started")), json!(model_call())),
     ]

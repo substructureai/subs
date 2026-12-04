@@ -11,12 +11,12 @@ pub const SUMMARISE: &str = "Summarise this conversation so far, so that the wor
 /// The messages a branch whose `path` is summarised in `summary` starts
 /// again from: `summary` with every file on `path` after it, once, as it
 /// was, text kept in a blob as a `text/plain` file; and a copy of the
-/// path's last message if it is a user's, which keeps its own files. A
-/// last tool result or background subagent's answer is left out: the
-/// summary covers it.
+/// path's last message if it is a user's, a background subagent's answer
+/// included, which keeps its own files. A last tool result is left out:
+/// the summary covers it.
 pub fn compacted(mut summary: Message, path: &[Message]) -> (Message, Option<Message>) {
     let last = path.last();
-    let last = last.filter(|message| message.role == Role::User && message.call_id.is_none());
+    let last = last.filter(|message| message.role == Role::User);
     let hash = |part: &Part| match part {
         Part::Blob { hash, .. }
         | Part::Text {

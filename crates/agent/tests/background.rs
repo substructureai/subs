@@ -16,15 +16,17 @@ use substructure::{
 };
 use substructure_agent::{
     Agent, CLIENT, Context, MODEL, Manifest, Message, Part, Provider, Role, Subagent, Worker,
+    background,
 };
 use support::host::*;
 use support::provider::{Answer, Live, serve_live};
-use support::{llm, sse, tools};
+use support::{assert_extends, llm, sse, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
 const LEAD: &str = "claude-opus-5-5";
 const RESEARCHER: &str = "claude-sonnet-5-5";
+const TOO_LONG: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208310 tokens > 200000 maximum"}}"#;
 
 fn agent(model: &str, description: &str) -> Agent {
     Agent {
@@ -68,7 +70,7 @@ fn researches(host: &Path, live: &Live) -> Arc<Host> {
 }
 
 /// Tool call `id` giving `agent` `task` in the background.
-fn background(index: usize, id: &str, agent: &str, task: &str) -> [Value; 2] {
+fn in_background(index: usize, id: &str, agent: &str, task: &str) -> [Value; 2] {
     let asked = json!({"agent": agent, "task": task, "background": true});
     tool_use(index, id, "subagent", asked)
 }
@@ -144,6 +146,16 @@ fn started(handle: &str) -> Message {
     Message::tool("t1", format!("researcher is working as {handle}."))
 }
 
+/// The bytes of each request sent for `model`, in order.
+fn sent_bytes(live: &Live, model: &str) -> Vec<Vec<u8>> {
+    let requests = live.requests.lock().unwrap();
+    let requests = requests.iter().filter(|bytes| {
+        let request: Value = serde_json::from_slice(bytes).unwrap();
+        request["model"] == model
+    });
+    requests.map(|bytes| bytes.to_vec()).collect()
+}
+
 /// The text of the last block of `request`.
 fn last_said(request: &Value) -> &str {
     let messages = request["messages"].as_array().unwrap();
@@ -160,7 +172,7 @@ async fn the_request_stays_open_until_a_background_answer_is_in() {
     let live = serve_live().await;
     live.push(
         LEAD,
-        asks(&[background(0, "t1", "researcher", "Find sources.")]),
+        asks(&[in_background(0, "t1", "researcher", "Find sources.")]),
     );
     live.push(LEAD, answer("Started."));
     let dir = tempdir().unwrap();
@@ -189,6 +201,9 @@ async fn the_request_stays_open_until_a_background_answer_is_in() {
     assert_eq!(tools(&sent[0]), ["subagent"]);
     let background = &sent[0]["tools"][0]["input_schema"]["properties"]["background"];
     assert_eq!(background["type"], "boolean");
+    let bytes = sent_bytes(&live, LEAD);
+    assert_extends(&bytes[1], &bytes[0]);
+    assert_extends(&bytes[2], &bytes[1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -196,7 +211,7 @@ async fn an_answer_during_a_model_call_is_appended_after_its_results() {
     let live = serve_live().await;
     live.push(
         LEAD,
-        asks(&[background(0, "t1", "researcher", "Find sources.")]),
+        asks(&[in_background(0, "t1", "researcher", "Find sources.")]),
     );
     live.push(RESEARCHER, answer("Two papers."));
     let dir = tempdir().unwrap();
@@ -229,7 +244,7 @@ async fn a_failed_background_subagent_is_heard_as_failed() {
     let live = serve_live().await;
     live.push(
         LEAD,
-        asks(&[background(0, "t1", "researcher", "Find sources.")]),
+        asks(&[in_background(0, "t1", "researcher", "Find sources.")]),
     );
     live.push(LEAD, answer("Started."));
     live.push(
@@ -258,7 +273,7 @@ async fn a_pending_answer_is_found_after_a_restart() {
     let ask = tool_use(1, "t2", "ask", json!({}));
     live.push(
         LEAD,
-        asks(&[background(0, "t1", "researcher", "Find sources."), ask]),
+        asks(&[in_background(0, "t1", "researcher", "Find sources."), ask]),
     );
     live.push(RESEARCHER, answer("Two papers."));
     let dir = tempdir().unwrap();
@@ -300,7 +315,7 @@ async fn a_forked_child_neither_sees_nor_waits_for_its_callers_background_subage
     let live = serve_live().await;
     live.push(
         LEAD,
-        asks(&[background(0, "t1", "researcher", "Find sources.")]),
+        asks(&[in_background(0, "t1", "researcher", "Find sources.")]),
     );
     let check = json!({"agent": "lead", "task": "Check."});
     live.push(LEAD, asks(&[tool_use(0, "t2", "subagent", check)]));
@@ -341,7 +356,7 @@ async fn stopping_the_request_cancels_its_background_subagents() {
     let live = serve_live().await;
     live.push(
         LEAD,
-        asks(&[background(0, "t1", "researcher", "Find sources.")]),
+        asks(&[in_background(0, "t1", "researcher", "Find sources.")]),
     );
     live.push(LEAD, answer("Started."));
     live.push(RESEARCHER, Answer::Hang(start, dropped.clone()));
@@ -456,4 +471,111 @@ async fn a_branchs_depth_is_fixed_by_its_first_request() {
 
     let offered: Vec<usize> = live.sent(LEAD).iter().map(|r| tools(r).len()).collect();
     assert_eq!(offered, [1, 0, 1, 0]);
+}
+
+#[test]
+fn a_branch_call_is_a_background_subagents_only_if_it_says_so() {
+    assert!(background(
+        BRANCH,
+        &json!({"task": "x", "depth": 1, "background": true})
+    ));
+    assert!(!background(BRANCH, &json!({"task": "x", "depth": 1})));
+    assert!(!background(
+        BRANCH,
+        &json!({"task": "x", "tool_call_id": "t"})
+    ));
+    assert!(!background(BRANCH, &json!({"review": true})));
+    assert!(!background(MODEL, &json!({"background": true})));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_background_answer_is_kept_and_named() {
+    let live = serve_live().await;
+    live.push(
+        LEAD,
+        asks(&[in_background(0, "t1", "researcher", "Find sources.")]),
+    );
+    live.push(LEAD, answer("Started."));
+    live.push(RESEARCHER, answer(&"x".repeat(200)));
+    live.push(LEAD, answer("Done."));
+    let dir = tempdir().unwrap();
+    let subagents = vec![subagent("researcher", Context::Fresh)];
+    let host = host(dir.path(), &live, subagents, json!({"max_inline": 20}));
+
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
+
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    let path = path(&host, SESSION).await;
+    let heard = path.iter().find(|m| m.call_id.is_some()).unwrap();
+    let kept = heard.content.iter().any(|part| {
+        matches!(
+            part,
+            Part::Text {
+                blob: Some(_),
+                shown: false,
+                ..
+            }
+        )
+    });
+    assert!(kept, "{heard:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overflow_after_a_background_answer_keeps_it() {
+    let live = serve_live().await;
+    live.push(
+        LEAD,
+        asks(&[in_background(0, "t1", "researcher", "Find sources.")]),
+    );
+    live.push(LEAD, answer("Started."));
+    live.push(RESEARCHER, answer("Two papers."));
+    live.push(
+        LEAD,
+        Answer::Status(StatusCode::BAD_REQUEST, TOO_LONG.into()),
+    );
+    live.push(LEAD, answer("Summary."));
+    live.push(LEAD, answer("Done."));
+    let dir = tempdir().unwrap();
+    let host = researches(dir.path(), &live);
+
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
+    let handle = forked(&mut updates).await;
+
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    let sent = live.sent(LEAD);
+    let answered = format!("{handle} answered: Two papers.");
+    assert_eq!(last_said(sent.last().unwrap()), answered);
+}
+
+/// A reset to an earlier answer while the model runs leaves the request
+/// with nothing working: it finishes with that answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_to_an_answer_while_the_model_runs_finishes_the_request() {
+    let live = serve_live().await;
+    live.push(LEAD, answer("Hello."));
+    let dir = tempdir().unwrap();
+    let host = researches(dir.path(), &live);
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    let main = host.branch(SESSION, &"main".into()).await.unwrap().unwrap();
+    let start = sse(&[json!({"type": "message_start", "message": {"usage": {"input_tokens": 1}}})]);
+    live.push(LEAD, Answer::Hang(start, Arc::new(Notify::new())));
+    send(&host, SESSION, "next", json!("Next.")).await;
+    until(&mut updates, |event| match event {
+        Event::CallOpened { call, .. } if call.kind == MODEL => Some(()),
+        _ => None,
+    })
+    .await;
+
+    let reset = Action::Reset(Reset {
+        branch: "main".into(),
+        tip: main.tip,
+    });
+    host.apply(SESSION, &"main".into(), Command::Act(reset))
+        .await
+        .unwrap();
+
+    let next = tokio::time::timeout(Duration::from_secs(8), ended(&mut updates, "next"));
+    let ended = next.await.expect("the request finishes");
+    assert_eq!(ended, (Outcome::Ok, Some(finished("Hello."))));
 }

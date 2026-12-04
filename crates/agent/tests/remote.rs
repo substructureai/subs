@@ -207,7 +207,7 @@ async fn delegating_worker(State(remote): State<Remote>, Json(asked): Json<Value
                         id: "task".into(),
                         kind: BRANCH.into(),
                         branch: "helper".into(),
-                        body: json!({"task": task, "depth": 1}),
+                        body: json!({"task": task, "depth": 1, "background": true}),
                         ..Default::default()
                     }),
                 ]);

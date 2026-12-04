@@ -188,11 +188,9 @@ impl Turn {
             .made
             .iter()
             .filter(|(call, _)| !self.ended.contains(&call.id));
-        let working = open
-            .clone()
-            .filter(|(call, body)| background(&call.kind, body));
-        let working = working.count();
-        (open.count() - working, working)
+        let (working, waited): (Vec<_>, Vec<_>) =
+            open.partition(|(call, body)| background(&call.kind, body));
+        (waited.len(), working.len())
     }
 }
 
@@ -289,10 +287,10 @@ pub fn summarises(body: &Value) -> bool {
 }
 
 /// A call of `kind` with `body` is a background subagent's: a `branch`
-/// call that answers no tool call and is not a summary. The request waits
-/// for its answer, but asks the model meanwhile.
+/// call with `background: true`. The request waits for its answer, but
+/// asks the model meanwhile.
 pub fn background(kind: &str, body: &Value) -> bool {
-    kind == BRANCH && body.get("tool_call_id").is_none() && !summarises(body)
+    kind == BRANCH && body["background"] == true
 }
 
 /// A failed close body's `message`, or else its text.

@@ -86,15 +86,17 @@ impl Toolbox {
 
     /// `message` with each file's size read from the blobs. A file
     /// `not_shown` gives text for is kept, not shown, and named by that
-    /// text after it. A tool result's text is judged as a `text/plain`
-    /// file, whether inline or kept in the blobs, and text not shown is
-    /// kept there. Refused if a file is not stored.
+    /// text after it. A result's text, a tool's or a background subagent's,
+    /// is judged as a `text/plain` file, whether inline or kept in the
+    /// blobs, and text not shown is kept there. Refused if a file is not
+    /// stored.
     pub async fn attach(
         &self,
         message: Message,
         mut not_shown: impl FnMut(&File) -> Option<String> + Send,
     ) -> Result<Message, String> {
-        let (blobs, tool) = (&*self.blobs, message.role == Role::Tool);
+        let tool = message.role == Role::Tool || message.call_id.is_some();
+        let blobs = &*self.blobs;
         let mut content = Vec::with_capacity(message.content.len());
         for part in message.content {
             let (part, named) = match part {

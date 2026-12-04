@@ -146,7 +146,9 @@ impl OwnSearch {
                 }
             }
         }
-        actions.ask_if_idle(&call);
+        if actions.idle() {
+            actions.ask_model(&call);
+        }
         Ok(actions)
     }
 }

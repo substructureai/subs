@@ -24,8 +24,8 @@ pub struct Actions {
     in_flight: usize,
     /// How many background subagents are working.
     working: usize,
-    /// The background subagents' answers not yet appended.
-    pending: Vec<Message>,
+    /// A background subagent's answer is not yet appended.
+    pending: bool,
     closed: bool,
 }
 
@@ -40,7 +40,7 @@ impl Actions {
             tip: turn.branch.tip.clone(),
             in_flight,
             working,
-            pending: turn.pending.iter().map(|closed| closed.heard()).collect(),
+            pending: !turn.pending.is_empty(),
             closed: false,
         }
     }
@@ -59,13 +59,6 @@ impl Actions {
         self.call(MODEL, body);
     }
 
-    /// Asks the model if the request is idle.
-    pub fn ask_if_idle(&mut self, call: &ModelCall) {
-        if self.idle() {
-            self.ask_model(call);
-        }
-    }
-
     /// The request waits for the worker: it is open, and nothing under it
     /// is in flight but background subagents, as after the last tool
     /// result, or another worker's `interrupt`, or a reset.
@@ -75,17 +68,7 @@ impl Actions {
 
     /// A background subagent is working, or its answer is not appended.
     pub fn waits(&self) -> bool {
-        self.working > 0 || !self.pending.is_empty()
-    }
-
-    /// Appends each background subagent's answer not yet appended, if the
-    /// request is idle.
-    pub fn hear(&mut self) {
-        if self.idle() {
-            for answer in std::mem::take(&mut self.pending) {
-                self.append(&answer);
-            }
-        }
+        self.working > 0 || self.pending
     }
 
     /// The node the next call is made from: the branch's tip, as the
@@ -199,9 +182,10 @@ impl Actions {
     /// forked one, at node `at`, whose config it keeps. It is called with
     /// `{task, depth}`, its depth one below `config`'s. A blocking one's
     /// call carries the `tool_call_id`, and its close is the result. A
-    /// `background` one's is made from no node, so a compaction keeps it,
-    /// and a result naming its handle, the branch's name, is appended at
-    /// once. At `config`'s `max_depth` none starts, and the result says so.
+    /// `background` one's carries `background: true` and is made from no
+    /// node, so a compaction keeps it, and a result naming its handle, the
+    /// branch's name, is appended at once. At `config`'s `max_depth` none
+    /// starts, and the result says so.
     pub fn run_subagent(
         &mut self,
         id: &str,
@@ -226,6 +210,7 @@ impl Actions {
         }));
         let mut body = json!({"task": arguments["task"], "depth": config.depth + 1});
         if arguments["background"] == true {
+            body["background"] = json!(true);
             self.call_on(handle.clone(), BRANCH, body, None);
             return self.append(&Message::tool(
                 id,

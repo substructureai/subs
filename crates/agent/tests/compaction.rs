@@ -12,11 +12,11 @@ use actor_host::{Executor, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use substructure::{Action, Close, Command, Event, Outcome};
+use substructure::{Action, Close, Command, Event, Node, NodeId, Outcome};
 use substructure_agent::{
-    Actions, Agent, AgentExecutor, Context, Llm, MODEL, Manifest, McpExecutor, Message, ModelCall,
-    Part, Profile, Provider, SUMMARISE, Subagent, Toolbox, Turn, Worker, command, compacted,
-    summarise, summarises, user,
+    Actions, Agent, AgentExecutor, Config, Context, Llm, MODEL, Manifest, McpExecutor, Message,
+    ModelCall, Part, Profile, Provider, SUMMARISE, Subagent, Toolbox, Turn, Worker, command,
+    compacted, summarise, summarises, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
@@ -567,7 +567,9 @@ impl Compacts {
                 (None, None) => {}
             }
         }
-        actions.ask_if_idle(&call);
+        if actions.idle() {
+            actions.ask_model(&call);
+        }
         Ok(actions)
     }
 }
@@ -744,4 +746,41 @@ async fn compact_at_is_a_share_above_0_and_at_most_1() {
         assert!(reason.contains("compact_at"), "{refused}: {reason}");
     }
     assert_eq!(read(1.0).await.unwrap().compact_at, 1.0);
+}
+
+#[test]
+fn a_first_answer_without_tokens_does_not_stop_compaction() {
+    let config: Config = serde_json::from_value(json!({
+        "llm": "claude", "model": LEAD, "limits": {"context": 1000}
+    }))
+    .unwrap();
+    let bodies = [
+        json!(Message::user("Hi.")),
+        json!(Message::assistant("Hello.")),
+        json!(Message::user("Next.")),
+        json!({"role": "assistant", "content": [{"type": "text", "text": "Fine."}], "tokens": 950}),
+    ];
+    let mut nodes: Vec<Node> = Vec::new();
+    for (depth, body) in bodies.into_iter().enumerate() {
+        nodes.push(Node {
+            id: NodeId(depth.to_string()),
+            parent: nodes.last().map(|n| n.id.clone()),
+            body,
+            depth,
+        });
+    }
+    assert_eq!(config.compacts(&nodes, false), Some(NodeId("3".into())));
+}
+
+#[test]
+fn compacted_carries_a_last_background_answer() {
+    let heard = Message {
+        call_id: Some("c1".into()),
+        ..Message::user("r1 answered: Two papers.")
+    };
+    let path = [Message::user("Research."), heard.clone()];
+
+    let (_, last) = compacted(Message::user("Summary."), &path);
+
+    assert_eq!(last, Some(heard));
 }

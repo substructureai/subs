@@ -60,7 +60,9 @@ impl ShowAll {
                 None => {}
             }
         }
-        actions.ask_if_idle(&call);
+        if actions.idle() {
+            actions.ask_model(&call);
+        }
         Ok(actions)
     }
 }
@@ -128,7 +130,9 @@ impl SearchBig {
                 (None, None) => {}
             }
         }
-        actions.ask_if_idle(&call);
+        if actions.idle() {
+            actions.ask_model(&call);
+        }
         Ok(actions)
     }
 }
@@ -225,7 +229,9 @@ impl AskFirst {
                 }
             }
         }
-        actions.ask_if_idle(&call);
+        if actions.idle() {
+            actions.ask_model(&call);
+        }
         Ok(actions)
     }
 }

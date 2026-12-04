@@ -45,10 +45,10 @@ pub fn set_rules(config: &mut Config, agent: &Agent) -> Result<(), String> {
 impl Config {
     /// Where the path `nodes` is compacted before the model is asked again,
     /// if it is: at its tip once its last answer's `tokens` are more than
-    /// `compact_at` of the model's context and, if its first answer's were
-    /// too, at least a quarter of the context more than those; and after an
-    /// `overflow`, at the last answer's parent, whose request fit, if
-    /// another answer comes before it.
+    /// `compact_at` of the model's context and, if its first answer's are
+    /// known and were too, at least a quarter of the context more than
+    /// those; and after an `overflow`, at the last answer's parent, whose
+    /// request fit, if another answer comes before it.
     pub fn compacts(&self, nodes: &[Node], overflow: bool) -> Option<NodeId> {
         let mut answers = nodes.iter().filter(|node| node.body["role"] == "assistant");
         let first = answers.next()?;
@@ -57,10 +57,11 @@ impl Config {
             return last?.parent.clone();
         }
         let tokens = |node: &Node| node.body["tokens"].as_u64();
-        let (first, last) = (tokens(first)?, tokens(last.unwrap_or(first))?);
+        let last = tokens(last.unwrap_or(first))?;
         let context = self.limits.context?;
         let over = |tokens: u64| tokens as f64 > self.compact_at * context as f64;
-        let grown = !over(first) || last >= first.saturating_add(context / 4);
+        let grown = tokens(first)
+            .is_none_or(|first| !over(first) || last >= first.saturating_add(context / 4));
         let compacts = over(last) && grown;
         nodes.last().filter(|_| compacts).map(|tip| tip.id.clone())
     }
