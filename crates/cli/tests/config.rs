@@ -222,18 +222,6 @@ fn a_size_or_duration_must_say_its_unit() {
 }
 
 #[test]
-fn a_top_level_model_table_says_where_it_moved() {
-    let text = "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
-                [llm.claude]\nprovider = \"anthropic\"\n\
-                [agent.default]\nllm = \"claude\"\nmodel = \"claude-opus-5-5\"\n\
-                [model.\"claude-opus-5-5\"]\ncontext = 1000\n";
-
-    let error = Config::parse(text).err().unwrap().to_string();
-
-    assert_eq!(error, r#"[model."id"] is now [llm.NAME.model."id"]"#);
-}
-
-#[test]
 fn a_name_that_is_not_defined_is_refused() {
     let refused = |from: &str, to: &str| {
         let text = EXAMPLE.replacen(from, to, 1);
@@ -316,7 +304,9 @@ fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refu
         Config::parse(&text).err().unwrap().to_string()
     };
 
-    for kind in ["model", "mcp", "files", "decide", "timer"] {
+    for kind in [
+        "model", "mcp", "agent", "files", "decide", "timer", "branch",
+    ] {
         let built_in = format!("executor {kind} is built in, so it can't be remote");
         assert_eq!(refused(&format!("executor.{kind}")), built_in);
     }

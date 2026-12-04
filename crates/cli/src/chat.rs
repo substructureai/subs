@@ -50,14 +50,8 @@ pub async fn chat(
         }
         if let Some(path) = text.strip_prefix("/attach ") {
             match session.attach(Path::new(path.trim())).await {
-                Ok(file) => {
-                    if let Part::Blob {
-                        size, mime, name, ..
-                    } = &file
-                    {
-                        let name = name.as_deref().unwrap_or_default();
-                        writeln!(out, "[attached {name}, {mime}, {size} bytes]")?;
-                    }
+                Ok((file, said)) => {
+                    writeln!(out, "{said}")?;
                     attached.push(file);
                 }
                 Err(error) => writeln!(out, "[error] {error:#}")?,
@@ -132,7 +126,8 @@ impl Session {
     }
 
     /// Uploads the file at `path`.
-    async fn attach(&self, path: &Path) -> Result<Part> {
+    /// The file at `path`, uploaded, and what to say of it.
+    async fn attach(&self, path: &Path) -> Result<(Part, String)> {
         let read = std::fs::read(path);
         let bytes = read.with_context(|| format!("could not read {}", path.display()))?;
         let mime = mime(path, &bytes).to_owned();
@@ -141,13 +136,16 @@ impl Session {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
-        Ok(Part::Blob {
+        let shown = name.as_deref().unwrap_or_default();
+        let said = format!("[attached {shown}, {mime}, {} bytes]", blob.size);
+        let file = Part::Blob {
             hash: blob.hash,
             size: blob.size,
             mime,
             name,
             shown: true,
-        })
+        };
+        Ok((file, said))
     }
 
     /// Sends `text`, after the `attached` files if any.

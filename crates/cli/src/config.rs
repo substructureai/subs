@@ -3,10 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
-use substructure::DECIDE;
 use substructure_agent::{
-    AGENT, Agent, Context, FILES, Llm, MCP, MODEL, Manifest, McpServer, Provider, RemoteExecutor,
-    RemoteWorker, Secret, Subagent, TIMER, size,
+    Agent, BUILT_IN, Context, Llm, Manifest, McpServer, Provider, RemoteExecutor, RemoteWorker,
+    Secret, Subagent, size,
 };
 
 #[derive(Debug, Deserialize)]
@@ -31,16 +30,10 @@ pub struct Config {
     /// Remote executors, by the kind of call they run.
     #[serde(default)]
     pub executor: BTreeMap<String, RemoteExecutor>,
-    /// Read only to say where it moved.
-    #[serde(default, rename = "model")]
-    old_model: Option<toml::Value>,
     /// Where `system_file`s are read from: beside the config file.
     #[serde(skip)]
     pub dir: PathBuf,
 }
-
-/// The kinds of call that always run here.
-const BUILT_IN: [&str; 6] = [MODEL, MCP, AGENT, FILES, DECIDE, TIMER];
 
 fn max_text_part() -> u64 {
     16 << 10
@@ -69,17 +62,13 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if it has a top-level `[model]`, or names an llm, mcp
-    /// server, worker or subagent it does not define, or gives an agent a
-    /// forked subagent that is another agent, or defines a remote executor
-    /// of a built-in kind or a remote worker named `default`, or gives an
-    /// agent both `system` and `system_file`, or a field that is not a
-    /// table of a worker's settings.
+    /// Refused if it names an llm, mcp server, worker or subagent it does
+    /// not define, or gives an agent a forked subagent that is another
+    /// agent, or defines a remote executor of a built-in kind or a remote
+    /// worker named `default`, or gives an agent both `system` and
+    /// `system_file`, or a field that is not a table of a worker's settings.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
-        if config.old_model.is_some() {
-            bail!(r#"[model."id"] is now [llm.NAME.model."id"]"#);
-        }
         for (name, AgentBlock { agent, system_file }) in &config.agent {
             let mut workers = agent.workers.iter();
             if let Some((field, _)) = workers.find(|(_, settings)| !settings.is_object()) {

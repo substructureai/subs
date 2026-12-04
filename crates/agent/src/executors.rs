@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use actor_host::{Blobs, Executor, Executors, Registry, Timer};
 use async_trait::async_trait;
-use substructure::DECIDE;
+use substructure::{BRANCH, DECIDE};
 
 use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};
@@ -12,6 +12,10 @@ use crate::{
 };
 
 pub const TIMER: &str = "timer";
+
+/// The kinds of call never sent to a remote executor: those built in, and
+/// `branch`, which no executor runs.
+pub const BUILT_IN: [&str; 7] = [MODEL, MCP, AGENT, FILES, DECIDE, TIMER, BRANCH];
 
 /// The built-in executors, and for any other kind the remote executor the
 /// catalog has for it when its call runs. A built-in kind is never sent

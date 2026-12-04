@@ -72,7 +72,7 @@ pub use catalog::{
 pub use compact::{SUMMARISE, compacted, summarise};
 pub use config::{CLIENT, Config, fold};
 pub use error::Error;
-pub use executors::{AgentExecutors, TIMER, executors};
+pub use executors::{AgentExecutors, BUILT_IN, TIMER, executors};
 pub use files::{FILES, FilesExecutor};
 pub use mcp::{MCP, McpExecutor};
 pub use message::{Message, Part, Role};

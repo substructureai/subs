@@ -15,5 +15,5 @@ mod config;
 mod serve;
 
 pub use chat::chat;
-pub use config::{AgentBlock, Config};
+pub use config::Config;
 pub use serve::serve;
