@@ -71,6 +71,17 @@ inputs = ["text"]
 price = { input = 0, output = 0 }
 "#;
 
+/// The least a config says.
+const MINIMAL: &str = "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
+     [llm.gpt]\nprovider = \"openai\"\n\
+     [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n";
+
+/// Why the example, with its first `from` made `to`, is refused.
+fn refused(from: &str, to: &str) -> String {
+    let text = EXAMPLE.replacen(from, to, 1);
+    Config::parse(&text).err().unwrap().to_string()
+}
+
 /// The example, in a directory with its prompt.
 fn example() -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir().unwrap();
@@ -165,13 +176,10 @@ fn the_example_parses() {
 
 #[test]
 fn unwritten_settings_are_the_usual_ones() {
-    let plain = Config::parse(
-        "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
-         [llm.gpt]\nprovider = \"openai\"\n\
-         [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n\
-         [mcp.files]\nurl = \"http://localhost:8931/mcp\"\n\
-         [worker.files]\nurl = \"http://localhost:8932/worker\"\n",
-    )
+    let plain = Config::parse(&format!(
+        "{MINIMAL}[mcp.files]\nurl = \"http://localhost:8931/mcp\"\n\
+         [worker.files]\nurl = \"http://localhost:8932/worker\"\n"
+    ))
     .unwrap();
 
     assert_eq!((plain.max_text_part, plain.max_blob), (16 << 10, 32 << 20));
@@ -191,11 +199,6 @@ fn unwritten_settings_are_the_usual_ones() {
 
 #[test]
 fn a_size_or_duration_must_say_its_unit() {
-    let refused = |from: &str, to: &str| {
-        let text = EXAMPLE.replacen(from, to, 1);
-        Config::parse(&text).err().unwrap().to_string()
-    };
-
     let size = refused("\"64MB\"", "\"64 MB\"");
     assert!(
         size.contains(r#""64 MB" is not a size, such as "32MB""#),
@@ -223,11 +226,6 @@ fn a_size_or_duration_must_say_its_unit() {
 
 #[test]
 fn a_name_that_is_not_defined_is_refused() {
-    let refused = |from: &str, to: &str| {
-        let text = EXAMPLE.replacen(from, to, 1);
-        Config::parse(&text).err().unwrap().to_string()
-    };
-
     assert_eq!(
         refused("llm = \"claude\"", "llm = \"opus\""),
         "agent default uses llm opus, which is not defined"
@@ -294,13 +292,8 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
 
 #[test]
 fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refused() {
-    let refused = |table: &str| {
-        let text = format!(
-            "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
-             [llm.gpt]\nprovider = \"openai\"\n\
-             [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n\
-             [{table}]\nurl = \"http://localhost:1\"\n"
-        );
+    let remote = |table: &str| {
+        let text = format!("{MINIMAL}[{table}]\nurl = \"http://localhost:1\"\n");
         Config::parse(&text).err().unwrap().to_string()
     };
 
@@ -308,8 +301,8 @@ fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refu
         "model", "mcp", "agent", "files", "decide", "timer", "branch",
     ] {
         let built_in = format!("executor {kind} is built in, so it can't be remote");
-        assert_eq!(refused(&format!("executor.{kind}")), built_in);
+        assert_eq!(remote(&format!("executor.{kind}")), built_in);
     }
     let built_in = "worker default is built in, so it can't be remote";
-    assert_eq!(refused("worker.default"), built_in);
+    assert_eq!(remote("worker.default"), built_in);
 }
