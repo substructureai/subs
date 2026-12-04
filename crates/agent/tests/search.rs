@@ -1,21 +1,21 @@
 mod support;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use actor_host::{Executor, Run};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Command, Outcome};
 use substructure_agent::{
-    Actions, Agent, CALL_TOOL, Manifest, McpServer, Message, ModelCall, Part, Provider, Role,
-    TOOL_SEARCH, Tool, Toolbox, Turn, Worker, command, fold, user,
+    Actions, Agent, CALL_TOOL, McpServer, Message, ModelCall, Part, Provider, Role, TOOL_SEARCH,
+    Tool, Toolbox, Turn, command, fold, user,
 };
 use support::host::{
-    SESSION, answer, asks, closed, gpt_answer, gpt_asks, host_with, path, send, tool_use, turn_in,
+    SESSION, answer, asks, closed, gpt_answer, gpt_asks, host, host_with, path, send, tool_use,
+    turn_in,
 };
 use support::provider::serve;
-use support::{Changing, assert_extends, llm, mcp, tools};
+use support::{Changing, assert_extends, llm, manifest, mcp, tools};
 use tempfile::tempdir;
 
 /// Agent `default` on `model` of `provider`'s block at `url`, which defers
@@ -32,16 +32,11 @@ async fn catalog(url: &str, provider: Provider, model: &str, names: &[&str]) -> 
     };
     let names = names.iter().map(|name| name.to_string()).collect();
     let server = McpServer::new(&mcp::serve_tools(names).await);
-    let manifest = Manifest {
-        agents: HashMap::from([("default".into(), agent)]),
-        llms: HashMap::from([
-            ("claude".into(), llm(Provider::Anthropic, url)),
-            ("gpt".into(), llm(Provider::Openai, url)),
-        ]),
-        mcp: HashMap::from([("tools".into(), server)]),
-        ..Manifest::default()
-    };
-    Arc::new(Changing(Mutex::new(manifest)))
+    let mut manifest = manifest(url, vec![("default", agent)], vec![("tools", server)]);
+    manifest
+        .llms
+        .insert("gpt".into(), llm(Provider::Openai, url));
+    Changing::new(manifest)
 }
 
 /// `call_tool` calling `name` with no arguments.
@@ -66,7 +61,7 @@ async fn a_deferred_tool_is_found_and_called_the_same_way_on_openai() {
     )
     .await;
     let dir = tempdir().unwrap();
-    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+    let host = host(dir.path(), catalog);
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -188,7 +183,7 @@ async fn call_tool_runs_only_a_deferred_tool_with_an_object() {
     .await;
     let catalog = catalog(&provider.url, Provider::Openai, "gpt-5.1", &["alpha"]).await;
     let dir = tempdir().unwrap();
-    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+    let host = host(dir.path(), catalog);
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -212,7 +207,7 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
     let catalog = catalog(&provider.url, Provider::Openai, "gpt-5.1", &["alpha"]).await;
     let small = [("default".into(), json!({"max_inline": 20}))].into();
     catalog
-        .0
+        .manifest
         .lock()
         .unwrap()
         .agents
@@ -220,7 +215,7 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
         .unwrap()
         .workers = small;
     let dir = tempdir().unwrap();
-    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+    let host = host(dir.path(), catalog);
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -239,7 +234,7 @@ async fn an_agent_read_again_defers_nothing_once_it_stops_deferring() {
     let opus = "claude-opus-5-5";
     let catalog = catalog(&provider.url, Provider::Anthropic, opus, &["alpha"]).await;
     let dir = tempdir().unwrap();
-    let host = host_with(dir.path(), catalog.clone(), |t| Arc::new(Worker(t)), vec![]);
+    let host = host(dir.path(), catalog.clone());
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
@@ -248,7 +243,7 @@ async fn an_agent_read_again_defers_nothing_once_it_stops_deferring() {
         ..Agent::new("claude", "claude-sonnet-5")
     };
     catalog
-        .0
+        .manifest
         .lock()
         .unwrap()
         .agents

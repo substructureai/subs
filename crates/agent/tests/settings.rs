@@ -6,11 +6,9 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use substructure_agent::{
-    Agent, AgentExecutor, Catalog, Config, Manifest, McpExecutor, McpServer, Profile, Provider,
-};
+use substructure_agent::{Agent, Catalog, Config, Manifest, McpExecutor, McpServer, Profile};
 use support::host::{MAX_TEXT_PART, blobs};
-use support::{llm, mcp};
+use support::{manifest, mcp, read_agent};
 use tempfile::tempdir;
 
 fn agent(mcp: &[&str]) -> Agent {
@@ -23,11 +21,7 @@ fn agent(mcp: &[&str]) -> Agent {
 
 /// Model block `claude`, at a URL whose models nothing is built in for.
 fn claude() -> Manifest {
-    let llm = llm(Provider::Anthropic, "http://127.0.0.1:1/v1");
-    Manifest {
-        llms: HashMap::from([("claude".into(), llm)]),
-        ..Manifest::default()
-    }
+    manifest("http://127.0.0.1:1/v1", vec![], vec![])
 }
 
 /// Block `claude`, which says what `claude-opus-5-5` is.
@@ -49,11 +43,8 @@ async fn config_of(manifest: &Manifest, agent: &Agent, dir: &Path) -> Result<Con
     let mut manifest = manifest.clone();
     manifest.agents.insert("default".into(), agent.clone());
     let catalog: Arc<dyn Catalog> = Arc::new(manifest);
-    let blobs = blobs(dir);
-    let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
-    let mcp = Arc::new(mcp);
-    let reader = AgentExecutor { catalog, mcp };
-    reader.read(&json!({"agent": "default"})).await
+    let mcp = McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART);
+    read_agent(catalog, Arc::new(mcp), "default").await
 }
 
 #[tokio::test(flavor = "multi_thread")]

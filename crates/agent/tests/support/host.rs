@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
-use substructure_agent::{AgentExecutors, Catalog, Message, Part, Toolbox, executors};
+use substructure_agent::{
+    AgentExecutors, Catalog, MODEL, Message, Part, Toolbox, Worker, executors,
+};
 
 use super::provider::Answer;
 use super::sse;
@@ -19,6 +21,11 @@ pub const MAX_BLOB: u64 = 32 << 20;
 /// The blobs in the database in `dir`.
 pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
     Arc::new(SqliteBlobs::open(dir.join("sessions.db"), MAX_BLOB).unwrap())
+}
+
+/// A host in `dir` on `catalog`, whose decisions the default worker makes.
+pub fn host(dir: &Path, catalog: Arc<dyn Catalog>) -> Arc<Host> {
+    host_with(dir, catalog, |t| Arc::new(Worker(t)), vec![])
 }
 
 /// A host in `dir` on `catalog`, whose decisions `worker` makes, with the
@@ -139,21 +146,60 @@ pub async fn next(updates: &mut Updates) -> Update {
         .expect("the stream goes on")
 }
 
-/// Waits for the next call of `kind` to close.
-pub async fn closed(updates: &mut Updates, kind: &str) -> (Outcome, Option<Value>) {
+/// Waits for the next event `matches` picks something from.
+pub async fn until<T>(updates: &mut Updates, matches: impl Fn(Event) -> Option<T>) -> T {
     loop {
         if let Update::Event { event, .. } = next(updates).await
-            && let Event::CallClosed {
-                call,
-                outcome,
-                body,
-                ..
-            } = *event
-            && call.kind == kind
+            && let Some(found) = matches(*event)
         {
-            return (outcome, body);
+            return found;
         }
     }
+}
+
+/// Waits for the next call of `kind` to close.
+pub async fn closed(updates: &mut Updates, kind: &str) -> (Outcome, Option<Value>) {
+    until(updates, |event| match event {
+        Event::CallClosed {
+            call,
+            outcome,
+            body,
+            ..
+        } if call.kind == kind => Some((outcome, body)),
+        _ => None,
+    })
+    .await
+}
+
+/// Waits for call `id` to close.
+pub async fn ended(updates: &mut Updates, id: &str) -> (Outcome, Option<Value>) {
+    until(updates, |event| match event {
+        Event::CallClosed {
+            call,
+            outcome,
+            body,
+            ..
+        } if call.id.0 == id => Some((outcome, body)),
+        _ => None,
+    })
+    .await
+}
+
+/// The attributes of the next model call to close.
+pub async fn model_closed(updates: &mut Updates) -> Value {
+    until(updates, |event| match event {
+        Event::CallClosed {
+            call, attributes, ..
+        } if call.kind == MODEL => attributes,
+        _ => None,
+    })
+    .await
+}
+
+/// Sends `text` to `main` as request `id`, and waits for it to close `ok`.
+pub async fn ask(host: &Arc<Host>, updates: &mut Updates, id: &str, text: &str) {
+    send(host, SESSION, id, json!(text)).await;
+    assert_eq!(closed(updates, BRANCH).await.0, Outcome::Ok);
 }
 
 /// The close body of a request [`answer`]ed with `text`: the answer, with
@@ -165,44 +211,58 @@ pub fn finished(text: &str) -> Value {
     })
 }
 
-pub fn answer(text: &str) -> Answer {
-    Answer::Stream(sse(&[
-        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
-        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
-        json!({"type": "message_stop"}),
-    ]))
+/// The model's stream: it read `usage`, gave `blocks`, and stopped for
+/// `stop`.
+pub fn reply(usage: Value, blocks: &[Vec<Value>], stop: &str) -> Answer {
+    let start = json!({"type": "message_start", "message": {"usage": usage}});
+    let stop = json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 5}});
+    let mut events = vec![start];
+    events.extend(blocks.iter().flatten().cloned());
+    events.push(stop);
+    Answer::Stream(sse(&events))
 }
 
-/// The model calling tool `name` as `id`, with `arguments`, as the
-/// `index`th block.
-pub fn tool_use(index: usize, id: &str, name: &str, arguments: Value) -> [Value; 2] {
-    let input = arguments.to_string();
-    [
-        json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}),
-        json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": input}}),
-    ]
+/// The model saying `words`.
+pub fn answer(words: &str) -> Answer {
+    reply(json!({"input_tokens": 10}), &[text(0, words)], "end_turn")
+}
+
+/// The model calling the tools of `uses`.
+pub fn asks(uses: &[Vec<Value>]) -> Answer {
+    reply(json!({"input_tokens": 10}), uses, "tool_use")
 }
 
 /// The model giving `agent` `task` as `t1`.
 pub fn delegates(agent: &str, task: &str) -> Answer {
-    asks(&[tool_use(
-        0,
-        "t1",
-        "subagent",
-        json!({"agent": agent, "task": task}),
-    )])
+    let task = json!({"agent": agent, "task": task});
+    asks(&[tool_use(0, "t1", "subagent", task)])
 }
 
-/// The model calling the tools of `uses`.
-pub fn asks(uses: &[[Value; 2]]) -> Answer {
-    let start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}});
-    let stop = json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}});
-    let mut events = vec![start];
-    events.extend(uses.iter().flatten().cloned());
-    events.push(stop);
-    Answer::Stream(sse(&events))
+/// The model saying `text`, as the `index`th block.
+pub fn text(index: usize, text: &str) -> Vec<Value> {
+    vec![
+        json!({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": text}}),
+    ]
+}
+
+/// The model thinking `thought`, as the `index`th block.
+pub fn thinking(index: usize, thought: &str) -> Vec<Value> {
+    vec![
+        json!({"type": "content_block_start", "index": index, "content_block": {"type": "thinking", "thinking": ""}}),
+        json!({"type": "content_block_delta", "index": index, "delta": {"type": "thinking_delta", "thinking": thought}}),
+        json!({"type": "content_block_delta", "index": index, "delta": {"type": "signature_delta", "signature": "c2ln"}}),
+    ]
+}
+
+/// The model calling tool `name` as `id`, with `arguments`, as the
+/// `index`th block.
+pub fn tool_use(index: usize, id: &str, name: &str, arguments: Value) -> Vec<Value> {
+    let input = arguments.to_string();
+    vec![
+        json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}),
+        json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": input}}),
+    ]
 }
 
 /// OpenAI's model saying `text`.

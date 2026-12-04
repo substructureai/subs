@@ -4,22 +4,13 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use substructure_agent::{
-    Config, Delta, Error, File, Message, Part, Provider, Stop, Usage, render,
+    Config, Contents, Delta, Error, File, Message, Part, Provider, Stop, Usage,
 };
 use support::*;
 
 fn request(path: &[Message], settings: &Config) -> Value {
-    serde_json::from_slice(
-        &render(
-            path,
-            &model_call(),
-            settings,
-            &target(Provider::Anthropic, settings),
-            &HashMap::new(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
+    let bytes = rendered(Provider::Anthropic, path, settings, &Contents::new());
+    serde_json::from_slice(&bytes.unwrap()).unwrap()
 }
 
 fn kinds(turn: &Value) -> Vec<&str> {
@@ -238,14 +229,7 @@ fn a_cut_off_tool_call_is_sent_an_object_input() {
 fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     let (path, contents) = attached(Provider::Anthropic);
     let given = config(Provider::Anthropic);
-    let bytes = render(
-        &path[..1],
-        &model_call(),
-        &given,
-        &target(Provider::Anthropic, &given),
-        &contents,
-    )
-    .unwrap();
+    let bytes = rendered(Provider::Anthropic, &path[..1], &given, &contents).unwrap();
     let request: Value = serde_json::from_slice(&bytes).unwrap();
 
     let content = &request["messages"][0]["content"];
@@ -261,14 +245,7 @@ fn files_render_as_their_blocks_and_one_not_shown_is_left_out() {
     assert_eq!(content[4]["text"], "File log.txt is not shown.");
     assert_eq!(content.as_array().unwrap().len(), 5);
 
-    let bytes = render(
-        &path[..4],
-        &model_call(),
-        &given,
-        &target(Provider::Anthropic, &given),
-        &contents,
-    )
-    .unwrap();
+    let bytes = rendered(Provider::Anthropic, &path[..4], &given, &contents).unwrap();
     let request: Value = serde_json::from_slice(&bytes).unwrap();
     let result = &request["messages"][2]["content"][0];
     assert_eq!(result["type"], "tool_result");
@@ -285,13 +262,7 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
     let given = config(Provider::Anthropic);
     let contents = HashMap::from([(hash.clone(), bytes)]);
 
-    let refused = render(
-        &[message],
-        &model_call(),
-        &given,
-        &target(Provider::Anthropic, &given),
-        &contents,
-    );
+    let refused = rendered(Provider::Anthropic, &[message], &given, &contents);
 
     let empty = "a model can't be sent an empty file".into();
     assert_eq!(refused, Err(Error::Failed(empty)));

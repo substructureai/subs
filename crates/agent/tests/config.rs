@@ -3,10 +3,8 @@
 
 mod support;
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use actor_host::{Executor, Host, Run};
@@ -14,13 +12,13 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Call, Command, Fork, NodeId, Outcome};
 use substructure_agent::{
-    AGENT, Actions, Agent, AgentExecutor, Catalog, Config, Context, Manifest, McpExecutor,
-    McpServer, ModelCall, Profile, Provider, Subagent, Turn, Worker, command, fold, user,
+    AGENT, Actions, Agent, Catalog, Config, Context, Manifest, McpExecutor, McpServer, ModelCall,
+    Profile, Subagent, Turn, Worker, command, fold, user,
 };
 use support::host::*;
 use support::mcp::Changes;
 use support::provider::serve;
-use support::{Changing, llm, mcp, tools};
+use support::{Changing, mcp, read_agent, tools};
 use tempfile::tempdir;
 
 /// Agent `default`, on Anthropic block `claude` at `url`, with MCP server
@@ -31,30 +29,14 @@ fn manifest(url: &str, server: Option<String>) -> Manifest {
         mcp: server.iter().map(|_| "one".to_owned()).collect(),
         ..Agent::new("claude", "claude-opus-5-5")
     };
-    let server = server.map(|url| ("one".to_owned(), McpServer::new(&url)));
-    Manifest {
-        agents: HashMap::from([("default".into(), agent)]),
-        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
-        mcp: server.into_iter().collect(),
-        ..Manifest::default()
-    }
-}
-
-fn default_worker(dir: &Path, catalog: Arc<dyn Catalog>) -> Arc<Host> {
-    host_with(dir, catalog, |t| Arc::new(Worker(t)), vec![])
+    let server = server.map(|url| ("one", McpServer::new(&url)));
+    support::manifest(url, vec![("default", agent)], server.into_iter().collect())
 }
 
 async fn ask(host: &Arc<Host>, session: &str, id: &str, body: Value) -> Outcome {
     let mut updates = host.subscribe(session, 0).await.unwrap();
     send(host, session, id, body).await;
-    loop {
-        if let actor_host::Update::Event { event, .. } = next(&mut updates).await
-            && let substructure::Event::CallClosed { call, outcome, .. } = *event
-            && call.id.0 == id
-        {
-            return outcome;
-        }
-    }
+    ended(&mut updates, id).await.0
 }
 
 /// A run on `host` in `session`, to read paths with.
@@ -88,7 +70,7 @@ async fn tip(host: &Host, session: &str, branch: &str) -> Option<NodeId> {
 async fn a_full_config_and_its_updates_fold_and_a_fork_inherits_them() {
     let provider = serve(vec![answer("One.")]).await;
     let dir = tempdir().unwrap();
-    let host = default_worker(dir.path(), Arc::new(manifest(&provider.url, None)));
+    let host = host(dir.path(), Arc::new(manifest(&provider.url, None)));
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let change = json!({"config": {"effort": "low", "system": "Be brief."}});
@@ -128,13 +110,13 @@ async fn a_full_config_and_its_updates_fold_and_a_fork_inherits_them() {
 async fn a_paths_config_survives_a_restart_with_no_branch_state() {
     let provider = serve(vec![answer("One."), answer("Two.")]).await;
     let dir = tempdir().unwrap();
-    let first = default_worker(dir.path(), Arc::new(manifest(&provider.url, None)));
+    let first = host(dir.path(), Arc::new(manifest(&provider.url, None)));
     let mut updates = turn_in(&first, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
     let mut edited = manifest(&provider.url, None);
     edited.agents.get_mut("default").unwrap().system = "Edited.".into();
-    let host = default_worker(dir.path(), Arc::new(edited));
+    let host = host(dir.path(), Arc::new(edited));
     assert_eq!(ask(&host, SESSION, "two", json!("Two?")).await, Outcome::Ok);
 
     let sent = provider.sent();
@@ -328,7 +310,7 @@ async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_
     let (plain, default) = (tempdir().unwrap(), tempdir().unwrap());
     let worker = move |_| Arc::new(Plain) as Arc<dyn Executor>;
     let plain = host_with(plain.path(), manifest.clone(), worker, vec![]);
-    let default = default_worker(default.path(), manifest);
+    let default = host(default.path(), manifest);
 
     for host in [default, plain] {
         let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
@@ -342,10 +324,9 @@ async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_
     assert_eq!(requests[0], requests[1]);
 }
 
-/// Reads agent `default` of `catalog`, through `mcp`.
-async fn read_agent(catalog: Arc<dyn Catalog>, mcp: Arc<McpExecutor>) -> Vec<String> {
-    let reader = AgentExecutor { catalog, mcp };
-    let read = reader.read(&json!({"agent": "default"})).await.unwrap();
+/// The tools of agent `default` of `catalog`, read through `mcp`.
+async fn tools_of(catalog: Arc<dyn Catalog>, mcp: Arc<McpExecutor>) -> Vec<String> {
+    let read = read_agent(catalog, mcp, "default").await.unwrap();
     read.tools.into_iter().map(|tool| tool.name).collect()
 }
 
@@ -367,11 +348,11 @@ async fn an_agent_call_lists_a_server_again_only_once_its_ttl_is_past() {
         let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
         let mcp = Arc::new(mcp);
 
-        read_agent(catalog.clone(), mcp.clone()).await;
-        read_agent(catalog.clone(), mcp.clone()).await;
+        tools_of(catalog.clone(), mcp.clone()).await;
+        tools_of(catalog.clone(), mcp.clone()).await;
         assert_eq!(server.lists.load(Ordering::SeqCst), within, "{ttl_ms:?}");
         tokio::time::sleep(Duration::from_millis(400)).await;
-        read_agent(catalog, mcp).await;
+        tools_of(catalog, mcp).await;
         assert_eq!(
             server.lists.load(Ordering::SeqCst),
             within + 1,
@@ -385,9 +366,9 @@ async fn a_list_change_reaches_the_next_agent_call_and_no_running_path() {
     let provider = serve(["One.", "Fresh.", "Two.", "Three."].map(answer).into()).await;
     let server = listing(Some(60_000));
     let catalog = manifest(&provider.url, Some(server.serve().await));
-    let catalog = Arc::new(Changing(Mutex::new(catalog)));
+    let catalog = Changing::new(catalog);
     let dir = tempdir().unwrap();
-    let host = default_worker(dir.path(), catalog);
+    let host = host(dir.path(), catalog);
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let mut fresh = turn_in(&host, "fresh", "default", json!("Fresh?")).await;
@@ -455,7 +436,7 @@ async fn a_clients_tools_replace_only_the_clients_tools() {
         Some(mcp::serve().await),
     );
     let dir = tempdir().unwrap();
-    let host = default_worker(dir.path(), Arc::new(catalog));
+    let host = host(dir.path(), Arc::new(catalog));
     let tool = |name: &str| json!({"name": name, "input_schema": {"type": "object"}});
     let offer = |names: &[&str]| {
         let tools: Vec<Value> = names.iter().map(|name| tool(name)).collect();
@@ -493,7 +474,7 @@ async fn a_model_switch_takes_the_new_models_limits() {
     let provider = serve(["One.", "Two.", "Three."].map(answer).into()).await;
     let catalog = houses(&provider.url, Agent::new("claude", "big"), None);
     let dir = tempdir().unwrap();
-    let host = default_worker(dir.path(), Arc::new(catalog));
+    let host = host(dir.path(), Arc::new(catalog));
     assert_eq!(start(&host, json!("One?")).await, Outcome::Ok);
     let config = config_of(&host, SESSION).await;
     assert_eq!(config.max_inline, Some(400_000));
@@ -536,7 +517,7 @@ async fn a_failed_config_request_appends_nothing() {
     let provider = serve(vec![answer("One.")]).await;
     let catalog = houses(&provider.url, Agent::new("claude", "big"), None);
     let dir = tempdir().unwrap();
-    let host = default_worker(dir.path(), Arc::new(catalog));
+    let host = host(dir.path(), Arc::new(catalog));
     let refused = json!({"config": {"agent": "default", "max_tokens": 200_000}});
     assert_eq!(start(&host, refused.clone()).await, Outcome::Error);
     assert!(configs(&host, SESSION).await.is_empty());
@@ -561,7 +542,7 @@ async fn an_unreachable_server_fails_the_request() {
     let gone = Some("http://127.0.0.1:9/mcp".to_owned());
     let catalog = houses(&provider.url, Agent::new("claude", "big"), gone);
     let dir = tempdir().unwrap();
-    let host = default_worker(dir.path(), Arc::new(catalog));
+    let host = host(dir.path(), Arc::new(catalog));
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
 }
@@ -578,7 +559,7 @@ async fn an_agent_call_lists_a_restarted_server_and_keeps_a_list_whose_server_is
         let dir = tempdir().unwrap();
         let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
         let mcp = Arc::new(mcp);
-        read_agent(catalog.clone(), mcp.clone()).await;
+        tools_of(catalog.clone(), mcp.clone()).await;
 
         serving.abort();
         let _ = serving.await;
@@ -587,7 +568,7 @@ async fn an_agent_call_lists_a_restarted_server_and_keeps_a_list_whose_server_is
             let listener = tokio::net::TcpListener::bind(address).await.unwrap();
             server.serve_on(listener);
         }
-        let tools = read_agent(catalog, mcp).await;
+        let tools = tools_of(catalog, mcp).await;
         assert_eq!(tools, ["a"], "{ttl_ms:?}");
     }
 }

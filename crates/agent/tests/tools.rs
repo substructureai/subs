@@ -1,40 +1,24 @@
 mod support;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Host, Update, Updates};
+use actor_host::{Host, Updates};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
-use substructure_agent::{
-    Agent, AgentExecutor, CLIENT, Catalog, Config, Manifest, McpExecutor, McpServer, Provider,
-    Role, Worker,
-};
+use substructure_agent::{Agent, CLIENT, Config, McpExecutor, McpServer, Role};
 use support::host::{
-    MAX_TEXT_PART, SESSION, answer, asks, closed, host_with, next, path, send, tool_use, turn_in,
+    MAX_TEXT_PART, SESSION, answer, ask, asks, blobs, closed, host, path, send, tool_use, turn_in,
+    until,
 };
 use support::provider::serve;
-use support::{Changing, assert_extends, llm, mcp, tools};
+use support::{Changing, assert_extends, manifest, mcp, read_agent, tools};
 use tempfile::tempdir;
 
-fn host_on(dir: &std::path::Path, catalog: Arc<dyn Catalog>) -> Arc<Host> {
-    host_with(dir, catalog, |toolbox| Arc::new(Worker(toolbox)), vec![])
-}
-
-/// Agent `default` on `model` of Anthropic block `claude` at `url`, with
-/// MCP servers `servers`, whose settings may change.
+/// Agent `default` on Anthropic block `claude` at `url`, with MCP servers
+/// `servers`, whose settings may change.
 fn catalog(url: &str, agent: Agent, servers: Vec<(&str, McpServer)>) -> Arc<Changing> {
-    let servers = servers
-        .into_iter()
-        .map(|(name, server)| (name.into(), server));
-    let manifest = Manifest {
-        agents: HashMap::from([("default".into(), agent)]),
-        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
-        mcp: servers.collect(),
-        ..Manifest::default()
-    };
-    Arc::new(Changing(Mutex::new(manifest)))
+    Changing::new(manifest(url, vec![("default", agent)], servers))
 }
 
 fn agent(model: &str, mcp: &[&str]) -> Agent {
@@ -48,11 +32,6 @@ fn agent(model: &str, mcp: &[&str]) -> Agent {
 async fn server(names: &[&str], instructions: Option<&str>) -> McpServer {
     let names = names.iter().map(|name| name.to_string()).collect();
     McpServer::new(&mcp::serve_saying(names, instructions).await)
-}
-
-async fn ask(host: &Arc<Host>, updates: &mut Updates, id: &str, text: &str) {
-    send(host, SESSION, id, json!(text)).await;
-    assert_eq!(closed(updates, BRANCH).await.0, Outcome::Ok);
 }
 
 /// The last block of a request's last turn.
@@ -115,11 +94,16 @@ async fn a_branch_keeps_what_its_servers_said_when_it_started() {
     let before = server(&["a"], Some("First.")).await;
     let catalog = catalog(&provider.url, agent("m", &["one"]), vec![("one", before)]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog.clone());
+    let host = host(dir.path(), catalog.clone());
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let after = server(&["a"], Some("Second.")).await;
-    catalog.0.lock().unwrap().mcp.insert("one".into(), after);
+    catalog
+        .manifest
+        .lock()
+        .unwrap()
+        .mcp
+        .insert("one".into(), after);
 
     ask(&host, &mut updates, "two", "Two?").await;
     let mut fresh = turn_in(&host, "fresh", "default", json!("New?")).await;
@@ -155,7 +139,7 @@ async fn a_deferred_tool_is_found_by_a_search_and_the_prefix_only_grows() {
     ];
     let catalog = catalog(&provider.url, deferring, servers);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog);
+    let host = host(dir.path(), catalog);
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -178,14 +162,11 @@ async fn a_deferred_tool_is_found_by_a_search_and_the_prefix_only_grows() {
 
 /// Waits for a call of `kind` to open, and gives its id and body.
 async fn opened(updates: &mut Updates, kind: &str) -> (CallId, Value) {
-    loop {
-        if let Update::Event { event, .. } = next(updates).await
-            && let Event::CallOpened { call, body, .. } = *event
-            && call.kind == kind
-        {
-            return (call.id, body);
-        }
-    }
+    until(updates, |event| match event {
+        Event::CallOpened { call, body, .. } if call.kind == kind => Some((call.id, body)),
+        _ => None,
+    })
+    .await
 }
 
 async fn act(host: &Arc<Host>, close: Close) {
@@ -199,7 +180,7 @@ async fn a_clients_tool_waits_for_the_client_to_close_it() {
     let provider = serve(vec![look(), answer("A cat."), look()]).await;
     let catalog = catalog(&provider.url, agent("m", &[]), vec![]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog);
+    let host = host(dir.path(), catalog);
     let offered = json!({"config": {"tools": [{
         "name": "screen",
         "description": "What is on the user's screen.",
@@ -242,7 +223,7 @@ async fn a_tool_result_from_outside_holds_only_text_and_files() {
     .await;
     let catalog = catalog(&provider.url, agent("m", &[]), vec![]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog);
+    let host = host(dir.path(), catalog);
     let offered =
         json!({"config": {"tools": [{"name": "screen", "input_schema": {"type": "object"}}]}});
     let mut updates = turn_in(&host, SESSION, "default", offered).await;
@@ -266,23 +247,20 @@ async fn a_tool_result_from_outside_holds_only_text_and_files() {
 
 /// The default worker's config of `agent`, as `default` in `catalog`.
 async fn config_of(catalog: &Arc<Changing>, agent: Agent) -> Result<Config, String> {
-    {
-        let mut manifest = catalog.0.lock().unwrap();
-        manifest.agents.insert("default".into(), agent);
-    }
+    catalog
+        .manifest
+        .lock()
+        .unwrap()
+        .agents
+        .insert("default".into(), agent);
     read(catalog.clone()).await
 }
 
 /// Agent `default` as an `agent` call reads it from `catalog`.
 async fn read(catalog: Arc<Changing>) -> Result<Config, String> {
     let dir = tempdir().unwrap();
-    let blobs = support::host::blobs(dir.path());
-    let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
-    let reader = AgentExecutor {
-        catalog,
-        mcp: Arc::new(mcp),
-    };
-    reader.read(&json!({"agent": "default"})).await
+    let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
+    read_agent(catalog, Arc::new(mcp), "default").await
 }
 
 #[tokio::test(flavor = "multi_thread")]

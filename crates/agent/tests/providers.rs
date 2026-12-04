@@ -6,8 +6,7 @@ use serde_json::{Map, Value, json};
 use substructure_agent::{Config, Error, Message, ModelCall, Part, Provider, render};
 use support::*;
 
-const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
-
+/// What `call` asks of `provider`, with a cache key only `call` can give.
 fn request(provider: Provider, call: &ModelCall, settings: &Config) -> Value {
     let path = [Message::user("Hi")];
     let target = target(provider, settings);
@@ -65,13 +64,14 @@ fn settings_are_only_what_the_call_asks_for() {
         };
 
         assert_eq!(json!(set(request(provider, &call, &given))), expected);
-        assert_eq!(set(request(provider, &model_call(), &plain)), Map::new());
+        let plain = request(provider, &ModelCall::default(), &plain);
+        assert_eq!(set(plain), Map::new());
     }
     let brief = Config {
         cache_ttl: Some("5m".into()),
         ..plain
     };
-    let brief = request(Provider::Openai, &model_call(), &brief);
+    let brief = request(Provider::Openai, &ModelCall::default(), &brief);
     assert_eq!(brief["prompt_cache_retention"], "in_memory");
 }
 
@@ -112,22 +112,15 @@ fn a_pdf_with_no_name_has_no_title_and_is_document_pdf_to_openai() {
     let mut message = Message::user("Read it.");
     message.content.push(pdf);
     let contents = HashMap::from([(hash, bytes)]);
-    let render = |provider| {
-        let config = config(provider);
-        let target = target(provider, &config);
-        render(
-            &[message.clone()],
-            &model_call(),
-            &config,
-            &target,
-            &contents,
-        )
+    let sent = |provider| {
+        let bytes = rendered(provider, &[message.clone()], &config(provider), &contents);
+        serde_json::from_slice::<Value>(&bytes.unwrap()).unwrap()
     };
 
-    let sent: Value = serde_json::from_slice(&render(Provider::Anthropic).unwrap()).unwrap();
-    assert_eq!(sent["messages"][0]["content"][1]["type"], "document");
-    assert_eq!(sent["messages"][0]["content"][1].get("title"), None);
-    let sent: Value = serde_json::from_slice(&render(Provider::Openai).unwrap()).unwrap();
+    let anthropic = sent(Provider::Anthropic);
+    assert_eq!(anthropic["messages"][0]["content"][1]["type"], "document");
+    assert_eq!(anthropic["messages"][0]["content"][1].get("title"), None);
+    let sent = sent(Provider::Openai);
     assert_eq!(
         sent["messages"][1]["content"][1]["file"]["filename"],
         "document.pdf"

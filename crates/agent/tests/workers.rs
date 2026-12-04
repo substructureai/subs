@@ -3,7 +3,6 @@
 
 mod support;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +16,6 @@ use substructure_agent::{
     Provider, Role, Tool, Toolbox, Turn, Worker, command, fold, user,
 };
 use support::host::*;
-use support::llm;
 use support::provider::{Answer, serve};
 use support::sse;
 use support::{config, mcp, model};
@@ -248,13 +246,8 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
         workers: [("default".into(), json!({"max_inline": 10}))].into(),
         ..Agent::new("claude", model(Provider::Anthropic))
     };
-    let mcp = mcp.map(|url| McpServer::new(&url));
-    Manifest {
-        agents: HashMap::from([("default".into(), agent)]),
-        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
-        mcp: mcp.into_iter().map(|mcp| ("files".into(), mcp)).collect(),
-        ..Manifest::default()
-    }
+    let mcp = mcp.map(|url| ("files", McpServer::new(&url)));
+    support::manifest(url, vec![("default", agent)], mcp.into_iter().collect())
 }
 
 #[tokio::test(flavor = "multi_thread")]

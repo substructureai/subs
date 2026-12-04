@@ -1,18 +1,16 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use actor_host::{Update, Updates};
 use serde_json::{Value, json};
-use substructure::{BRANCH, Event, Outcome};
+use substructure::{BRANCH, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Context, Input, Llm, MODEL, Manifest, Price, Profile, Provider, Subagent,
-    Usage, Worker,
+    Agent, Catalog, Context, Input, Llm, Manifest, Price, Profile, Provider, Subagent, Usage,
 };
-use support::host::{SESSION, closed, delegates, host_with, next, send, turn_in};
+use support::host::{SESSION, closed, delegates, host, model_closed, reply, send, text, turn_in};
 use support::provider::{Answer, serve};
-use support::{Changing, assert_extends, llm, sse, tools};
+use support::{Changing, assert_extends, llm, tools};
 use tempfile::tempdir;
 
 use Input::*;
@@ -226,29 +224,9 @@ fn a_cost_needs_a_price_for_every_count_it_has() {
 }
 
 /// An answer that read 1000 tokens from the cache and wrote 100.
-fn cached(text: &str) -> Answer {
-    Answer::Stream(sse(&[
-        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10,
-            "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100}}}),
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
-        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
-        json!({"type": "message_stop"}),
-    ]))
-}
-
-/// The attributes of the next model call to close.
-async fn model_closed(updates: &mut Updates) -> Value {
-    loop {
-        if let Update::Event { event, .. } = next(updates).await
-            && let Event::CallClosed {
-                call, attributes, ..
-            } = *event
-            && call.kind == MODEL
-        {
-            return attributes.unwrap();
-        }
-    }
+fn cached(words: &str) -> Answer {
+    let usage = json!({"input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100});
+    reply(usage, &[text(0, words)], "end_turn")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -276,12 +254,7 @@ async fn a_model_call_closes_with_its_cost_at_its_blocks_price() {
         manifest.agents.insert(name.into(), agent);
     }
     let dir = tempdir().unwrap();
-    let host = host_with(
-        dir.path(),
-        Arc::new(manifest),
-        |toolbox| Arc::new(Worker(toolbox)),
-        Vec::new(),
-    );
+    let host = host(dir.path(), Arc::new(manifest));
     let mut attributes = HashMap::new();
     for name in ["list", "deal", "plain"] {
         let mut updates = turn_in(&host, name, name, json!("Hi.")).await;
@@ -301,19 +274,9 @@ async fn a_model_call_closes_with_its_cost_at_its_blocks_price() {
     );
 }
 
-/// A host whose default worker runs on `catalog`.
-fn host_on(dir: &std::path::Path, catalog: Arc<dyn Catalog>) -> Arc<actor_host::Host> {
-    host_with(
-        dir,
-        catalog,
-        |toolbox| Arc::new(Worker(toolbox)),
-        Vec::new(),
-    )
-}
-
 /// `catalog`'s profile of `model` on block `claude` is now `profile`.
 fn change(catalog: &Changing, model: &str, profile: Profile) {
-    let mut manifest = catalog.0.lock().unwrap();
+    let mut manifest = catalog.manifest.lock().unwrap();
     let claude = manifest.llms.get_mut("claude").unwrap();
     claude.models.insert(model.into(), profile);
 }
@@ -335,9 +298,9 @@ async fn a_path_keeps_its_configs_limits_until_it_reads_its_agent_again() {
     let mut manifest = manifest(vec![("claude", block)]);
     let agent = Agent::new("claude", opus);
     manifest.agents.insert("default".into(), agent);
-    let catalog = Arc::new(Changing(Mutex::new(manifest)));
+    let catalog = Changing::new(manifest);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog.clone());
+    let host = host(dir.path(), catalog.clone());
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let then = Profile {
@@ -395,9 +358,9 @@ async fn a_forked_subagent_keeps_its_callers_config() {
         ..Agent::new("claude", opus)
     };
     manifest.agents.insert("default".into(), agent);
-    let catalog = Arc::new(Changing(Mutex::new(manifest)));
+    let catalog = Changing::new(manifest);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog.clone());
+    let host = host(dir.path(), catalog.clone());
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     change(&catalog, opus, writing(2000));

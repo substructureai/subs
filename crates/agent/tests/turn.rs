@@ -2,7 +2,7 @@ mod support;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use actor_host::{Blob, Executor, Host, Run, Update, Updates};
@@ -70,11 +70,8 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
 
 /// Agent `default` on an Anthropic model block at `url`.
 fn manifest(url: &str) -> Manifest {
-    Manifest {
-        agents: HashMap::from([("default".into(), agent("claude", "claude-opus-5-5", &[]))]),
-        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
-        ..Manifest::default()
-    }
+    let agent = agent("claude", "claude-opus-5-5", &[]);
+    support::manifest(url, vec![("default", agent)], vec![])
 }
 
 /// Agent `default` with the tools of the test MCP server, whose calls go to
@@ -103,14 +100,11 @@ async fn turn(host: &Arc<Host>, text: &str) -> Updates {
 
 /// Waits for a call of `kind` to be dispatched.
 async fn dispatched(updates: &mut Updates, kind: &str) {
-    loop {
-        if let Update::Event { event, .. } = next(updates).await
-            && let Event::CallDispatched { call, .. } = *event
-            && call.kind == kind
-        {
-            return;
-        }
-    }
+    until(updates, |event| match event {
+        Event::CallDispatched { call, .. } if call.kind == kind => Some(()),
+        _ => None,
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -189,7 +183,7 @@ async fn cancelling_a_turn_stops_the_model_mid_stream() {
 }
 
 /// The model calling `read` on `path`, as the `index`th block.
-fn reads_path(index: usize, id: &str, path: &str) -> [Value; 2] {
+fn reads_path(index: usize, id: &str, path: &str) -> Vec<Value> {
     tool_use(index, id, "read", json!({ "path": path }))
 }
 
@@ -264,15 +258,14 @@ async fn a_busy_overloaded_or_cut_off_provider_is_sent_the_same_request_again() 
 
 /// The model and effort of each request the provider was sent.
 fn asked_for(provider: &support::provider::Provider) -> Vec<(Value, Value)> {
-    let requests = provider.requests.lock().unwrap();
-    let requests = requests.iter().map(|request| {
-        let request: Value = serde_json::from_slice(request).unwrap();
+    let sent = provider.sent().into_iter();
+    let asked = sent.map(|sent| {
         (
-            request["model"].clone(),
-            request["output_config"]["effort"].clone(),
+            sent["model"].clone(),
+            sent["output_config"]["effort"].clone(),
         )
     });
-    requests.collect()
+    asked.collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -380,14 +373,14 @@ async fn an_agent_changed_in_the_catalog_reaches_a_path_that_asks_and_new_sessio
     let answers = ["One.", "Two.", "Three.", "New."].map(answer);
     let provider = serve(answers.into()).await;
     let dir = tempdir().unwrap();
-    let catalog = Arc::new(Changing(Mutex::new(manifest(&provider.url))));
+    let catalog = Changing::new(manifest(&provider.url));
     let host = host(dir.path(), catalog.clone(), Some(Arc::new(Files)));
     let mut updates = turn(&host, "Hi.").await;
     closed(&mut updates, BRANCH).await;
 
     let sonnet = agent("claude", "claude-sonnet-5", &[]);
     catalog
-        .0
+        .manifest
         .lock()
         .unwrap()
         .agents
@@ -441,16 +434,19 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
 
     let (outcome, _) = closed(&mut updates, MCP).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let requests = provider.requests.lock().unwrap().clone();
-    let tools = serde_json::from_slice::<Value>(&requests[0]).unwrap()["tools"].take();
+    let mut sent = provider.sent();
+    let tools = &sent[0]["tools"];
     assert_eq!(tools[0]["name"], "ls");
     assert_eq!(tools[1]["name"], "read");
     assert_eq!(
         tools[1]["input_schema"]["properties"]["path"]["type"],
         "string"
     );
-    let second = serde_json::from_slice(&requests[1]).unwrap();
-    (outcome, support::host::path(&host, SESSION).await, second)
+    (
+        outcome,
+        support::host::path(&host, SESSION).await,
+        sent.remove(1),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -632,7 +628,7 @@ async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let request: Value = serde_json::from_slice(&provider.requests.lock().unwrap()[0]).unwrap();
+    let request = provider.sent().remove(0);
     assert_eq!(request["max_tokens"], 128_000);
     let tools = request["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "read_attachment"));
@@ -660,7 +656,7 @@ async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
 }
 
 /// A tool call reading `arguments`, as the `index`th block.
-fn reads(index: usize, id: &str, arguments: Value) -> [Value; 2] {
+fn reads(index: usize, id: &str, arguments: Value) -> Vec<Value> {
     tool_use(index, id, "read_attachment", arguments)
 }
 
@@ -727,9 +723,7 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
             ),
         ]
     );
-    let first = &provider.requests.lock().unwrap()[0];
-    let tools = serde_json::from_slice::<Value>(first).unwrap()["tools"].take();
-    assert_eq!(tools[0]["name"], "read_attachment");
+    assert_eq!(sent[0]["tools"][0]["name"], "read_attachment");
 }
 
 /// A request that must not be appended, then one that is.

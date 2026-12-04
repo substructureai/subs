@@ -4,7 +4,6 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,15 +20,14 @@ use substructure::{
     Node, NodeId, Outcome, Reset,
 };
 use substructure_agent::{
-    Actions, Agent, Base, Catalog, Config, Headers, Llm, Manifest, McpServer, Message, Part,
-    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Tool, Turn, Worker, command, said,
+    Actions, Agent, Base, Config, Headers, Manifest, Message, Part, Provider, RemoteExecutor,
+    RemoteWorker, Role, Tool, Turn, command, said,
 };
 use support::host::*;
 use support::provider::serve;
-use support::{Changing, assert_extends, model};
+use support::{Changing, assert_extends, listen, model};
 use tempfile::tempdir;
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
 
 /// The size over which the `files` worker names a text file.
 const BIG: u64 = 50 << 10;
@@ -238,65 +236,6 @@ async fn delegating_worker(State(remote): State<Remote>, Json(asked): Json<Value
     Json(json!({ "actions": actions }))
 }
 
-/// The manifest, as a catalog that can hold a remote worker's lookup: a
-/// decision's events end at `until` before it, and its branch is read
-/// after.
-struct Holding(Manifest, Hold);
-
-#[async_trait]
-impl Catalog for Holding {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
-        self.0.agent(name).await
-    }
-
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
-        self.0.llm(name).await
-    }
-
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
-        self.0.mcp(name).await
-    }
-
-    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
-        self.0.model(llm, model).await
-    }
-
-    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
-        if self.1.armed.swap(false, Ordering::SeqCst) {
-            self.1.held.notify_one();
-            self.1.go.notified().await;
-        }
-        self.0.worker(name).await
-    }
-
-    async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String> {
-        self.0.executor(kind).await
-    }
-}
-
-/// Holds the next worker lookup once armed, until let go.
-#[derive(Clone, Default)]
-struct Hold {
-    armed: Arc<AtomicBool>,
-    held: Arc<Notify>,
-    go: Arc<Notify>,
-}
-
-impl Hold {
-    fn arm(&self) {
-        self.armed.store(true, Ordering::SeqCst);
-    }
-
-    async fn held(&self) {
-        let held = tokio::time::timeout(Duration::from_secs(10), self.held.notified());
-        held.await.expect("a held lookup");
-    }
-
-    fn release(&self) {
-        self.go.notify_one();
-    }
-}
-
 /// A remote worker's copies of its branches' paths, how many times it read
 /// a path whole, and for each decision what it was sent, its branch as it
 /// read it, and the copy it decided from.
@@ -464,12 +403,6 @@ fn serve_on(listener: TcpListener, app: Router) {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 }
 
-async fn listen(app: Router) -> String {
-    let (listener, url) = bind().await;
-    serve_on(listener, app);
-    url
-}
-
 /// Agent `default` on a model block at `llm`, whose decisions `worker`
 /// makes, and whose text the default worker shows up to 1 MB.
 fn manifest(llm: &str, worker: &str) -> Manifest {
@@ -479,11 +412,7 @@ fn manifest(llm: &str, worker: &str) -> Manifest {
         workers: [("default".into(), json!({"max_inline": 1 << 20}))].into(),
         ..Agent::new("claude", model(Provider::Anthropic))
     };
-    Manifest {
-        agents: HashMap::from([("default".into(), agent)]),
-        llms: HashMap::from([("claude".into(), support::llm(Provider::Anthropic, llm))]),
-        ..Manifest::default()
-    }
+    support::manifest(llm, vec![("default", agent)], vec![])
 }
 
 fn worker(url: &str, base: Option<Base>) -> RemoteWorker {
@@ -530,12 +459,7 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     let mut manifest = manifest(&provider.url, "files");
     manifest.workers = HashMap::from([("files".into(), worker(&files, Some(Base::Default)))]);
     manifest.executors = HashMap::from([("read_file".into(), executor(&read_file))]);
-    let host = host_with(
-        dir.path(),
-        Arc::new(manifest),
-        |t| Arc::new(Worker(t)),
-        vec![],
-    );
+    let host = host(dir.path(), Arc::new(manifest));
     serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
 
     let asked = asking("What is on lines 2 and 3?", vec![notes]);
@@ -549,16 +473,15 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     let requests = provider.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);
-    let sent: Value = serde_json::from_slice(&requests[0]).unwrap();
-    assert_eq!(sent["tools"][0]["name"], "read_file");
-    assert_eq!(sent["tools"].as_array().unwrap().len(), 1);
-    let content = sent["messages"][0]["content"].as_array().unwrap();
+    let sent = provider.sent();
+    assert_eq!(sent[0]["tools"][0]["name"], "read_file");
+    assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 1);
+    let content = sent[0]["messages"][0]["content"].as_array().unwrap();
     let named =
         format!("<file id=\"{hash}\" name=\"notes.txt\"/> Too long to show. Use read_file.");
     assert_eq!(content.len(), 2);
     assert_eq!(content[1]["text"], named);
-    let sent: Value = serde_json::from_slice(&requests[1]).unwrap();
-    let result = &sent["messages"][2]["content"][0];
+    let result = &sent[1]["messages"][2]["content"][0];
     assert_eq!(result["content"][0]["text"], "line 00002\nline 00003");
     for asked in remote.asked() {
         let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
@@ -607,7 +530,7 @@ async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
     let dir = tempdir().unwrap();
     let provider = serve(vec![answer("One.")]).await;
     let manifest = Arc::new(manifest(&provider.url, "default"));
-    let host = host_with(dir.path(), manifest, |t| Arc::new(Worker(t)), vec![]);
+    let host = host(dir.path(), manifest);
     let (listener, host_url) = bind().await;
     serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
@@ -643,9 +566,9 @@ async fn a_remote_worker_keeps_its_own_copy_of_the_path_from_its_events_and_the_
     let copying = listen(copying.with_state(copier.clone())).await;
     let mut manifest = manifest("http://127.0.0.1:1", "copying");
     manifest.workers = HashMap::from([("copying".into(), worker(&copying, None))]);
-    let hold = Hold::default();
-    let catalog = Arc::new(Holding(manifest, hold.clone()));
-    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+    let catalog = Changing::new(manifest);
+    let hold = catalog.hold.clone();
+    let host = host(dir.path(), catalog);
     serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
     let act = async |branch: &str, action: Action| {
         let command = Command::Act(action);
@@ -757,9 +680,9 @@ async fn a_stateless_remote_worker_reads_its_request_from_where_it_opened_and_he
     let stateless = listen(stateless.with_state(remote.clone())).await;
     let mut manifest = manifest("http://127.0.0.1:1", "stateless");
     manifest.workers = HashMap::from([("stateless".into(), worker(&stateless, None))]);
-    let hold = Hold::default();
-    let catalog = Arc::new(Holding(manifest, hold.clone()));
-    let host = host_with(dir.path(), catalog, |t| Arc::new(Worker(t)), vec![]);
+    let catalog = Changing::new(manifest);
+    let hold = catalog.hold.clone();
+    let host = host(dir.path(), catalog);
     serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
     let answer = async |id: &str, body: &str| {
         let close = Close {
@@ -829,12 +752,7 @@ async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_suba
     let helper = Agent::new("claude", model(Provider::Anthropic));
     manifest.agents.insert("helper".into(), helper);
     manifest.workers = HashMap::from([("delegates".into(), worker(&delegates, None))]);
-    let host = host_with(
-        dir.path(),
-        Arc::new(manifest),
-        |t| Arc::new(Worker(t)),
-        vec![],
-    );
+    let host = host(dir.path(), Arc::new(manifest));
     serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Find sources.")).await;
@@ -880,12 +798,7 @@ async fn a_remote_worker_with_no_base_answers_every_request_its_own_way() {
     let fixed = listen(fixed.with_state(remote.clone())).await;
     let mut manifest = manifest("http://127.0.0.1:1", "fixed");
     manifest.workers = HashMap::from([("fixed".into(), worker(&fixed, None))]);
-    let host = host_with(
-        dir.path(),
-        Arc::new(manifest),
-        |t| Arc::new(Worker(t)),
-        vec![],
-    );
+    let host = host(dir.path(), Arc::new(manifest));
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
     let first = closed(&mut updates, BRANCH).await;
@@ -953,12 +866,7 @@ async fn a_remote_worker_that_fails_is_asked_again_and_then_its_decision_fails()
     let fixed = listen(fixed.with_state(remote.clone())).await;
     let mut manifest = manifest("http://127.0.0.1:1", "fixed");
     manifest.workers = HashMap::from([("fixed".into(), worker(&fixed, None))]);
-    let host = host_with(
-        dir.path(),
-        Arc::new(manifest),
-        |t| Arc::new(Worker(t)),
-        vec![],
-    );
+    let host = host(dir.path(), Arc::new(manifest));
 
     *remote.failures.lock().unwrap() = 1;
     let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
@@ -987,10 +895,10 @@ async fn a_changed_executor_url_takes_the_next_call_without_a_restart() {
         Router::new().route("/", post(answer))
     };
     let (a, b) = (listen(answers("a")).await, listen(answers("b")).await);
-    let catalog = Arc::new(Changing(Mutex::new(Manifest {
+    let catalog = Changing::new(Manifest {
         executors: HashMap::from([("count".into(), executor(&a))]),
         ..Manifest::default()
-    })));
+    });
     let host = host_with(
         dir.path(),
         catalog.clone(),
@@ -1002,7 +910,7 @@ async fn a_changed_executor_url_takes_the_next_call_without_a_restart() {
     let first = closed(&mut updates, BRANCH).await;
     let b = executor(&b);
     catalog
-        .0
+        .manifest
         .lock()
         .unwrap()
         .executors
@@ -1014,40 +922,13 @@ async fn a_changed_executor_url_takes_the_next_call_without_a_restart() {
     assert_eq!(again, (Outcome::Ok, Some(text("b"))));
 }
 
-/// A catalog that has everything but remote executors, which it can't read.
-struct ExecutorsDown(Manifest);
-
-#[async_trait]
-impl Catalog for ExecutorsDown {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
-        self.0.agent(name).await
-    }
-
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
-        self.0.llm(name).await
-    }
-
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
-        self.0.mcp(name).await
-    }
-
-    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
-        self.0.model(llm, model).await
-    }
-
-    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
-        self.0.worker(name).await
-    }
-
-    async fn executor(&self, _kind: &str) -> Result<Option<RemoteExecutor>, String> {
-        Err("the catalog is down".into())
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_executor_the_catalog_cant_look_up_stays_open() {
     let dir = tempdir().unwrap();
-    let catalog = Arc::new(ExecutorsDown(Manifest::default()));
+    let catalog = Arc::new(Changing {
+        executors_down: true,
+        ..Changing::default()
+    });
     let host = host_with(
         dir.path(),
         catalog,
@@ -1110,12 +991,7 @@ async fn a_remote_workers_timeout_bounds_its_retries() {
         ..worker(&slow, None)
     };
     manifest.workers = HashMap::from([("slow".into(), slow)]);
-    let host = host_with(
-        dir.path(),
-        Arc::new(manifest),
-        |t| Arc::new(Worker(t)),
-        vec![],
-    );
+    let host = host(dir.path(), Arc::new(manifest));
     let started = Instant::now();
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
@@ -1145,12 +1021,7 @@ async fn a_remote_worker_on_the_default_keeps_its_own_state() {
     let mine = listen(Router::new().route("/", post(mine))).await;
     let mut manifest = manifest(&provider.url, "mine");
     manifest.workers = HashMap::from([("mine".into(), worker(&mine, Some(Base::Default)))]);
-    let host = host_with(
-        dir.path(),
-        Arc::new(manifest),
-        |t| Arc::new(Worker(t)),
-        vec![],
-    );
+    let host = host(dir.path(), Arc::new(manifest));
 
     let change = json!({"config": {"system": "Changed system."}});
     let mut updates = turn_in(&host, SESSION, "default", change).await;
@@ -1158,8 +1029,7 @@ async fn a_remote_worker_on_the_default_keeps_its_own_state() {
     send(&host, SESSION, "again", json!("Hi.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
-    let sent: Value = serde_json::from_slice(&provider.requests.lock().unwrap()[0]).unwrap();
-    assert_eq!(sent["system"][0]["text"], "Changed system.");
+    assert_eq!(provider.sent()[0]["system"][0]["text"], "Changed system.");
     let asked = asked.lock().unwrap();
     assert_eq!(asked[1]["branch"]["state"]["mine"], 1);
 }

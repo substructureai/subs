@@ -1,40 +1,29 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use actor_host::{Host, Update, Updates};
+use actor_host::{Host, Updates};
 use serde_json::{Value, json};
-use substructure::{BRANCH, Event, Outcome};
+use substructure::{BRANCH, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Config, Context, Error, Llm, MODEL, Manifest, McpServer, Message, Profile,
-    Provider, Role, Subagent, Target, Worker, render,
+    Agent, Config, Context, Error, Llm, McpServer, Message, ModelCall, Profile, Provider, Role,
+    Subagent, Target, render,
 };
 use support::host::{
-    SESSION, answer, asking, attach, closed, host_with, next, path, send, turn_in,
+    SESSION, answer, ask, asking, attach, closed, host, model_closed, path, reply, send, text,
+    thinking, tool_use, turn_in,
 };
 use support::provider::{Answer, serve};
-use support::{
-    Changing, assert_extends, call, config, llm, mcp, model_call, parse, sse, target, tools,
-};
+use support::{Changing, assert_extends, call, config, llm, manifest, mcp, parse, sse, tools};
 use tempfile::tempdir;
 
 const OPUS: &str = "claude-opus-5-5";
 
-fn host_on(dir: &std::path::Path, catalog: Arc<dyn Catalog>) -> Arc<Host> {
-    host_with(dir, catalog, |toolbox| Arc::new(Worker(toolbox)), vec![])
-}
-
 /// `agents` on an Anthropic block `claude` at `url`, whose settings may
 /// change.
 fn changing(url: &str, agents: Vec<(&str, Agent)>) -> Arc<Changing> {
-    let agents = agents.into_iter().map(|(name, agent)| (name.into(), agent));
-    let manifest = Manifest {
-        agents: agents.collect(),
-        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
-        ..Manifest::default()
-    };
-    Arc::new(Changing(Mutex::new(manifest)))
+    Changing::new(manifest(url, agents, vec![]))
 }
 
 fn agent(system: &str) -> Agent {
@@ -53,38 +42,16 @@ async fn ask_new(host: &Arc<Host>, session: &str, agent: &str, text: &str) -> Up
     updates
 }
 
-async fn ask(host: &Arc<Host>, updates: &mut Updates, id: &str, text: &str) {
-    send(host, SESSION, id, json!(text)).await;
-    assert_eq!(closed(updates, BRANCH).await.0, Outcome::Ok);
+/// The model thinking `thought`, then saying `words`.
+fn says(thought: &str, words: &str) -> Answer {
+    let blocks = [thinking(0, thought), text(1, words)];
+    reply(json!({"input_tokens": 10}), &blocks, "end_turn")
 }
 
-/// The model thinking `thought`, then the blocks of `then` after it.
-fn thinks(thought: &str, then: &[Value], stop: &str) -> Answer {
-    let mut events = vec![
-        json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": thought}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "c2ln"}}),
-    ];
-    events.extend(then.iter().cloned());
-    events.push(json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 5}}));
-    Answer::Stream(sse(&events))
-}
-
-fn says(thought: &str, text: &str) -> Answer {
-    let then = [
-        json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
-        json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": text}}),
-    ];
-    thinks(thought, &then, "end_turn")
-}
-
-fn calls(thought: &str, name: &str, input: &str) -> Answer {
-    let then = [
-        json!({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t1", "name": name, "input": {}}}),
-        json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": input}}),
-    ];
-    thinks(thought, &then, "tool_use")
+/// The model thinking `thought`, then calling tool `name` as `t1`.
+fn calls(thought: &str, name: &str, arguments: Value) -> Answer {
+    let blocks = [thinking(0, thought), tool_use(1, "t1", name, arguments)];
+    reply(json!({"input_tokens": 10}), &blocks, "tool_use")
 }
 
 /// The thoughts a request echoes, in order.
@@ -102,11 +69,11 @@ async fn an_agents_new_prompt_reaches_new_branches_only() {
     let provider = serve(vec![answer("One."), answer("Two."), answer("New.")]).await;
     let catalog = changing(&provider.url, vec![("default", agent("First."))]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog.clone());
+    let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
     let edited = agent("Second.");
     catalog
-        .0
+        .manifest
         .lock()
         .unwrap()
         .agents
@@ -134,11 +101,11 @@ async fn a_config_change_replaces_only_the_fields_it_names() {
     };
     let catalog = changing(&provider.url, vec![("default", lead)]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog.clone());
+    let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
     let edited = agent("Second.");
     catalog
-        .0
+        .manifest
         .lock()
         .unwrap()
         .agents
@@ -175,7 +142,7 @@ async fn a_change_of_deferred_tools_only_keeps_earlier_reasoning() {
     };
     let catalog = changing(&provider.url, vec![("default", deferring)]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog);
+    let host = host(dir.path(), catalog);
     let offering = |names: &[&str]| {
         let tools = names
             .iter()
@@ -212,14 +179,14 @@ async fn a_branch_keeps_its_rules_and_is_never_told_to_call_a_tool_it_is_not_off
     };
     let catalog = changing(&provider.url, vec![("default", agent.clone())]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog.clone());
+    let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
     let edited = Agent {
         workers: [("default".to_owned(), json!({"max_inline": 10}))].into(),
         ..agent
     };
     catalog
-        .0
+        .manifest
         .lock()
         .unwrap()
         .agents
@@ -240,7 +207,7 @@ async fn a_branch_keeps_its_rules_and_is_never_told_to_call_a_tool_it_is_not_off
 async fn a_branch_keeps_the_tools_an_mcp_server_had_and_a_gone_one_fails() {
     let provider = serve(vec![
         answer("One."),
-        calls("Use it.", "drop", "{}"),
+        calls("Use it.", "drop", json!({})),
         answer("It's gone."),
         answer("New."),
     ])
@@ -252,12 +219,12 @@ async fn a_branch_keeps_the_tools_an_mcp_server_had_and_a_gone_one_fails() {
         ..agent("You use tools.")
     };
     let catalog = changing(&provider.url, vec![("default", with_tools)]);
-    catalog.0.lock().unwrap().mcp = HashMap::from([("tools".into(), server(before))]);
+    catalog.manifest.lock().unwrap().mcp = HashMap::from([("tools".into(), server(before))]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog.clone());
+    let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
     let after = mcp::serve_tools(vec!["keep".into(), "new".into()]).await;
-    catalog.0.lock().unwrap().mcp = HashMap::from([("tools".into(), server(after))]);
+    catalog.manifest.lock().unwrap().mcp = HashMap::from([("tools".into(), server(after))]);
 
     ask(&host, &mut updates, "two", "Two?").await;
     let _fresh = ask_new(&host, "fresh", "default", "New?").await;
@@ -281,7 +248,7 @@ async fn a_forked_subagent_of_another_agent_fails_the_agent_call() {
     };
     let agents = vec![("lead", lead), ("helper", agent("You help."))];
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), changing(&provider.url, agents));
+    let host = host(dir.path(), changing(&provider.url, agents));
     let mut updates = turn_in(&host, SESSION, "lead", json!("One?")).await;
 
     let (outcome, body) = closed(&mut updates, BRANCH).await;
@@ -295,7 +262,11 @@ async fn a_forked_subagent_of_another_agent_fails_the_agent_call() {
 async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_reasoning() {
     let provider = serve(vec![
         says("T1", "One."),
-        calls("T2", "subagent", r#"{"agent": "default", "task": "Look."}"#),
+        calls(
+            "T2",
+            "subagent",
+            json!({"agent": "default", "task": "Look."}),
+        ),
         says("C1", "Looked."),
         says("T3", "Done."),
     ])
@@ -306,14 +277,14 @@ async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_reasoning() {
     };
     let catalog = changing(&provider.url, vec![("default", itself)]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog.clone());
+    let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
     let edited = Agent {
         subagents: vec![forked("default")],
         ..agent("You work hard.")
     };
     catalog
-        .0
+        .manifest
         .lock()
         .unwrap()
         .agents
@@ -390,9 +361,7 @@ fn tool_arguments_render_as_the_model_sent_them() {
         let stored = serde_json::to_value(&reply.message).unwrap();
         let answer: Message = serde_json::from_value(stored).unwrap();
         let path = [Message::user("Go."), answer, Message::tool("t1", "Gone.")];
-        let config = config(provider);
-        let target = target(provider, &config);
-        let bytes = render(&path, &model_call(), &config, &target, &Default::default());
+        let bytes = support::rendered(provider, &path, &config(provider), &Default::default());
         let request = String::from_utf8(bytes.unwrap()).unwrap();
         assert!(request.contains(&expected), "{provider:?}: {request}");
     }
@@ -409,9 +378,7 @@ fn arguments_stored_as_json_or_not_json_render_as_before() {
             Message::tool("t1", "Gone."),
         ];
         let rendered = |provider| {
-            let config = config(provider);
-            let target = target(provider, &config);
-            let bytes = render(&path, &model_call(), &config, &target, &Default::default());
+            let bytes = support::rendered(provider, &path, &config(provider), &Default::default());
             serde_json::from_slice::<Value>(&bytes.unwrap()).unwrap()
         };
         let anthropic = rendered(Provider::Anthropic)["messages"][1]["content"][0]["input"].clone();
@@ -431,7 +398,7 @@ fn arguments_stored_as_json_or_not_json_render_as_before() {
 #[test]
 fn only_adaptive_thinking_on_anthropics_api_drops_reasoning_bound_elsewhere() {
     let path = [Message::user("Hi.")];
-    let call = model_call();
+    let call = ModelCall::default();
     let thinking = |llm: &Llm, effort: Option<&str>| {
         let given = Config {
             effort: effort.map(Into::into),
@@ -466,20 +433,11 @@ async fn what_the_provider_changed_of_a_request_is_in_the_calls_close() {
     .await;
     let catalog = changing(&provider.url, vec![("default", agent("Hi."))]);
     let dir = tempdir().unwrap();
-    let host = host_on(dir.path(), catalog);
+    let host = host(dir.path(), catalog);
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Hi?")).await;
 
-    let attributes = loop {
-        if let Update::Event { event, .. } = next(&mut updates).await
-            && let Event::CallClosed {
-                call, attributes, ..
-            } = *event
-            && call.kind == MODEL
-        {
-            break attributes.unwrap();
-        }
-    };
+    let attributes = model_closed(&mut updates).await;
     assert_eq!(attributes["input_transformations"], dropped);
 }
 
@@ -491,7 +449,13 @@ fn rendered(llm: &Llm, model: &str, path: &[Message]) -> Result<Value, Error> {
         ..config(llm.provider)
     };
     let target = Target::new(llm, &config).unwrap();
-    let bytes = render(path, &model_call(), &config, &target, &Default::default())?;
+    let bytes = render(
+        path,
+        &ModelCall::default(),
+        &config,
+        &target,
+        &Default::default(),
+    )?;
     Ok(serde_json::from_slice(&bytes).unwrap())
 }
 

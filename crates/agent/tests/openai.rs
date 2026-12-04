@@ -1,23 +1,12 @@
 mod support;
 
-use std::collections::HashMap;
-
 use serde_json::{Value, json};
-use substructure_agent::{Config, Delta, Message, Parser, Part, Provider, Stop, Usage, render};
+use substructure_agent::{Config, Contents, Delta, Message, Parser, Part, Provider, Stop, Usage};
 use support::*;
 
 fn request(path: &[Message], settings: &Config) -> Value {
-    serde_json::from_slice(
-        &render(
-            path,
-            &model_call(),
-            settings,
-            &target(Provider::Openai, settings),
-            &HashMap::new(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
+    let bytes = rendered(Provider::Openai, path, settings, &Contents::new());
+    serde_json::from_slice(&bytes.unwrap()).unwrap()
 }
 
 #[test]
@@ -113,14 +102,7 @@ fn any_index_and_token_count_parse() {
 fn a_tool_results_images_follow_the_tool_results_as_a_user_message() {
     let (path, contents) = attached(Provider::Openai);
     let given = config(Provider::Openai);
-    let bytes = render(
-        &path[..4],
-        &model_call(),
-        &given,
-        &target(Provider::Openai, &given),
-        &contents,
-    )
-    .unwrap();
+    let bytes = rendered(Provider::Openai, &path[..4], &given, &contents).unwrap();
     let request: Value = serde_json::from_slice(&bytes).unwrap();
 
     let messages = request["messages"].as_array().unwrap();

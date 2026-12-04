@@ -3,7 +3,6 @@
 
 mod support;
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,26 +14,13 @@ use substructure::{
     Action, BRANCH, CallId, Close, Command, DECIDE, Event, NewCall, Outcome, Reset,
 };
 use substructure_agent::{
-    Agent, CLIENT, Context, MODEL, Manifest, Message, Part, Provider, Role, Subagent, Worker,
-    background,
+    Agent, CLIENT, Context, MODEL, Message, Part, Role, Subagent, background,
 };
 use support::host::*;
 use support::provider::{Answer, Live, serve_live};
-use support::{assert_extends, llm, sse, tools};
+use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, manifest, sse, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
-
-const LEAD: &str = "claude-opus-5-5";
-const RESEARCHER: &str = "claude-sonnet-5-5";
-const TOO_LONG: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208310 tokens > 200000 maximum"}}"#;
-
-fn agent(model: &str, description: &str) -> Agent {
-    Agent {
-        description: Some(description.into()),
-        max_tokens: Some(64_000),
-        ..Agent::new("claude", model)
-    }
-}
 
 fn subagent(agent: &str, context: Context) -> Subagent {
     Subagent {
@@ -48,20 +34,17 @@ fn subagent(agent: &str, context: Context) -> Subagent {
 /// `researcher`, on `live`.
 fn host(dir: &Path, live: &Live, subagents: Vec<Subagent>, settings: Value) -> Arc<Host> {
     let mut lead = Agent {
+        description: Some("Leads.".into()),
         subagents,
-        ..agent(LEAD, "Leads.")
+        ..agent(LEAD)
     };
     lead.workers.insert("default".into(), settings);
-    let agents = HashMap::from([
-        ("lead".into(), lead),
-        ("researcher".into(), agent(RESEARCHER, "Finds sources.")),
-    ]);
-    let manifest = Manifest {
-        agents,
-        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, &live.url))]),
-        ..Manifest::default()
+    let researcher = Agent {
+        description: Some("Finds sources.".into()),
+        ..agent(RESEARCHER)
     };
-    host_with(dir, Arc::new(manifest), |t| Arc::new(Worker(t)), vec![])
+    let agents = vec![("lead", lead), ("researcher", researcher)];
+    support::host::host(dir, Arc::new(manifest(&live.url, agents, vec![])))
 }
 
 fn researches(host: &Path, live: &Live) -> Arc<Host> {
@@ -70,20 +53,9 @@ fn researches(host: &Path, live: &Live) -> Arc<Host> {
 }
 
 /// Tool call `id` giving `agent` `task` in the background.
-fn in_background(index: usize, id: &str, agent: &str, task: &str) -> [Value; 2] {
+fn in_background(index: usize, id: &str, agent: &str, task: &str) -> Vec<Value> {
     let asked = json!({"agent": agent, "task": task, "background": true});
     tool_use(index, id, "subagent", asked)
-}
-
-/// Waits for the next event `matches` picks something from.
-async fn until<T>(updates: &mut Updates, matches: impl Fn(Event) -> Option<T>) -> T {
-    loop {
-        if let Update::Event { event, .. } = next(updates).await
-            && let Some(found) = matches(*event)
-        {
-            return found;
-        }
-    }
 }
 
 /// The name of the next branch forked: a subagent's handle.
@@ -103,20 +75,6 @@ async fn done(updates: &mut Updates, handle: &str) -> Outcome {
         {
             Some(outcome)
         }
-        _ => None,
-    })
-    .await
-}
-
-/// Waits for request `id` to close.
-async fn ended(updates: &mut Updates, id: &str) -> (Outcome, Option<Value>) {
-    until(updates, |event| match event {
-        Event::CallClosed {
-            call,
-            outcome,
-            body,
-            ..
-        } if call.id.0 == id => Some((outcome, body)),
         _ => None,
     })
     .await
@@ -154,17 +112,6 @@ fn sent_bytes(live: &Live, model: &str) -> Vec<Vec<u8>> {
         request["model"] == model
     });
     requests.map(|bytes| bytes.to_vec()).collect()
-}
-
-/// The text of the last block of `request`.
-fn last_said(request: &Value) -> &str {
-    let messages = request["messages"].as_array().unwrap();
-    let content = messages.last().unwrap()["content"].as_array().unwrap();
-    let last = content.last().unwrap();
-    last["text"]
-        .as_str()
-        .or(last["content"][0]["text"].as_str())
-        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,26 +1,15 @@
 mod support;
 
 use serde_json::json;
-use substructure_agent::{CLIENT, Message, Provider, Tool, call_tool, render, tool_search};
+use substructure_agent::{CLIENT, Message, Tool, call_tool, tool_search};
 use support::*;
-
-const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
 
 #[test]
 fn the_same_path_and_call_render_the_same_bytes() {
     for provider in PROVIDERS {
         let given = config(provider);
         for (path, contents) in cases(provider) {
-            let render = |path: &[Message]| {
-                render(
-                    path,
-                    &model_call(),
-                    &given,
-                    &target(provider, &given),
-                    &contents,
-                )
-                .unwrap()
-            };
+            let render = |path: &[Message]| rendered(provider, path, &given, &contents).unwrap();
             let stored: Vec<Message> =
                 serde_json::from_slice(&serde_json::to_vec(&path).unwrap()).unwrap();
             assert_eq!(render(&path), render(&path));
@@ -57,16 +46,7 @@ fn paths_forked_from_one_node_share_the_request_up_to_it() {
     for provider in PROVIDERS {
         let given = config(provider);
         for (path, contents) in cases(provider) {
-            let render = |path: &[Message]| {
-                render(
-                    path,
-                    &model_call(),
-                    &given,
-                    &target(provider, &given),
-                    &contents,
-                )
-                .unwrap()
-            };
+            let render = |path: &[Message]| rendered(provider, path, &given, &contents).unwrap();
             for at in [4, 8] {
                 let asked = render(&path[..at]);
                 let answers = [Message::assistant("Stopped."), Message::user("Why?")];

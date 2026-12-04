@@ -1,18 +1,17 @@
 mod support;
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Host, Update, Updates};
+use actor_host::{Host, Update};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
-use substructure_agent::{Agent, Context, MODEL, Manifest, Message, Provider, Subagent, Worker};
+use substructure_agent::{Agent, Context, MODEL, Message, Subagent};
 use support::host::*;
 use support::provider::{Answer, serve};
-use support::{assert_extends, llm, sse, tools};
+use support::{LEAD, RESEARCHER, assert_extends, manifest, sse, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -25,55 +24,23 @@ fn agent(model: &str, system: &str, subagents: &[(&str, Context)]) -> Agent {
     });
     Agent {
         system: system.into(),
-        max_tokens: Some(64_000),
         subagents: subagents.collect(),
-        ..Agent::new("claude", model)
+        ..support::agent(model)
     }
 }
 
 /// `lead`, which calls `researcher` from an empty root.
-fn lead_and_researcher() -> HashMap<String, Agent> {
-    let lead = agent(
-        "claude-opus-5-5",
-        "You lead.",
-        &[("researcher", Context::Fresh)],
-    );
+fn lead_and_researcher() -> Vec<(&'static str, Agent)> {
+    let lead = agent(LEAD, "You lead.", &[("researcher", Context::Fresh)]);
     let researcher = Agent {
         description: Some("Finds and summarises sources.".into()),
-        ..agent("claude-sonnet-5-5", "You research.", &[])
+        ..agent(RESEARCHER, "You research.", &[])
     };
-    HashMap::from([("lead".into(), lead), ("researcher".into(), researcher)])
+    vec![("lead", lead), ("researcher", researcher)]
 }
 
-/// `agents` on an Anthropic model block at `url`.
-fn manifest(url: &str, agents: HashMap<String, Agent>) -> Manifest {
-    Manifest {
-        agents,
-        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
-        ..Manifest::default()
-    }
-}
-
-fn host(dir: &Path, url: &str, agents: HashMap<String, Agent>) -> Arc<Host> {
-    let manifest = Arc::new(manifest(url, agents));
-    host_with(dir, manifest, |t| Arc::new(Worker(t)), vec![])
-}
-
-/// Waits for call `id` to close.
-async fn ended(updates: &mut Updates, id: &str) -> (Outcome, Option<Value>) {
-    loop {
-        if let Update::Event { event, .. } = next(updates).await
-            && let Event::CallClosed {
-                call,
-                outcome,
-                body,
-                ..
-            } = *event
-            && call.id.0 == id
-        {
-            return (outcome, body);
-        }
-    }
+fn host(dir: &Path, url: &str, agents: Vec<(&str, Agent)>) -> Arc<Host> {
+    support::host::host(dir, Arc::new(manifest(url, agents, vec![])))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -100,7 +67,7 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
     let listed =
         "Give a task to another agent. The agents:\n- researcher: Finds and summarises sources.";
     assert_eq!(description, listed);
-    assert_eq!(sent[1]["model"], "claude-sonnet-5-5");
+    assert_eq!(sent[1]["model"], RESEARCHER);
     assert_eq!(sent[1]["system"][0]["text"], "You research.");
     let task = &sent[1]["messages"];
     assert_eq!(task.as_array().unwrap().len(), 1);
@@ -118,24 +85,20 @@ async fn a_forked_subagent_extends_its_callers_request() {
     ])
     .await;
     let dir = tempdir().unwrap();
-    let lead = agent("claude-opus-5-5", "You lead.", &[("lead", Context::Fork)]);
-    let host = host(
-        dir.path(),
-        &provider.url,
-        HashMap::from([("lead".into(), lead)]),
-    );
+    let lead = agent(LEAD, "You lead.", &[("lead", Context::Fork)]);
+    let host = host(dir.path(), &provider.url, vec![("lead", lead)]);
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Review the plan.")).await;
 
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
-    let requests = provider.requests.lock().unwrap();
-    assert_extends(&requests[1], &requests[0]);
-    let child: Value = serde_json::from_slice(&requests[1]).unwrap();
-    let said = &child["messages"][0]["content"];
+    let sent = provider.sent();
+    let said = &sent[1]["messages"][0]["content"];
     assert_eq!(
         [&said[0]["text"], &said[1]["text"]],
         ["Review the plan.", "Check part A."]
     );
+    let requests = provider.requests.lock().unwrap();
+    assert_extends(&requests[1], &requests[0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -149,12 +112,8 @@ async fn a_branch_at_max_depth_is_offered_no_subagents() {
     ])
     .await;
     let dir = tempdir().unwrap();
-    let lead = agent("claude-opus-5-5", "You lead.", &[("lead", Context::Fresh)]);
-    let host = host(
-        dir.path(),
-        &provider.url,
-        HashMap::from([("lead".into(), lead)]),
-    );
+    let lead = agent(LEAD, "You lead.", &[("lead", Context::Fresh)]);
+    let host = host(dir.path(), &provider.url, vec![("lead", lead)]);
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Dig.")).await;
 
@@ -247,21 +206,17 @@ async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
     let dir = tempdir().unwrap();
     let lead = Agent {
         workers: [("default".into(), json!({"max_depth": 1}))].into(),
-        ..agent("claude-opus-5-5", "You lead.", &[("lead", Context::Fork)])
+        ..agent(LEAD, "You lead.", &[("lead", Context::Fork)])
     };
-    let host = host(
-        dir.path(),
-        &provider.url,
-        HashMap::from([("lead".into(), lead)]),
-    );
+    let host = host(dir.path(), &provider.url, vec![("lead", lead)]);
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Review the plan.")).await;
 
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     let requests = provider.requests.lock().unwrap().clone();
     assert_extends(&requests[1], &requests[0]);
-    let again: Value = serde_json::from_slice(&requests[2]).unwrap();
-    let result = &again["messages"][2]["content"][0];
+    let sent = provider.sent();
+    let result = &sent[2]["messages"][2]["content"][0];
     assert_eq!(result["is_error"], true);
     let refused = "lead can't start: the depth limit, 1, is reached";
     assert_eq!(result["content"][0]["text"], refused);

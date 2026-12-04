@@ -5,75 +5,156 @@ pub mod mcp;
 pub mod provider;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use std::sync::Mutex;
-
-use actor_host::{Blob, BlobError, Blobs};
+use actor_host::Blob;
 use async_trait::async_trait;
+use axum::Router;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Agent, Catalog, Config, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message,
-    ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
-    Target, Tool, render,
+    Agent, AgentExecutor, Catalog, Config, Contents, Delta, Error, Llm, MCP, Manifest, McpExecutor,
+    McpServer, Message, ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker,
+    Reply, Role, Secret, Target, Tool, render,
 };
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
-/// A catalog whose settings may change while it is used.
-pub struct Changing(pub Mutex<Manifest>);
+pub const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
+
+pub const LEAD: &str = "claude-opus-5-5";
+pub const RESEARCHER: &str = "claude-sonnet-5-5";
+
+/// Anthropic's answer to a request over the model's context.
+pub const TOO_LONG: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208310 tokens > 200000 maximum"}}"#;
+
+/// A catalog whose manifest may change while it is used. Its next worker
+/// lookup can be held, and its executors can be down.
+#[derive(Default)]
+pub struct Changing {
+    pub manifest: Mutex<Manifest>,
+    pub hold: Hold,
+    pub executors_down: bool,
+}
+
+impl Changing {
+    pub fn new(manifest: Manifest) -> Arc<Self> {
+        Arc::new(Self {
+            manifest: Mutex::new(manifest),
+            ..Self::default()
+        })
+    }
+
+    fn now(&self) -> Manifest {
+        self.manifest.lock().unwrap().clone()
+    }
+}
 
 #[async_trait]
 impl Catalog for Changing {
     async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.agent(name).await
+        self.now().agent(name).await
     }
 
     async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.llm(name).await
+        self.now().llm(name).await
     }
 
     async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.mcp(name).await
+        self.now().mcp(name).await
     }
 
     async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.model(llm, model).await
+        self.now().model(llm, model).await
     }
 
     async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.worker(name).await
+        if self.hold.armed.swap(false, Ordering::SeqCst) {
+            self.hold.held.notify_one();
+            self.hold.go.notified().await;
+        }
+        self.now().worker(name).await
     }
 
     async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String> {
-        let manifest = self.0.lock().unwrap().clone();
-        manifest.executor(kind).await
+        if self.executors_down {
+            return Err("the catalog is down".into());
+        }
+        self.now().executor(kind).await
     }
 }
 
-/// Blobs in memory, which can be lost.
-#[derive(Default)]
-pub struct Memory(Mutex<HashMap<String, Vec<u8>>>);
+/// Holds the next worker lookup once armed, until let go.
+#[derive(Clone, Default)]
+pub struct Hold {
+    armed: Arc<AtomicBool>,
+    held: Arc<Notify>,
+    go: Arc<Notify>,
+}
 
-impl Memory {
-    pub fn wipe(&self) {
-        self.0.lock().unwrap().clear();
+impl Hold {
+    pub fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    pub async fn held(&self) {
+        let held = tokio::time::timeout(Duration::from_secs(10), self.held.notified());
+        held.await.expect("a held lookup");
+    }
+
+    pub fn release(&self) {
+        self.go.notify_one();
     }
 }
 
-#[async_trait]
-impl Blobs for Memory {
-    async fn put(&self, bytes: Vec<u8>) -> Result<Blob, BlobError> {
-        let blob = Blob::new(&bytes);
-        self.0.lock().unwrap().insert(blob.hash.clone(), bytes);
-        Ok(blob)
+/// `agents` on Anthropic block `claude` at `url`, with MCP servers `mcp`.
+pub fn manifest(url: &str, agents: Vec<(&str, Agent)>, mcp: Vec<(&str, McpServer)>) -> Manifest {
+    let agents = agents.into_iter().map(|(name, agent)| (name.into(), agent));
+    let mcp = mcp.into_iter().map(|(name, server)| (name.into(), server));
+    Manifest {
+        agents: agents.collect(),
+        llms: HashMap::from([("claude".into(), llm(Provider::Anthropic, url))]),
+        mcp: mcp.collect(),
+        ..Manifest::default()
     }
+}
 
-    async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
-        Ok(self.0.lock().unwrap().get(hash).cloned())
+/// An agent on block `claude`.
+pub fn agent(model: &str) -> Agent {
+    Agent {
+        max_tokens: Some(64_000),
+        ..Agent::new("claude", model)
     }
+}
+
+/// Agent `name` of `catalog`, as an `agent` call reads it through `mcp`.
+pub async fn read_agent(
+    catalog: Arc<dyn Catalog>,
+    mcp: Arc<McpExecutor>,
+    name: &str,
+) -> Result<Config, String> {
+    let reader = AgentExecutor { catalog, mcp };
+    reader.read(&json!({ "agent": name })).await
+}
+
+/// Serves `app` on a local port, and returns its URL.
+pub async fn listen(app: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// The text of the last block of `request`, or of the tool result it is.
+pub fn last_said(request: &Value) -> &str {
+    let messages = request["messages"].as_array().unwrap();
+    let content = messages.last().unwrap()["content"].as_array().unwrap();
+    let last = content.last().unwrap();
+    last["text"]
+        .as_str()
+        .or(last["content"][0]["text"].as_str())
+        .unwrap()
 }
 
 /// A model block at `url`, with a key.
@@ -91,11 +172,6 @@ pub fn model(provider: Provider) -> &'static str {
         Provider::Anthropic => "claude-opus-5-5",
         Provider::Openai => "gpt-5.1",
     }
-}
-
-/// A call of the model, with no cache key.
-pub fn model_call() -> ModelCall {
-    ModelCall::default()
 }
 
 /// A call on `provider`'s own API with `config`.
@@ -240,11 +316,19 @@ pub fn requests(
     let last_of_run = |end: usize| path.get(end).is_none_or(|next| next.role != Role::Tool);
     (1..=path.len())
         .filter(|&end| path[end - 1].role != Role::Assistant && last_of_run(end))
-        .map(|end| {
-            let target = target(provider, config);
-            render(&path[..end], &model_call(), config, &target, contents).unwrap()
-        })
+        .map(|end| rendered(provider, &path[..end], config, contents).unwrap())
         .collect()
+}
+
+/// The request `path` makes on `provider` with `config`.
+pub fn rendered(
+    provider: Provider,
+    path: &[Message],
+    config: &Config,
+    contents: &Contents,
+) -> Result<Vec<u8>, Error> {
+    let target = target(provider, config);
+    render(path, &ModelCall::default(), config, &target, contents)
 }
 
 /// The names of the tools a request offers, on either provider.

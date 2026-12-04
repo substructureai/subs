@@ -10,10 +10,10 @@ use substructure::{
     Time,
 };
 use substructure_agent::{
-    Actions, Config, Context, FILES, File, MCP, MODEL, Manifest, Message, Part, Provider, Subagent,
-    Toolbox, Turn, Worker, read_attachment, subagent_tool,
+    Actions, Config, Context, FILES, File, MCP, MODEL, Manifest, Message, ModelCall, Part,
+    Provider, Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tool,
 };
-use support::host::{SESSION, blobs, host_with};
+use support::host::{SESSION, blobs, host};
 use support::*;
 use tempfile::tempdir;
 
@@ -24,12 +24,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
     let worker = Worker(Toolbox::new(blobs(dir.path())));
-    let host = host_with(
-        dir.path(),
-        Arc::new(Manifest::default()),
-        |t| Arc::new(Worker(t)),
-        vec![],
-    );
+    let host = host(dir.path(), Arc::new(Manifest::default()));
     blobs(dir.path()).put(PNG.to_vec()).await.unwrap();
     let branch = Branch {
         name: "main".into(),
@@ -156,7 +151,10 @@ fn asked() -> Vec<Event> {
     vec![
         opened(call("turn", BRANCH, None), json!("Read a and b.")),
         appended("question", &Message::user("Read a and b.")),
-        opened(call("m1", MODEL, Some("question")), json!(model_call())),
+        opened(
+            call("m1", MODEL, Some("question")),
+            json!(ModelCall::default()),
+        ),
         closed(
             call("m1", MODEL, Some("question")),
             Outcome::Ok,
@@ -295,7 +293,7 @@ async fn a_tool_the_model_was_not_offered_fails_and_the_model_is_asked_again() {
     let context = [
         opened(call("turn", BRANCH, None), json!("Clean up.")),
         appended("question", &Message::user("Clean up.")),
-        opened(question.clone(), json!(model_call())),
+        opened(question.clone(), json!(ModelCall::default())),
     ];
     let new = [closed(question, Outcome::Ok, json!(answer))];
 
@@ -317,7 +315,10 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     let context = [
         opened(call("turn", BRANCH, None), json!("Read it.")),
         appended("question", &Message::user("Read it.")),
-        opened(call("m1", MODEL, Some("question")), json!(model_call())),
+        opened(
+            call("m1", MODEL, Some("question")),
+            json!(ModelCall::default()),
+        ),
         closed(
             call("m1", MODEL, Some("question")),
             Outcome::Ok,
@@ -387,7 +388,10 @@ fn started() -> Vec<Event> {
     vec![
         opened(call("turn", BRANCH, None), json!("Look into it.")),
         appended("question", &Message::user("Look into it.")),
-        opened(call("m1", MODEL, Some("question")), json!(model_call())),
+        opened(
+            call("m1", MODEL, Some("question")),
+            json!(ModelCall::default()),
+        ),
         closed(
             call("m1", MODEL, Some("question")),
             Outcome::Ok,
@@ -399,7 +403,10 @@ fn started() -> Vec<Event> {
             json!({"task": "Look.", "depth": 1, "background": true}),
         ),
         appended("started", &Message::tool("t1", "helper is working as h1.")),
-        opened(call("m2", MODEL, Some("started")), json!(model_call())),
+        opened(
+            call("m2", MODEL, Some("started")),
+            json!(ModelCall::default()),
+        ),
     ]
 }
 
@@ -462,7 +469,10 @@ async fn a_request_waits_for_its_background_subagent_and_ends_once_it_is_heard()
             json!(Message::assistant("Two papers.")),
         ),
         appended("heard", &heard()),
-        opened(call("m3", MODEL, Some("heard")), json!(model_call())),
+        opened(
+            call("m3", MODEL, Some("heard")),
+            json!(ModelCall::default()),
+        ),
     ]);
     let done = Message::assistant("Done.");
     let new = [closed(

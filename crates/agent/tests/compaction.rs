@@ -3,32 +3,29 @@
 
 mod support;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Executor, Host, Run, Update, Updates};
+use actor_host::{Executor, Host, Run, Update};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Node, NodeId, Outcome};
 use substructure_agent::{
-    Actions, Agent, AgentExecutor, Config, Context, Llm, MODEL, Manifest, McpExecutor, Message,
-    ModelCall, Part, Profile, Provider, SUMMARISE, Subagent, Toolbox, Turn, Worker, command,
-    compacted, summarise, summarises, user,
+    Actions, Agent, Config, Context, MODEL, Manifest, McpExecutor, Message, ModelCall, Part,
+    Profile, Provider, SUMMARISE, Subagent, Toolbox, Turn, Worker, command, compacted, summarise,
+    summarises, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
-use support::{assert_extends, llm, sse};
+use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, llm, read_agent, sse};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
-const LEAD: &str = "claude-opus-5-5";
-const RESEARCHER: &str = "claude-sonnet-5-5";
 const NOTES: &[u8] = b"one\ntwo\nthree\nfour\n";
 
-const ANTHROPIC: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208310 tokens > 200000 maximum"}}"#;
 const OPENAI: &str = r#"{"error":{"message":"Your input exceeds the context window of this model. Please adjust your input and try again.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}"#;
 const OPENROUTER: &str = r#"{"error":{"message":"This endpoint's maximum context length is 128000 tokens. However, you requested about 129782 tokens (928 of text input, 854 of tool input, 128000 in the output). Please reduce the length of either one, or use the \"middle-out\" transform to compress your prompt automatically.","code":400}}"#;
 /// Anthropic's, for input and `max_tokens` over the window, on models
@@ -36,79 +33,39 @@ const OPENROUTER: &str = r#"{"error":{"message":"This endpoint's maximum context
 const ANTHROPIC_OLD: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 197202 + 64000 > 200000, decrease input length or `max_tokens` and try again"}}"#;
 /// OpenRouter passing on the upstream provider's error.
 const OPENROUTER_RAW: &str = r#"{"error":{"message":"Provider returned error","code":400,"metadata":{"raw":"{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 208310 tokens > 200000 maximum\"}}","provider_name":"Anthropic"}}}"#;
-const TOO_LONG: &str = "400 Bad Request: prompt is too long: 208310 tokens > 200000 maximum";
+const REFUSED: &str = "400 Bad Request: prompt is too long: 208310 tokens > 200000 maximum";
 
 fn overflow(body: &str) -> Answer {
     Answer::Status(StatusCode::BAD_REQUEST, body.into())
 }
 
-/// The model answering with `blocks`, having read `input` tokens.
-fn reply(input: u64, blocks: &[[Value; 2]], stop: &str) -> Answer {
-    let start = json!({"type": "message_start", "message": {"usage": {"input_tokens": input}}});
-    let stop = json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 5}});
-    let mut events = vec![start];
-    events.extend(blocks.iter().flatten().cloned());
-    events.push(stop);
-    Answer::Stream(sse(&events))
-}
-
-/// The model saying `text`, having read `input` tokens.
-fn says(text: &str, input: u64) -> Answer {
-    let block = [
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
-    ];
-    reply(input, &[block], "end_turn")
+/// The model saying `words`, having read `input` tokens.
+fn says(words: &str, input: u64) -> Answer {
+    reply(
+        json!({ "input_tokens": input }),
+        &[text(0, words)],
+        "end_turn",
+    )
 }
 
 /// Agents on block `claude` at `url`, whose models have a context of
 /// 1,000 tokens.
-fn manifest(url: &str, agents: HashMap<String, Agent>) -> Manifest {
+fn manifest(url: &str, agents: Vec<(&str, Agent)>) -> Manifest {
     let small = Profile {
         context: Some(1000),
         ..Profile::default()
     };
     let models = [LEAD, RESEARCHER].map(|model| (model.to_owned(), small.clone()));
-    let claude = Llm {
-        models: BTreeMap::from(models),
-        ..llm(Provider::Anthropic, url)
-    };
-    Manifest {
-        agents,
-        llms: HashMap::from([("claude".into(), claude)]),
-        ..Manifest::default()
-    }
-}
-
-fn agent(model: &str) -> Agent {
-    Agent {
-        max_tokens: Some(64_000),
-        ..Agent::new("claude", model)
-    }
+    let mut manifest = support::manifest(url, agents, vec![]);
+    let claude = manifest.llms.get_mut("claude").unwrap();
+    claude.models = BTreeMap::from(models);
+    manifest
 }
 
 /// Agent `lead` alone, decided by the default worker.
 fn host(dir: &Path, url: &str) -> Arc<Host> {
-    let agents = HashMap::from([("lead".into(), agent(LEAD))]);
-    let manifest = Arc::new(manifest(url, agents));
-    host_with(dir, manifest, |t| Arc::new(Worker(t)), vec![])
-}
-
-/// Waits for call `id` to close.
-async fn ended(updates: &mut Updates, id: &str) -> (Outcome, Option<Value>) {
-    loop {
-        if let Update::Event { event, .. } = next(updates).await
-            && let Event::CallClosed {
-                call,
-                outcome,
-                body,
-                ..
-            } = *event
-            && call.id.0 == id
-        {
-            return (outcome, body);
-        }
-    }
+    let manifest = manifest(url, vec![("lead", agent(LEAD))]);
+    support::host::host(dir, Arc::new(manifest))
 }
 
 fn texts(message: &Message) -> Vec<&str> {
@@ -117,13 +74,6 @@ fn texts(message: &Message) -> Vec<&str> {
         _ => None,
     });
     texts.collect()
-}
-
-/// The text of the last block of `request`.
-fn last_said(request: &Value) -> &str {
-    let messages = request["messages"].as_array().unwrap();
-    let content = messages.last().unwrap()["content"].as_array().unwrap();
-    content.last().unwrap()["text"].as_str().unwrap()
 }
 
 fn summary(text: &str) -> String {
@@ -202,7 +152,7 @@ async fn an_overflow_summarises_to_the_last_answers_parent_and_asks_again() {
     let provider = serve(vec![
         answer("Hello."),
         answer("Fine."),
-        overflow(ANTHROPIC),
+        overflow(TOO_LONG),
         answer("They said hi."),
         answer("Done."),
     ])
@@ -236,11 +186,11 @@ async fn an_overflow_with_fewer_than_two_answers_on_the_path_fails() {
     let provider = serve(vec![
         answer("Hello."),
         answer("Fine."),
-        overflow(ANTHROPIC),
+        overflow(TOO_LONG),
         answer("They said hi."),
-        overflow(ANTHROPIC),
+        overflow(TOO_LONG),
         answer("Hello."),
-        overflow(ANTHROPIC),
+        overflow(TOO_LONG),
     ])
     .await;
     let dir = tempdir().unwrap();
@@ -252,13 +202,13 @@ async fn an_overflow_with_fewer_than_two_answers_on_the_path_fails() {
 
     send(&host, SESSION, "again", json!("Again.")).await;
 
-    assert_eq!(ended(&mut updates, "again").await, failed(TOO_LONG));
+    assert_eq!(ended(&mut updates, "again").await, failed(REFUSED));
     assert_eq!(provider.requests.lock().unwrap().len(), 5);
 
     let mut updates = turn_in(&host, "fresh", "lead", json!("Hi.")).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     send(&host, "fresh", "again", json!("Again.")).await;
-    assert_eq!(ended(&mut updates, "again").await, failed(TOO_LONG));
+    assert_eq!(ended(&mut updates, "again").await, failed(REFUSED));
     assert_eq!(provider.requests.lock().unwrap().len(), 7);
 }
 
@@ -268,7 +218,7 @@ async fn a_forked_subagent_compacts_from_its_inherited_path() {
         answer("Hello."),
         answer("Fine."),
         delegates("lead", "Check it."),
-        overflow(ANTHROPIC),
+        overflow(TOO_LONG),
         answer("They said hi."),
         answer("Checked."),
         answer("Done."),
@@ -283,11 +233,8 @@ async fn a_forked_subagent_compacts_from_its_inherited_path() {
         ..agent(LEAD)
     };
     let dir = tempdir().unwrap();
-    let manifest = Arc::new(manifest(
-        &provider.url,
-        HashMap::from([("lead".into(), lead)]),
-    ));
-    let host = host_with(dir.path(), manifest, |t| Arc::new(Worker(t)), vec![]);
+    let manifest = Arc::new(manifest(&provider.url, vec![("lead", lead)]));
+    let host = support::host::host(dir.path(), manifest);
     let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     send(&host, SESSION, "next", json!("Next.")).await;
@@ -363,11 +310,11 @@ async fn a_background_answer_still_arrives_after_a_compaction() {
     let live = serve_live().await;
     let task = json!({"agent": "researcher", "task": "Find sources.", "background": true});
     let nothing = [tool_use(0, "t2", "nothing", json!({}))];
+    live.push(LEAD, asks(&[tool_use(0, "t1", "subagent", task)]));
     live.push(
         LEAD,
-        reply(10, &[tool_use(0, "t1", "subagent", task)], "tool_use"),
+        reply(json!({"input_tokens": 900}), &nothing, "tool_use"),
     );
-    live.push(LEAD, reply(900, &nothing, "tool_use"));
     live.push(LEAD, answer("A researcher is on it."));
     live.push(LEAD, answer("Waiting."));
     live.push(LEAD, answer("Done."));
@@ -379,13 +326,9 @@ async fn a_background_answer_still_arrives_after_a_compaction() {
         }],
         ..agent(LEAD)
     };
-    let agents = HashMap::from([
-        ("lead".into(), lead),
-        ("researcher".into(), agent(RESEARCHER)),
-    ]);
+    let agents = vec![("lead", lead), ("researcher", agent(RESEARCHER))];
     let dir = tempdir().unwrap();
-    let manifest = Arc::new(manifest(&live.url, agents));
-    let host = host_with(dir.path(), manifest, |t| Arc::new(Worker(t)), vec![]);
+    let host = support::host::host(dir.path(), Arc::new(manifest(&live.url, agents)));
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
     let mut handle = None;
@@ -473,7 +416,7 @@ async fn cancelling_during_the_summary_cancels_it_and_keeps_the_branch() {
 #[tokio::test(flavor = "multi_thread")]
 async fn each_providers_overflow_closes_the_model_call_with_its_code() {
     let cases = [
-        (Provider::Anthropic, ANTHROPIC),
+        (Provider::Anthropic, TOO_LONG),
         (Provider::Anthropic, ANTHROPIC_OLD),
         (Provider::Openai, OPENAI),
         (Provider::Openai, OPENROUTER),
@@ -492,16 +435,11 @@ async fn each_providers_overflow_closes_the_model_call_with_its_code() {
             ..Agent::new("block", "a-model")
         };
         let manifest = Manifest {
-            agents: HashMap::from([("lead".into(), lead)]),
-            llms: HashMap::from([("block".into(), llm(provider, &served.url))]),
+            agents: [("lead".into(), lead)].into(),
+            llms: [("block".into(), llm(provider, &served.url))].into(),
             ..Manifest::default()
         };
-        let host = host_with(
-            dir.path(),
-            Arc::new(manifest),
-            |t| Arc::new(Worker(t)),
-            vec![],
-        );
+        let host = support::host::host(dir.path(), Arc::new(manifest));
 
         let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
 
@@ -583,8 +521,7 @@ async fn a_custom_worker_compacts_its_own_way_with_the_toolbox() {
     ])
     .await;
     let dir = tempdir().unwrap();
-    let agents = HashMap::from([("lead".into(), agent(LEAD))]);
-    let manifest = Arc::new(manifest(&provider.url, agents));
+    let manifest = Arc::new(manifest(&provider.url, vec![("lead", agent(LEAD))]));
     let host = host_with(dir.path(), manifest, |t| Arc::new(Compacts(t)), vec![]);
     let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
@@ -655,21 +592,19 @@ async fn a_path_over_compact_at_since_a_summary_compacts_again_once_grown_by_a_q
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_summary_with_no_text_or_cut_short_fails_and_keeps_the_branch() {
-    let text = |text: &str| {
-        [
-            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
-        ]
-    };
     let read = tool_use(0, "r1", "read_attachment", json!({"blob": "x"}));
     let cases = [
         (asks(&[read]), "the summary stopped early, for tool_use"),
         (
-            reply(10, &[text("They said")], "max_tokens"),
+            reply(
+                json!({"input_tokens": 10}),
+                &[text(0, "They said")],
+                "max_tokens",
+            ),
             "the summary stopped early, for max_tokens",
         ),
         (
-            reply(10, &[text(" ")], "end_turn"),
+            reply(json!({"input_tokens": 10}), &[text(0, " ")], "end_turn"),
             "the summary has no text",
         ),
     ];
@@ -733,13 +668,10 @@ async fn compact_at_is_a_share_above_0_and_at_most_1() {
             workers: BTreeMap::from([("default".into(), json!({ "compact_at": compact_at }))]),
             ..agent(LEAD)
         };
-        let catalog = Arc::new(manifest("", HashMap::from([("lead".into(), lead)])));
+        let catalog = Arc::new(manifest("", vec![("lead", lead)]));
         let dir = tempdir().unwrap();
-        let blobs = blobs(dir.path());
-        let mcp = McpExecutor::new(catalog.clone(), blobs.clone(), MAX_TEXT_PART);
-        let mcp = Arc::new(mcp);
-        let reader = AgentExecutor { catalog, mcp };
-        reader.read(&json!({"agent": "lead"})).await
+        let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
+        read_agent(catalog, Arc::new(mcp), "lead").await
     };
     for refused in [-1.0, 0.0, 1.5] {
         let reason = read(refused).await.err().unwrap_or_default();

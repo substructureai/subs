@@ -1,8 +1,6 @@
 mod support;
 
-use std::collections::HashMap;
-
-use substructure_agent::{Error, Message, Provider, render};
+use substructure_agent::{Contents, Error, Message, Provider};
 use support::*;
 
 #[test]
@@ -31,9 +29,8 @@ fn each_tool_call_and_result_must_pair_up() {
         ),
     ];
     let provider = Provider::Anthropic;
-    let (call, settings, none) = (model_call(), config(provider), HashMap::new());
     for (path, reason) in cases {
-        let rendered = render(&path, &call, &settings, &target(provider, &settings), &none);
-        assert_eq!(rendered, Err(Error::Failed(reason)));
+        let refused = rendered(provider, &path, &config(provider), &Contents::new());
+        assert_eq!(refused, Err(Error::Failed(reason)));
     }
 }

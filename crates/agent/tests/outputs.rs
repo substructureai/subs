@@ -1,9 +1,30 @@
 mod support;
 
-use actor_host::Blobs;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use actor_host::{Blob, BlobError, Blobs};
+use async_trait::async_trait;
 use substructure::{CallId, Outcome};
-use substructure_agent::{Contents, Message, Part, Provider, close_with_parts, render};
+use substructure_agent::{Contents, Message, Part, Provider, close_with_parts};
 use support::*;
+
+/// Blobs in memory.
+#[derive(Default)]
+struct Memory(Mutex<HashMap<String, Vec<u8>>>);
+
+#[async_trait]
+impl Blobs for Memory {
+    async fn put(&self, bytes: Vec<u8>) -> Result<Blob, BlobError> {
+        let blob = Blob::new(&bytes);
+        self.0.lock().unwrap().insert(blob.hash.clone(), bytes);
+        Ok(blob)
+    }
+
+    async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
+        Ok(self.0.lock().unwrap().get(hash).cloned())
+    }
+}
 
 /// What a turn whose tool answered `text` sends the model, with tool
 /// output over `max_text_part` bytes kept in blobs.
@@ -34,9 +55,8 @@ async fn sent(text: &str, max_text_part: u64) -> Vec<u8> {
             ..Message::tool("t", "")
         },
     ];
-    let config = config(Provider::Anthropic);
-    let target = target(Provider::Anthropic, &config);
-    render(&path, &model_call(), &config, &target, &contents).unwrap()
+    let provider = Provider::Anthropic;
+    rendered(provider, &path, &config(provider), &contents).unwrap()
 }
 
 #[tokio::test]

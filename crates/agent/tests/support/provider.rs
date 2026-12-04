@@ -12,6 +12,8 @@ use futures_util::{StreamExt, stream};
 use serde_json::Value;
 use tokio::sync::Notify;
 
+use super::listen;
+
 /// What the provider answers a request with.
 pub enum Answer {
     Stream(String),
@@ -50,9 +52,7 @@ pub async fn serve(answers: Vec<Answer>) -> Provider {
         .route("/v1/chat/completions", post(answer))
         .with_state(script)
         .layer(DefaultBodyLimit::disable());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("{}/v1", listen(app).await);
     Provider { url, requests }
 }
 
@@ -98,9 +98,7 @@ pub async fn serve_live() -> Live {
         .route("/v1/messages", post(live))
         .with_state((answers.clone(), requests.clone()))
         .layer(DefaultBodyLimit::disable());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("{}/v1", listen(app).await);
     Live {
         url,
         requests,

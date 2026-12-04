@@ -16,6 +16,8 @@ use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
+use super::listen;
+
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Path {
     path: String,
@@ -128,23 +130,16 @@ pub async fn serve_saying(names: Vec<String>, instructions: Option<&str>) -> Str
 async fn on_a_port<S: ServerHandler + Clone>(
     server: impl Fn() -> S + Send + Sync + 'static,
 ) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    on(listener, server);
-    url
+    format!("{}/mcp", listen(app(server)).await)
 }
 
-fn on<S: ServerHandler + Clone>(
-    listener: TcpListener,
-    server: impl Fn() -> S + Send + Sync + 'static,
-) -> JoinHandle<()> {
+fn app<S: ServerHandler + Clone>(server: impl Fn() -> S + Send + Sync + 'static) -> Router {
     let service: StreamableHttpService<S, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(server()),
         Default::default(),
         StreamableHttpServerConfig::default(),
     );
-    let app = Router::new().nest_service("/mcp", service);
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
+    Router::new().nest_service("/mcp", service)
 }
 
 /// A server whose tools may change: it counts how often it is listed,
@@ -184,7 +179,8 @@ impl Changes {
     /// Serves it on `listener` until the task is aborted.
     pub fn serve_on(&self, listener: TcpListener) -> JoinHandle<()> {
         let changes = self.clone();
-        on(listener, move || changes.clone())
+        let app = app(move || changes.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
     }
 }
 
