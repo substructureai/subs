@@ -21,6 +21,18 @@
 //! `branch` for subagents, `client` for a client's own, which the client
 //! closes, or a custom worker's own kind and executor.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
 mod agent;
 mod anthropic;
 mod attachment;

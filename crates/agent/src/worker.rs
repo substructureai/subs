@@ -144,7 +144,7 @@ impl Worker {
         let offered = clients(base.clone(), tools, deferred)?;
         for (key, offered) in [("tools", offered.tools), ("deferred", offered.deferred)] {
             if update.contains_key(key) {
-                update.insert(key.into(), json!(offered));
+                update.insert(key.into(), serde_json::to_value(offered).map_err(say)?);
             }
         }
         let changed = base.merge(&Value::Object(update.clone()))?;
@@ -160,8 +160,7 @@ impl Worker {
         if !update.is_empty() {
             actions.config(&update, false)?;
         }
-        actions.finish(update);
-        Ok(())
+        actions.finish(update)
     }
 
     /// Appends the request and asks the model; appends each tool result
@@ -195,10 +194,10 @@ impl Worker {
         if !turn.model_asked() && !turn.compacted() {
             for id in &turn.unanswered {
                 let ended = "The request ended before this call did.";
-                actions.append(&Message::failed(id, ended));
+                actions.append(&Message::failed(id, ended))?;
             }
             match user(request) {
-                Ok(message) => actions.append(&attach(message).await?),
+                Ok(message) => actions.append(&attach(message).await?)?,
                 Err(reason) => actions.fail(reason),
             }
         }
@@ -209,7 +208,7 @@ impl Worker {
                 (Some(Err(reason)), ..) if closed.overflowed() => {
                     let nodes = actions.nodes(run).await?;
                     match config.compacts(&nodes, true) {
-                        Some(at) => actions.compact(agent, call, SUMMARISE, Some(at)),
+                        Some(at) => actions.compact(agent, call, SUMMARISE, Some(at))?,
                         None => actions.fail(reason),
                     }
                 }
@@ -224,19 +223,19 @@ impl Worker {
                     let summary = self.0.attach(summary, |file| Some(config.name(file)));
                     actions.reset(None);
                     actions.config(config, true)?;
-                    actions.append(&summary.await?);
+                    actions.append(&summary.await?)?;
                     if let Some(last) = last {
-                        actions.append(&last);
+                        actions.append(&last)?;
                     }
                 }
-                (_, _, Some(result)) if reads_attachment(closed) => actions.append(&result),
-                (_, _, Some(result)) => actions.append(&attach(result).await?),
+                (_, _, Some(result)) if reads_attachment(closed) => actions.append(&result)?,
+                (_, _, Some(result)) => actions.append(&attach(result).await?)?,
                 _ => {}
             }
         }
         if actions.idle() {
             for closed in &turn.pending {
-                actions.append(&attach(closed.heard()).await?);
+                actions.append(&attach(closed.heard()).await?)?;
             }
             let nodes = actions.nodes(run).await?;
             let answer = nodes
@@ -245,9 +244,9 @@ impl Worker {
             let answer = answer.filter(|answer| answer.role == Role::Assistant);
             match (answer, config.compacts(&nodes, false)) {
                 (Some(_), _) if actions.waits() => {}
-                (Some(answer), _) if answer.tool_calls().is_empty() => actions.finish(answer),
-                (_, Some(at)) => actions.compact(agent, call, SUMMARISE, Some(at)),
-                _ => actions.ask_model(call),
+                (Some(answer), _) if answer.tool_calls().is_empty() => actions.finish(answer)?,
+                (_, Some(at)) => actions.compact(agent, call, SUMMARISE, Some(at))?,
+                _ => actions.ask_model(call)?,
             }
         }
         config.clamp(&mut actions.list);

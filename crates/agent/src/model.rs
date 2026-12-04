@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
-use substructure::{Action, Close, Command, Outcome};
+use substructure::{Action, CallId, Close, Command, Outcome};
 use tokio::time::timeout;
 
 use crate::blob::{shown, stored};
@@ -87,7 +87,7 @@ impl ModelExecutor {
         let llm = self.catalog.llm(&config.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", config.llm))?;
         let profile = self.catalog.model(&config.llm, &config.model).await?;
-        let target = Target::new(&llm, &config);
+        let target = Target::new(&llm, &config)?;
         let path = path(run, from).await?;
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, &config, &target, &contents).map_err(say)?;
@@ -182,7 +182,7 @@ impl ModelExecutor {
                     .line(line.trim_end_matches(['\r', '\n']))
                     .map_err(failed)?
                 {
-                    let delta = serde_json::to_value(delta).expect("plain data");
+                    let delta = serde_json::to_value(delta).map_err(|e| Failed::new(e, false))?;
                     run.host.progress(&run.session, &run.call.id, delta);
                     streamed = true;
                 }
@@ -250,36 +250,43 @@ impl ModelExecutor {
 #[async_trait]
 impl Executor for ModelExecutor {
     async fn run(&self, run: Run) -> Command {
-        let close = match self.call(&run).await {
-            Ok((
-                Reply {
-                    message,
-                    stop,
-                    usage,
-                    input_transformations,
-                },
-                cost,
-            )) => {
-                let mut attributes = serde_json::to_value(usage).expect("plain data");
-                attributes["stop"] = serde_json::to_value(stop).expect("plain data");
-                if let Some(cost) = cost {
-                    attributes["cost"] = Value::from(cost);
-                }
-                if !input_transformations.is_empty() {
-                    let changed = json!(input_transformations);
-                    tracing::warn!(call = %run.call.id, %changed, "the provider changed the request");
-                    attributes["input_transformations"] = changed;
-                }
-                Close {
-                    body: Some(serde_json::to_value(message).expect("plain data")),
-                    attributes: Some(attributes),
-                    ..Close::new(run.call.id, Outcome::Ok)
-                }
-            }
+        let answered = self.call(&run).await.and_then(|(reply, cost)| {
+            answer(&run.call.id, reply, cost).map_err(|error| Failed::new(error, false))
+        });
+        let close = match answered {
+            Ok((body, attributes)) => Close {
+                body: Some(body),
+                attributes: Some(attributes),
+                ..Close::new(run.call.id, Outcome::Ok)
+            },
             Err(Failed { reason, code, .. }) => Close::failed(run.call.id, reason, code),
         };
         Command::Act(Action::Close(close))
     }
+}
+
+/// A reply's message, and its usage, stop and cost as attributes.
+fn answer(
+    call: &CallId,
+    Reply {
+        message,
+        stop,
+        usage,
+        input_transformations,
+    }: Reply,
+    cost: Option<f64>,
+) -> serde_json::Result<(Value, Value)> {
+    let mut attributes = serde_json::to_value(usage)?;
+    attributes["stop"] = serde_json::to_value(stop)?;
+    if let Some(cost) = cost {
+        attributes["cost"] = Value::from(cost);
+    }
+    if !input_transformations.is_empty() {
+        let changed = json!(input_transformations);
+        tracing::warn!(%call, %changed, "the provider changed the request");
+        attributes["input_transformations"] = changed;
+    }
+    Ok((serde_json::to_value(message)?, attributes))
 }
 
 /// The provider sent nothing for the block's `stream_timeout`.

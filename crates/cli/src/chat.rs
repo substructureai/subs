@@ -157,7 +157,7 @@ impl Session {
         } else {
             let mut message = Message::user(text);
             message.content.splice(0..0, attached);
-            json!(message)
+            serde_json::to_value(message)?
         };
         let send = Action::Send(NewCall {
             id: id.clone(),

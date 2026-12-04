@@ -61,24 +61,26 @@ impl Toolbox {
         config: &Config,
     ) -> Result<(), String> {
         let before = actions.tip();
-        actions.append(answer);
+        actions.append(answer)?;
         let tool_calls = answer.tool_calls();
         if tool_calls.is_empty() && !actions.waits() {
-            actions.finish(answer);
+            actions.finish(answer)?;
         }
         for (id, name, arguments) in tool_calls {
             match config.tool(name) {
                 Some(tool) if tool.kind == BRANCH => {
-                    actions.run_subagent(id, &arguments, before.clone(), config)
+                    actions.run_subagent(id, &arguments, before.clone(), config)?
                 }
                 Some(tool) if tool.kind == TOOL_SEARCH => {
                     let found = search(id, &arguments, config);
                     let found = self.attach(found, |file| config.not_shown(file));
-                    actions.append(&found.await?);
+                    actions.append(&found.await?)?;
                 }
-                Some(tool) if tool.kind == CALL_TOOL => actions.call_tool(id, &arguments, config),
+                Some(tool) if tool.kind == CALL_TOOL => {
+                    actions.call_tool(id, &arguments, config)?
+                }
                 Some(tool) => actions.run_tool(tool, id, &arguments),
-                None => actions.append(&Message::failed(id, format!("no tool is named {name}"))),
+                None => actions.append(&Message::failed(id, format!("no tool is named {name}")))?,
             }
         }
         Ok(())

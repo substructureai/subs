@@ -542,10 +542,10 @@ impl Compacts {
         };
         let call = ModelCall::default();
         if !turn.model_asked() && !turn.compacted() {
-            actions.append(&user(request)?);
+            actions.append(&user(request)?)?;
             if turn.branch.tip.is_some() {
                 let task = "Sum up in one line.";
-                actions.compact(&turn.branch.worker, &call, task, actions.tip());
+                actions.compact(&turn.branch.worker, &call, task, actions.tip())?;
             }
         }
         for closed in &turn.closed {
@@ -561,14 +561,14 @@ impl Compacts {
                     let (before, last) = compacted(before, &path);
                     actions.reset(None);
                     actions.config(&config, true)?;
-                    actions.append(&before);
-                    actions.append(&last.ok_or("the request is last")?);
+                    actions.append(&before)?;
+                    actions.append(&last.ok_or("the request is last")?)?;
                 }
                 (None, None) => {}
             }
         }
         if actions.idle() {
-            actions.ask_model(&call);
+            actions.ask_model(&call)?;
         }
         Ok(actions)
     }

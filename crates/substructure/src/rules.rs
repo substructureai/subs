@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::call::{BRANCH, DECIDE};
 use crate::ids::decision_id;
@@ -76,7 +76,10 @@ impl<E> Work<'_, E> {
         let maker = decision.map(|_| branch);
         match action {
             Action::Append { node, body } => {
-                self.append(branch, node, body, by.expect("only decisions append"))
+                let Some(by) = by else {
+                    return Err(Refused::DecisionOnly.into());
+                };
+                self.append(branch, node, body, by)
             }
             Action::Fork(fork) => self.fork(fork, by),
             Action::Reset(reset) => self.reset(reset, by),
@@ -391,7 +394,12 @@ impl<E> Work<'_, E> {
             trace: None,
             deadline: None,
         };
-        let body = serde_json::to_value(decision).expect("a decision is plain data");
+        let body = json!({
+            "branch": decision.branch.0,
+            "current": decision.current.0,
+            "since": decision.since,
+            "until": decision.until,
+        });
         self.emit(Event::CallOpened {
             at: self.at(),
             call,

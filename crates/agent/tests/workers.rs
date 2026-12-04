@@ -47,8 +47,8 @@ impl ShowAll {
         };
         let call = ModelCall::default();
         if !turn.model_asked() {
-            actions.append(&user(request)?);
-            actions.ask_model(&call);
+            actions.append(&user(request)?)?;
+            actions.ask_model(&call)?;
         }
         for closed in &turn.closed {
             match closed.answer() {
@@ -61,7 +61,7 @@ impl ShowAll {
             }
         }
         if actions.idle() {
-            actions.ask_model(&call);
+            actions.ask_model(&call)?;
         }
         Ok(actions)
     }
@@ -116,8 +116,8 @@ impl SearchBig {
         };
         let call = ModelCall::default();
         if !turn.model_asked() {
-            actions.append(&self.toolbox.attach(user(request)?, big).await?);
-            actions.ask_model(&call);
+            actions.append(&self.toolbox.attach(user(request)?, big).await?)?;
+            actions.ask_model(&call)?;
         }
         for closed in &turn.closed {
             match (closed.answer(), closed.tool_result()) {
@@ -126,12 +126,12 @@ impl SearchBig {
                     follow.await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
-                (None, Some(result)) => actions.append(&result),
+                (None, Some(result)) => actions.append(&result)?,
                 (None, None) => {}
             }
         }
         if actions.idle() {
-            actions.ask_model(&call);
+            actions.ask_model(&call)?;
         }
         Ok(actions)
     }
@@ -204,8 +204,8 @@ impl AskFirst {
             ..config.clone()
         };
         if !turn.model_asked() {
-            actions.append(&user(request)?);
-            actions.ask_model(&call);
+            actions.append(&user(request)?)?;
+            actions.ask_model(&call)?;
         }
         for closed in &turn.closed {
             let asked = &closed.body;
@@ -221,16 +221,16 @@ impl AskFirst {
                     let tool = config.tool(name).ok_or("no such tool")?;
                     actions.run_tool(tool, id, &asked["arguments"]);
                 }
-                (None, INTERRUPT) => actions.append(&Message::failed(id, "The person said no.")),
+                (None, INTERRUPT) => actions.append(&Message::failed(id, "The person said no."))?,
                 (None, _) => {
                     if let Some(result) = closed.tool_result() {
-                        actions.append(&result);
+                        actions.append(&result)?;
                     }
                 }
             }
         }
         if actions.idle() {
-            actions.ask_model(&call);
+            actions.ask_model(&call)?;
         }
         Ok(actions)
     }
@@ -454,7 +454,7 @@ impl Executor for Counts {
         let count = count.unwrap_or(0);
         let mut actions = Actions::new(&turn);
         if turn.request.is_some() {
-            actions.finish(json!(count));
+            actions.finish(json!(count)).unwrap();
         }
         Command::Decide {
             call: run.call.id.clone(),

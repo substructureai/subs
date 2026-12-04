@@ -1,5 +1,4 @@
 use actor_host::{BlobError, Blobs};
-use serde_json::json;
 use substructure::{CallId, Close, Outcome};
 
 use crate::Part;
@@ -15,12 +14,13 @@ pub async fn close_with_parts(
     outcome: Outcome,
     parts: Vec<Part>,
 ) -> Close {
-    match keep(blobs, max_text_part, parts).await {
-        Ok(parts) => Close {
-            body: Some(json!(parts)),
+    let kept = keep(blobs, max_text_part, parts).await.map_err(say);
+    match kept.and_then(|parts| serde_json::to_value(parts).map_err(say)) {
+        Ok(body) => Close {
+            body: Some(body),
             ..Close::new(id, outcome)
         },
-        Err(error) => Close::failed(id, say(error), None),
+        Err(reason) => Close::failed(id, reason, None),
     }
 }
 

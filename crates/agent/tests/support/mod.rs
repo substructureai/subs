@@ -100,7 +100,7 @@ pub fn model_call() -> ModelCall {
 
 /// A call on `provider`'s own API with `config`.
 pub fn target(provider: Provider, config: &Config) -> Target {
-    Target::new(&Llm::new(provider), config)
+    Target::new(&Llm::new(provider), config).unwrap()
 }
 
 /// A config of model block `llm` on a model nothing is known of, with an

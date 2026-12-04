@@ -121,33 +121,33 @@ impl OwnSearch {
         };
         let call = ModelCall::default();
         if !turn.model_asked() {
-            actions.append(&user(request)?);
+            actions.append(&user(request)?)?;
         }
         for closed in &turn.closed {
             if let Some(result) = closed.tool_result() {
-                actions.append(&result);
+                actions.append(&result)?;
             }
             let Some(answer) = closed.answer() else {
                 continue;
             };
             let answer = answer?;
-            actions.append(&answer);
+            actions.append(&answer)?;
             if answer.tool_calls().is_empty() {
-                actions.finish(&answer);
+                actions.finish(&answer)?;
             }
             for (id, name, arguments) in answer.tool_calls() {
                 match name {
                     "find_tools" => {
                         let found = config.deferred.iter().map(|tool| tool.name.as_str());
                         let found: Vec<&str> = found.collect();
-                        actions.append(&Message::tool(id, found.join(", ")));
+                        actions.append(&Message::tool(id, found.join(", ")))?;
                     }
-                    _ => actions.call_tool(id, &arguments, &config),
+                    _ => actions.call_tool(id, &arguments, &config)?,
                 }
             }
         }
         if actions.idle() {
-            actions.ask_model(&call);
+            actions.ask_model(&call)?;
         }
         Ok(actions)
     }

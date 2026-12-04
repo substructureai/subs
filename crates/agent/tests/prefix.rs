@@ -437,7 +437,7 @@ fn only_adaptive_thinking_on_anthropics_api_drops_reasoning_bound_elsewhere() {
             effort: effort.map(Into::into),
             ..config(Provider::Anthropic)
         };
-        let target = Target::new(llm, &given);
+        let target = Target::new(llm, &given).unwrap();
         let bytes = render(&path, &call, &given, &target, &Default::default()).unwrap();
         serde_json::from_slice::<Value>(&bytes).unwrap()["thinking"].clone()
     };
@@ -490,7 +490,7 @@ fn rendered(llm: &Llm, model: &str, path: &[Message]) -> Result<Value, Error> {
         limits: llm.profile(model),
         ..config(llm.provider)
     };
-    let target = Target::new(llm, &config);
+    let target = Target::new(llm, &config).unwrap();
     let bytes = render(path, &model_call(), &config, &target, &Default::default())?;
     Ok(serde_json::from_slice(&bytes).unwrap())
 }

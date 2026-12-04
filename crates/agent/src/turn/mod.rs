@@ -133,7 +133,14 @@ impl Turn {
                         false if is_new && !own => &mut turn.closed,
                         false => continue,
                     };
-                    let outcome_json = || serde_json::to_value(outcome).expect("plain data");
+                    let outcome_json = || {
+                        Value::from(match outcome {
+                            Outcome::Ok => "ok",
+                            Outcome::Error => "error",
+                            Outcome::Cancelled => "cancelled",
+                            Outcome::TimedOut => "timed_out",
+                        })
+                    };
                     into.push(Closed {
                         call: call.clone(),
                         body: made,

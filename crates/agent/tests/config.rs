@@ -247,16 +247,16 @@ impl Plain {
         for closed in &turn.closed {
             if closed.call.kind == AGENT {
                 actions.config(&closed.result, true)?;
-                actions.append(&user(request)?);
+                actions.append(&user(request)?)?;
                 let call = ModelCall {
                     cache_key: Some(run.session.clone()),
                 };
-                actions.ask_model(&call);
+                actions.ask_model(&call)?;
             }
             if let Some(answer) = closed.answer() {
                 let answer = answer?;
-                actions.append(&answer);
-                actions.finish(&answer);
+                actions.append(&answer)?;
+                actions.finish(&answer)?;
             }
         }
         Ok(actions)
@@ -284,7 +284,7 @@ impl NullCompactAt {
             let mut config = closed.result.clone();
             config["compact_at"] = Value::Null;
             actions.config(&config, true)?;
-            actions.finish("Started.");
+            actions.finish("Started.")?;
         }
         Ok(actions)
     }

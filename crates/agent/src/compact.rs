@@ -63,8 +63,10 @@ pub fn summarise(turn: &Turn) -> Actions {
         let task = request["task"].as_str().ok_or("a summary's task is text");
         match (call, task) {
             (Ok(call), Ok(task)) => {
-                actions.append(&Message::user(task));
-                actions.ask_model(&call);
+                let asked = actions.append(&Message::user(task));
+                if let Err(reason) = asked.and_then(|()| actions.ask_model(&call)) {
+                    actions.fail(reason);
+                }
             }
             (Err(reason), _) => actions.fail(reason),
             (_, Err(reason)) => actions.fail(reason),
@@ -80,7 +82,11 @@ pub fn summarise(turn: &Turn) -> Actions {
             Some(Ok(_)) if said(&closed.result).trim().is_empty() => {
                 actions.fail("the summary has no text")
             }
-            Some(Ok(answer)) => actions.finish(answer),
+            Some(Ok(answer)) => {
+                if let Err(reason) = actions.finish(answer) {
+                    actions.fail(reason);
+                }
+            }
             Some(Err(reason)) => actions.fail(reason),
             None => {}
         }

@@ -18,15 +18,15 @@ pub struct Target {
 impl Target {
     /// A call on `llm` with `config`. It drops reasoning with adaptive
     /// thinking on Anthropic's own API.
-    pub fn new(llm: &Llm, config: &Config) -> Self {
-        Self {
+    pub fn new(llm: &Llm, config: &Config) -> Result<Self, String> {
+        Ok(Self {
             provider: llm.provider,
-            binding: config.binding(),
+            binding: config.binding()?,
             system_messages: config.limits.system_messages != Some(false),
             drop_block: llm.provider == Provider::Anthropic
                 && config.effort.is_some()
                 && provider(llm.url()) == Some("anthropic"),
-        }
+        })
     }
 }
 

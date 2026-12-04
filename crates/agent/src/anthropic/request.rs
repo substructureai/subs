@@ -103,7 +103,7 @@ pub fn render(
         tools,
         messages,
     };
-    Ok(serde_json::to_vec(&request).expect("a request serializes"))
+    serde_json::to_vec(&request).map_err(|error| Error::Failed(error.to_string()))
 }
 
 fn breakpoint(block: Option<&mut Value>, cache: &Value) {

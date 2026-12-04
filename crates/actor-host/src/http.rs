@@ -161,7 +161,7 @@ fn server_sent(update: Update) -> Result<sse::Event, axum::Error> {
         Update::Event { position, event } => sent.id(position.to_string()).json_data(event),
         Update::Progress { call, body } => sent
             .event("progress")
-            .json_data(json!({ "call": call, "body": body })),
+            .json_data(json!({ "call": call.0, "body": body })),
     }
 }
 

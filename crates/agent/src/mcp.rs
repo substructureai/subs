@@ -158,9 +158,9 @@ impl McpExecutor {
                         let mime = mime_type.unwrap_or_else(|| "application/octet-stream".into());
                         self.blob(decode(&blob)?, mime, file_name(&uri)).await?
                     }
-                    other => json_text(&other),
+                    other => json_text(&other)?,
                 },
-                other => json_text(&other),
+                other => json_text(&other)?,
             });
         }
         Ok(parts)
@@ -252,9 +252,9 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
     Ok(session)
 }
 
-fn json_text(value: &impl Serialize) -> Part {
-    let text = serde_json::to_string(value).expect("plain data");
-    Part::text(text)
+fn json_text(value: &impl Serialize) -> Result<Part, String> {
+    let text = serde_json::to_string(value).map_err(say)?;
+    Ok(Part::text(text))
 }
 
 fn decode(base64: &str) -> Result<Vec<u8>, String> {

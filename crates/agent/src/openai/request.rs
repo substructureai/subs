@@ -58,7 +58,7 @@ pub fn render(
             .chain(messages(path, contents)?)
             .collect(),
     };
-    Ok(serde_json::to_vec(&request).expect("a request serializes"))
+    serde_json::to_vec(&request).map_err(|error| Error::Failed(error.to_string()))
 }
 
 /// A tool message holds only text, so the images and files of a run of
@@ -117,8 +117,9 @@ fn rendered(message: &Message, contents: &Contents) -> Result<(Value, Vec<Value>
             .into_iter()
             .partition(|block| block["type"] == "text");
     }
+    let role = serde_json::to_value(message.role).map_err(|e| Error::Failed(e.to_string()))?;
     let mut out = json!({
-        "role": message.role,
+        "role": role,
         "content": if content.is_empty() { json!("") } else { json!(content) },
     });
     if !calls.is_empty() {

@@ -53,12 +53,14 @@ impl DecideExecutor {
             decision.until,
             Some(&decision.branch),
         );
-        let events = events.await.map_err(say)?;
+        let events = serde_json::to_value(events.await.map_err(say)?).map_err(say)?;
         let mut asked = json!({"session": run.session, "decision": run.body, "events": events});
         let state = branch.state;
         if remote.base == Some(Base::Default) {
             match self.default.run(run.clone()).await {
-                Command::Decide { actions, .. } => asked["proposal"] = json!(actions),
+                Command::Decide { actions, .. } => {
+                    asked["proposal"] = serde_json::to_value(actions).map_err(say)?
+                }
                 failed => return Ok(Some(failed)),
             }
         }

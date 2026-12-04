@@ -45,18 +45,20 @@ impl Actions {
         }
     }
 
-    pub fn append(&mut self, message: &Message) {
+    pub fn append(&mut self, message: &Message) -> Result<(), String> {
         let node = NodeId(Uuid::new_v4().to_string());
         self.list.push(Action::Append {
             node: node.clone(),
-            body: serde_json::to_value(message).expect("plain data"),
+            body: serde_json::to_value(message).map_err(say)?,
         });
         self.tip = Some(node);
+        Ok(())
     }
 
-    pub fn ask_model(&mut self, call: &ModelCall) {
-        let body = serde_json::to_value(call).expect("plain data");
+    pub fn ask_model(&mut self, call: &ModelCall) -> Result<(), String> {
+        let body = serde_json::to_value(call).map_err(say)?;
         self.call(MODEL, body);
+        Ok(())
     }
 
     /// The request waits for the worker: it is open, and nothing under it
@@ -119,7 +121,14 @@ impl Actions {
     /// node `at` as `task` says: forks a branch at `at`, and calls it, from
     /// `at`, with `{compact: true, task, call}`. Its request extends the
     /// one made from `at`, so it shares its cache.
-    pub fn compact(&mut self, worker: &str, call: &ModelCall, task: &str, at: Option<NodeId>) {
+    pub fn compact(
+        &mut self,
+        worker: &str,
+        call: &ModelCall,
+        task: &str,
+        at: Option<NodeId>,
+    ) -> Result<(), String> {
+        let call = serde_json::to_value(call).map_err(say)?;
         let branch = BranchName(Uuid::new_v4().to_string());
         self.list.push(Action::Fork(Fork {
             branch: branch.clone(),
@@ -128,6 +137,7 @@ impl Actions {
         }));
         let body = json!({"compact": true, "task": task, "call": call});
         self.call_on(branch, BRANCH, body, at);
+        Ok(())
     }
 
     /// Appends a config node: `{"config": config, "full": true}` for a
@@ -153,18 +163,26 @@ impl Actions {
     /// [`run_tool`] does. Otherwise the result fails.
     ///
     /// [`run_tool`]: Self::run_tool
-    pub fn call_tool(&mut self, id: &str, arguments: &Value, config: &Config) {
+    pub fn call_tool(
+        &mut self,
+        id: &str,
+        arguments: &Value,
+        config: &Config,
+    ) -> Result<(), String> {
         let name = arguments["name"].as_str().unwrap_or_default();
         let input = &arguments["arguments"];
         let failed = match config.deferred.iter().find(|tool| tool.name == name) {
-            Some(tool) if input.is_object() => return self.run_tool(tool, id, input),
+            Some(tool) if input.is_object() => {
+                self.run_tool(tool, id, input);
+                return Ok(());
+            }
             Some(_) => format!("{CALL_TOOL} takes {name}'s arguments as an object"),
             None if config.tool(name).is_some() => {
                 format!("call {name} directly, not with {CALL_TOOL}")
             }
             None => format!("no tool is named {name}"),
         };
-        self.append(&Message::failed(id, failed));
+        self.append(&Message::failed(id, failed))
     }
 
     /// Runs `tool` for the model's tool call `id`, as a call of the tool's
@@ -192,7 +210,7 @@ impl Actions {
         arguments: &Value,
         at: Option<NodeId>,
         config: &Config,
-    ) {
+    ) -> Result<(), String> {
         let name = arguments["agent"].as_str().unwrap_or_default();
         let Some(subagent) = config.subagents.iter().find(|sub| sub.agent == name) else {
             return self.append(&Message::failed(id, format!("no subagent is named {name}")));
@@ -219,6 +237,7 @@ impl Actions {
         }
         body["tool_call_id"] = json!(id);
         self.call_on(handle, BRANCH, body, self.tip.clone());
+        Ok(())
     }
 
     /// Makes a call of `kind`, such as an `interrupt`.
@@ -242,12 +261,13 @@ impl Actions {
     }
 
     /// Closes the request with `body`.
-    pub fn finish(&mut self, body: impl Serialize) {
-        let body = serde_json::to_value(body).expect("plain data");
+    pub fn finish(&mut self, body: impl Serialize) -> Result<(), String> {
+        let body = serde_json::to_value(body).map_err(say)?;
         self.close(Close {
             body: Some(body),
             ..Close::new(self.request.clone(), Outcome::Ok)
         });
+        Ok(())
     }
 
     /// Fails the request with `{message}`.

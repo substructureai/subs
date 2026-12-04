@@ -80,25 +80,25 @@ pub async fn output(
     kept: Option<String>,
     not_shown: &mut impl FnMut(&File) -> Option<String>,
 ) -> Result<(Part, Option<Part>), String> {
-    let bytes = match &kept {
-        Some(hash) => stored(blobs, hash).await?,
-        None => text.into_bytes(),
+    let read = match &kept {
+        Some(hash) => Some(stored(blobs, hash).await?),
+        None => None,
     };
-    let hash = kept.clone().unwrap_or_else(|| Blob::new(&bytes).hash);
+    let bytes = read.as_deref().unwrap_or(text.as_bytes());
+    let hash = kept.clone().unwrap_or_else(|| Blob::new(bytes).hash);
     let file = File {
         hash: &hash,
         mime: "text/plain",
         name: None,
-        bytes: &bytes,
+        bytes,
     };
     let named = not_shown(&file);
-    if named.is_none() && kept.is_none() {
-        let text = String::from_utf8(bytes).expect("it was text");
-        return Ok((Part::text(text), None));
-    }
     let size = bytes.len() as u64;
     if kept.is_none() {
-        blobs.put(bytes).await.map_err(say)?;
+        if named.is_none() {
+            return Ok((Part::text(text), None));
+        }
+        blobs.put(text.into_bytes()).await.map_err(say)?;
     }
     let part = Part::Text {
         text: String::new(),

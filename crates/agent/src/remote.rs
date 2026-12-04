@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome, Time};
 use tokio::time::Instant;
 
+use crate::error::say;
 use crate::{Headers, Part, RemoteExecutor, close_with_parts};
 
 /// Tries after the first, for a remote that can't be reached or fails.
@@ -137,10 +138,16 @@ impl Executor for Remote {
     async fn run(&self, run: Run) -> Command {
         let what = format!("executor {}", self.kind);
         let (url, headers) = (&self.remote.url, &self.remote.headers);
-        let asked = json!({
-            "session": run.session, "call": run.call, "body": run.body, "attempt": run.attempt,
-        });
         let deadline = by(run.call.deadline, self.remote.timeout);
+        let call = match serde_json::to_value(&run.call) {
+            Ok(call) => call,
+            Err(error) => {
+                return Command::Act(Action::Close(Close::failed(run.call.id, say(error), None)));
+            }
+        };
+        let asked = json!({
+            "session": run.session, "call": call, "body": run.body, "attempt": run.attempt,
+        });
         let id = run.call.id;
         let close = match self
             .client

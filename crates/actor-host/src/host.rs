@@ -27,13 +27,9 @@ pub struct Host {
     path: PathBuf,
     executors: Box<dyn Registry>,
     runtime: Handle,
-    state: Arc<Mutex<State>>,
+    db: Arc<Mutex<Database>>,
+    tasks: std::sync::Mutex<HashMap<(String, CallId), AbortHandle>>,
     subscribers: std::sync::Mutex<Subscribers>,
-}
-
-struct State {
-    db: Database,
-    tasks: HashMap<(String, CallId), AbortHandle>,
 }
 
 impl Host {
@@ -52,17 +48,13 @@ impl Host {
             path,
             executors: Box::new(executors),
             runtime: Handle::current(),
-            state: Arc::new(Mutex::new(State {
-                db,
-                tasks: HashMap::new(),
-            })),
+            db: Arc::new(Mutex::new(db)),
+            tasks: Default::default(),
             subscribers: Default::default(),
         });
-        let mut state = host.state.try_lock().expect("no one else has the host yet");
         for (session, opened) in &open {
-            host.start_or_stop_task(&mut state, session, opened);
+            host.start_or_stop_task(session, opened);
         }
-        drop(state);
         host.runtime.spawn(host.clone().watch_deadlines());
         Ok(host)
     }
@@ -75,12 +67,12 @@ impl Host {
         branch: &BranchName,
         command: Command,
     ) -> Result<Vec<Event>, Error> {
-        let mut state = self.state.clone().lock_owned().await;
+        let db = self.db.clone().lock_owned().await;
         let host = self.clone();
         let session = session.to_owned();
         let branch = branch.clone();
         let apply = move || {
-            let mut actor = Actor::open(state.db.session(&session)).map_err(Error::Store)?;
+            let mut actor = Actor::open(db.session(&session)).map_err(Error::Store)?;
             let at = actor.head();
             let events = actor.apply(now(), &branch, command)?;
             let mut subscribers = host.subscribers();
@@ -90,7 +82,7 @@ impl Host {
             }
             drop(subscribers);
             for event in &events {
-                host.start_or_stop_task(&mut state, &session, event);
+                host.start_or_stop_task(&session, event);
             }
             Ok(events)
         };
@@ -184,15 +176,12 @@ impl Host {
             let next = Some(until);
             return Ok(Page { updates, next });
         }
-        let state = self.state.clone().lock_owned().await;
+        let db = self.db.clone().lock_owned().await;
         let host = self.clone();
         let session = session.to_owned();
         let join = move || -> Result<Updates, StoreError> {
             let rest = since + page.len();
-            let rest = state
-                .db
-                .session(&session)
-                .events(rest, Position::MAX, None)?;
+            let rest = db.session(&session).events(rest, Position::MAX, None)?;
             let stored = numbered(since, page.into_iter().chain(rest));
             Ok(host.subscribers().add(&session, since, stored))
         };
@@ -218,11 +207,11 @@ impl Host {
         call: &CallId,
         body: Value,
     ) -> Result<bool, StoreError> {
-        let state = self.state.clone().lock_owned().await;
+        let db = self.db.clone().lock_owned().await;
         let host = self.clone();
         let (session, call) = (session.to_owned(), call.clone());
         let progress = move || {
-            let open = state.db.session(&session).is_open(&call)?;
+            let open = db.session(&session).is_open(&call)?;
             if open {
                 host.progress(&session, &call, body);
             }
@@ -245,8 +234,12 @@ impl Host {
         subscribers.unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn tasks(&self) -> MutexGuard<'_, HashMap<(String, CallId), AbortHandle>> {
+        self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Starts a task for a call that opened, and stops a closed call's.
-    fn start_or_stop_task(self: &Arc<Self>, state: &mut State, session: &str, event: &Event) {
+    fn start_or_stop_task(self: &Arc<Self>, session: &str, event: &Event) {
         match event {
             Event::CallOpened { call, body, .. } if call.kind != BRANCH => {
                 let key = (session.to_owned(), call.id.clone());
@@ -254,16 +247,17 @@ impl Host {
                 let session = session.to_owned();
                 let call = call.clone();
                 let body = body.clone();
+                let mut tasks = self.tasks();
                 let task = self.runtime.spawn(async move {
                     if let Err(error) = host.run_call(&session, &call, body).await {
                         tracing::error!(%error, session, call = %call.id, "a call's task failed");
                     }
                 });
-                state.tasks.insert(key, task.abort_handle());
+                tasks.insert(key, task.abort_handle());
             }
             Event::CallClosed { call, .. } => {
                 let key = (session.to_owned(), call.id.clone());
-                if let Some(task) = state.tasks.remove(&key) {
+                if let Some(task) = self.tasks().remove(&key) {
                     task.abort();
                 }
             }

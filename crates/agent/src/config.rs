@@ -157,8 +157,9 @@ impl Config {
 
     /// What a provider binds reasoning to: the hash of `system`, `servers`
     /// and `tools`, as they are stored.
-    pub fn binding(&self) -> String {
-        let bound = json!({"system": self.system, "servers": self.servers, "tools": self.tools});
-        Blob::new(bound.to_string().as_bytes()).hash
+    pub fn binding(&self) -> Result<String, String> {
+        let tools = serde_json::to_value(&self.tools).map_err(say)?;
+        let bound = json!({"system": self.system, "servers": self.servers, "tools": tools});
+        Ok(Blob::new(bound.to_string().as_bytes()).hash)
     }
 }

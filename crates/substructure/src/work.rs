@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::call::{BRANCH, DECIDE};
 use crate::{
     Branch, BranchName, Call, CallId, Commit, Error, Event, Id, Node, NodeId, Outcome, Position,
-    Store, Time,
+    Refused, Store, Time,
 };
 
 /// The branches and nodes one command touches, loaded from the store on
@@ -82,7 +82,7 @@ impl<'a, E> Work<'a, E> {
         let mut back = HashSet::new();
         let mut next = tip.cloned();
         while let Some(id) = next {
-            let node = self.node(&id)?.expect("paths run through nodes that exist");
+            let node = self.node(&id)?.ok_or(Refused::UnknownNode(id))?;
             if node.depth < depth {
                 break;
             }
@@ -179,7 +179,7 @@ impl<'a, E> Work<'a, E> {
         self.branch(name)?;
         self.changed.insert(name.clone());
         let branch = self.branches.get_mut(name).and_then(Option::as_mut);
-        Ok(branch.expect("events name branches that exist"))
+        branch.ok_or_else(|| Refused::UnknownBranch(name.clone()).into())
     }
 }
 

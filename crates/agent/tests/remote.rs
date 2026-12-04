@@ -260,7 +260,7 @@ impl CallsOnce {
         let turn = Turn::read(run).await?;
         let mut actions = Actions::new(&turn);
         match turn.closed.first() {
-            Some(closed) => actions.finish(&closed.result),
+            Some(closed) => actions.finish(&closed.result)?,
             None => actions.call(self.0, json!({})),
         }
         Ok(actions)
