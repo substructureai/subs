@@ -68,11 +68,19 @@ impl McpExecutor {
         name: &str,
     ) -> Result<(McpServer, Vec<Tool>, Option<String>), String> {
         let server = self.server(name).await?;
-        let failed = |reason| format!("server {name}: {reason}");
-        let (session, settings) = (server.session(), &server.settings);
-        let listed = timeout(settings.timeout, session.list_all_tools()).await;
-        let listed = listed.map_err(say).and_then(|listed| listed.map_err(say));
-        let tools = listed.map_err(failed)?.into_iter().map(|tool| {
+        let wait = server.settings.timeout;
+        let listed = server.ask(|session| async move {
+            let tools = timeout(wait, session.list_all_tools()).await;
+            let tools = tools.map_err(|_| ServiceError::Timeout { timeout: wait })??;
+            let said = session
+                .peer_info()
+                .and_then(|info| info.instructions.clone());
+            Ok((tools, said))
+        });
+        let (tools, instructions) = listed
+            .await
+            .map_err(|reason| format!("server {name}: {reason}"))?;
+        let tools = tools.into_iter().map(|tool| {
             let description = tool.description.unwrap_or_default();
             let schema = Value::Object((*tool.input_schema).clone());
             Tool {
@@ -80,10 +88,7 @@ impl McpExecutor {
                 ..Tool::new(&tool.name, description, schema, MCP)
             }
         });
-        let instructions = session
-            .peer_info()
-            .and_then(|info| info.instructions.clone());
-        Ok((settings.clone(), tools.collect(), instructions))
+        Ok((server.settings.clone(), tools.collect(), instructions))
     }
 
     /// Server `name`, connected with its settings in the catalog.
@@ -118,7 +123,12 @@ impl McpExecutor {
         };
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = body["arguments"].as_object().cloned();
-        let result = self.server(server).await?.call(params).await?;
+        let server = self.server(server).await?;
+        let call = |session: Arc<Session>| {
+            let params = params.clone();
+            async move { session.call_tool(params).await }
+        };
+        let result = server.ask(call).await?;
         let outcome = match result.is_error {
             Some(true) => Outcome::Error,
             _ => Outcome::Ok,
@@ -203,16 +213,30 @@ impl Server {
         session.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Reopens the connection once if it dropped.
-    async fn call(&self, params: CallToolRequestParams) -> Result<CallToolResult, String> {
-        match self.session().call_tool(params.clone()).await {
+    /// `ask` of the session, or of a new one once the connection drops: a
+    /// dropped session still serves a stale list.
+    async fn ask<T, F>(&self, ask: impl Fn(Arc<Session>) -> F) -> Result<T, String>
+    where
+        F: Future<Output = Result<T, ServiceError>>,
+    {
+        let mut session = self.session();
+        if session.is_transport_closed()
+            && let Ok(opened) = self.reopen().await
+        {
+            session = opened;
+        }
+        match ask(session).await {
             Err(ServiceError::TransportClosed | ServiceError::TransportSend(_)) => {
-                let session = Arc::new(open(&self.settings).await?);
-                *self.session.lock().unwrap_or_else(PoisonError::into_inner) = session.clone();
-                session.call_tool(params).await.map_err(say)
+                ask(self.reopen().await?).await.map_err(say)
             }
             result => result.map_err(say),
         }
+    }
+
+    async fn reopen(&self) -> Result<Arc<Session>, String> {
+        let session = Arc::new(open(&self.settings).await?);
+        *self.session.lock().unwrap_or_else(PoisonError::into_inner) = session.clone();
+        Ok(session)
     }
 }
 

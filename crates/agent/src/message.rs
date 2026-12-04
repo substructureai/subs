@@ -143,6 +143,15 @@ pub enum Part {
 }
 
 impl Part {
+    /// The hash of the blob that holds it, a file or kept text.
+    pub fn blob(&self) -> Option<&String> {
+        match self {
+            Part::Blob { hash, .. } => Some(hash),
+            Part::Text { blob, .. } => blob.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Inline text.
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text {

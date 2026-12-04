@@ -17,13 +17,7 @@ pub const SUMMARISE: &str = "Summarise this conversation so far, so that the wor
 pub fn compacted(mut summary: Message, path: &[Message]) -> (Message, Option<Message>) {
     let last = path.last();
     let last = last.filter(|message| message.role == Role::User);
-    let hash = |part: &Part| match part {
-        Part::Blob { hash, .. }
-        | Part::Text {
-            blob: Some(hash), ..
-        } => Some(hash.clone()),
-        _ => None,
-    };
+    let hash = |part: &Part| part.blob().cloned();
     let mut kept: Vec<String> = last
         .iter()
         .flat_map(|m| &m.content)

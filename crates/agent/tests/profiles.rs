@@ -70,7 +70,6 @@ async fn a_known_providers_model_is_as_models_dev_says() {
             context: Some(1_000_000),
             max_output: Some(128_000),
             inputs: Some(vec![Text, Image, Pdf]),
-            max_request: Some(32 << 20),
             cache: Some(vec!["5m".into(), "1h".into()]),
             system_messages: Some(true),
             price: price(4.0, 20.0, 0.2, Some(5.0)),

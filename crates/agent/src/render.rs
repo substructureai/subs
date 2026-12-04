@@ -1,5 +1,7 @@
 use crate::profile::provider;
-use crate::{Config, Contents, Error, Llm, Message, ModelCall, Provider, Role, anthropic, openai};
+use crate::{
+    Config, Contents, Error, Llm, Message, ModelCall, Part, Provider, Role, anthropic, openai,
+};
 
 /// What a request is rendered for, besides its call and config.
 #[derive(Clone, Debug, PartialEq)]
@@ -8,8 +10,6 @@ pub struct Target {
     /// The config's [`Config::binding`]. Reasoning made under another is
     /// left out.
     pub binding: String,
-    /// The model takes `system` messages.
-    pub system_messages: bool,
     /// Reasoning bound to another prefix is dropped, not refused, under
     /// Anthropic's `BINDING_BETA`.
     pub drop_block: bool,
@@ -22,7 +22,6 @@ impl Target {
         Ok(Self {
             provider: llm.provider,
             binding: config.binding()?,
-            system_messages: config.limits.system_messages != Some(false),
             drop_block: llm.provider == Provider::Anthropic
                 && config.effort.is_some()
                 && provider(llm.url()) == Some("anthropic"),
@@ -41,7 +40,8 @@ pub fn render(
     contents: &Contents,
 ) -> Result<Vec<u8>, Error> {
     check(path)?;
-    if !target.system_messages && path.iter().any(|message| message.role == Role::System) {
+    let system = path.iter().any(|message| message.role == Role::System);
+    if system && config.limits.system_messages == Some(false) {
         let model = &config.model;
         return Err(Error::Failed(format!("{model} takes no system messages")));
     }
@@ -63,13 +63,16 @@ fn check(path: &[Message]) -> Result<(), Error> {
             continue;
         }
         unanswered(&open)?;
-        open = message
-            .tool_calls()
-            .into_iter()
-            .map(|(id, ..)| id)
-            .collect();
+        open = message.content.iter().filter_map(call_id).collect();
     }
     unanswered(&open)
+}
+
+fn call_id(part: &Part) -> Option<&str> {
+    match part {
+        Part::ToolCall { id, .. } => Some(id.as_str()),
+        _ => None,
+    }
 }
 
 fn unanswered(open: &[&str]) -> Result<(), Error> {

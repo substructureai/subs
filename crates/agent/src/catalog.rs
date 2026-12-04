@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::profile;
 use crate::units::duration;
 use crate::{Profile, Provider, Subagent};
 
@@ -152,7 +153,7 @@ impl Llm {
     /// The profile of `model`: its own here, over what is built in.
     pub fn profile(&self, model: &str) -> Profile {
         let own = self.models.get(model).cloned().unwrap_or_default();
-        own.or(Profile::built_in(self, model))
+        profile::or(own, profile::built_in(self, model))
     }
 }
 

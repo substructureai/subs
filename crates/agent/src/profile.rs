@@ -33,13 +33,6 @@ pub struct Profile {
         skip_serializing_if = "Option::is_none"
     )]
     pub max_pdf: Option<u64>,
-    /// The largest request it takes, in bytes.
-    #[serde(
-        default,
-        deserialize_with = "some_size",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub max_request: Option<u64>,
     /// The cache TTLs it takes, such as `5m` and `1h`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<Vec<String>>,
@@ -91,30 +84,29 @@ impl Profile {
         let inputs = self.inputs.as_ref();
         inputs.is_none_or(|inputs| inputs.contains(&input))
     }
+}
 
-    /// Each field this has, else `under`'s. A price is taken whole.
-    pub fn or(self, under: Profile) -> Profile {
-        Profile {
-            context: self.context.or(under.context),
-            max_output: self.max_output.or(under.max_output),
-            inputs: self.inputs.or(under.inputs),
-            max_image: self.max_image.or(under.max_image),
-            max_pdf: self.max_pdf.or(under.max_pdf),
-            max_request: self.max_request.or(under.max_request),
-            cache: self.cache.or(under.cache),
-            system_messages: self.system_messages.or(under.system_messages),
-            price: self.price.or(under.price),
-        }
+/// Each field `profile` has, else `under`'s. A price is taken whole.
+pub fn or(profile: Profile, under: Profile) -> Profile {
+    Profile {
+        context: profile.context.or(under.context),
+        max_output: profile.max_output.or(under.max_output),
+        inputs: profile.inputs.or(under.inputs),
+        max_image: profile.max_image.or(under.max_image),
+        max_pdf: profile.max_pdf.or(under.max_pdf),
+        cache: profile.cache.or(under.cache),
+        system_messages: profile.system_messages.or(under.system_messages),
+        price: profile.price.or(under.price),
     }
+}
 
-    /// What is known of `model` on `llm` without asking: what models.dev
-    /// says of it, if `llm`'s URL is a provider models.dev knows, over
-    /// what `llm`'s API takes of any model.
-    pub fn built_in(llm: &Llm, model: &str) -> Profile {
-        let known = provider(llm.url()).and_then(|provider| KNOWN.get(provider)?.get(model));
-        let known = known.map_or_else(Profile::default, from_models_dev);
-        with_defaults(llm.provider, model, known)
-    }
+/// What is known of `model` on `llm` without asking: what models.dev says
+/// of it, if `llm`'s URL is a provider models.dev knows, over what `llm`'s
+/// API takes of any model.
+pub fn built_in(llm: &Llm, model: &str) -> Profile {
+    let known = provider(llm.url()).and_then(|provider| KNOWN.get(provider)?.get(model));
+    let known = known.map_or_else(Profile::default, from_models_dev);
+    with_defaults(llm.provider, model, known)
 }
 
 /// A copy of models.dev's data on the providers `provider` names.
@@ -135,14 +127,14 @@ pub fn provider(url: &str) -> Option<&'static str> {
 
 fn from_models_dev(known: &Value) -> Profile {
     let inputs = known["modalities"]["input"].as_array().map(|inputs| {
-        let inputs = inputs.iter().cloned().map(serde_json::from_value);
+        let inputs = inputs.iter().map(Input::deserialize);
         inputs.filter_map(Result::ok).collect()
     });
     Profile {
         context: known["limit"]["context"].as_u64(),
         max_output: known["limit"]["output"].as_u64(),
         inputs,
-        price: serde_json::from_value(known["cost"].clone()).ok(),
+        price: Price::deserialize(&known["cost"]).ok(),
         ..Profile::default()
     }
 }
@@ -164,13 +156,15 @@ const SYSTEM_MESSAGES: [&str; 6] = [
 /// images.
 fn with_defaults(provider: Provider, model: &str, mut profile: Profile) -> Profile {
     match provider {
-        Provider::Anthropic => profile.or(Profile {
-            max_output: Some(64_000),
-            max_request: Some(32 << 20),
-            cache: Some(vec!["5m".into(), "1h".into()]),
-            system_messages: Some(SYSTEM_MESSAGES.iter().any(|id| model.starts_with(id))),
-            ..Profile::default()
-        }),
+        Provider::Anthropic => or(
+            profile,
+            Profile {
+                max_output: Some(64_000),
+                cache: Some(vec!["5m".into(), "1h".into()]),
+                system_messages: Some(SYSTEM_MESSAGES.iter().any(|id| model.starts_with(id))),
+                ..Profile::default()
+            },
+        ),
         Provider::Openai => {
             if let Some(inputs) = &mut profile.inputs
                 && inputs.contains(&Input::Image)

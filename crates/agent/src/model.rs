@@ -5,6 +5,7 @@ use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use reqwest::{Response, StatusCode};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use substructure::{Action, CallId, Close, Command, Outcome};
 use tokio::time::timeout;
@@ -69,6 +70,14 @@ impl Failed {
     }
 }
 
+/// A stream that ended early can be tried again.
+impl From<Error> for Failed {
+    fn from(error: Error) -> Self {
+        let retry = matches!(error, Error::Unfinished(_));
+        Failed::new(error, retry)
+    }
+}
+
 impl ModelExecutor {
     pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, http: reqwest::Client) -> Self {
         Self {
@@ -80,7 +89,7 @@ impl ModelExecutor {
 
     /// The call's request.
     async fn request(&self, run: &Run) -> Result<Request, String> {
-        let call: ModelCall = serde_json::from_value(run.body.clone()).map_err(say)?;
+        let call = ModelCall::deserialize(&run.body).map_err(say)?;
         let from = run.call.from.as_ref();
         let config = fold(run, from).await?;
         let config = config.ok_or("the path has no config")?;
@@ -137,12 +146,7 @@ impl ModelExecutor {
         let mut contents = Contents::new();
         let parts = path.iter().flat_map(|message| &message.content);
         let parts = parts.filter(|part| shown(part));
-        let hashes = parts.filter_map(|part| match part {
-            Part::Blob { hash, .. } => Some(hash),
-            Part::Text { blob, .. } => blob.as_ref(),
-            _ => None,
-        });
-        for hash in hashes {
+        for hash in parts.filter_map(Part::blob) {
             if !contents.contains_key(hash) {
                 let bytes = stored(&*self.blobs, hash).await?;
                 contents.insert(hash.clone(), bytes);
@@ -155,33 +159,16 @@ impl ModelExecutor {
     async fn try_once(&self, run: &Run, request: &Request) -> Result<Reply, Failed> {
         let llm = &request.llm;
         let response = self.send(request).await?;
-        let status = response.status();
-        if !status.is_success() {
-            let busy = status == StatusCode::REQUEST_TIMEOUT
-                || status == StatusCode::TOO_MANY_REQUESTS
-                || status.is_server_error();
-            let after = retry_after(&response);
-            let (reason, code) = failure(response).await;
-            return Err(Failed {
-                after,
-                code,
-                ..Failed::new(reason, busy)
-            });
+        if !response.status().is_success() {
+            return Err(failure(response).await);
         }
 
-        let failed = |error: Error| {
-            let retry = matches!(error, Error::Unfinished(_));
-            Failed::new(error, retry)
-        };
         let mut streamed = false;
         let read = async {
             let mut parser = Parser::new(llm.provider);
             let mut line = |line: &[u8]| -> Result<(), Failed> {
                 let line = String::from_utf8_lossy(line);
-                for delta in parser
-                    .line(line.trim_end_matches(['\r', '\n']))
-                    .map_err(failed)?
-                {
+                for delta in parser.line(line.trim_end_matches(['\r', '\n']))? {
                     let delta = serde_json::to_value(delta).map_err(|e| Failed::new(e, false))?;
                     run.host.progress(&run.session, &run.call.id, delta);
                     streamed = true;
@@ -203,7 +190,7 @@ impl ModelExecutor {
                 }
             }
             line(&buffer)?;
-            parser.finish().map_err(failed)
+            parser.finish().map_err(Failed::from)
         };
         let read = read.await;
         read.map_err(|failed| Failed {
@@ -300,20 +287,25 @@ fn retry_after(response: &Response) -> Option<Duration> {
     Some(Duration::from_secs(seconds.parse().ok()?))
 }
 
-/// The status and the provider's own error text, and its code if it is
-/// one a worker may act on.
-async fn failure(response: Response) -> (String, Option<&'static str>) {
+/// The status and the provider's own error text, its code if it is one a
+/// worker may act on, and whether and when to try again.
+async fn failure(response: Response) -> Failed {
     let status = response.status();
+    let busy = status == StatusCode::REQUEST_TIMEOUT
+        || status == StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error();
+    let after = retry_after(&response);
     let text = response.text().await.unwrap_or_default();
     let error: Value = serde_json::from_str(&text).unwrap_or_default();
     let error = &error["error"];
     let message = error["message"].as_str().unwrap_or(text.trim());
     let overflow = status == StatusCode::BAD_REQUEST && overflowed(error, message);
     let message: String = message.chars().take(500).collect();
-    (
-        format!("{status}: {message}"),
-        overflow.then_some(CONTEXT_OVERFLOW),
-    )
+    Failed {
+        after,
+        code: overflow.then_some(CONTEXT_OVERFLOW),
+        ..Failed::new(format!("{status}: {message}"), busy)
+    }
 }
 
 /// The error says the request was too long for the model's context, as

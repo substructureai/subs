@@ -187,7 +187,7 @@ impl Executor for Remote {
 fn parts(body: &Option<Value>) -> Option<Vec<Part>> {
     match body.as_ref()? {
         Value::String(text) => Some(vec![Part::text(text)]),
-        body => serde_json::from_value(body.clone()).ok(),
+        body => Vec::deserialize(body).ok(),
     }
 }
 

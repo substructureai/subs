@@ -374,9 +374,11 @@ async fn unanswered(
             continue;
         };
         if message.role != Role::Tool {
-            let calls = message.tool_calls().into_iter().map(|(id, ..)| id);
-            let calls = calls.filter(|id| !answered.iter().any(|done| done == id));
-            return Ok(calls.map(str::to_owned).collect());
+            let calls = message.content.into_iter().filter_map(|part| match part {
+                Part::ToolCall { id, .. } => Some(id),
+                _ => None,
+            });
+            return Ok(calls.filter(|id| !answered.contains(id)).collect());
         }
         answered.extend(message.tool_call_id);
     }
