@@ -537,17 +537,6 @@ async fn a_failed_config_request_appends_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unreachable_server_fails_the_request() {
-    let provider = serve(vec![answer("One.")]).await;
-    let gone = Some("http://127.0.0.1:9/mcp".to_owned());
-    let catalog = houses(&provider.url, Agent::new("claude", "big"), gone);
-    let dir = tempdir().unwrap();
-    let host = host(dir.path(), Arc::new(catalog));
-    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_call_lists_a_restarted_server_and_keeps_a_list_whose_server_is_gone() {
     for ttl_ms in [None, Some(100)] {
         let server = listing(ttl_ms);

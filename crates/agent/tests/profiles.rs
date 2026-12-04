@@ -5,10 +5,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use substructure::{BRANCH, Outcome};
-use substructure_agent::{
-    Agent, Catalog, Context, Input, Llm, Manifest, Price, Profile, Provider, Subagent, Usage,
-};
-use support::host::{SESSION, closed, delegates, host, model_closed, reply, send, text, turn_in};
+use substructure_agent::{Agent, Catalog, Input, Llm, Manifest, Price, Profile, Provider, Usage};
+use support::host::{SESSION, closed, host, model_closed, reply, send, text, turn_in};
 use support::provider::{Answer, serve};
 use support::{Changing, assert_extends, llm, tools};
 use tempfile::tempdir;
@@ -334,43 +332,4 @@ async fn a_path_keeps_its_configs_limits_until_it_reads_its_agent_again() {
     assert_eq!(tools(&sent[3]), tools(&sent[0]));
     assert_eq!(tools(&sent[4]), Vec::<&str>::new());
     assert_eq!(tools(&sent[5]), Vec::<&str>::new());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_keeps_its_callers_config() {
-    let provider = serve(vec![
-        cached("One."),
-        delegates("default", "Look."),
-        cached("Looked."),
-        cached("Done."),
-    ])
-    .await;
-    let opus = "claude-opus-5-5";
-    let block = saying(llm(Provider::Anthropic, &provider.url), opus, writing(1000));
-    let mut manifest = manifest(vec![("claude", block)]);
-    let itself = Subagent {
-        agent: "default".into(),
-        description: None,
-        context: Context::Fork,
-    };
-    let agent = Agent {
-        subagents: vec![itself],
-        ..Agent::new("claude", opus)
-    };
-    manifest.agents.insert("default".into(), agent);
-    let catalog = Changing::new(manifest);
-    let dir = tempdir().unwrap();
-    let host = host(dir.path(), catalog.clone());
-    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    change(&catalog, opus, writing(2000));
-
-    send(&host, SESSION, "two", json!("Look at it.")).await;
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-
-    let sent = provider.sent();
-    let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
-    assert_eq!(max_tokens, [1000, 1000, 1000, 1000]);
-    assert_eq!(tools(&sent[2]), tools(&sent[1]));
 }

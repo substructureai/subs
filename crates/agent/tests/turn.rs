@@ -368,44 +368,6 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_agent_changed_in_the_catalog_reaches_a_path_that_asks_and_new_sessions() {
-    let answers = ["One.", "Two.", "Three.", "New."].map(answer);
-    let provider = serve(answers.into()).await;
-    let dir = tempdir().unwrap();
-    let catalog = Changing::new(manifest(&provider.url));
-    let host = host(dir.path(), catalog.clone(), Some(Arc::new(Files)));
-    let mut updates = turn(&host, "Hi.").await;
-    closed(&mut updates, BRANCH).await;
-
-    let sonnet = agent("claude", "claude-sonnet-5", &[]);
-    catalog
-        .manifest
-        .lock()
-        .unwrap()
-        .agents
-        .insert("default".into(), sonnet);
-    send(&host, SESSION, "next", json!("Hi again.")).await;
-    closed(&mut updates, BRANCH).await;
-    let read = json!({"config": {"agent": "default"}});
-    send(&host, SESSION, "read", read).await;
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    send(&host, SESSION, "last", json!("Bye.")).await;
-    closed(&mut updates, BRANCH).await;
-    let mut fresh = turn_in(&host, "fresh", "default", json!("New?")).await;
-    closed(&mut fresh, BRANCH).await;
-
-    assert_eq!(
-        asked_for(&provider),
-        [
-            (json!("claude-opus-5-5"), json!("high")),
-            (json!("claude-opus-5-5"), json!("high")),
-            (json!("claude-sonnet-5"), json!("high")),
-            (json!("claude-sonnet-5"), json!("high")),
-        ]
-    );
-}
-
 /// The MCP server at `url` as each of `names`, and agent `default` with the
 /// tools of all of them.
 fn on_mcp(provider: &str, url: &str, names: &[&str]) -> Manifest {

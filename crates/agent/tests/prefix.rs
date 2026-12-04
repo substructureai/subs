@@ -65,13 +65,17 @@ fn thoughts(request: &Value) -> Vec<&str> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agents_new_prompt_reaches_new_branches_only() {
-    let provider = serve(vec![answer("One."), answer("Two."), answer("New.")]).await;
+async fn an_agent_changed_in_the_catalog_reaches_a_path_that_asks_and_new_sessions() {
+    let answers = ["One.", "Two.", "Three.", "New."].map(answer);
+    let provider = serve(answers.into()).await;
     let catalog = changing(&provider.url, vec![("default", agent("First."))]);
     let dir = tempdir().unwrap();
     let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
-    let edited = agent("Second.");
+    let edited = Agent {
+        model: "claude-sonnet-5".into(),
+        ..agent("Second.")
+    };
     catalog
         .manifest
         .lock()
@@ -80,6 +84,10 @@ async fn an_agents_new_prompt_reaches_new_branches_only() {
         .insert("default".into(), edited);
 
     ask(&host, &mut updates, "two", "Two?").await;
+    let read = json!({"config": {"agent": "default"}});
+    send(&host, SESSION, "read", read).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    ask(&host, &mut updates, "three", "Three?").await;
     let _fresh = ask_new(&host, "fresh", "default", "New?").await;
 
     let sent = provider.sent();
@@ -88,7 +96,20 @@ async fn an_agents_new_prompt_reaches_new_branches_only() {
     let requests = provider.requests.lock().unwrap();
     assert_extends(&requests[1], &requests[0]);
     assert_eq!(sent[0]["system"][0]["text"], "First.");
-    assert_eq!(sent[2]["system"][0]["text"], "Second.");
+    assert_eq!(sent[3]["system"][0]["text"], "Second.");
+    let asked = sent
+        .iter()
+        .map(|sent| (&sent["model"], &sent["output_config"]["effort"]));
+    let (opus, sonnet, high) = (json!(OPUS), json!("claude-sonnet-5"), json!("high"));
+    assert_eq!(
+        asked.collect::<Vec<_>>(),
+        [
+            (&opus, &high),
+            (&opus, &high),
+            (&sonnet, &high),
+            (&sonnet, &high)
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -258,8 +279,10 @@ async fn a_forked_subagent_of_another_agent_fails_the_agent_call() {
     assert!(provider.sent().is_empty());
 }
 
+/// The catalog changes the agent's prompt and its model's limits between
+/// the caller's turns.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_reasoning() {
+async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_config_and_reasoning() {
     let provider = serve(vec![
         says("T1", "One."),
         calls(
@@ -271,30 +294,36 @@ async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_reasoning() {
         says("T3", "Done."),
     ])
     .await;
-    let itself = Agent {
-        subagents: vec![forked("default")],
-        ..agent("You work.")
+    let catalog = changing(&provider.url, vec![]);
+    let set = |system: &str, max_output: u64| {
+        let itself = Agent {
+            subagents: vec![forked("default")],
+            ..agent(system)
+        };
+        let writing = Profile {
+            context: Some(1_000_000),
+            max_output: Some(max_output),
+            ..Profile::default()
+        };
+        let mut manifest = catalog.manifest.lock().unwrap();
+        manifest.agents.insert("default".into(), itself);
+        let claude = manifest.llms.get_mut("claude").unwrap();
+        claude.models.insert(OPUS.into(), writing);
     };
-    let catalog = changing(&provider.url, vec![("default", itself)]);
+    set("You work.", 1000);
     let dir = tempdir().unwrap();
     let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
-    let edited = Agent {
-        subagents: vec![forked("default")],
-        ..agent("You work hard.")
-    };
-    catalog
-        .manifest
-        .lock()
-        .unwrap()
-        .agents
-        .insert("default".into(), edited);
+    set("You work hard.", 2000);
 
     delegate(&host, &mut updates).await;
 
     let sent = provider.sent();
     assert_eq!(sent[2]["system"][0]["text"], "You work.");
     assert_eq!(thoughts(&sent[2]), ["T1"]);
+    let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
+    assert_eq!(max_tokens, [1000, 1000, 1000, 1000]);
+    assert_eq!(tools(&sent[2]), tools(&sent[1]));
     let requests = provider.requests.lock().unwrap();
     assert_extends(&requests[2], &requests[1]);
 }
