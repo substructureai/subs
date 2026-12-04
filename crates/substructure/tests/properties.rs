@@ -243,7 +243,8 @@ impl World {
     }
 
     fn new_call(&mut self, make: Make, maker: Option<&BranchName>) -> NewCall {
-        let nodes = maker.map(|maker| self.path(maker)).unwrap_or_default();
+        let path = |maker: &BranchName| support::path(&self.session, &maker.0);
+        let nodes = maker.map(path).unwrap_or_default();
         let calls = Calls::of(&self.session);
         let ids: Vec<CallId> = calls.opened.iter().map(|call| call.id.clone()).collect();
         let repeated = make.repeat.and_then(|call| pick(&ids, call));
@@ -286,10 +287,6 @@ impl World {
                 _ => None,
             });
         appended.collect()
-    }
-
-    fn path(&self, branch: &BranchName) -> Vec<NodeId> {
-        support::path(&self.session, &branch.0)
     }
 }
 

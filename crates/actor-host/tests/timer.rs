@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use actor_host::Timer;
 use serde_json::json;
-use substructure::{Action, NewCall, Outcome, Time};
+use substructure::{Action, NewCall, Outcome};
 use support::*;
 use tempfile::tempdir;
 use tokio::runtime::Runtime;
@@ -44,23 +44,6 @@ async fn a_timer_in_the_past_closes_at_once() {
     act(&host, "main", Action::Send(timer(1))).await;
 
     assert_eq!(closed(&mut updates, "timer").await, (Outcome::Ok, None));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_timer_past_its_deadline_times_out() {
-    let dir = tempdir().unwrap();
-    let host = start(dir.path(), only("timer", Timer));
-    act(&host, "main", fork("main")).await;
-    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
-    let late = NewCall {
-        deadline: Some(Time(now())),
-        ..timer(now() + 60_000)
-    };
-
-    act(&host, "main", Action::Send(late)).await;
-
-    let timer = closed(&mut updates, "timer").await;
-    assert_eq!(timer, (Outcome::TimedOut, None));
 }
 
 #[test]

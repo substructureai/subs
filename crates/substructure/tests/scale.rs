@@ -112,7 +112,7 @@ fn a_reset_reads_back_only_as_far_as_the_calls_it_made() {
 }
 
 #[test]
-fn a_long_session_costs_the_same_per_command_and_replays_in_chunks() {
+fn a_long_session_costs_the_same_per_command_and_replays_to_the_same_store() {
     let mut actor = Actor::open(Counting::default()).unwrap();
     act(&mut actor, "main", fork("main", None)).unwrap();
     let started = Instant::now();
@@ -156,6 +156,9 @@ fn a_long_session_costs_the_same_per_command_and_replays_in_chunks() {
     );
     let mut replayed = Actor::open(MemoryStore::default()).unwrap();
     replayed.replay(support::events(&actor)).unwrap();
-    assert!(replayed.store() == &store.store, "replay commits in chunks");
+    assert!(
+        replayed.store() == &store.store,
+        "replay leaves the store the commands did"
+    );
     assert!(started.elapsed() < Duration::from_secs(60));
 }

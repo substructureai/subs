@@ -16,12 +16,26 @@ use tempfile::tempdir;
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::Notify;
 
+/// The executors in a map that can change after the host starts.
+struct Later(Arc<std::sync::Mutex<Executors>>);
+
+#[async_trait::async_trait]
+impl Registry for Later {
+    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
+        self.0.lock().unwrap().get(kind).cloned()
+    }
+}
+
+/// Each call runs on the executor found when it runs, not when the host
+/// started.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
     let dir = tempdir().unwrap();
+    let executors = Arc::new(std::sync::Mutex::new(Executors::new()));
+    let later = Later(executors.clone());
+    let host = Host::start(dir.path().join("sessions.db"), later).unwrap();
     let tool = Answer(|_| Command::Act(close("tool", json!(42))));
-    let worker = CallsATool;
-    let host = start(dir.path(), tool_and_worker(tool, worker));
+    *executors.lock().unwrap() = tool_and_worker(tool, CallsATool);
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
@@ -40,33 +54,6 @@ async fn a_worker_calls_a_tool_and_closes_the_request_with_its_answer() {
     });
     let dispatched: Vec<(&str, u32)> = dispatched.collect();
     assert_eq!(dispatched, [("decide", 1), ("tool", 1), ("decide", 1)]);
-}
-
-/// The executors in a map that can change after the host starts.
-struct Later(Arc<std::sync::Mutex<Executors>>);
-
-#[async_trait::async_trait]
-impl Registry for Later {
-    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
-        self.0.lock().unwrap().get(kind).cloned()
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn each_call_runs_on_the_executor_found_when_it_runs() {
-    let dir = tempdir().unwrap();
-    let executors = Arc::new(std::sync::Mutex::new(Executors::new()));
-    let later = Later(executors.clone());
-    let host = Host::start(dir.path().join("sessions.db"), later).unwrap();
-    let tool = Answer(|_| Command::Act(close("tool", json!(42))));
-    *executors.lock().unwrap() = tool_and_worker(tool, CallsATool);
-    act(&host, "main", fork("main")).await;
-    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
-
-    act(&host, "main", Action::Send(call(BRANCH))).await;
-
-    let answer = closed(&mut updates, BRANCH).await;
-    assert_eq!(answer, (Outcome::Ok, Some(json!(42))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -264,7 +251,11 @@ async fn a_call_past_its_deadline_times_out() {
     act(&host, "main", fork("main")).await;
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
 
-    act(&host, "main", Action::Send(overdue("approval"))).await;
+    let overdue = NewCall {
+        deadline: Some(Time(1)),
+        ..call("approval")
+    };
+    act(&host, "main", Action::Send(overdue)).await;
 
     let approval = closed(&mut updates, "approval").await;
     assert_eq!(approval, (Outcome::TimedOut, None));
