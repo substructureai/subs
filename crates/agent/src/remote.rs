@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
@@ -193,10 +193,7 @@ fn parts(body: &Option<Value>) -> Option<Vec<Part>> {
 
 /// `timeout` from now, or `deadline` if sooner.
 fn by(deadline: Option<Time>, timeout: Duration) -> Instant {
-    let now = SystemTime::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_millis() as u64;
+    let now = Time::now().0;
     let left = deadline.map(|Time(at)| Duration::from_millis(at.saturating_sub(now)));
     Instant::now() + left.map_or(timeout, |left| left.min(timeout))
 }

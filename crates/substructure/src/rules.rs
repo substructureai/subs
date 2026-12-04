@@ -6,8 +6,8 @@ use crate::call::{BRANCH, DECIDE};
 use crate::ids::decision_id;
 use crate::work::{Work, children};
 use crate::{
-    Action, Branch, BranchName, Call, CallId, Close, Command, Decision, Error, Event, Fork, Id,
-    NewCall, Node, NodeId, Outcome, Refused, Reset,
+    Action, Branch, BranchName, Call, CallId, Close, Command, Error, Event, Fork, Id, NewCall,
+    Node, NodeId, Outcome, Refused, Reset,
 };
 
 impl<E> Work<'_, E> {
@@ -329,10 +329,10 @@ impl<E> Work<'_, E> {
     fn cancel_off_path(&mut self, name: &BranchName, by: Option<&CallId>) -> Result<(), Error<E>> {
         let branch = self.existing_branch(name)?;
         let tip = branch.tip.clone();
-        let made_from: Vec<(Call, NodeId)> = branch
+        let made_from: Vec<(CallId, NodeId)> = branch
             .open
             .iter()
-            .filter_map(|call| Some((call.clone(), call.from.clone()?)))
+            .filter_map(|call| Some((call.id.clone(), call.from.clone()?)))
             .collect();
         if made_from.is_empty() {
             return Ok(());
@@ -344,9 +344,9 @@ impl<E> Work<'_, E> {
             }
         }
         let path = self.back_to(tip.as_ref(), shallowest)?;
-        for (call, from) in made_from {
+        for (id, from) in made_from {
             if !path.contains(&from)
-                && let Some(call) = self.held(name, &call.id)?
+                && let Some(call) = self.held(name, &id)?
             {
                 self.close(call, Outcome::Cancelled, None, None, by)?;
             }
@@ -367,12 +367,13 @@ impl<E> Work<'_, E> {
 
     fn open_decision(&mut self, request: Call) -> Result<(), Error<E>> {
         let until = self.position();
-        let decision = Decision {
-            branch: request.branch.clone(),
-            current: request.id.clone(),
-            since: self.existing_branch(&request.branch)?.since,
-            until,
-        };
+        let since = self.existing_branch(&request.branch)?.since;
+        let body = json!({
+            "branch": request.branch.0,
+            "current": request.id.0,
+            "since": since,
+            "until": until,
+        });
         let mut step = 0;
         let id = loop {
             let id = decision_id(until, step);
@@ -394,12 +395,6 @@ impl<E> Work<'_, E> {
             trace: None,
             deadline: None,
         };
-        let body = json!({
-            "branch": decision.branch.0,
-            "current": decision.current.0,
-            "since": decision.since,
-            "until": decision.until,
-        });
         self.emit(Event::CallOpened {
             at: self.at(),
             call,

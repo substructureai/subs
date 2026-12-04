@@ -118,7 +118,7 @@ impl Store for MemoryStore {
         for event in &commit.events {
             match event {
                 Event::CallOpened { call, .. } => {
-                    assert!(self.ids.insert(Id::from(&call.id)), "{} is taken", call.id);
+                    self.ids.insert(Id::from(&call.id));
                 }
                 Event::NodeAppended { node, .. } => {
                     self.ids.insert(Id::from(&node.id));

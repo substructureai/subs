@@ -25,13 +25,6 @@ const MAX_BEHIND: usize = 1000;
 /// How many stored events a stream reads at a time.
 pub const PAGE: usize = 500;
 
-/// Stored events, then the next page's start, or none once the live feed
-/// is joined.
-pub struct Page {
-    pub updates: Updates,
-    pub next: Option<Position>,
-}
-
 pub fn numbered(since: Position, events: impl IntoIterator<Item = Event>) -> Vec<Update> {
     let numbered = events.into_iter().zip(since..);
     let numbered = numbered.map(|(event, position)| Update::Event {

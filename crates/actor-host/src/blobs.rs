@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -6,6 +5,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::runtime::Handle;
 
 use crate::store::blocking;
 use crate::{Database, StoreError};
@@ -39,13 +39,7 @@ pub enum BlobError {
     #[error("a blob is at most {0} bytes")]
     TooBig(u64),
     #[error(transparent)]
-    Store(Box<dyn Error + Send + Sync>),
-}
-
-impl From<StoreError> for BlobError {
-    fn from(error: StoreError) -> Self {
-        Self::Store(error.into())
-    }
+    Store(#[from] StoreError),
 }
 
 /// Blobs in the sessions' database, on a connection of their own: the
@@ -72,14 +66,16 @@ impl Blobs for SqliteBlobs {
         let blob = Blob::new(&bytes);
         let db = self.db.clone();
         let hash = blob.hash.clone();
-        blocking(move || lock(&db).put_blob(&hash, &bytes)).await??;
+        let runtime = Handle::try_current().map_err(StoreError::from)?;
+        blocking(&runtime, move || lock(&db).put_blob(&hash, &bytes)).await??;
         Ok(blob)
     }
 
     async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
         let db = self.db.clone();
         let hash = hash.to_owned();
-        Ok(blocking(move || lock(&db).blob(&hash)).await??)
+        let runtime = Handle::try_current().map_err(StoreError::from)?;
+        Ok(blocking(&runtime, move || lock(&db).blob(&hash)).await??)
     }
 }
 

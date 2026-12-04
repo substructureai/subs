@@ -1,4 +1,5 @@
 use std::fmt;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,13 @@ impl From<&NodeId> for Id {
 )]
 #[serde(transparent)]
 pub struct Time(pub u64);
+
+impl Time {
+    pub fn now() -> Self {
+        let since_epoch = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        Self(since_epoch.as_millis() as u64)
+    }
+}
 
 /// An index into an actor's log.
 pub type Position = usize;

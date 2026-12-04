@@ -9,7 +9,8 @@ use substructure::{
     Branch, BranchName, CallId, Commit, Event, Fenced, Id, Node, NodeId, Position, Store, Time,
 };
 use thiserror::Error;
-use tokio::task::{JoinError, spawn_blocking};
+use tokio::runtime::{Handle, TryCurrentError};
+use tokio::task::JoinError;
 
 /// One SQLite file that holds every session.
 pub struct Database(Connection);
@@ -24,14 +25,17 @@ pub enum StoreError {
     Fenced(#[from] Fenced),
     #[error(transparent)]
     Blocking(#[from] JoinError),
+    #[error(transparent)]
+    NoRuntime(#[from] TryCurrentError),
 }
 
-/// Runs `work` on tokio's blocking pool. A task waiting for it stops at
-/// the await if its runtime shuts down; the work runs to the end.
+/// Runs `work` on `runtime`'s blocking pool. A task waiting for it stops
+/// at the await if its runtime shuts down; the work runs to the end.
 pub async fn blocking<T: Send + 'static>(
+    runtime: &Handle,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, StoreError> {
-    Ok(spawn_blocking(work).await?)
+    Ok(runtime.spawn_blocking(work).await?)
 }
 
 /// The schema's versions, oldest first. `PRAGMA user_version` counts those
@@ -146,10 +150,10 @@ impl SessionStore<'_> {
             params![self.id, call.0],
             |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
         );
-        match found.optional()? {
-            Some((position, event)) => Ok(Some((position, serde_json::from_str(&event)?))),
-            None => Ok(None),
-        }
+        let found = found.optional()?;
+        found
+            .map(|(position, event)| Ok((position, serde_json::from_str(&event)?)))
+            .transpose()
     }
 
     /// Reads a query's one column of JSON.

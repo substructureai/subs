@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::{Arc, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::stream::{self, StreamExt};
@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 
 use crate::store::blocking;
-use crate::stream::{PAGE, Page, Subscribers, numbered};
+use crate::stream::{PAGE, Subscribers, numbered};
 use crate::{Database, Registry, Run, StoreError, Update, Updates};
 
 pub type Error = substructure::Error<StoreError>;
@@ -36,7 +36,7 @@ impl Host {
     /// Runs the open calls in the database at `path`, and every call that
     /// opens from now on, by the executor `executors` gives for its kind
     /// when it runs. Must be called in a tokio runtime, which every call
-    /// then runs on.
+    /// and every store read and write then runs on.
     pub fn start(
         path: impl Into<PathBuf>,
         executors: impl Registry + 'static,
@@ -47,7 +47,7 @@ impl Host {
         let host = Arc::new(Self {
             path,
             executors: Box::new(executors),
-            runtime: Handle::current(),
+            runtime: Handle::try_current()?,
             db: Arc::new(Mutex::new(db)),
             tasks: Default::default(),
             subscribers: Default::default(),
@@ -74,11 +74,10 @@ impl Host {
         let apply = move || {
             let mut actor = Actor::open(db.session(&session)).map_err(Error::Store)?;
             let at = actor.head();
-            let events = actor.apply(now(), &branch, command)?;
+            let events = actor.apply(Time::now(), &branch, command)?;
             let mut subscribers = host.subscribers();
-            for (position, event) in (at..).zip(events.iter().cloned()) {
-                let event = event.into();
-                subscribers.publish(&session, Update::Event { position, event });
+            for update in numbered(at, events.iter().cloned()) {
+                subscribers.publish(&session, update);
             }
             drop(subscribers);
             for event in &events {
@@ -86,7 +85,7 @@ impl Host {
             }
             Ok(events)
         };
-        blocking(apply).await.map_err(Error::Store)?
+        blocking(&self.runtime, apply).await.map_err(Error::Store)?
     }
 
     /// Where the session's next event will go.
@@ -147,10 +146,10 @@ impl Host {
         session: &str,
         since: Position,
     ) -> Result<Updates, StoreError> {
-        let first = self.page(session, since).await?;
+        let (first, next) = self.page(session, since).await?;
         let host = self.clone();
         let session = session.to_owned();
-        let rest = stream::unfold(first.next, move |next| {
+        let rest = stream::unfold(next, move |next| {
             let host = host.clone();
             let session = session.clone();
             async move {
@@ -158,23 +157,26 @@ impl Host {
                 let page = page.inspect_err(|error| {
                     tracing::error!(%error, session, "a stream could not read the store");
                 });
-                let page = page.ok()?;
-                Some((page.updates, page.next))
+                page.ok()
             }
         });
-        Ok(first.updates.chain(rest.flatten()).boxed())
+        Ok(first.chain(rest.flatten()).boxed())
     }
 
-    /// The stored events from `since`. A short page is the last: what was
+    /// The stored events from `since`, then the next page's start, or none
+    /// once the live feed is joined. A short page is the last: what was
     /// stored after it is read, and the live feed joined, under the lock
     /// commits publish under.
-    async fn page(self: &Arc<Self>, session: &str, since: Position) -> Result<Page, StoreError> {
+    async fn page(
+        self: &Arc<Self>,
+        session: &str,
+        since: Position,
+    ) -> Result<(Updates, Option<Position>), StoreError> {
         let until = since.saturating_add(PAGE);
         let page = self.events(session, since, until, None).await?;
         if page.len() == PAGE {
             let updates = stream::iter(numbered(since, page)).boxed();
-            let next = Some(until);
-            return Ok(Page { updates, next });
+            return Ok((updates, Some(until)));
         }
         let db = self.db.clone().lock_owned().await;
         let host = self.clone();
@@ -185,11 +187,8 @@ impl Host {
             let stored = numbered(since, page.into_iter().chain(rest));
             Ok(host.subscribers().add(&session, since, stored))
         };
-        let updates = blocking(join).await??;
-        Ok(Page {
-            updates,
-            next: None,
-        })
+        let updates = blocking(&self.runtime, join).await??;
+        Ok((updates, None))
     }
 
     /// Shows `body` to the session's subscribers. It is not stored.
@@ -217,7 +216,7 @@ impl Host {
             }
             Ok(open)
         };
-        blocking(progress).await?
+        blocking(&self.runtime, progress).await?
     }
 
     /// Runs `read` on a connection of its own.
@@ -226,7 +225,10 @@ impl Host {
         read: impl FnOnce(&Database) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         let path = self.path.clone();
-        blocking(move || read(&Database::open_read_only(&path)?)).await?
+        blocking(&self.runtime, move || {
+            read(&Database::open_read_only(&path)?)
+        })
+        .await?
     }
 
     fn subscribers(&self) -> MutexGuard<'_, Subscribers> {
@@ -336,7 +338,7 @@ impl Host {
     }
 
     async fn close_overdue_calls(self: &Arc<Self>) -> Result<(), StoreError> {
-        let overdue = self.read(|db| db.overdue_calls(now())).await?;
+        let overdue = self.read(|db| db.overdue_calls(Time::now())).await?;
         for (session, opened) in overdue {
             let Event::CallOpened { call, .. } = opened else {
                 continue;
@@ -353,11 +355,6 @@ impl Host {
 fn closes(events: &[Event], id: &CallId) -> bool {
     let closes = |event: &Event| matches!(event, Event::CallClosed { call, .. } if &call.id == id);
     events.iter().any(closes)
-}
-
-fn now() -> Time {
-    let since_epoch = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    Time(since_epoch.as_millis() as u64)
 }
 
 fn panic_message(panic: Box<dyn Any + Send>) -> String {

@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -11,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use substructure::{Action, Branch, BranchName, CallId, Command, Event, Node, NodeId, Position};
 
-use crate::{Blob, BlobError, Blobs, Error, Host, StoreError, Update};
+use crate::{Blob, BlobError, Blobs, Error, Host, Update};
 
 /// The sessions and blobs over HTTP, taking uploads of at most `max_blob`
 /// bytes. It has no auth, so whoever mounts it adds that.
@@ -44,7 +45,7 @@ async fn upload(
         Err(error @ BlobError::TooBig(_)) => {
             Err((StatusCode::PAYLOAD_TOO_LARGE, error.to_string()))
         }
-        Err(error) => Err((blob_failed(error), String::new())),
+        Err(error) => Err((failed(error), String::new())),
     }
 }
 
@@ -53,7 +54,7 @@ async fn download(
     State(blobs): State<Arc<dyn Blobs>>,
     Path(hash): Path<String>,
 ) -> Result<([(HeaderName, &'static str); 3], Vec<u8>), StatusCode> {
-    let bytes = blobs.get(&hash).await.map_err(blob_failed)?;
+    let bytes = blobs.get(&hash).await.map_err(failed)?;
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -70,7 +71,7 @@ async fn act(
     match host.apply(&session, &branch, Command::Act(action)).await {
         Ok(events) => Ok(Json(events)),
         Err(Error::Refused(refused)) => Err((StatusCode::BAD_REQUEST, refused.to_string())),
-        Err(Error::Store(error)) => Err((store_failed(error), String::new())),
+        Err(Error::Store(error)) => Err((failed(error), String::new())),
     }
 }
 
@@ -78,7 +79,7 @@ async fn branch(
     State(host): State<Arc<Host>>,
     Path((session, branch)): Path<(String, BranchName)>,
 ) -> Result<Json<Branch>, StatusCode> {
-    let branch = host.branch(&session, &branch).await.map_err(store_failed)?;
+    let branch = host.branch(&session, &branch).await.map_err(failed)?;
     branch.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
@@ -86,14 +87,14 @@ async fn head(
     State(host): State<Arc<Host>>,
     Path(session): Path<String>,
 ) -> Result<Json<Position>, StatusCode> {
-    host.head(&session).await.map(Json).map_err(store_failed)
+    host.head(&session).await.map(Json).map_err(failed)
 }
 
 async fn path(
     State(host): State<Arc<Host>>,
     Path((session, node)): Path<(String, NodeId)>,
 ) -> Result<Json<Vec<Node>>, StatusCode> {
-    let path = host.path(&session, &node).await.map_err(store_failed)?;
+    let path = host.path(&session, &node).await.map_err(failed)?;
     if path.is_empty() {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -109,7 +110,7 @@ async fn progress(
     match host.progress_if_open(&session, &call, body).await {
         Ok(true) => StatusCode::NO_CONTENT,
         Ok(false) => StatusCode::NOT_FOUND,
-        Err(error) => store_failed(error),
+        Err(error) => failed(error),
     }
 }
 
@@ -128,7 +129,7 @@ async fn events(
     let since = query.since.unwrap_or(0);
     let until = query.until.unwrap_or(Position::MAX);
     let events = host.events(&session, since, until, query.branch.as_ref());
-    events.await.map(Json).map_err(store_failed)
+    events.await.map(Json).map_err(failed)
 }
 
 #[derive(Deserialize)]
@@ -152,7 +153,7 @@ async fn stream(
         None => query.since.unwrap_or(0),
     };
     let updates = host.subscribe(&session, since).await;
-    Ok(Sse::new(updates.map_err(store_failed)?.map(server_sent)))
+    Ok(Sse::new(updates.map_err(failed)?.map(server_sent)))
 }
 
 fn server_sent(update: Update) -> Result<sse::Event, axum::Error> {
@@ -165,12 +166,7 @@ fn server_sent(update: Update) -> Result<sse::Event, axum::Error> {
     }
 }
 
-fn blob_failed(error: BlobError) -> StatusCode {
-    tracing::error!(%error, "the blob store failed");
-    StatusCode::INTERNAL_SERVER_ERROR
-}
-
-fn store_failed(error: StoreError) -> StatusCode {
+fn failed(error: impl Display) -> StatusCode {
     tracing::error!(%error, "the store failed");
     StatusCode::INTERNAL_SERVER_ERROR
 }
