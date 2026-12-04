@@ -315,7 +315,7 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     let asked = asking("What is on lines 2 and 3?", vec![notes]);
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
 
-    let answer = json!(Message::assistant("Lines two and three."));
+    let answer = finished("Lines two and three.");
     assert_eq!(
         closed(&mut updates, BRANCH).await,
         (Outcome::Ok, Some(answer))

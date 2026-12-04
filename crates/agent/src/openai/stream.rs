@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::error::ended;
 use crate::reply::arguments;
-use crate::{Delta, Error, Message, Part, Reply, Role, Stop, Usage};
+use crate::{Delta, Error, Message, Part, Reply, Stop, Usage};
 
 #[derive(Default)]
 pub struct Stream {
@@ -158,10 +158,8 @@ impl Stream {
         });
         Ok(Reply {
             message: Message {
-                role: Role::Assistant,
                 content: text.into_iter().chain(calls).collect(),
-                tool_call_id: None,
-                error: false,
+                ..Message::assistant("")
             },
             stop,
             usage,

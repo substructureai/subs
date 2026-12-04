@@ -1,8 +1,8 @@
 use actor_host::{Executor, Run};
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
-use substructure::{Command, NodeId};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use substructure::Command;
 
 use crate::error::say;
 use crate::rules::{reads_attachment, tool_result};
@@ -20,88 +20,51 @@ const LEFT_OUT: &str = "It leaves out the last steps, which made the conversatio
 /// with its branch's agent's, read with an `agent` call; a forked one has
 /// its caller's. Nothing else reads an agent but a `config` request that
 /// names one, or a model, so a catalog edit or an MCP server's new tools
-/// reach a path only when asked.
+/// reach a path only when asked. It keeps no branch state: all it decides
+/// from is on the path.
 pub struct Worker(pub Toolbox);
-
-/// The default worker's state on a branch.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct State {
-    /// The base64 bytes of the images and PDFs its path has shown, which a
-    /// forked subagent's path holds too.
-    pub shown: u64,
-    /// 0 for a branch asked from outside, else one below its caller's.
-    pub depth: u64,
-    /// The handles of the detached subagents it started whose answers it
-    /// has not had.
-    pub working: Vec<String>,
-    /// The tokens its last model call used, input, cache and output; 0
-    /// once it is compacted.
-    pub used: u64,
-    /// The node its last answered model call was made from, whose path is
-    /// known to fit the model's context; none once it is compacted.
-    pub fits: Option<NodeId>,
-    /// Since it was last compacted, the tokens its first model call used,
-    /// or 0 before that call; none if it never was.
-    pub compacted: Option<u64>,
-    /// Others', such as a remote worker's built on this one, kept as they
-    /// are.
-    #[serde(flatten)]
-    pub other: Map<String, Value>,
-}
 
 impl Worker {
     /// A request with a `config` body changes the path's config, one with
-    /// a `compact` body asks for a summary, and any other is a turn. A new
-    /// branch takes its depth and what it counts as shown from its first
-    /// request, as a subagent's says. Refused if the branch's state can't
-    /// be read.
+    /// a `compact` body asks for a summary, and any other is a turn.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
-        let mut state = match &turn.branch.state {
-            Some(kept) => State::deserialize(kept)
-                .map_err(|error| format!("the branch's state can't be read: {error}"))?,
-            None => State {
-                shown: turn
-                    .request
-                    .as_ref()
-                    .map_or(0, |r| r["shown"].as_u64().unwrap_or(0)),
-                depth: turn.depth(),
-                ..State::default()
-            },
-        };
         let mut actions = Actions::new(&turn);
         if let Some(request) = &turn.request {
             if summarises(request) {
                 actions = summarise(&turn);
             } else if let Some(change) = request.get("config") {
-                let changed = self.change(run, &turn, &mut actions, change, state.depth);
-                if let Err(reason) = changed.await {
+                if let Err(reason) = self.change(run, &turn, &mut actions, change).await {
                     actions.fail(reason);
                 }
-            } else if let Some(config) = self.config(run, &turn, &mut actions, state.depth).await? {
-                self.turn(run, &turn, &mut actions, &config, &mut state)
-                    .await?
+            } else if let Some(config) = self.config(run, &turn, &mut actions).await? {
+                self.turn(run, &turn, &mut actions, &config).await?
             }
         }
-        actions.state = Some(json!(state));
         Ok(actions)
     }
 
-    /// The config of the turn's path; with none, its branch's agent's for
-    /// `depth`, read with an `agent` call and appended whole. None while it
-    /// is read.
+    /// The config of the turn's path; with none, its branch's agent's at
+    /// the request's `depth`, or 0, read with an `agent` call and appended
+    /// whole. A request whose `depth` the path's config does not have, a
+    /// forked subagent's, appends it as an update. None while it is read.
     pub async fn config(
         &self,
         run: &Run,
         turn: &Turn,
         actions: &mut Actions,
-        depth: u64,
     ) -> Result<Option<Config>, String> {
-        if let Some(config) = fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await? {
+        let depth = turn.request.as_ref().and_then(|r| r["depth"].as_u64());
+        if let Some(mut config) = fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await? {
+            if let Some(depth) = depth.filter(|depth| *depth != config.depth) {
+                self.0
+                    .configure(actions, &json!({ "depth": depth }), false)
+                    .await?;
+                config.depth = depth;
+            }
             return Ok(Some(config));
         }
-        let read = json!({"agent": turn.branch.worker, "depth": depth});
+        let read = json!({"agent": turn.branch.worker, "depth": depth.unwrap_or(0)});
         let Some((hash, config)) = self.0.read_agent(turn, actions, read).await? else {
             return Ok(None);
         };
@@ -110,7 +73,7 @@ impl Worker {
     }
 
     /// Proposes what the `config` request `change` asks, and finishes it.
-    /// An agent it names is read for `depth` with an `agent` call, and
+    /// An agent it names is read at the path's depth with an `agent` call, and
     /// appended whole, as is the branch's agent's on a path with no config;
     /// the rest is an update of the path's config. An `llm` or `model` is
     /// read for the path's agent, and the update takes the `limits` and
@@ -125,7 +88,6 @@ impl Worker {
         turn: &Turn,
         actions: &mut Actions,
         change: &Value,
-        depth: u64,
     ) -> Result<(), String> {
         let mut update = change.as_object().cloned().ok_or("a config is an object")?;
         let named = match update.remove("agent") {
@@ -136,6 +98,8 @@ impl Worker {
         if update.contains_key("limits") {
             return Err("limits are the model's, read with it".into());
         }
+        let path = fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await?;
+        let depth = path.as_ref().map_or(0, |path| path.depth);
         let name = named.as_deref().unwrap_or(&turn.branch.worker);
         let mut read = json!({"agent": name, "depth": depth});
         for key in ["llm", "model"] {
@@ -154,7 +118,6 @@ impl Worker {
         if let Some(tool) = tools.iter().chain(&deferred).flatten().find(|t| !theirs(t)) {
             return Err(format!("tool {} is not a client's", tool.name));
         }
-        let path = fold(run, self.0.blobs(), turn.branch.tip.as_ref()).await?;
         let switch = update.contains_key("llm") || update.contains_key("model");
         let (full, base) = match path {
             Some(path) if named.is_none() && !switch => (None, path),
@@ -203,29 +166,23 @@ impl Worker {
         Ok(())
     }
 
-    /// Appends the request and asks the model; appends each tool result as
-    /// it closes, a waited subagent's answer included; follows the model's
-    /// answer with the tools of `config`, the path's, starting subagents as
-    /// `state` says; and asks the model again whenever the request is left
-    /// idle. A request first answers the tool calls an
-    /// earlier one left open, and a detached subagent's answer is its
-    /// subagent's no longer working. What is shown adds to `state.shown`.
+    /// Appends the request and asks the model; appends each tool result
+    /// as it closes, a waited subagent's answer included; follows the
+    /// model's answer, with its `tokens`, with the tools of `config`, the
+    /// path's; and asks the model again whenever the request is left idle.
+    /// A request first answers the tool calls an earlier one left open.
     ///
     /// It compacts the branch instead of asking the model when
-    /// [`Config::compacts`] says so after the last call, and when a call
-    /// fails as too long: it asks for a summary of the path to the tip, or
-    /// after an overflow to the node the last answered call was made from,
-    /// whose request fit; with none since the last compaction, the request
-    /// fails. Then it starts the branch again from `config`, whole, the
-    /// summary, the path's files, named, and the request's message if the
-    /// path ends with it.
+    /// [`Config::compacts`] says so of the path, and when a call fails as
+    /// too long, or else the request fails. Then it starts the branch
+    /// again from `config`, whole, the summary, the path's files, named,
+    /// and the request's message if the path ends with it.
     pub async fn turn(
         &self,
         run: &Run,
         turn: &Turn,
         actions: &mut Actions,
         config: &Config,
-        state: &mut State,
     ) -> Result<(), String> {
         let Some(request) = &turn.request else {
             return Ok(());
@@ -233,37 +190,28 @@ impl Worker {
         let call = &ModelCall {
             cache_key: Some(run.session.clone()),
         };
+        let attach = |message| self.0.attach(message, |file| config.not_shown(file));
         if !turn.model_asked() && !turn.compacted() {
             for id in &turn.unanswered {
                 let ended = "The request ended before this call did.";
                 actions.append(&Message::failed(id, ended));
             }
-            let handle = &request["subagent"]["handle"];
-            state.working.retain(|working| handle != working.as_str());
             match user(request) {
-                Ok(message) => {
-                    let shown = &mut state.shown;
-                    let message = self.0.attach(message, |file| config.not_shown(file, shown));
-                    actions.append(&message.await?);
-                }
+                Ok(message) => actions.append(&attach(message).await?),
                 Err(reason) => actions.fail(reason),
             }
         }
         let agent = &turn.branch.worker;
         for closed in &turn.closed {
-            if let Some(usage) = closed.usage() {
-                state.used = usage.total();
-                state.fits = closed.call.from.clone();
-                if state.compacted == Some(0) {
-                    state.compacted = Some(state.used);
-                }
-            }
             match (closed.answer(), closed.summary(), tool_result(closed)) {
-                (Some(Ok(answer)), ..) => self.0.follow(actions, &answer, config, state).await?,
-                (Some(Err(reason)), ..) if closed.overflowed() => match state.fits.clone() {
-                    Some(fits) => actions.compact(agent, call, SUMMARISE, Some(fits)),
-                    None => actions.fail(reason),
-                },
+                (Some(Ok(answer)), ..) => self.0.follow(run, actions, &answer, config).await?,
+                (Some(Err(reason)), ..) if closed.overflowed() => {
+                    let nodes = actions.nodes(run).await?;
+                    match config.compacts(&nodes, true) {
+                        Some(at) => actions.compact(agent, call, SUMMARISE, Some(at)),
+                        None => actions.fail(reason),
+                    }
+                }
                 (Some(Err(reason)), ..) | (_, Some(Err(reason)), _) => actions.fail(reason),
                 (_, Some(Ok(summary)), _) => {
                     let mut summary = format!("The conversation so far, in summary:\n\n{summary}");
@@ -276,36 +224,25 @@ impl Worker {
                     actions.reset(None);
                     self.0.configure(actions, config, true).await?;
                     actions.append(&summary.await?);
-                    state.shown = 0;
-                    state.used = 0;
-                    state.fits = None;
-                    state.compacted = Some(0);
                     // A path that ends with a user's message ends with the
                     // request's, attached again on the new root.
                     if last.is_some() {
-                        let shown = &mut state.shown;
-                        let message = self
-                            .0
-                            .attach(user(request)?, |file| config.not_shown(file, shown));
-                        actions.append(&message.await?);
+                        actions.append(&attach(user(request)?).await?);
                     }
                 }
                 (_, _, Some(result)) if reads_attachment(closed) => actions.append(&result),
-                (_, _, Some(result)) => {
-                    let shown = &mut state.shown;
-                    let result = self.0.attach(result, |file| config.not_shown(file, shown));
-                    actions.append(&result.await?);
-                }
+                (_, _, Some(result)) => actions.append(&attach(result).await?),
                 _ => {}
             }
         }
-        for result in actions.answer_waits(&turn.queued, state) {
-            let shown = &mut state.shown;
-            let result = self.0.attach(result, |file| config.not_shown(file, shown));
-            actions.append(&result.await?);
+        for result in actions.answer_waits(&turn.queued) {
+            actions.append(&attach(result).await?);
         }
-        if actions.idle() && config.compacts(state.used, state.compacted) {
-            actions.compact(agent, call, SUMMARISE, actions.tip());
+        if actions.idle() {
+            let nodes = actions.nodes(run).await?;
+            if let Some(at) = config.compacts(&nodes, false) {
+                actions.compact(agent, call, SUMMARISE, Some(at));
+            }
         }
         actions.ask_if_idle(call);
         config.clamp(&mut actions.list);

@@ -15,8 +15,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Call, Command, Fork, NodeId, Outcome};
 use substructure_agent::{
     AGENT, Actions, Agent, AgentExecutor, Catalog, Config, Context, Manifest, McpExecutor,
-    McpServer, Message, Mode, ModelCall, Profile, Provider, Subagent, Turn, Worker, command, fold,
-    user,
+    McpServer, Mode, ModelCall, Profile, Provider, Subagent, Turn, Worker, command, fold, user,
 };
 use support::host::*;
 use support::mcp::Changes;
@@ -142,10 +141,7 @@ async fn a_paths_config_survives_a_restart_with_no_branch_state() {
     let sent = provider.sent();
     assert_eq!(sent[1]["system"], sent[0]["system"]);
     let branch = host.branch(SESSION, &"main".into()).await.unwrap().unwrap();
-    let state = branch.state.unwrap();
-    for field in ["config", "settings", "rules"] {
-        assert!(state.get(field).is_none(), "{state}");
-    }
+    assert_eq!(branch.state, None);
     let events = host
         .events(SESSION, 0, substructure::Position::MAX, None)
         .await
@@ -218,7 +214,7 @@ async fn a_worker_edits_a_subagents_proposed_config_and_its_request_uses_it() {
     let mut updates = turn_in(&host, SESSION, "default", json!("Look.")).await;
     loop {
         let (outcome, body) = closed(&mut updates, BRANCH).await;
-        if body == Some(json!(Message::assistant("Done."))) {
+        if body.is_some_and(|body| body["content"][0]["text"] == "Done.") {
             assert_eq!(outcome, Outcome::Ok);
             break;
         }

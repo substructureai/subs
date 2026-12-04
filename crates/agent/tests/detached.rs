@@ -119,6 +119,14 @@ async fn events(host: &Host) -> Vec<Event> {
     host.events(SESSION, 0, head, None).await.unwrap()
 }
 
+/// Wait `id`'s result: subagent `handle`'s answer, "Two papers.".
+fn waited(handle: &str, id: &str) -> Message {
+    Message {
+        subagent: Some(handle.into()),
+        ..Message::tool(id, "Two papers.")
+    }
+}
+
 fn text(message: &Message) -> &str {
     match &message.content[0] {
         Part::Text { text, .. } => text,
@@ -175,10 +183,7 @@ async fn a_wait_is_answered_by_the_answer_and_merges_it() {
 
     assert_eq!(answered(&mut updates).await, Outcome::Ok);
     assert_eq!(ended(&mut updates).await, Outcome::Ok);
-    assert_eq!(
-        path(&host, SESSION).await[4],
-        Message::tool("w1", "Two papers.")
-    );
+    assert_eq!(path(&host, SESSION).await[4], waited(&handle, "w1"));
     assert_eq!(live.sent(LEAD).len(), 3);
     let merged = events(&host).await.into_iter().any(|event| {
         matches!(event, Event::CallClosed { call, by: Some(_), .. } if answer_to_main(&call))
@@ -207,10 +212,7 @@ async fn a_wait_for_an_answer_already_queued_is_answered_at_once() {
 
     let wait = opened(&mut updates, WAIT).await;
     assert_eq!(ended(&mut updates).await, Outcome::Ok);
-    assert_eq!(
-        path(&host, SESSION).await[4],
-        Message::tool("w1", "Two papers.")
-    );
+    assert_eq!(path(&host, SESSION).await[4], waited(&handle, "w1"));
     let closed_at_once = events(&host).await.into_iter().any(|event| {
         matches!(&event, Event::CallClosed { call, outcome: Outcome::Ok, by: Some(_), .. } if call.id == wait.id)
     });
@@ -388,8 +390,8 @@ async fn two_waits_for_one_handle_are_both_answered() {
 
     assert_eq!(ended(&mut updates).await, Outcome::Ok);
     let path = path(&host, SESSION).await;
-    assert_eq!(path[4], Message::tool("w1", "Two papers."));
-    assert_eq!(path[5], Message::tool("w2", "Two papers."));
+    assert_eq!(path[4], waited(&handle, "w1"));
+    assert_eq!(path[5], waited(&handle, "w2"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2,21 +2,23 @@ use actor_host::Run;
 use serde::Serialize;
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, BranchName, Call, CallId, Close, Command, Fork, NewCall, NodeId, Outcome, Reset,
+    Action, BRANCH, BranchName, Call, CallId, Close, Command, Fork, NewCall, Node, NodeId, Outcome,
+    Reset,
 };
 use uuid::Uuid;
 
 use super::said;
-use crate::{CALL_TOOL, Config, Context, MODEL, Message, ModelCall, State, Tool, Turn, WAIT};
+use crate::error::say;
+use crate::{CALL_TOOL, Config, Context, MODEL, Message, ModelCall, Tool, Turn, WAIT};
 
-/// A decision's actions for its request, and the state to pass on. Each
-/// call is made from the branch's tip, as the appends before it move it.
+/// A decision's actions for its request. Each call is made from the
+/// branch's tip, as the appends before it move it.
 pub struct Actions {
     pub list: Vec<Action>,
-    /// The branch's state from now on; none keeps it as it is.
-    pub state: Option<Value>,
     branch: BranchName,
     request: CallId,
+    /// The branch's tip before the decision.
+    start: Option<NodeId>,
     tip: Option<NodeId>,
     /// The branch a detached subagent answers.
     reply_to: Option<BranchName>,
@@ -32,9 +34,9 @@ impl Actions {
         let in_flight = turn.in_flight().into_iter();
         Self {
             list: Vec::new(),
-            state: None,
             branch: turn.branch.name.clone(),
             request: turn.id.clone(),
+            start: turn.branch.tip.clone(),
             tip: turn.branch.tip.clone(),
             reply_to: reply_to.map(BranchName::from),
             in_flight: in_flight
@@ -76,6 +78,34 @@ impl Actions {
     /// appends so far move it.
     pub fn tip(&self) -> Option<NodeId> {
         self.tip.clone()
+    }
+
+    /// The nodes on the path to the tip, as the appends and resets so far
+    /// move it, in `run`'s session.
+    pub async fn nodes(&self, run: &Run) -> Result<Vec<Node>, String> {
+        let path = async |tip: Option<&NodeId>| match tip {
+            Some(tip) => run.host.path(&run.session, tip).await.map_err(say),
+            None => Ok(Vec::new()),
+        };
+        let mut nodes = path(self.start.as_ref()).await?;
+        for action in &self.list {
+            match action {
+                Action::Append { node, body } => nodes.push(Node {
+                    id: node.clone(),
+                    parent: nodes.last().map(|last| last.id.clone()),
+                    body: body.clone(),
+                    depth: nodes.len(),
+                }),
+                Action::Reset(Reset { tip, .. }) => {
+                    match nodes.iter().position(|node| Some(&node.id) == tip.as_ref()) {
+                        Some(at) => nodes.truncate(at + 1),
+                        None => nodes = path(tip.as_ref()).await?,
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(nodes)
     }
 
     /// Points the branch at node `tip`, or at none, so the next append
@@ -151,12 +181,11 @@ impl Actions {
     /// Runs the subagent of `config` that `arguments` name, or else the one
     /// `tool` is named after, for the model's tool call `id`, on a new
     /// branch: an empty root, or for a forked one, at node `at`, whose
-    /// config it keeps. It is sent the tool call, its depth, one below
-    /// `state`'s, and what its path has shown: `state.shown` for a forked
-    /// one, else 0. A blocking one is called. A detached one is sent this
-    /// branch as `reply_to`, its handle, the branch's name, is added to
-    /// `state.working`, and a tool result naming it is appended at once. At
-    /// `config`'s `max_depth` none starts, and the result says so.
+    /// config it keeps. It is sent the tool call and its depth, one below
+    /// `config`'s. A blocking one is called. A detached one is sent this
+    /// branch as `reply_to`, and a tool result naming its handle, the
+    /// branch's name, is appended at once, with the handle as `subagent`.
+    /// At `config`'s `max_depth` none starts, and the result says so.
     pub fn run_subagent(
         &mut self,
         tool: &Tool,
@@ -164,63 +193,76 @@ impl Actions {
         arguments: &Value,
         at: Option<NodeId>,
         config: &Config,
-        state: &mut State,
     ) {
         let name = arguments["agent"].as_str().unwrap_or(&tool.name);
         let Some(subagent) = config.subagents.iter().find(|sub| sub.agent == name) else {
             return self.append(&Message::failed(id, format!("no subagent is named {name}")));
         };
         let max_depth = config.max_depth;
-        if state.depth >= max_depth {
+        if config.depth >= max_depth {
             let refused = format!("{name} can't start: the depth limit, {max_depth}, is reached");
             return self.append(&Message::failed(id, refused));
         }
         let handle = BranchName(Uuid::new_v4().to_string());
-        let forked = subagent.context == Context::Fork;
         self.list.push(Action::Fork(Fork {
             branch: handle.clone(),
-            tip: at.filter(|_| forked),
+            tip: at.filter(|_| subagent.context == Context::Fork),
             worker: subagent.agent.clone(),
         }));
         let mut body = json!({
             "name": tool.name,
             "arguments": arguments,
             "tool_call_id": id,
-            "depth": state.depth + 1,
-            "shown": if forked { state.shown } else { 0 },
+            "depth": config.depth + 1,
         });
         if !subagent.detached(arguments) {
             return self.call_on(handle, BRANCH, body, self.tip.clone());
         }
         body["reply_to"] = json!(self.branch);
         self.send(handle.clone(), body);
-        state.working.push(handle.0.clone());
         let started = format!(
             "{name} is working on it as {handle}. Its answer will come as a message, \
              or call {WAIT} with handle {handle} to wait for it."
         );
-        self.append(&Message::tool(id, started));
+        self.append(&Message {
+            subagent: Some(handle.0),
+            ..Message::tool(id, started)
+        });
     }
 
     /// Waits for the detached subagent `arguments.handle` names, if it is
-    /// in `state.working`. Otherwise the result fails at once.
-    pub fn wait(&mut self, tool: &Tool, id: &str, arguments: &Value, state: &State) {
+    /// working: the tool result that started it is the only node on the
+    /// path, in `run`'s session, that names it. Otherwise the result fails
+    /// at once.
+    pub async fn wait(
+        &mut self,
+        run: &Run,
+        tool: &Tool,
+        id: &str,
+        arguments: &Value,
+    ) -> Result<(), String> {
         let handle = arguments["handle"].as_str().unwrap_or_default();
-        if state.working.iter().any(|working| working == handle) {
-            return self.run_tool(tool, id, arguments);
+        let nodes = self.nodes(run).await?;
+        let mut naming = nodes.iter().filter(|node| node.body["subagent"] == handle);
+        let started = naming
+            .next()
+            .is_some_and(|node| node.body["role"] == "tool");
+        if started && naming.next().is_none() {
+            self.run_tool(tool, id, arguments);
+            return Ok(());
         }
         let unknown = format!(
             "No subagent {handle} is working: its answer has come already, or there is none."
         );
         self.append(&Message::failed(id, unknown));
+        Ok(())
     }
 
     /// Answers every `wait` in flight whose subagent's answer waits in
     /// `queued`, the branch's queue: closes each such `wait` with the
-    /// answer's text, closes the answer's request, merged into them, and
-    /// takes the handle out of `state.working`. Returns each wait's tool
-    /// result, to append.
-    pub fn answer_waits(&mut self, queued: &[(Call, Value)], state: &mut State) -> Vec<Message> {
+    /// answer's text, and closes the answer's request, merged into them.
+    /// Returns each wait's tool result, naming the handle, to append.
+    pub fn answer_waits(&mut self, queued: &[(Call, Value)]) -> Vec<Message> {
         let mut results = Vec::new();
         for (request, answer) in queued {
             let answer = &answer["subagent"];
@@ -248,14 +290,17 @@ impl Actions {
                 }));
                 self.in_flight.retain(|(_, call, _)| call != &wait);
                 let id = body["tool_call_id"].as_str().unwrap_or_default();
-                results.push(match ok {
+                let result = match ok {
                     true => Message::tool(id, &said),
                     false => Message::failed(id, &said),
+                };
+                results.push(Message {
+                    subagent: Some(handle.to_owned()),
+                    ..result
                 });
             }
             let merged = Close::new(request.id.clone(), Outcome::Ok);
             self.list.push(Action::Close(merged));
-            state.working.retain(|working| working != handle);
         }
         results
     }
@@ -328,7 +373,7 @@ pub fn command(run: &Run, decided: Result<Actions, String>) -> Command {
         Ok(actions) => Command::Decide {
             call: run.call.id.clone(),
             actions: actions.list,
-            state: actions.state,
+            state: None,
         },
         Err(reason) => {
             let failed = Close::failed(run.call.id.clone(), reason, None);

@@ -101,7 +101,8 @@ pub async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
     host.apply(session, &"main".into(), send).await.unwrap();
 }
 
-/// The messages on `main` in `session`, without its config nodes.
+/// The messages on `main` in `session`, without its config nodes, and
+/// with no answer's `tokens`.
 pub async fn path(host: &Host, session: &str) -> Vec<Message> {
     let tip = host
         .branch(session, &"main".into())
@@ -111,8 +112,12 @@ pub async fn path(host: &Host, session: &str) -> Vec<Message> {
         .tip;
     let path = host.path(session, &tip.unwrap()).await.unwrap().into_iter();
     let messages = path.filter(|node| node.body.get("config").is_none());
+    let messages = messages.map(|node| serde_json::from_value(node.body).unwrap());
     messages
-        .map(|node| serde_json::from_value(node.body).unwrap())
+        .map(|message| Message {
+            tokens: None,
+            ..message
+        })
         .collect()
 }
 
@@ -149,6 +154,15 @@ pub async fn closed(updates: &mut Updates, kind: &str) -> (Outcome, Option<Value
             return (outcome, body);
         }
     }
+}
+
+/// The close body of a request [`answer`]ed with `text`: the answer, with
+/// the 15 tokens it used.
+pub fn finished(text: &str) -> Value {
+    json!(Message {
+        tokens: Some(15),
+        ..Message::assistant(text)
+    })
 }
 
 pub fn answer(text: &str) -> Answer {

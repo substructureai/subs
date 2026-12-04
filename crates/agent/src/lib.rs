@@ -74,4 +74,4 @@ pub use subagent::{Context, Mode, Subagent, SubagentTools, WAIT, subagent_tools}
 pub use toolbox::Toolbox;
 pub use turn::{Actions, Closed, Turn, command, path, said, summarises, user};
 pub use units::size;
-pub use worker::{State, Worker};
+pub use worker::Worker;

@@ -180,16 +180,6 @@ impl Turn {
         self.made.iter().any(|(_, body)| summarises(body))
     }
 
-    /// How deep the branch is: the `depth` its request was called with,
-    /// as a subagent's is, or 0.
-    pub fn depth(&self) -> u64 {
-        let depth = self
-            .request
-            .as_ref()
-            .and_then(|request| request["depth"].as_u64());
-        depth.unwrap_or(0)
-    }
-
     fn in_flight(&self) -> Vec<(Call, Value)> {
         let made = self.made.iter();
         let open = made.filter(|(call, _)| !self.ended.contains(&call.id));
@@ -203,7 +193,8 @@ impl Closed {
         reason(&self.result)
     }
 
-    /// A model call's answer, or why it has none. None for any other call.
+    /// A model call's answer, with the `tokens` it used, or why it has
+    /// none. None for any other call.
     pub fn answer(&self) -> Option<Result<Message, String>> {
         if self.call.kind != MODEL {
             return None;
@@ -211,7 +202,10 @@ impl Closed {
         if self.outcome != Outcome::Ok {
             return Some(Err(reason(&self.result)));
         }
-        let answer = serde_json::from_value(self.result.clone());
+        let answer = Message::deserialize(&self.result).map(|answer| Message {
+            tokens: self.usage().map(|usage| usage.total()),
+            ..answer
+        });
         Some(answer.map_err(|_| "the model's answer is unreadable".into()))
     }
 
@@ -258,10 +252,9 @@ impl Closed {
             return Some(Message::failed(id, refused));
         }
         Some(Message {
-            role: Role::Tool,
             content,
-            tool_call_id: Some(id.to_owned()),
             error: failed,
+            ..Message::tool(id, "")
         })
     }
 }
@@ -303,7 +296,8 @@ pub async fn path(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Message>, Strin
 }
 
 /// A request as a user message: its text, a subagent call's task, a
-/// detached subagent's answer, or a user message of text and files.
+/// detached subagent's answer, naming its handle, or a user message of
+/// text and files.
 pub fn user(request: &Value) -> Result<Message, String> {
     if let Value::String(text) = request {
         return Ok(Message::user(text));
@@ -311,10 +305,14 @@ pub fn user(request: &Value) -> Result<Message, String> {
     if let Some(result) = request.get("subagent") {
         let handle = result["handle"].as_str().unwrap_or_default();
         let text = result["text"].as_str().unwrap_or_default();
-        return Ok(Message::user(match result["outcome"] == "ok" {
+        let said = match result["outcome"] == "ok" {
             true => format!("Subagent {handle} finished:\n\n{text}"),
             false => format!("Subagent {handle} failed: {text}"),
-        }));
+        };
+        return Ok(Message {
+            subagent: Some(handle.to_owned()),
+            ..Message::user(said)
+        });
     }
     if request.get("tool_call_id").is_some() {
         let task = request["arguments"]["task"].as_str();
@@ -324,6 +322,7 @@ pub fn user(request: &Value) -> Result<Message, String> {
         Ok(message)
             if message.role == Role::User
                 && message.tool_call_id.is_none()
+                && message.subagent.is_none()
                 && !message.error
                 && message.content.iter().all(text_or_file) =>
         {

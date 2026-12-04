@@ -124,10 +124,7 @@ async fn a_turn_calls_two_tools_and_answers() {
 
     let (outcome, body) = closed(&mut updates, BRANCH).await;
     assert_eq!(outcome, Outcome::Ok);
-    assert_eq!(
-        body,
-        Some(serde_json::to_value(Message::assistant("Both are small.")).unwrap())
-    );
+    assert_eq!(body, Some(finished("Both are small.")));
     let path = path(&host, SESSION).await;
     let roles: Vec<Role> = path.iter().map(|m| m.role).collect();
     use Role::*;
@@ -213,8 +210,7 @@ async fn a_request_sent_during_a_turn_runs_after_it() {
     closed(&mut updates, substructure::DECIDE).await;
     gate.notify_one();
 
-    let one = serde_json::to_value(Message::assistant("one")).unwrap();
-    let two = serde_json::to_value(Message::assistant("two")).unwrap();
+    let (one, two) = (finished("one"), finished("two"));
     assert_eq!(closed(&mut updates, BRANCH).await, (Outcome::Ok, Some(one)));
     assert_eq!(closed(&mut updates, BRANCH).await, (Outcome::Ok, Some(two)));
 }
@@ -661,31 +657,6 @@ async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
             json!("File song.mp3 (audio/mpeg, 3 bytes) is not shown."),
         ]
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn files_shown_on_a_branch_leave_room_in_what_the_model_takes() {
-    let provider = serve(vec![answer("One."), answer("Two.")]).await;
-    let dir = tempdir().unwrap();
-    let host = host(
-        dir.path(),
-        Arc::new(manifest(&provider.url)),
-        Some(Arc::new(Files)),
-    );
-    let pdf = [b"%PDF-".to_vec(), vec![b'.'; 20_000_000 - 5]].concat();
-    let one = attach(dir.path(), &pdf, "application/pdf", "one.pdf").await;
-    let two = attach(dir.path(), &pdf, "application/pdf", "two.pdf").await;
-
-    let mut updates = turn_in(&host, SESSION, "default", asking("Read it.", vec![one])).await;
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    send(&host, SESSION, "next", asking("And this?", vec![two])).await;
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-
-    let sent = provider.sent();
-    assert_eq!(sent[0]["messages"][0]["content"][1]["type"], "document");
-    assert_eq!(sent[1]["messages"][0]["content"][1]["type"], "document");
-    let named = "File two.pdf (application/pdf, 20000000 bytes) is not shown.";
-    assert_eq!(sent[1]["messages"][2]["content"][1]["text"], named);
 }
 
 /// A tool call reading `arguments`, as the `index`th block.

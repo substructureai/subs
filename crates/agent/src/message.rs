@@ -15,6 +15,14 @@ pub struct Message {
     /// The tool call failed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub error: bool,
+    /// An answer's: the tokens its model call used, input, cache and
+    /// output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// The handle of the detached subagent it started, on the tool result
+    /// that says so, or whose answer it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
 }
 
 impl Message {
@@ -69,6 +77,8 @@ impl Message {
             content: vec![Part::text(text)],
             tool_call_id: None,
             error: false,
+            tokens: None,
+            subagent: None,
         }
     }
 }

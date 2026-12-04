@@ -3,13 +3,12 @@ mod support;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use actor_host::{Executor, Run, Update, Updates};
-use async_trait::async_trait;
+use actor_host::{Update, Updates};
 use serde_json::{Value, json};
-use substructure::{BRANCH, Command, Event, Outcome};
+use substructure::{BRANCH, Event, Outcome};
 use substructure_agent::{
-    Agent, Catalog, Context, Input, Llm, MODEL, Manifest, Mode, Price, Profile, Provider, State,
-    Subagent, Usage, Worker,
+    Agent, Catalog, Context, Input, Llm, MODEL, Manifest, Mode, Price, Profile, Provider, Subagent,
+    Usage, Worker,
 };
 use support::host::{SESSION, closed, delegates, host_with, next, send, turn_in};
 use support::provider::{Answer, serve};
@@ -413,67 +412,4 @@ async fn a_forked_subagent_keeps_its_callers_config() {
     let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
     assert_eq!(max_tokens, [1000, 1000, 1000, 1000]);
     assert_eq!(tools(&sent[2]), tools(&sent[1]));
-}
-
-#[test]
-fn a_kept_state_holds_no_config_and_reads_fields_it_does_not_know() {
-    let state = State {
-        depth: 1,
-        working: vec!["h1".into()],
-        ..State::default()
-    };
-    let saved = serde_json::to_value(&state).unwrap();
-    assert_eq!(serde_json::from_value::<State>(saved).unwrap(), state);
-
-    let later = json!({
-        "depth": 2,
-        "working": ["h1"],
-        "rules": {"max_depth": 2},
-    });
-    let state: State = serde_json::from_value(later).unwrap();
-    assert_eq!((state.depth, state.working), (2, vec!["h1".to_owned()]));
-    assert_eq!(state.other["rules"], json!({"max_depth": 2}));
-}
-
-/// The default worker, whose every state it spoils.
-struct Spoils(Worker);
-
-#[async_trait]
-impl Executor for Spoils {
-    async fn run(&self, run: Run) -> Command {
-        match self.0.run(run).await {
-            Command::Decide { call, actions, .. } => Command::Decide {
-                call,
-                actions,
-                state: Some(json!({"depth": "two"})),
-            },
-            failed => failed,
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_state_that_cant_be_read_fails_the_decision() {
-    let provider = serve(vec![cached("One.")]).await;
-    let mut manifest = manifest(vec![("claude", llm(Provider::Anthropic, &provider.url))]);
-    let agent = Agent::new("claude", "claude-opus-5-5");
-    manifest.agents.insert("default".into(), agent);
-    let dir = tempdir().unwrap();
-    let host = host_with(
-        dir.path(),
-        Arc::new(manifest),
-        |toolbox| Arc::new(Spoils(Worker(toolbox))),
-        Vec::new(),
-    );
-
-    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
-
-    let (outcome, reason) = closed(&mut updates, BRANCH).await;
-    assert_eq!(outcome, Outcome::Error);
-    let reason = reason.unwrap();
-    let reason = reason["message"].as_str().unwrap();
-    assert!(
-        reason.starts_with("the branch's state can't be read: invalid type"),
-        "{reason}"
-    );
 }

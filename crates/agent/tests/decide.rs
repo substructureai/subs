@@ -9,8 +9,8 @@ use substructure::{
     Action, BRANCH, Branch, Call, DECIDE, Event, NewCall, Node, NodeId, Outcome, Time,
 };
 use substructure_agent::{
-    Actions, Config, Context, FILES, File, MCP, MODEL, Manifest, Message, Mode, Part, Profile,
-    Provider, Role, State, Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tools,
+    Actions, Config, Context, FILES, MCP, MODEL, Manifest, Message, Mode, Part, Provider, Role,
+    Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tools,
 };
 use support::host::{SESSION, blobs, host_with};
 use support::*;
@@ -43,8 +43,8 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
         attempt: 1,
     };
     let mut actions = Actions::new(&turn);
-    let (config, mut state) = (offered(), State::default());
-    let turned = worker.turn(&run, &turn, &mut actions, &config, &mut state);
+    let config = offered();
+    let turned = worker.turn(&run, &turn, &mut actions, &config);
     turned.await.unwrap();
     actions.list
 }
@@ -340,54 +340,9 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_fork_counts_what_its_decision_showed_before_it_started() {
-    let (image, _) = blob(PNG, "image/png", "shot.png");
-    let forks = assistant(vec![Part::ToolCall {
-        id: "t3".into(),
-        name: "helper".into(),
-        arguments: json!({"task": "Look."}).to_string(),
-    }]);
-    let mut context = asked();
-    context.push(opened(
-        call("m2", MODEL, Some("asked")),
-        json!(model_call()),
-    ));
-    let new = [
-        closed(call("c1", MCP, Some("asked")), Outcome::Ok, json!([image])),
-        closed(call("m2", MODEL, Some("asked")), Outcome::Ok, json!(forks)),
-    ];
-
-    let actions = decide(&context, &new, "asked").await;
-
-    let fork = actions.iter().find_map(|action| match action {
-        Action::Call(call) if call.kind == BRANCH => Some(call),
-        _ => None,
-    });
-    let base64 = (PNG.len() as u64).div_ceil(3) * 4;
-    assert_eq!(fork.expect("the fork is called").body["shown"], base64);
-}
-
 #[test]
-fn counts_past_the_largest_number_saturate() {
-    let config = Config {
-        limits: Profile {
-            max_request: Some(1 << 20),
-            ..Profile::default()
-        },
-        ..config(Provider::Anthropic)
-    };
-    let png = File {
-        hash: "h",
-        mime: "image/png",
-        name: None,
-        bytes: PNG,
-    };
-    let named = config.not_shown(&png, &mut { u64::MAX });
-    assert_eq!(
-        named.as_deref(),
-        Some("A file (image/png, 8 bytes) is not shown.")
-    );
+fn a_read_from_the_largest_line_saturates() {
+    let config = config(Provider::Anthropic);
     let read = json!({"name": "read_attachment", "arguments": {"start_line": u64::MAX}});
     let mut actions = [Action::Call(NewCall {
         kind: FILES.into(),

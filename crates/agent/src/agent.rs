@@ -45,8 +45,8 @@ impl AgentExecutor {
     /// is less; a section saying what each of its MCP servers is for; their
     /// tools, all deferred if it defers, then `tool_search` and
     /// `call_tool`; `read_attachment` if its text has a limit; below
-    /// `max_depth`, its subagents' tools, each described; and its rules.
-    /// Tools are kept by name.
+    /// `max_depth`, its subagents' tools, each described; its rules; and
+    /// the depth. Tools are kept by name.
     ///
     /// Refused if it, or a subagent of its, is not an agent, a forked
     /// subagent is another agent, its model does not take its cache TTL,
@@ -86,6 +86,7 @@ impl AgentExecutor {
             cache_ttl: agent.cache_ttl.clone(),
             limits,
             max_inline: None,
+            depth: read.depth,
             max_depth: config::max_depth(),
             subagent_tools: SubagentTools::default(),
             compact_at: config::compact_at(),

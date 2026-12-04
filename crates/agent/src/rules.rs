@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use serde_json::json;
-use substructure::{Action, Outcome};
+use substructure::{Action, Node, NodeId, Outcome};
 
 use crate::config;
 use crate::error::say;
@@ -47,19 +47,22 @@ pub fn set_rules(config: &mut Config, agent: &Agent) -> Result<(), String> {
 }
 
 impl Config {
-    /// The path is compacted after a model call that used `used` tokens:
-    /// more than `compact_at` of the model's context. If the first call
-    /// after its last compaction used `first`, and that was more too, only
-    /// once it has grown by a quarter of the context since. Never with no
-    /// context known.
-    pub fn compacts(&self, used: u64, first: Option<u64>) -> bool {
-        let Some(context) = self.limits.context else {
-            return false;
-        };
-        let over = |used: u64| used as f64 > self.compact_at * context as f64;
-        let grown =
-            first.is_none_or(|first| !over(first) || used >= first.saturating_add(context / 4));
-        over(used) && grown
+    /// Where the path `nodes` is compacted before the model is asked again,
+    /// if it is: at its tip once its last answer's `tokens` are more than
+    /// `compact_at` of the model's context, and after an `overflow`, at
+    /// that answer's parent, whose request fit. Never on a path with fewer
+    /// than two answers, so one still too long after a summary is not
+    /// summarised again.
+    pub fn compacts(&self, nodes: &[Node], overflow: bool) -> Option<NodeId> {
+        let mut answers = nodes.iter().filter(|node| node.body["role"] == "assistant");
+        let last = answers.next_back()?;
+        answers.next_back()?;
+        if overflow {
+            return last.parent.clone();
+        }
+        let (tokens, context) = (last.body["tokens"].as_u64()?, self.limits.context?);
+        let over = tokens as f64 > self.compact_at * context as f64;
+        nodes.last().filter(|_| over).map(|tip| tip.id.clone())
     }
 
     /// The text that names `file`, not shown, and says how to read it if
@@ -80,32 +83,22 @@ impl Config {
         }
     }
 
-    /// None to show `file` whole, adding its base64 to `shown`, the bytes
-    /// the path has shown; otherwise the text that names it.
-    pub fn not_shown(&self, file: &File, shown: &mut u64) -> Option<String> {
+    /// None to show `file` whole; otherwise the text that names it.
+    pub fn not_shown(&self, file: &File) -> Option<String> {
         let size = file.bytes.len() as u64;
-        let base64 = size.div_ceil(3) * 4;
-        let total = shown.saturating_add(base64);
-        let room = self.limits.max_request.map(|max| max / 5 * 4);
         let fits = |input, max: Option<u64>| {
             self.limits.takes(input)
-                && max.is_none_or(|max| base64 <= max)
-                && room.is_none_or(|room| total <= room)
+                && max.is_none_or(|max| size.div_ceil(3) * 4 <= max)
                 && file.looks_right()
         };
         let fits = match Kind::of(file.mime) {
-            _ if size == 0 => return Some(self.name(file)),
-            Some(Kind::Text) if self.max_inline.is_none_or(|max| size <= max) => return None,
-            Some(Kind::Text) => false,
+            _ if size == 0 => false,
+            Some(Kind::Text) => self.max_inline.is_none_or(|max| size <= max),
             Some(Kind::Image) => fits(Input::Image, self.limits.max_image),
             Some(Kind::Pdf) => fits(Input::Pdf, self.limits.max_pdf),
             None => false,
         };
-        if !fits {
-            return Some(self.name(file));
-        }
-        *shown = total;
-        None
+        (!fits).then(|| self.name(file))
     }
 
     /// Sets each `read_attachment` call's lines in `actions`, at most

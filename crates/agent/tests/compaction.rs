@@ -12,11 +12,11 @@ use actor_host::{Executor, Host, Run, Update, Updates};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use substructure::{Action, Close, Command, Event, Outcome};
+use substructure::{Action, BRANCH, Close, Command, Event, Outcome};
 use substructure_agent::{
     Actions, Agent, AgentExecutor, Context, Llm, MODEL, Manifest, McpExecutor, Message, Mode,
-    ModelCall, Part, Profile, Provider, Role, SUMMARISE, State, Subagent, Toolbox, Turn, WAIT,
-    Worker, command, compacted, summarise, summarises, user,
+    ModelCall, Part, Profile, Provider, SUMMARISE, Subagent, Toolbox, Turn, WAIT, Worker, command,
+    compacted, summarise, summarises, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
@@ -137,45 +137,71 @@ fn cut_short(text: &str) -> String {
     format!("{}\n\n{left_out}", summary(text))
 }
 
+/// The bodies of the nodes on `main`.
+async fn nodes(host: &Host) -> Vec<Value> {
+    let tip = host
+        .branch(SESSION, &"main".into())
+        .await
+        .unwrap()
+        .unwrap()
+        .tip;
+    let nodes = host.path(SESSION, &tip.unwrap()).await.unwrap();
+    nodes.into_iter().map(|node| node.body).collect()
+}
+
 fn failed(reason: &str) -> (Outcome, Option<Value>) {
     (Outcome::Error, Some(json!({ "message": reason })))
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_over_compact_at_compacts_before_the_next_ask() {
+async fn an_answer_over_compact_at_compacts_before_the_next_ask_after_a_restart() {
     let provider = serve(vec![
-        says("Hello.", 900),
+        answer("Hello."),
+        says("Fine.", 900),
         answer("They said hi."),
         answer("Done."),
     ])
     .await;
     let dir = tempdir().unwrap();
-    let host = host(dir.path(), &provider.url);
-    let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
+    let first = host(dir.path(), &provider.url);
+    let mut updates = turn_in(&first, SESSION, "lead", json!("Hi.")).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&first, SESSION, "next", json!("Next.")).await;
+    assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
+    let tokens: Vec<Value> = nodes(&first)
+        .await
+        .iter()
+        .map(|n| n["tokens"].clone())
+        .collect();
+    assert_eq!(
+        tokens,
+        [json!(null), json!(null), json!(15), json!(null), json!(905)]
+    );
 
-    send(&host, SESSION, "again", json!("Next.")).await;
+    let host = host(dir.path(), &provider.url);
+    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+    send(&host, SESSION, "again", json!("Again.")).await;
 
     assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
     let requests = provider.requests.lock().unwrap().clone();
-    assert_eq!(requests.len(), 3);
-    assert_extends(&requests[1], &requests[0]);
-    let sent = provider.sent();
-    assert_eq!(last_said(&sent[1]), SUMMARISE);
+    assert_eq!(requests.len(), 4);
+    assert_extends(&requests[2], &requests[1]);
+    assert_eq!(last_said(&provider.sent()[2]), SUMMARISE);
     assert_eq!(
         path(&host, SESSION).await,
         [
             Message::user(summary("They said hi.")),
-            Message::user("Next."),
+            Message::user("Again."),
             Message::assistant("Done."),
         ]
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_overflow_summarises_the_last_request_that_fit_and_asks_again() {
+async fn an_overflow_summarises_to_the_last_answers_parent_and_asks_again() {
     let provider = serve(vec![
         answer("Hello."),
+        answer("Fine."),
         overflow(ANTHROPIC),
         answer("They said hi."),
         answer("Done."),
@@ -185,14 +211,16 @@ async fn an_overflow_summarises_the_last_request_that_fit_and_asks_again() {
     let host = host(dir.path(), &provider.url);
     let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&host, SESSION, "next", json!("Next.")).await;
+    assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
 
     send(&host, SESSION, "again", json!("Again.")).await;
 
     assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
     let requests = provider.requests.lock().unwrap().clone();
-    assert_eq!(requests.len(), 4);
-    assert_extends(&requests[2], &requests[0]);
-    assert_eq!(last_said(&provider.sent()[2]), SUMMARISE);
+    assert_eq!(requests.len(), 5);
+    assert_extends(&requests[3], &requests[1]);
+    assert_eq!(last_said(&provider.sent()[3]), SUMMARISE);
     assert_eq!(
         path(&host, SESSION).await,
         [
@@ -204,11 +232,14 @@ async fn an_overflow_summarises_the_last_request_that_fit_and_asks_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_overflow_with_no_request_that_fit_since_compacting_fails() {
+async fn an_overflow_with_fewer_than_two_answers_on_the_path_fails() {
     let provider = serve(vec![
         answer("Hello."),
+        answer("Fine."),
         overflow(ANTHROPIC),
         answer("They said hi."),
+        overflow(ANTHROPIC),
+        answer("Hello."),
         overflow(ANTHROPIC),
     ])
     .await;
@@ -216,11 +247,68 @@ async fn an_overflow_with_no_request_that_fit_since_compacting_fails() {
     let host = host(dir.path(), &provider.url);
     let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&host, SESSION, "next", json!("Next.")).await;
+    assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
 
     send(&host, SESSION, "again", json!("Again.")).await;
 
     assert_eq!(ended(&mut updates, "again").await, failed(TOO_LONG));
-    assert_eq!(provider.requests.lock().unwrap().len(), 4);
+    assert_eq!(provider.requests.lock().unwrap().len(), 5);
+
+    let mut updates = turn_in(&host, "fresh", "lead", json!("Hi.")).await;
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&host, "fresh", "again", json!("Again.")).await;
+    assert_eq!(ended(&mut updates, "again").await, failed(TOO_LONG));
+    assert_eq!(provider.requests.lock().unwrap().len(), 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forked_subagent_compacts_from_its_inherited_path() {
+    let provider = serve(vec![
+        answer("Hello."),
+        answer("Fine."),
+        delegates("lead", "Check it."),
+        overflow(ANTHROPIC),
+        answer("They said hi."),
+        answer("Checked."),
+        answer("Done."),
+    ])
+    .await;
+    let lead = Agent {
+        subagents: vec![Subagent {
+            agent: "lead".into(),
+            description: None,
+            context: Context::Fork,
+            mode: Mode::Blocking,
+        }],
+        ..agent(LEAD)
+    };
+    let dir = tempdir().unwrap();
+    let manifest = Arc::new(manifest(
+        &provider.url,
+        HashMap::from([("lead".into(), lead)]),
+    ));
+    let host = host_with(dir.path(), manifest, |t| Arc::new(Worker(t)), vec![]);
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&host, SESSION, "next", json!("Next.")).await;
+    assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
+
+    send(&host, SESSION, "again", json!("Delegate.")).await;
+
+    assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 7);
+    assert_extends(&requests[4], &requests[1]);
+    let sent = provider.sent();
+    assert_eq!(last_said(&sent[4]), SUMMARISE);
+    let child = sent[5]["messages"].as_array().unwrap();
+    assert_eq!(child[0]["content"][0]["text"], cut_short("They said hi."));
+    assert_eq!(last_said(&sent[5]), "Check it.");
+    assert_eq!(
+        path(&host, SESSION).await[6],
+        Message::tool("t1", "Checked.")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -230,7 +318,8 @@ async fn a_compacted_path_names_the_old_files_and_reads_them() {
     let blob = hash(&notes);
     let read = json!({"blob": blob});
     let provider = serve(vec![
-        says("Noted.", 900),
+        answer("Noted."),
+        says("Fine.", 900),
         answer("They shared notes.txt."),
         asks(&[tool_use(0, "r1", "read_attachment", read)]),
         answer("Two."),
@@ -240,6 +329,8 @@ async fn a_compacted_path_names_the_old_files_and_reads_them() {
     let asked = asking("Keep my notes.", vec![notes.clone()]);
     let mut updates = turn_in(&host, SESSION, "lead", asked).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&host, SESSION, "next", json!("Next.")).await;
+    assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
 
     send(&host, SESSION, "again", json!("What is line two?")).await;
 
@@ -269,12 +360,12 @@ async fn a_compacted_path_names_the_old_files_and_reads_them() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_detached_answer_after_compaction_still_answers_its_wait() {
+async fn after_compaction_a_wait_fails_and_the_detached_answer_comes_as_a_message() {
     let live = serve_live().await;
     let task = json!({"task": "Find sources."});
     live.push(
         LEAD,
-        reply(900, &[tool_use(0, "t1", "researcher", task)], "tool_use"),
+        reply(10, &[tool_use(0, "t1", "researcher", task)], "tool_use"),
     );
     let lead = Agent {
         subagents: vec![Subagent {
@@ -302,25 +393,37 @@ async fn a_detached_answer_after_compaction_still_answers_its_wait() {
             break branch.0;
         }
     };
+    live.push(LEAD, says("A researcher is on it.", 900));
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     live.push(LEAD, answer("A researcher is on it."));
     let wait = [tool_use(0, "w1", WAIT, json!({ "handle": handle }))];
     live.push(LEAD, reply(10, &wait, "tool_use"));
+    live.push(LEAD, answer("It will come."));
+    send(&host, SESSION, "again", json!("Wait for it.")).await;
+    assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
+
+    live.push(RESEARCHER, answer("Two papers."));
+    live.push(LEAD, answer("Done."));
     loop {
         if let Update::Event { event, .. } = next(&mut updates).await
-            && let Event::CallOpened { call, .. } = *event
-            && call.kind == WAIT
+            && let Event::CallClosed { call, .. } = *event
+            && call.kind == BRANCH
+            && call.branch.0 == "main"
         {
             break;
         }
     }
-    live.push(RESEARCHER, answer("Two papers."));
-    live.push(LEAD, answer("Done."));
-
-    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     let path = path(&host, SESSION).await;
     assert_eq!(path[0], Message::user(summary("A researcher is on it.")));
-    assert_eq!(path[2], Message::tool("w1", "Two papers."));
-    assert_eq!(path.len(), 4);
+    let none =
+        format!("No subagent {handle} is working: its answer has come already, or there is none.");
+    assert_eq!(path[3], Message::failed("w1", none));
+    let finished = Message {
+        subagent: Some(handle.clone()),
+        ..Message::user(format!("Subagent {handle} finished:\n\nTwo papers."))
+    };
+    assert_eq!(path[5], finished);
+    assert_eq!(path.len(), 7);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -332,7 +435,8 @@ async fn cancelling_during_the_summary_cancels_it_and_keeps_the_branch() {
         json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Summing"}}),
     ]);
     let provider = serve(vec![
-        says("Hello.", 900),
+        answer("Hello."),
+        says("Fine.", 900),
         Answer::Hang(start, dropped.clone()),
     ])
     .await;
@@ -340,6 +444,8 @@ async fn cancelling_during_the_summary_cancels_it_and_keeps_the_branch() {
     let host = host(dir.path(), &provider.url);
     let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&host, SESSION, "next", json!("Next.")).await;
+    assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
     send(&host, SESSION, "again", json!("Again.")).await;
     loop {
         if let Update::Progress { body, .. } = next(&mut updates).await {
@@ -361,6 +467,8 @@ async fn cancelling_during_the_summary_cancels_it_and_keeps_the_branch() {
         [
             Message::user("Hi."),
             Message::assistant("Hello."),
+            Message::user("Next."),
+            Message::assistant("Fine."),
             Message::user("Again.")
         ]
     );
@@ -433,7 +541,7 @@ impl Compacts {
         }
         let mut actions = Actions::new(&turn);
         let worker = Worker(self.0.clone());
-        let Some(config) = worker.config(run, &turn, &mut actions, 0).await? else {
+        let Some(config) = worker.config(run, &turn, &mut actions).await? else {
             return Ok(actions);
         };
         let call = ModelCall::default();
@@ -447,8 +555,7 @@ impl Compacts {
         for closed in &turn.closed {
             match (closed.answer(), closed.summary()) {
                 (Some(Ok(answer)), _) => {
-                    let mut state = State::default();
-                    let follow = self.0.follow(&mut actions, &answer, &config, &mut state);
+                    let follow = self.0.follow(run, &mut actions, &answer, &config);
                     follow.await?;
                 }
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
@@ -501,13 +608,13 @@ async fn a_custom_worker_compacts_its_own_way_with_the_toolbox() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_compaction_that_leaves_the_branch_over_compact_at_waits_for_a_quarter_more() {
+async fn a_path_over_compact_at_with_one_answer_since_a_summary_is_not_compacted_again() {
     let provider = serve(vec![
-        says("Hello.", 900),
-        answer("They said hi."),
+        answer("Hello."),
         says("Fine.", 900),
-        says("Still.", 1100),
-        says("Full.", 1200),
+        answer("They said hi."),
+        says("Still.", 900),
+        says("Over.", 950),
         answer("Summed again."),
         answer("Done."),
     ])
@@ -533,7 +640,7 @@ async fn a_compaction_that_leaves_the_branch_over_compact_at_waits_for_a_quarter
         .map(|r| last_said(r).to_owned())
         .collect();
     let asked = [
-        "Hi.", SUMMARISE, "Next.", "More.", "Again.", SUMMARISE, "Last.",
+        "Hi.", "Next.", SUMMARISE, "More.", "Again.", SUMMARISE, "Last.",
     ];
     assert_eq!(said, asked);
     assert_eq!(
@@ -567,11 +674,13 @@ async fn a_summary_with_no_text_or_cut_short_fails_and_keeps_the_branch() {
         ),
     ];
     for (summary, reason) in cases {
-        let provider = serve(vec![says("Hello.", 900), summary]).await;
+        let provider = serve(vec![answer("Hello."), says("Hi.", 900), summary]).await;
         let dir = tempdir().unwrap();
         let host = host(dir.path(), &provider.url);
         let mut updates = turn_in(&host, SESSION, "lead", json!("My name is Ada.")).await;
         assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+        send(&host, SESSION, "next", json!("Hello?")).await;
+        assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
 
         send(&host, SESSION, "again", json!("What is my name?")).await;
 
@@ -581,6 +690,8 @@ async fn a_summary_with_no_text_or_cut_short_fails_and_keeps_the_branch() {
             [
                 Message::user("My name is Ada."),
                 Message::assistant("Hello."),
+                Message::user("Hello?"),
+                Message::assistant("Hi."),
                 Message::user("What is my name?"),
             ]
         );
@@ -597,10 +708,8 @@ fn compacted_carries_tool_outputs_kept_in_blobs_as_files() {
     };
     let named = "Text (200000 bytes) is not shown. Read it with read_attachment, blob abc.";
     let result = Message {
-        role: Role::Tool,
         content: vec![kept, Part::text(named)],
-        tool_call_id: Some("t1".into()),
-        error: false,
+        ..Message::tool("t1", "")
     };
     let path = [Message::user("Read the log."), result];
 

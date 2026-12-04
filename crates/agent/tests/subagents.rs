@@ -5,18 +5,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Executor, Host, Run, Update, Updates};
-use async_trait::async_trait;
+use actor_host::{Host, Update, Updates};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Agent, Context, MCP, MODEL, Manifest, McpServer, Message, Mode, Part, Provider, Subagent,
-    Worker,
+    Agent, Context, MODEL, Manifest, Message, Mode, Provider, Subagent, Worker,
 };
 use support::host::*;
 use support::provider::{Answer, serve};
-use support::{assert_extends, llm, mcp, sse, tools};
+use support::{assert_extends, llm, sse, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -64,19 +62,6 @@ fn host(dir: &Path, url: &str, agents: HashMap<String, Agent>) -> Arc<Host> {
     host_with(dir, manifest, |t| Arc::new(Worker(t)), vec![])
 }
 
-/// Answers every MCP call with `file`.
-struct Gives(Part);
-
-#[async_trait]
-impl Executor for Gives {
-    async fn run(&self, run: Run) -> Command {
-        Command::Act(Action::Close(Close {
-            body: Some(json!([self.0])),
-            ..Close::new(run.call.id, Outcome::Ok)
-        }))
-    }
-}
-
 /// Waits for call `id` to close.
 async fn ended(updates: &mut Updates, id: &str) -> (Outcome, Option<Value>) {
     loop {
@@ -107,8 +92,7 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research caching.")).await;
 
-    let answered = Message::assistant("Caching has two papers.");
-    let ok = (Outcome::Ok, Some(serde_json::to_value(answered).unwrap()));
+    let ok = (Outcome::Ok, Some(finished("Caching has two papers.")));
     assert_eq!(ended(&mut updates, "turn").await, ok);
     let path = path(&host, SESSION).await;
     assert_eq!(path.len(), 4);
@@ -244,43 +228,6 @@ async fn a_failed_subagent_gives_an_error_result_and_the_turn_goes_on() {
     assert_eq!(result["is_error"], true);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_counts_what_its_parents_path_has_shown() {
-    let provider = serve(vec![
-        delegates("lead", "Read two.pdf too."),
-        asks(&[tool_use(0, "r1", "read", json!({"path": "two.pdf"}))]),
-        answer("Two is too big."),
-        answer("Done."),
-    ])
-    .await;
-    let dir = tempdir().unwrap();
-    let pdf = [b"%PDF-".to_vec(), vec![b'.'; 20_000_000 - 5]].concat();
-    let one = attach(dir.path(), &pdf, "application/pdf", "one.pdf").await;
-    let two = attach(dir.path(), &pdf, "application/pdf", "two.pdf").await;
-    let lead = Agent {
-        mcp: vec!["files".into()],
-        ..agent("claude-opus-5-5", "You lead.", &[("lead", Context::Fork)])
-    };
-    let server = McpServer::new(&mcp::serve().await);
-    let manifest = Manifest {
-        mcp: HashMap::from([("files".into(), server)]),
-        ..manifest(&provider.url, HashMap::from([("lead".into(), lead)]))
-    };
-    let gives: Arc<dyn Executor> = Arc::new(Gives(two));
-    let worker = |t| Arc::new(Worker(t)) as Arc<dyn Executor>;
-    let host = host_with(dir.path(), Arc::new(manifest), worker, vec![(MCP, gives)]);
-
-    let asked = asking("Read one.pdf.", vec![one]);
-    let mut updates = turn_in(&host, SESSION, "lead", asked).await;
-
-    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
-    let sent = provider.sent();
-    assert_eq!(sent[1]["messages"][0]["content"][1]["type"], "document");
-    let result = &sent[2]["messages"][2]["content"][0]["content"];
-    let named = "File two.pdf (application/pdf, 20000000 bytes) is not shown.";
-    assert_eq!(result[0]["text"], named);
-}
-
 /// A forked child keeps its caller's tools at `max_depth`, so it shares
 /// its caller's prefix, but can't start a subagent.
 #[tokio::test(flavor = "multi_thread")]
@@ -306,11 +253,27 @@ async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
     let mut updates = turn_in(&host, SESSION, "lead", json!("Review the plan.")).await;
 
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
-    let requests = provider.requests.lock().unwrap();
+    let requests = provider.requests.lock().unwrap().clone();
     assert_extends(&requests[1], &requests[0]);
     let again: Value = serde_json::from_slice(&requests[2]).unwrap();
     let result = &again["messages"][2]["content"][0];
     assert_eq!(result["is_error"], true);
     let refused = "lead can't start: the depth limit, 1, is reached";
     assert_eq!(result["content"][0]["text"], refused);
+    let updates: Vec<Value> = host
+        .events(SESSION, 0, substructure::Position::MAX, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::NodeAppended { node, .. } if node.body["config"].is_string() => Some(node.body),
+            _ => None,
+        })
+        .filter(|body| body["full"] != true)
+        .collect();
+    assert_eq!(updates.len(), 1);
+    let hash = updates[0]["config"].as_str().unwrap();
+    let update: Value =
+        serde_json::from_slice(&blobs(dir.path()).get(hash).await.unwrap().unwrap()).unwrap();
+    assert_eq!(update, json!({"depth": 1}));
 }

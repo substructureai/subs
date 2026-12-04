@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use actor_host::Blobs;
+use actor_host::{Blobs, Run};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -10,7 +10,7 @@ use crate::attachment::{File, file, output};
 use crate::blob::stored;
 use crate::error::say;
 use crate::{
-    AGENT, Actions, CALL_TOOL, Config, Message, Part, Role, State, TOOL_SEARCH, Turn, WAIT, search,
+    AGENT, Actions, CALL_TOOL, Config, Message, Part, Role, TOOL_SEARCH, Turn, WAIT, search,
 };
 
 /// What workers are built from: the blobs, and parts that read and write
@@ -82,15 +82,15 @@ impl Toolbox {
     /// of that name in `config`, sent or deferred, or gives it a failed
     /// result if there is none. A `call_tool` runs as
     /// [`Actions::call_tool`] says, and a `tool_search` is answered with
-    /// [`search`], attached as `config` says. Subagents start as `state`
-    /// says, a forked one at the node before the answer. An answer with no
-    /// tool calls finishes the request.
+    /// [`search`], attached as `config` says. A forked subagent starts at
+    /// the node before the answer, and a `wait` reads the path in `run`'s
+    /// session. An answer with no tool calls finishes the request.
     pub async fn follow(
         &self,
+        run: &Run,
         actions: &mut Actions,
         answer: &Message,
         config: &Config,
-        state: &mut State,
     ) -> Result<(), String> {
         let before = actions.tip();
         actions.append(answer);
@@ -102,13 +102,12 @@ impl Toolbox {
             match config.tool(name) {
                 Some(tool) if tool.kind == BRANCH => {
                     let at = before.clone();
-                    actions.run_subagent(tool, id, &arguments, at, config, state)
+                    actions.run_subagent(tool, id, &arguments, at, config)
                 }
-                Some(tool) if tool.kind == WAIT => actions.wait(tool, id, &arguments, state),
+                Some(tool) if tool.kind == WAIT => actions.wait(run, tool, id, &arguments).await?,
                 Some(tool) if tool.kind == TOOL_SEARCH => {
                     let found = search(id, &arguments, config);
-                    let shown = &mut state.shown;
-                    let found = self.attach(found, |file| config.not_shown(file, shown));
+                    let found = self.attach(found, |file| config.not_shown(file));
                     actions.append(&found.await?);
                 }
                 Some(tool) if tool.kind == CALL_TOOL => actions.call_tool(id, &arguments, config),

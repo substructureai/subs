@@ -49,8 +49,11 @@ pub struct Config {
     /// A larger one is named, and read with `read_attachment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_inline: Option<u64>,
-    /// Subagents are offered on a path less deep than this. A request from
-    /// outside is at depth 0, and a subagent's one below its caller's.
+    /// How deep its path is: 0 for a request from outside, and a
+    /// subagent's one below its caller's.
+    #[serde(default)]
+    pub depth: u64,
+    /// Subagents start only on a path less deep than this.
     #[serde(default = "max_depth")]
     pub max_depth: u64,
     #[serde(default)]

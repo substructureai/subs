@@ -123,6 +123,7 @@ pub fn config(provider: Provider) -> Config {
         cache_ttl: None,
         limits: Profile::default(),
         max_inline: None,
+        depth: 0,
         max_depth: 2,
         subagent_tools: SubagentTools::default(),
         compact_at: 0.8,
@@ -178,7 +179,10 @@ pub fn conversation(provider: Provider) -> Vec<Message> {
             error: true,
             ..Message::tool("c2", "no such file")
         },
-        Message::assistant("One file."),
+        Message {
+            tokens: Some(1200),
+            ..Message::assistant("One file.")
+        },
         Message::user("Open lib.rs"),
         assistant(vec![call("c3", "src/lib.rs")]),
         Message::tool("c3", "mod a;"),

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome, Position, Reset};
 use substructure_agent::{
     Actions, Agent, Config, FILES, File, Kind, MCP, Manifest, McpServer, Message, ModelCall,
-    Provider, Role, State, Tool, Toolbox, Turn, Worker, command, fold, user,
+    Provider, Role, Tool, Toolbox, Turn, Worker, command, fold, user,
 };
 use support::host::*;
 use support::llm;
@@ -53,8 +53,7 @@ impl ShowAll {
         for closed in &turn.closed {
             match closed.answer() {
                 Some(Ok(answer)) => {
-                    let mut state = State::default();
-                    let follow = self.0.follow(&mut actions, &answer, &config, &mut state);
+                    let follow = self.0.follow(run, &mut actions, &answer, &config);
                     follow.await?;
                 }
                 Some(Err(reason)) => actions.fail(reason),
@@ -121,10 +120,7 @@ impl SearchBig {
         for closed in &turn.closed {
             match (closed.answer(), closed.tool_result()) {
                 (Some(Ok(answer)), _) => {
-                    let mut state = State::default();
-                    let follow = self
-                        .toolbox
-                        .follow(&mut actions, &answer, &config, &mut state);
+                    let follow = self.toolbox.follow(run, &mut actions, &answer, &config);
                     follow.await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
@@ -212,8 +208,7 @@ impl AskFirst {
             let id = asked["tool_call_id"].as_str().unwrap_or_default();
             match (closed.answer(), closed.call.kind.as_str()) {
                 (Some(Ok(answer)), _) => {
-                    let mut state = State::default();
-                    let follow = self.0.follow(&mut actions, &answer, &ask, &mut state);
+                    let follow = self.0.follow(run, &mut actions, &answer, &ask);
                     follow.await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
@@ -420,7 +415,7 @@ async fn survives(worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>) {
         .await
         .unwrap();
 
-    let again = json!(Message::assistant("Again."));
+    let again = finished("Again.");
     assert_eq!(
         closed(&mut updates, BRANCH).await,
         (Outcome::Ok, Some(again))
