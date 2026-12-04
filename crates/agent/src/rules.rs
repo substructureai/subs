@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use substructure::{Action, Node, NodeId, Outcome};
 
 use crate::config;
 use crate::error::say;
-use crate::{Agent, Closed, Config, FILES, File, Input, Kind, Message, Part};
+use crate::{Closed, Config, FILES, File, Input, Kind, Message, Part, Profile};
 
 /// The most lines one `read_attachment` reads.
 const LINES: u64 = 2000;
@@ -18,28 +20,31 @@ struct WorkerSettings {
     compact_at: Option<f64>,
 }
 
-/// Sets `config`'s rules as `agent`'s settings for the default worker
-/// say, on a model of `config.limits`. Text is sent whole up to
+/// The default worker's `max_inline`, `max_depth` and `compact_at`, as
+/// `workers` sets them, on a model of `limits`. Text is sent whole up to
 /// `max_inline`, by default a tenth of the model's context at about 4
 /// bytes a token.
-pub fn set_rules(config: &mut Config, agent: &Agent) -> Result<(), String> {
-    let settings = agent.workers.get("default").cloned();
-    let settings = serde_json::from_value(settings.unwrap_or(json!({})));
+pub fn rules(
+    workers: &BTreeMap<String, Value>,
+    limits: &Profile,
+) -> Result<(Option<u64>, u64, f64), String> {
+    let settings = workers.get("default").map(WorkerSettings::deserialize);
+    let settings = settings.transpose();
     let WorkerSettings {
         max_inline,
         max_depth,
         compact_at,
-    } = settings.map_err(|e| format!("[default] {}", say(e)))?;
+    } = settings
+        .map_err(|e| format!("[default] {}", say(e)))?
+        .unwrap_or_default();
     let compact_at = compact_at.unwrap_or(config::compact_at());
     if !(compact_at > 0.0 && compact_at <= 1.0) {
         let range = "a share of the context, above 0 and at most 1";
         return Err(format!("[default] compact_at is {range}, not {compact_at}"));
     }
-    let tenth = config.limits.context.map(|tokens| tokens / 10 * 4);
-    config.max_inline = max_inline.or(tenth);
-    config.max_depth = max_depth.unwrap_or(config::max_depth());
-    config.compact_at = compact_at;
-    Ok(())
+    let tenth = limits.context.map(|tokens| tokens / 10 * 4);
+    let max_depth = max_depth.unwrap_or(config::max_depth());
+    Ok((max_inline.or(tenth), max_depth, compact_at))
 }
 
 impl Config {
@@ -74,7 +79,7 @@ impl Config {
             .name
             .map_or("A file".into(), |name| format!("File {name}"));
         let (mime, hash) = (file.mime, file.hash);
-        let text = Kind::of(mime) == Some(Kind::Text) && self.max_inline.is_some();
+        let text = Kind::of(mime) == Some(Kind::Text) && self.tool("read_attachment").is_some();
         match size {
             0 => format!("{name} ({mime}) is empty."),
             _ if text => format!(

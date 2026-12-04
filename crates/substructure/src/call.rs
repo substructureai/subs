@@ -35,3 +35,15 @@ pub enum Outcome {
     Cancelled,
     TimedOut,
 }
+
+impl Outcome {
+    /// Its name, as serde writes it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Outcome::Ok => "ok",
+            Outcome::Error => "error",
+            Outcome::Cancelled => "cancelled",
+            Outcome::TimedOut => "timed_out",
+        }
+    }
+}

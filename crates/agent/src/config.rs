@@ -4,6 +4,7 @@ use serde_json::{Map, Value, json};
 use substructure::NodeId;
 
 use crate::error::say;
+use crate::turn::nodes;
 use crate::{Profile, Subagent, Tool};
 
 /// The kind of a tool a client offers. No executor runs it: the client
@@ -77,15 +78,12 @@ pub fn compact_at() -> f64 {
 /// `{"config": {...}}` an update whose fields replace the config's. In
 /// either, `null` takes a field out. None for a path with no config node.
 pub async fn fold(run: &Run, tip: Option<&NodeId>) -> Result<Option<Config>, String> {
-    let Some(tip) = tip else {
-        return Ok(None);
-    };
     let mut config: Option<Map<String, Value>> = None;
-    for node in run.host.path(&run.session, tip).await.map_err(say)? {
+    for node in nodes(run, tip).await? {
         let Some(fields) = node.body.get("config") else {
             continue;
         };
-        let Value::Object(fields) = fields.clone() else {
+        let Value::Object(fields) = fields else {
             return Err("a config node's config is an object".into());
         };
         let full = node.body["full"] == true;
@@ -100,11 +98,11 @@ pub async fn fold(run: &Run, tip: Option<&NodeId>) -> Result<Option<Config>, Str
 }
 
 /// `update`'s fields over `config`'s, `null` taking one out.
-fn merge(config: &mut Map<String, Value>, update: Map<String, Value>) {
+fn merge(config: &mut Map<String, Value>, update: &Map<String, Value>) {
     for (key, value) in update {
         match value {
-            Value::Null => config.remove(&key),
-            value => config.insert(key, value),
+            Value::Null => config.remove(key),
+            value => config.insert(key.clone(), value.clone()),
         };
     }
 }
@@ -127,20 +125,23 @@ impl Config {
 
     /// The tool named `name`, sent or deferred.
     pub fn tool(&self, name: &str) -> Option<&Tool> {
-        let tools = self.tools.iter().chain(&self.deferred);
-        tools.into_iter().find(|tool| tool.name == name)
+        let mut tools = self.tools.iter().chain(&self.deferred);
+        tools.find(|tool| tool.name == name)
+    }
+
+    /// Sorts `tools` and `deferred` by name.
+    pub fn sort_tools(&mut self) {
+        self.tools.sort_by(|a, b| a.name.cmp(&b.name));
+        self.deferred.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
     /// This with `update`'s fields over its own, `null` taking one out, as
     /// [`fold`] does. Refused if that is not a config.
-    pub fn merge(&self, update: &Value) -> Result<Self, String> {
-        let Some(update) = update.as_object() else {
-            return Err("a config is an object".into());
-        };
+    pub fn merge(&self, update: &Map<String, Value>) -> Result<Self, String> {
         let Ok(Value::Object(mut config)) = serde_json::to_value(self) else {
             return Err("a config is an object".into());
         };
-        merge(&mut config, update.clone());
+        merge(&mut config, update);
         let config = Self::deserialize(Value::Object(config));
         config.map_err(|error| format!("config: {error}"))
     }

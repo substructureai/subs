@@ -57,14 +57,10 @@ pub fn search(id: &str, arguments: &Value, config: &Config) -> Message {
         })
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    let found: Vec<&Tool> = scored
-        .into_iter()
-        .take(FOUND)
-        .map(|(_, tool)| tool)
-        .collect();
-    if found.is_empty() {
+    let found = scored.into_iter().take(FOUND);
+    let lines: Vec<String> = found.map(|(_, tool)| tool.seen().to_string()).collect();
+    if lines.is_empty() {
         return Message::tool(id, "No tool matches.");
     }
-    let lines: Vec<String> = found.iter().map(|tool| tool.seen().to_string()).collect();
     Message::tool(id, format!("Found tools:\n{}", lines.join("\n")))
 }

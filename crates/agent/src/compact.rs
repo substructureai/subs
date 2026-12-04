@@ -60,16 +60,13 @@ pub fn summarise(turn: &Turn) -> Actions {
     };
     if !turn.model_asked() {
         let call = ModelCall::deserialize(&request["call"]).map_err(say);
-        let task = request["task"].as_str().ok_or("a summary's task is text");
-        match (call, task) {
-            (Ok(call), Ok(task)) => {
-                let asked = actions.append(&Message::user(task));
-                if let Err(reason) = asked.and_then(|()| actions.ask_model(&call)) {
-                    actions.fail(reason);
-                }
-            }
-            (Err(reason), _) => actions.fail(reason),
-            (_, Err(reason)) => actions.fail(reason),
+        let asked = call.and_then(|call| {
+            let task = request["task"].as_str().ok_or("a summary's task is text")?;
+            actions.append(&Message::user(task))?;
+            actions.ask_model(&call)
+        });
+        if let Err(reason) = asked {
+            actions.fail(reason);
         }
     }
     for closed in &turn.closed {

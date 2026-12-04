@@ -292,7 +292,8 @@ async fn a_system_change_keeps_the_servers_section() {
     let catalog = catalog("http://127.0.0.1:1", start, servers);
     let config = read(catalog).await.unwrap();
 
-    let changed = config.merge(&json!({"system": "New."})).unwrap();
+    let update = json!({"system": "New."});
+    let changed = config.merge(update.as_object().unwrap()).unwrap();
 
     assert_eq!(changed.tools, config.tools);
     assert_eq!(changed.system_text(), "New.\n\nMCP servers:\n- one: One.");

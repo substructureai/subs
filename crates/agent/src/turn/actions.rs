@@ -46,13 +46,17 @@ impl Actions {
     }
 
     pub fn append(&mut self, message: &Message) -> Result<(), String> {
+        self.push(serde_json::to_value(message).map_err(say)?);
+        Ok(())
+    }
+
+    fn push(&mut self, body: Value) {
         let node = NodeId(Uuid::new_v4().to_string());
         self.list.push(Action::Append {
             node: node.clone(),
-            body: serde_json::to_value(message).map_err(say)?,
+            body,
         });
         self.tip = Some(node);
-        Ok(())
     }
 
     pub fn ask_model(&mut self, call: &ModelCall) -> Result<(), String> {
@@ -82,11 +86,7 @@ impl Actions {
     /// The nodes on the path to the tip, as the appends and resets so far
     /// move it, in `run`'s session.
     pub async fn nodes(&self, run: &Run) -> Result<Vec<Node>, String> {
-        let path = async |tip: Option<&NodeId>| match tip {
-            Some(tip) => run.host.path(&run.session, tip).await.map_err(say),
-            None => Ok(Vec::new()),
-        };
-        let mut nodes = path(self.start.as_ref()).await?;
+        let mut nodes = super::nodes(run, self.start.as_ref()).await?;
         for action in &self.list {
             match action {
                 Action::Append { node, body } => nodes.push(Node {
@@ -98,7 +98,7 @@ impl Actions {
                 Action::Reset(Reset { tip, .. }) => {
                     match nodes.iter().position(|node| Some(&node.id) == tip.as_ref()) {
                         Some(at) => nodes.truncate(at + 1),
-                        None => nodes = path(tip.as_ref()).await?,
+                        None => nodes = super::nodes(run, tip.as_ref()).await?,
                     }
                 }
                 _ => {}
@@ -149,12 +149,7 @@ impl Actions {
         if full {
             body["full"] = json!(true);
         }
-        let node = NodeId(Uuid::new_v4().to_string());
-        self.list.push(Action::Append {
-            node: node.clone(),
-            body,
-        });
-        self.tip = Some(node);
+        self.push(body);
         Ok(())
     }
 

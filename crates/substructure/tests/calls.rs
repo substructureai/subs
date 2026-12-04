@@ -225,3 +225,15 @@ fn timing_out_a_call_cancels_what_it_started_innermost_first_across_branches() {
     assert_eq!(current(&session, "main"), None);
     assert_eq!(current(&session, "helper"), Some(later));
 }
+
+#[test]
+fn an_outcome_is_named_as_serde_writes_it() {
+    for outcome in [
+        Outcome::Ok,
+        Outcome::Error,
+        Outcome::Cancelled,
+        Outcome::TimedOut,
+    ] {
+        assert_eq!(serde_json::to_value(outcome).unwrap(), outcome.as_str());
+    }
+}

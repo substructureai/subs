@@ -5,7 +5,7 @@ pub use actions::{Actions, command};
 use actor_host::{Host, Run};
 use serde::Deserialize;
 use serde_json::Value;
-use substructure::{BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, NodeId, Outcome};
+use substructure::{BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, Node, NodeId, Outcome};
 
 use crate::error::say;
 use crate::{CONTEXT_OVERFLOW, MODEL, Message, Part, Role, Usage};
@@ -28,7 +28,7 @@ pub struct Turn {
     /// answers no node appended under it names: see [`background`].
     pub pending: Vec<Closed>,
     /// The tool calls of the last answer on the branch's path that no
-    /// result after it answers, as [`Turn::keep_answers`] sets them.
+    /// result after it answers, as [`Turn::read`] sets them.
     pub unanswered: Vec<String>,
     id: CallId,
     made: Vec<(Call, Value)>,
@@ -73,7 +73,7 @@ impl Turn {
 
     /// Sets `unanswered`, and keeps of the tool results in `closed` only
     /// those that answer one of them, each once.
-    pub fn keep_answers(&mut self, unanswered: Vec<String>) {
+    fn keep_answers(&mut self, unanswered: Vec<String>) {
         let mut open = unanswered.clone();
         self.closed.retain(|closed| {
             let Some(id) = closed.body["tool_call_id"].as_str() else {
@@ -87,7 +87,7 @@ impl Turn {
 
     /// The turn of request `id` on `branch`: `context` is what came before
     /// the decision's range, and `new` is the range.
-    pub fn new(branch: Branch, id: CallId, context: &[Event], new: &[Event]) -> Self {
+    fn new(branch: Branch, id: CallId, context: &[Event], new: &[Event]) -> Self {
         let mut turn = Self {
             branch,
             request: None,
@@ -133,19 +133,11 @@ impl Turn {
                         false if is_new && !own => &mut turn.closed,
                         false => continue,
                     };
-                    let outcome_json = || {
-                        Value::from(match outcome {
-                            Outcome::Ok => "ok",
-                            Outcome::Error => "error",
-                            Outcome::Cancelled => "cancelled",
-                            Outcome::TimedOut => "timed_out",
-                        })
-                    };
                     into.push(Closed {
                         call: call.clone(),
                         body: made,
                         outcome: *outcome,
-                        result: body.clone().unwrap_or_else(outcome_json),
+                        result: body.clone().unwrap_or_else(|| outcome.as_str().into()),
                         attributes: attributes.clone(),
                     });
                 }
@@ -191,13 +183,13 @@ impl Turn {
     /// How many calls under the request are open: those it waits for,
     /// and background subagents.
     fn open(&self) -> (usize, usize) {
-        let open = self
-            .made
-            .iter()
-            .filter(|(call, _)| !self.ended.contains(&call.id));
-        let (working, waited): (Vec<_>, Vec<_>) =
-            open.partition(|(call, body)| background(&call.kind, body));
-        (waited.len(), working.len())
+        let open = self.made.iter();
+        let open = open.filter(|(call, _)| !self.ended.contains(&call.id));
+        let working = open
+            .clone()
+            .filter(|(call, body)| background(&call.kind, body));
+        let working = working.count();
+        (open.count() - working, working)
     }
 }
 
@@ -229,7 +221,7 @@ impl Closed {
             return None;
         }
         if self.outcome != Outcome::Ok {
-            return Some(Err(reason(&self.result)));
+            return Some(Err(self.reason()));
         }
         let answer = Message::deserialize(&self.result).map(|answer| Message {
             tokens: self.usage().map(|usage| usage.total()),
@@ -258,7 +250,7 @@ impl Closed {
             return None;
         }
         if self.outcome != Outcome::Ok {
-            return Some(Err(reason(&self.result)));
+            return Some(Err(self.reason()));
         }
         Some(Ok(said(&self.result)))
     }
@@ -320,15 +312,18 @@ pub fn said(body: &Value) -> String {
 /// The messages on the path to node `tip` in `run`'s session, passing
 /// over config nodes.
 pub async fn path(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Message>, String> {
-    let Some(tip) = tip else {
-        return Ok(Vec::new());
-    };
-    let nodes = run.host.path(&run.session, tip).await.map_err(say)?;
-    let nodes = nodes
-        .into_iter()
-        .filter(|node| node.body.get("config").is_none());
+    let nodes = nodes(run, tip).await?.into_iter();
+    let nodes = nodes.filter(|node| node.body.get("config").is_none());
     let messages = nodes.map(|node| serde_json::from_value(node.body));
     messages.collect::<Result<_, _>>().map_err(say)
+}
+
+/// The nodes on the path to node `tip` in `run`'s session; none for no tip.
+pub async fn nodes(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Node>, String> {
+    match tip {
+        Some(tip) => run.host.path(&run.session, tip).await.map_err(say),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// A request as a user message: its text, a subagent call's `task`, or a

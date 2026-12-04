@@ -29,11 +29,12 @@ impl Worker {
     /// a `compact` body asks for a summary, and any other is a turn.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
+        if turn.request.as_ref().is_some_and(summarises) {
+            return Ok(summarise(&turn));
+        }
         let mut actions = Actions::new(&turn);
         if let Some(request) = &turn.request {
-            if summarises(request) {
-                actions = summarise(&turn);
-            } else if let Some(change) = request.get("config") {
+            if let Some(change) = request.get("config") {
                 if let Err(reason) = self.change(run, &turn, &mut actions, change).await {
                     actions.fail(reason);
                 }
@@ -147,7 +148,7 @@ impl Worker {
                 update.insert(key.into(), serde_json::to_value(offered).map_err(say)?);
             }
         }
-        let changed = base.merge(&Value::Object(update.clone()))?;
+        let changed = base.merge(&update)?;
         if let (Some(asked), Some(most)) = (changed.max_tokens, changed.limits.max_output)
             && asked > most
         {
@@ -273,8 +274,7 @@ fn clients(
             config.offer(tool, defer)?;
         }
     }
-    config.tools.sort_by(|a, b| a.name.cmp(&b.name));
-    config.deferred.sort_by(|a, b| a.name.cmp(&b.name));
+    config.sort_tools();
     Ok(config)
 }
 

@@ -31,12 +31,9 @@ impl Toolbox {
     ) -> Result<Option<Config>, String> {
         let read = turn.closed.iter().find(|closed| closed.call.kind == AGENT);
         match read {
-            Some(read) if read.outcome == Outcome::Ok => {
-                let config = Config::deserialize(&read.result);
-                Ok(Some(
-                    config.map_err(|error| format!("the agent's config: {error}"))?,
-                ))
-            }
+            Some(read) if read.outcome == Outcome::Ok => Config::deserialize(&read.result)
+                .map(Some)
+                .map_err(|error| format!("the agent's config: {error}")),
             Some(read) => Err(read.reason()),
             None if turn.made(AGENT) => Ok(None),
             None => {

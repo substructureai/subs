@@ -7,10 +7,10 @@ use serde_json::Value;
 use substructure::{Action, Close, Command, Outcome};
 
 use crate::error::say;
-use crate::rules::set_rules;
+use crate::rules::rules;
 use crate::{
-    Agent, Catalog, Config, Context, McpExecutor, Tool, call_tool, config, read_attachment,
-    subagent_tool, tool_search,
+    Agent, Catalog, Config, Context, McpExecutor, Tool, call_tool, read_attachment, subagent_tool,
+    tool_search,
 };
 
 /// Reads an agent.
@@ -73,25 +73,26 @@ impl AgentExecutor {
             let own = self.agent(&subagent.agent).await?.description;
             subagent.description = subagent.description.take().or(own);
         }
+        let (max_inline, max_depth, compact_at) = rules(&agent.workers, &limits)?;
+        let subagent = subagent_tool(&agent.subagents).filter(|_| read.depth < max_depth);
         let mut config = Config {
-            llm: agent.llm.clone(),
-            model: agent.model.clone(),
-            system: agent.system.clone(),
+            llm: agent.llm,
+            model: agent.model,
+            system: agent.system,
             servers: String::new(),
             tools: Vec::new(),
             deferred: Vec::new(),
             max_tokens: agent.max_tokens.into_iter().chain(limits.max_output).min(),
-            effort: agent.effort.clone(),
-            cache_ttl: agent.cache_ttl.clone(),
+            effort: agent.effort,
+            cache_ttl: agent.cache_ttl,
             limits,
-            max_inline: None,
+            max_inline,
             depth: read.depth,
-            max_depth: config::max_depth(),
-            compact_at: config::compact_at(),
-            subagents: agent.subagents.clone(),
+            max_depth,
+            compact_at,
+            subagents: agent.subagents,
         };
-        set_rules(&mut config, &agent)?;
-        let mut servers = agent.mcp.clone();
+        let mut servers = agent.mcp;
         servers.sort();
         let mut about = Vec::new();
         for server in servers {
@@ -107,17 +108,14 @@ impl AgentExecutor {
         if config.max_inline.is_some() {
             config.offer(read_attachment(), false)?;
         }
-        if let Some(tool) =
-            subagent_tool(&agent.subagents).filter(|_| read.depth < config.max_depth)
-        {
+        if let Some(tool) = subagent {
             config.offer(tool, false)?;
         }
         if !config.deferred.is_empty() {
             config.offer(tool_search(), false)?;
             config.offer(call_tool(), false)?;
         }
-        config.tools.sort_by(|a, b| a.name.cmp(&b.name));
-        config.deferred.sort_by(|a, b| a.name.cmp(&b.name));
+        config.sort_tools();
         Ok(config)
     }
 

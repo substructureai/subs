@@ -2,14 +2,15 @@ mod support;
 
 use std::sync::Arc;
 
-use actor_host::Run;
+use actor_host::{Database, Run};
 
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, Branch, Call, DECIDE, Event, NewCall, Node, NodeId, Outcome, Time,
+    Action, BRANCH, Branch, Call, Commit, DECIDE, Event, NewCall, Node, NodeId, Outcome, Store,
+    Time,
 };
 use substructure_agent::{
-    Actions, Config, Context, FILES, MCP, MODEL, Manifest, Message, Part, Provider, Role, Subagent,
+    Actions, Config, Context, FILES, File, MCP, MODEL, Manifest, Message, Part, Provider, Subagent,
     Toolbox, Turn, Worker, read_attachment, subagent_tool,
 };
 use support::host::{SESSION, blobs, host_with};
@@ -18,30 +19,39 @@ use tempfile::tempdir;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// What the default worker does for request `turn` on `main` at `tip`.
+/// What the default worker does for request `turn` on `main` at `tip`,
+/// with `context` stored before the decision's range and `new` in it.
 async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
     let worker = Worker(Toolbox::new(blobs(dir.path())));
+    let host = host_with(
+        dir.path(),
+        Arc::new(Manifest::default()),
+        |t| Arc::new(Worker(t)),
+        vec![],
+    );
+    blobs(dir.path()).put(PNG.to_vec()).await.unwrap();
     let branch = Branch {
         name: "main".into(),
         tip: Some(tip.into()),
         ..Branch::default()
     };
-    let mut turn = Turn::new(branch, "turn".into(), context, new);
-    turn.keep_answers(unanswered(context.iter().chain(new), tip));
-    blobs(dir.path()).put(PNG.to_vec()).await.unwrap();
+    let commit = Commit {
+        at: 0,
+        events: chained(context.iter().chain(new)),
+        branches: vec![branch],
+    };
+    let db = Database::open(dir.path().join("sessions.db")).unwrap();
+    db.session(SESSION).commit(&commit).unwrap();
+    let (since, until) = (context.len(), context.len() + new.len());
     let run = Run {
-        host: host_with(
-            dir.path(),
-            Arc::new(Manifest::default()),
-            |t| Arc::new(Worker(t)),
-            vec![],
-        ),
+        host,
         session: SESSION.into(),
         call: call("decision", DECIDE, None),
-        body: Value::Null,
+        body: json!({"branch": "main", "current": "turn", "since": since, "until": until}),
         attempt: 1,
     };
+    let turn = Turn::read(&run).await.unwrap();
     let mut actions = Actions::new(&turn);
     let config = offered();
     let turned = worker.turn(&run, &turn, &mut actions, &config);
@@ -49,31 +59,18 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     actions.list
 }
 
-/// The tool calls of the last answer on the path to `tip`, the nodes
-/// appended up to it, that no result after it answers.
-fn unanswered<'a>(events: impl Iterator<Item = &'a Event>, tip: &str) -> Vec<String> {
-    let mut path = Vec::new();
-    for event in events {
-        if let Event::NodeAppended { node, .. } = event {
-            path.push(serde_json::from_value::<Message>(node.body.clone()).unwrap());
-            if node.id.0 == tip {
-                break;
-            }
+/// `events`, each node appended the child of the one appended before it.
+fn chained<'a>(events: impl Iterator<Item = &'a Event>) -> Vec<Event> {
+    let mut last: Option<Node> = None;
+    let chain = |mut event: Event| {
+        if let Event::NodeAppended { node, .. } = &mut event {
+            node.parent = last.as_ref().map(|last| last.id.clone());
+            node.depth = last.as_ref().map_or(0, |last| last.depth + 1);
+            last = Some(node.clone());
         }
-    }
-    let answer = path.iter().rposition(|message| message.role != Role::Tool);
-    let Some(answer) = answer else {
-        return Vec::new();
+        event
     };
-    let answered: Vec<_> = path[answer..]
-        .iter()
-        .filter_map(|m| m.tool_call_id.clone())
-        .collect();
-    let calls = path[answer]
-        .tool_calls()
-        .into_iter()
-        .map(|(id, ..)| id.to_owned());
-    calls.filter(|id| !answered.contains(id)).collect()
+    events.cloned().map(chain).collect()
 }
 
 /// The path's config, with a subagent `helper` forked from the caller's
@@ -240,7 +237,10 @@ async fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_waited_starts_when_its_turn_comes() {
-    let waited = [opened(call("turn", BRANCH, None), json!("And then?"))];
+    let waited = [
+        appended("before", &Message::assistant("Before.")),
+        opened(call("turn", BRANCH, None), json!("And then?")),
+    ];
     let actions = decide(&waited, &[], "before").await;
     assert_eq!(appends(&actions), [Message::user("And then?")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
@@ -352,6 +352,27 @@ fn a_read_from_the_largest_line_saturates() {
         unreachable!()
     };
     assert_eq!(call.body["arguments"]["end_line"], u64::MAX);
+}
+
+#[test]
+fn a_file_not_shown_names_read_attachment_only_if_the_path_offers_it() {
+    let file = File {
+        hash: "h",
+        mime: "text/plain",
+        name: None,
+        bytes: b"text",
+    };
+    let mut config = Config {
+        max_inline: Some(1),
+        ..config(Provider::Anthropic)
+    };
+    let named = "A file (text/plain, 4 bytes) is not shown.";
+    assert_eq!(config.name(&file), named);
+
+    config.max_inline = None;
+    config.offer(read_attachment(), false).unwrap();
+    let read = format!("{named} Read it with read_attachment, blob h.");
+    assert_eq!(config.name(&file), read);
 }
 
 /// A turn whose model gave `helper` a task in the background as `t1`, made

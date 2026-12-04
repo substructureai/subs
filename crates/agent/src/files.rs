@@ -38,8 +38,8 @@ impl FilesExecutor {
             .as_str()
             .ok_or("blob is the file's hash")?;
         let path = path(run, run.call.from.as_ref()).await?;
-        let parts = path.iter().flat_map(|message| &message.content);
-        let mime = parts.into_iter().find_map(|part| match part {
+        let mut parts = path.iter().flat_map(|message| &message.content);
+        let mime = parts.find_map(|part| match part {
             Part::Blob { hash: h, mime, .. } if h == hash => Some(mime.as_str()),
             Part::Text { blob: Some(h), .. } if h == hash => Some("text/plain"),
             _ => None,
