@@ -83,7 +83,7 @@ pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use search::{CALL_TOOL, TOOL_SEARCH, call_tool, search, tool_search};
 pub use subagent::{Context, Subagent, subagent_tool};
-pub use toolbox::Toolbox;
+pub use toolbox::{Toolbox, check};
 pub use turn::{Actions, Closed, Turn, background, command, nodes, path, said, summarises, user};
 pub use units::size;
 pub use worker::Worker;

@@ -190,9 +190,10 @@ async fn call_tool_runs_only_a_deferred_tool_with_an_object() {
 
     let path = path(&host, SESSION).await;
     let results: Vec<&Message> = path.iter().filter(|m| m.role == Role::Tool).collect();
-    let object = "call_tool takes alpha's arguments as an object";
+    let object = r#"call_tool's arguments are wrong: /arguments: "{}" is not of type "object""#;
     assert_eq!(*results[0], Message::failed("t1", object));
-    assert_eq!(*results[1], Message::failed("t2", object));
+    let none = r#"call_tool's arguments are wrong: "arguments" is a required property"#;
+    assert_eq!(*results[1], Message::failed("t2", none));
     let direct = "call tool_search directly, not with call_tool";
     assert_eq!(*results[2], Message::failed("t3", direct));
 }

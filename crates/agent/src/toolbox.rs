@@ -6,7 +6,9 @@ use serde_json::Value;
 use substructure::{BRANCH, Outcome};
 
 use crate::attachment::{File, file, output};
-use crate::{AGENT, Actions, CALL_TOOL, Config, Message, Part, Role, TOOL_SEARCH, Turn, search};
+use crate::{
+    AGENT, Actions, CALL_TOOL, Config, Message, Part, Role, TOOL_SEARCH, Tool, Turn, search,
+};
 
 /// What workers are built from: the blobs, and parts that read and write
 /// them.
@@ -47,8 +49,10 @@ impl Toolbox {
     /// of that name in `config`, sent or deferred, or gives it a failed
     /// result if there is none. A `call_tool` runs as
     /// [`Actions::call_tool`] says, and a `tool_search` is answered with
-    /// [`search`], attached as `config` says. A forked subagent starts at
-    /// the node before the answer. An answer with no tool calls finishes
+    /// [`search`], attached as `config` says. A call whose arguments, or a
+    /// `call_tool`'s for the tool it names, fail [`check`] runs nothing,
+    /// and its result says why. A forked subagent starts at the node
+    /// before the answer. An answer with no tool calls finishes
     /// the request, unless it [`waits`](Actions::waits) for a background
     /// subagent.
     pub async fn follow(
@@ -64,20 +68,31 @@ impl Toolbox {
             actions.finish(answer)?;
         }
         for (id, name, arguments) in tool_calls {
-            match config.tool(name) {
-                Some(tool) if tool.kind == BRANCH => {
-                    actions.run_subagent(id, &arguments, before.clone(), config)?
-                }
-                Some(tool) if tool.kind == TOOL_SEARCH => {
+            let Some(tool) = config.tool(name) else {
+                actions.append(&Message::failed(id, format!("no tool is named {name}")))?;
+                continue;
+            };
+            let named = config
+                .deferred
+                .iter()
+                .find(|t| arguments["name"] == t.name.as_str());
+            let checked = check(tool, &arguments).and_then(|()| match named {
+                Some(named) if tool.kind == CALL_TOOL => check(named, &arguments["arguments"]),
+                _ => Ok(()),
+            });
+            if let Err(wrong) = checked {
+                actions.append(&Message::failed(id, wrong))?;
+                continue;
+            }
+            match tool.kind.as_str() {
+                BRANCH => actions.run_subagent(id, &arguments, before.clone(), config)?,
+                TOOL_SEARCH => {
                     let found = search(id, &arguments, config);
                     let found = self.attach(found, |file| config.not_shown(file));
                     actions.append(&found.await?)?;
                 }
-                Some(tool) if tool.kind == CALL_TOOL => {
-                    actions.call_tool(id, &arguments, config)?
-                }
-                Some(tool) => actions.run_tool(tool, id, &arguments),
-                None => actions.append(&Message::failed(id, format!("no tool is named {name}")))?,
+                CALL_TOOL => actions.call_tool(id, &arguments, config)?,
+                _ => actions.run_tool(tool, id, &arguments),
             }
         }
         Ok(())
@@ -111,5 +126,30 @@ impl Toolbox {
             content.extend(named);
         }
         Ok(Message { content, ..message })
+    }
+}
+
+/// Refused, saying what is wrong, if `arguments` do not match `tool`'s
+/// input schema. A schema that does not compile, or names a remote `$ref`,
+/// checks nothing.
+pub fn check(tool: &Tool, arguments: &Value) -> Result<(), String> {
+    let Ok(schema) = jsonschema::validator_for(&tool.input_schema) else {
+        return Ok(());
+    };
+    let wrong: Vec<String> = schema
+        .iter_errors(arguments)
+        .take(3)
+        .map(|error| match error.instance_path().to_string() {
+            at if at.is_empty() => error.to_string(),
+            at => format!("{at}: {error}"),
+        })
+        .collect();
+    match wrong.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "{}'s arguments are wrong: {}",
+            tool.name,
+            wrong.join("; ")
+        )),
     }
 }

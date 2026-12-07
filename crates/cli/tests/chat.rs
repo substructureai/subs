@@ -77,7 +77,8 @@ async fn chat_once(url: &str, session: &str, line: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_typed_line_prints_the_models_answer_and_a_retry_starts_a_new_line() {
     let reads = include_str!("../../agent/tests/streams/openai.sse")
-        .replace(r#""name":"read""#, r#""name":"read_attachment""#);
+        .replace(r#""name":"read""#, r#""name":"read_attachment""#)
+        .replace(r#"\"path\""#, r#"\"blob\""#);
     let cut_off = json!({"choices": [{"index": 0, "delta": {"content": "I'll"}}]});
     let (provider, _) = provider(vec![
         format!("data: {cut_off}\n\n"),

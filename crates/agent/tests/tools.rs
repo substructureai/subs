@@ -6,7 +6,7 @@ use std::time::Duration;
 use actor_host::{Host, Updates};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
-use substructure_agent::{Agent, CLIENT, Config, McpExecutor, McpServer, Role};
+use substructure_agent::{Agent, CALL_TOOL, CLIENT, Config, McpExecutor, McpServer, Message, Role};
 use support::host::{
     MAX_TEXT_PART, SESSION, answer, ask, asks, blobs, closed, host, path, send, tool_use, turn_in,
     until,
@@ -207,6 +207,74 @@ async fn a_clients_tool_waits_for_the_client_to_close_it() {
     opened(&mut updates, CLIENT).await;
     act(&host, Close::new("again".into(), Outcome::Cancelled)).await;
     assert_eq!(closed(&mut updates, CLIENT).await.0, Outcome::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn arguments_that_miss_the_schema_run_nothing_and_a_broken_schema_checks_nothing() {
+    let calls = asks(&[
+        tool_use(0, "t1", "screen", json!({"zoom": "big"})),
+        tool_use(1, "t2", "odd", json!({})),
+    ]);
+    let provider = serve(vec![calls, answer("Done.")]).await;
+    let catalog = catalog(&provider.url, agent("m", &[]), vec![]);
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), catalog);
+    let zoom = json!({"type": "object", "properties": {"zoom": {"type": "integer"}}});
+    let offered = json!({"config": {"tools": [
+        {"name": "screen", "input_schema": zoom},
+        {"name": "odd", "input_schema": {"type": 5}},
+    ]}});
+    let mut updates = turn_in(&host, SESSION, "default", offered).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    send(&host, SESSION, "look", json!("Look.")).await;
+    let (id, body) = opened(&mut updates, CLIENT).await;
+    assert_eq!(body["name"], "odd");
+    let odd = Close {
+        body: Some(json!("Odd.")),
+        ..Close::new(id, Outcome::Ok)
+    };
+    act(&host, odd).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let path = path(&host, SESSION).await;
+    let results: Vec<&Message> = path.iter().filter(|m| m.role == Role::Tool).collect();
+    let wrong = r#"screen's arguments are wrong: /zoom: "big" is not of type "integer""#;
+    assert_eq!(*results[0], Message::failed("t1", wrong));
+    assert_eq!(*results[1], Message::tool("t2", "Odd."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn call_tool_checks_the_arguments_of_the_tool_it_names() {
+    let calling = |id, arguments| {
+        asks(&[tool_use(
+            0,
+            id,
+            CALL_TOOL,
+            json!({"name": "ls", "arguments": arguments}),
+        )])
+    };
+    let provider = serve(vec![
+        calling("t1", json!({})),
+        calling("t2", json!({"path": "docs"})),
+        answer("Done."),
+    ])
+    .await;
+    let deferring = Agent {
+        defer: true,
+        ..agent("m", &["files"])
+    };
+    let files = McpServer::new(&mcp::serve().await);
+    let catalog = catalog(&provider.url, deferring, vec![("files", files)]);
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), catalog);
+    let mut updates = turn_in(&host, SESSION, "default", json!("Look.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let path = path(&host, SESSION).await;
+    let results: Vec<&Message> = path.iter().filter(|m| m.role == Role::Tool).collect();
+    let wrong = r#"ls's arguments are wrong: "path" is a required property"#;
+    assert_eq!(*results[0], Message::failed("t1", wrong));
+    assert_eq!(*results[1], Message::tool("t2", "docs/a"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
