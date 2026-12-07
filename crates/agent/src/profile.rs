@@ -9,7 +9,6 @@ use crate::{Llm, Provider, Usage};
 
 /// What a model is, as far as it is known. It only describes it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Profile {
     /// Its context window, in tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,7 +52,6 @@ pub enum Input {
 
 /// Dollars per million tokens of each count in [`Usage`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Price {
     pub input: Option<f64>,
     pub output: Option<f64>,

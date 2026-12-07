@@ -5,6 +5,22 @@ use serde::{Deserialize, Deserializer, de::Error};
 const SIZES: [(&str, u64); 4] = [("B", 1), ("KB", 1 << 10), ("MB", 1 << 20), ("GB", 1 << 30)];
 const MILLIS: [(&str, u64); 4] = [("ms", 1), ("s", 1000), ("m", 60_000), ("h", 3_600_000)];
 
+/// `T` from `deserializer`, refused if it has a field `T` does not.
+pub fn strict<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let mut unknown = None;
+    let read = serde_ignored::deserialize(deserializer, |path| {
+        if let serde_ignored::Path::Map { key, .. } = path {
+            unknown.get_or_insert(key);
+        }
+    })?;
+    match unknown {
+        Some(field) => Err(D::Error::custom(format!("unknown field `{field}`"))),
+        None => Ok(read),
+    }
+}
+
 /// A size in bytes, written as `"200KB"` or `"32MB"`, a KB being 1024 B.
 pub fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     read_size(String::deserialize(deserializer)?)

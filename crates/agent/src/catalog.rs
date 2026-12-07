@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::profile;
-use crate::units::duration;
+use crate::units::{duration, strict};
 use crate::{Profile, Provider, Subagent};
 
 /// Where settings are looked up by name, when they are used.
@@ -50,7 +50,7 @@ pub struct Agent {
     #[serde(default)]
     pub defer: bool,
     /// The agents it may call.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "strict")]
     pub subagents: Vec<Subagent>,
     /// The worker that decides for it: `default`, or a remote worker.
     #[serde(default = "default")]
@@ -103,7 +103,7 @@ pub struct Llm {
     #[serde(default)]
     pub api_key_env: Option<String>,
     /// Profiles of its models, by id, over what is built in.
-    #[serde(default, rename = "model")]
+    #[serde(default, rename = "model", deserialize_with = "strict")]
     pub models: BTreeMap<String, Profile>,
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]

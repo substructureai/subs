@@ -6,7 +6,6 @@ use crate::Tool;
 
 /// An agent another may call, as the caller's settings name it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Subagent {
     pub agent: String,
     /// What the caller's model is told of it, if not the agent's own.

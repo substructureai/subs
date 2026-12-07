@@ -5,6 +5,7 @@ use substructure::NodeId;
 
 use crate::error::say;
 use crate::turn::nodes;
+use crate::units::strict;
 use crate::{Profile, Subagent, Tool};
 
 /// The kind of a tool a client offers. No executor runs it: the client
@@ -13,9 +14,9 @@ pub const CLIENT: &str = "client";
 
 /// What a path's model calls are made with: everything a request needs
 /// besides the path's messages, and the default worker's rules. A path's
-/// config is [`fold`]ed from its config nodes.
+/// config is [`fold`]ed from its config nodes. Read, it passes over fields
+/// it does not have, so a stored one outlives a field taken out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Config {
     /// The model block whose key and base URL it runs on.
     pub llm: String,
@@ -136,13 +137,14 @@ impl Config {
     }
 
     /// This with `update`'s fields over its own, `null` taking one out, as
-    /// [`fold`] does. Refused if that is not a config.
+    /// [`fold`] does. Refused if that is not a config, or has a field a
+    /// config does not.
     pub fn merge(&self, update: &Map<String, Value>) -> Result<Self, String> {
         let Ok(Value::Object(mut config)) = serde_json::to_value(self) else {
             return Err("a config is an object".into());
         };
         merge(&mut config, update);
-        let config = Self::deserialize(Value::Object(config));
+        let config = strict(Value::Object(config));
         config.map_err(|error| format!("config: {error}"))
     }
 

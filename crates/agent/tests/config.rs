@@ -206,8 +206,8 @@ async fn a_worker_edits_a_subagents_proposed_config_and_its_request_uses_it() {
 }
 
 /// A worker with no base: it starts its path with the config an `agent`
-/// call closes with.
-struct Plain;
+/// call closes with, as its function edits it.
+struct Plain(fn(&mut Value));
 
 #[async_trait]
 impl Executor for Plain {
@@ -228,7 +228,9 @@ impl Plain {
         }
         for closed in &turn.closed {
             if closed.call.kind == AGENT {
-                actions.config(&closed.result, true)?;
+                let mut config = closed.result.clone();
+                (self.0)(&mut config);
+                actions.config(&config, true)?;
                 actions.append(&user(request)?)?;
                 let call = ModelCall {
                     cache_key: Some(run.session.clone()),
@@ -245,47 +247,28 @@ impl Plain {
     }
 }
 
-/// Starts its path with its agent's config, whole, but `compact_at` null.
-struct NullCompactAt;
-
-#[async_trait]
-impl Executor for NullCompactAt {
-    async fn run(&self, run: Run) -> Command {
-        command(&run, self.decide(&run).await)
-    }
-}
-
-impl NullCompactAt {
-    async fn decide(&self, run: &Run) -> Result<Actions, String> {
-        let turn = Turn::read(run).await?;
-        let mut actions = Actions::new(&turn);
-        if turn.request.is_some() && !turn.made(AGENT) {
-            actions.call(AGENT, json!({"agent": turn.branch.worker, "depth": 0}));
-        }
-        for closed in turn.closed.iter().filter(|c| c.call.kind == AGENT) {
-            let mut config = closed.result.clone();
-            config["compact_at"] = Value::Null;
-            actions.config(&config, true)?;
-            actions.finish("Started.")?;
-        }
-        Ok(actions)
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn a_null_in_a_whole_config_takes_the_field_out() {
+async fn a_null_takes_a_field_out_and_a_field_no_config_has_is_passed_over() {
+    let provider = serve(vec![answer("Hi.")]).await;
     let dir = tempdir().unwrap();
-    let catalog = Arc::new(manifest("", None));
-    let host = host_with(dir.path(), catalog, |_| Arc::new(NullCompactAt), vec![]);
+    let catalog = Arc::new(manifest(&provider.url, None));
+    let edit = |config: &mut Value| {
+        config["compact_at"] = Value::Null;
+        config["retired"] = json!(true);
+        config["limits"]["retired"] = json!(true);
+    };
+    let host = host_with(dir.path(), catalog, move |_| Arc::new(Plain(edit)), vec![]);
     let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
+    assert_eq!(provider.sent().len(), 1);
     let main = tip(&host, SESSION, "main").await;
     let config = fold(&run(&host, SESSION), main.as_ref()).await.unwrap();
     assert_eq!(config.unwrap().compact_at, 0.8);
+    let stored = &configs(&host, SESSION).await[0]["config"];
     assert_eq!(
-        configs(&host, SESSION).await[0]["config"]["compact_at"],
-        Value::Null
+        (&stored["compact_at"], &stored["retired"]),
+        (&Value::Null, &json!(true))
     );
 }
 
@@ -308,7 +291,7 @@ async fn a_worker_with_no_base_makes_the_default_workers_first_request_from_the_
     manifest.agents.insert("helper".into(), helps);
     let manifest = Arc::new(manifest);
     let (plain, default) = (tempdir().unwrap(), tempdir().unwrap());
-    let worker = move |_| Arc::new(Plain) as Arc<dyn Executor>;
+    let worker = move |_| Arc::new(Plain(|_| {})) as Arc<dyn Executor>;
     let plain = host_with(plain.path(), manifest.clone(), worker, vec![]);
     let default = host(default.path(), manifest);
 
@@ -528,6 +511,8 @@ async fn a_failed_config_request_appends_nothing() {
         json!({"config": {"agent": "default", "model": null}}),
         json!({"config": {"model": "small", "max_tokens": 9_000}}),
         json!({"config": {"limits": {}}}),
+        json!({"config": {"efort": "high"}}),
+        json!({"config": {"subagents": [{"agent": "default", "mode": "any"}]}}),
     ];
     for (n, read) in reads.into_iter().enumerate() {
         let id = format!("bad{n}");
