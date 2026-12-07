@@ -9,7 +9,7 @@ use substructure::{Action, Close, Command, Outcome};
 use crate::error::say;
 use crate::rules::rules;
 use crate::{
-    Agent, Catalog, Config, Context, McpExecutor, Tool, call_tool, read_attachment, subagent_tool,
+    Agent, Catalog, Config, Context, McpExecutor, call_tool, read_attachment, subagent_tool,
     tool_search,
 };
 
@@ -49,8 +49,7 @@ impl AgentExecutor {
     ///
     /// Refused if it, or a subagent of its, is not an agent, a forked
     /// subagent is another agent, its model does not take its cache TTL,
-    /// two tools have one name, or `include` or `exclude` names a tool its
-    /// server does not have.
+    /// or two tools have one name.
     pub async fn read(&self, body: &Value) -> Result<Config, String> {
         let read = Read::deserialize(body).map_err(|error| format!("an agent call: {error}"))?;
         let name = &read.agent;
@@ -96,10 +95,11 @@ impl AgentExecutor {
         servers.sort();
         let mut about = Vec::new();
         for server in servers {
-            let (tools, said) = self.server(&server).await?;
+            let (settings, tools, said) = self.mcp.listed(&server).await?;
             for tool in tools {
                 config.offer(tool, agent.defer)?;
             }
+            let said = settings.description.or(said);
             about.extend(said.map(|said| format!("- {server}: {}", said.trim())));
         }
         if !about.is_empty() {
@@ -122,25 +122,6 @@ impl AgentExecutor {
     async fn agent(&self, name: &str) -> Result<Agent, String> {
         let agent = self.catalog.agent(name).await?;
         agent.ok_or_else(|| format!("no agent is named {name}"))
-    }
-
-    /// Server `name`'s tools, as its settings filter them, and what a model
-    /// is told it is for: its `description`, or else what it said of
-    /// itself.
-    async fn server(&self, name: &str) -> Result<(Vec<Tool>, Option<String>), String> {
-        let (server, tools, instructions) = self.mcp.listed(name).await?;
-        for (setting, names) in [("include", &server.include), ("exclude", &server.exclude)] {
-            if let Some(unknown) = names.iter().find(|n| !tools.iter().any(|t| t.name == **n)) {
-                return Err(format!(
-                    "[mcp.{name}] {setting}: no tool is named {unknown}"
-                ));
-            }
-        }
-        let tools = tools.into_iter().filter(|tool| {
-            (server.include.is_empty() || server.include.contains(&tool.name))
-                && !server.exclude.contains(&tool.name)
-        });
-        Ok((tools.collect(), server.description.or(instructions)))
     }
 }
 

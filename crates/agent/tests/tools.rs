@@ -41,14 +41,9 @@ fn last_block(request: &Value) -> &Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_servers_tools_are_filtered_and_a_clash_fails() {
-    let one = McpServer {
-        include: vec!["a".into(), "b".into()],
-        exclude: vec!["b".into()],
-        ..server(&["a", "b", "c"], None).await
-    };
+async fn a_server_offers_all_its_tools_and_a_clash_fails() {
     let servers = vec![
-        ("one", one),
+        ("one", server(&["a", "b", "c"], None).await),
         ("two", server(&["a"], None).await),
         ("three", server(&["a"], None).await),
     ];
@@ -57,7 +52,7 @@ async fn a_servers_tools_are_filtered_and_a_clash_fails() {
 
     let one = config(&["one"]).await.unwrap();
     let names: Vec<&str> = one.tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(names, ["a"]);
+    assert_eq!(names, ["a", "b", "c"]);
     let clash = config(&["two", "three"]).await;
     assert_eq!(clash, Err("three and two both offer tool a".into()));
 }
@@ -275,26 +270,4 @@ async fn a_system_change_keeps_the_servers_section() {
 
     assert_eq!(changed.tools, config.tools);
     assert_eq!(changed.system_text(), "New.\n\nMCP servers:\n- one: One.");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_name_that_matches_nothing_fails() {
-    let refused = async |server: McpServer| {
-        let agent = agent("claude-opus-5-5", &["one"]);
-        let catalog = catalog("http://127.0.0.1:1", agent, vec![("one", server)]);
-        read(catalog).await.err().unwrap()
-    };
-
-    let include = McpServer {
-        include: vec!["serach".into()],
-        ..server(&["search"], None).await
-    };
-    let reason = refused(include).await;
-    assert_eq!(reason, "[mcp.one] include: no tool is named serach");
-    let exclude = McpServer {
-        exclude: vec!["delte".into()],
-        ..server(&["delete"], None).await
-    };
-    let reason = refused(exclude).await;
-    assert_eq!(reason, "[mcp.one] exclude: no tool is named delte");
 }

@@ -171,13 +171,6 @@ pub struct McpServer {
     /// What a model is told it is for, if not what it says of itself.
     #[serde(default)]
     pub description: Option<String>,
-    /// The only tools of its a model is sent, if any are named. A name it
-    /// has no tool of fails.
-    #[serde(default)]
-    pub include: Vec<String>,
-    /// Tools of its a model is not sent, named as in `include`.
-    #[serde(default)]
-    pub exclude: Vec<String>,
 }
 
 impl McpServer {
@@ -188,8 +181,6 @@ impl McpServer {
             headers: Headers::default(),
             timeout: mcp_timeout(),
             description: None,
-            include: Vec::new(),
-            exclude: Vec::new(),
         }
     }
 }
