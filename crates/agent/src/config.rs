@@ -73,7 +73,8 @@ pub fn compact_at() -> f64 {
     0.8
 }
 
-/// The config of the path `nodes`, from its config nodes in order: `{"config": {...}, "full": true}` is a whole config, and
+/// The config of the path `nodes`, from its config nodes in order:
+/// `{"config": {...}, "full": true}` is a whole config, and
 /// `{"config": {...}}` an update whose fields replace the config's. In
 /// either, `null` takes a field out. None for a path with no config node.
 pub fn fold(nodes: &[Node]) -> Result<Option<Config>, String> {
