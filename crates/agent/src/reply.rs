@@ -14,13 +14,37 @@ pub struct Reply {
     pub input_transformations: Vec<Value>,
 }
 
+/// Why the model stopped: `end`, `tool_use`, `max_tokens`, or the
+/// provider's own reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(from = "String", into = "String")]
 pub enum Stop {
     End,
     ToolUse,
     MaxTokens,
     Other(String),
+}
+
+impl From<String> for Stop {
+    fn from(reason: String) -> Self {
+        match reason.as_str() {
+            "end" => Self::End,
+            "tool_use" => Self::ToolUse,
+            "max_tokens" => Self::MaxTokens,
+            _ => Self::Other(reason),
+        }
+    }
+}
+
+impl From<Stop> for String {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::End => "end".into(),
+            Stop::ToolUse => "tool_use".into(),
+            Stop::MaxTokens => "max_tokens".into(),
+            Stop::Other(reason) => reason,
+        }
+    }
 }
 
 /// Token counts. `input` excludes what was read from or written to the

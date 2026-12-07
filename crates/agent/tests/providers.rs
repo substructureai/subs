@@ -3,7 +3,7 @@ mod support;
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
-use substructure_agent::{Config, Error, Message, ModelCall, Part, Provider, render};
+use substructure_agent::{Config, Error, Message, ModelCall, Part, Provider, Stop, render};
 use support::*;
 
 /// What `call` asks of `provider`, with a cache key only `call` can give.
@@ -100,6 +100,21 @@ fn a_stream_that_fails_or_stops_short_is_an_error() {
     for (provider, event, retried) in failures {
         let failed = parse(provider, &sse(&[event])).unwrap_err();
         assert_eq!(matches!(failed, Error::Unfinished(_)), retried, "{failed}");
+    }
+}
+
+#[test]
+fn a_stop_is_one_string_and_reads_back() {
+    let stops = [
+        (Stop::End, "end"),
+        (Stop::ToolUse, "tool_use"),
+        (Stop::MaxTokens, "max_tokens"),
+        (Stop::Other("refusal".into()), "refusal"),
+    ];
+    for (stop, text) in stops {
+        let written = serde_json::to_value(&stop).unwrap();
+        assert_eq!(written, json!(text));
+        assert_eq!(serde_json::from_value::<Stop>(written).unwrap(), stop);
     }
 }
 
