@@ -100,7 +100,7 @@ impl OwnSearch {
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
-        let config = match fold(run, turn.branch.tip.as_ref()).await? {
+        let config = match fold(&turn.nodes)? {
             Some(config) => config,
             None => {
                 let read = json!({"agent": turn.branch.worker});

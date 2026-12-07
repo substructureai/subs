@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 
 use crate::blob::stored;
-use crate::{Kind, Part, close_with_parts, path};
+use crate::{Kind, Part, close_with_parts, nodes, path};
 
 /// Runs file tools.
 pub const FILES: &str = "files";
@@ -37,7 +37,7 @@ impl FilesExecutor {
         let hash = arguments["blob"]
             .as_str()
             .ok_or("blob is the file's hash")?;
-        let path = path(run, run.call.from.as_ref()).await?;
+        let path = path(&nodes(run, run.call.from.as_ref()).await?)?;
         let mut parts = path.iter().flat_map(|message| &message.content);
         let mime = parts.find_map(|part| match part {
             Part::Blob { hash: h, mime, .. } if h == hash => Some(mime.as_str()),

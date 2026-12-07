@@ -475,7 +475,7 @@ impl Compacts {
         }
         let mut actions = Actions::new(&turn);
         let worker = Worker(self.0.clone());
-        let Some(config) = worker.config(run, &turn, &mut actions).await? else {
+        let Some(config) = worker.config(&turn, &mut actions)? else {
             return Ok(actions);
         };
         let call = ModelCall::default();
@@ -495,7 +495,7 @@ impl Compacts {
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
                 (_, Some(Ok(summary))) => {
                     let before = Message::user(format!("Before: {summary}"));
-                    let path = substructure_agent::path(run, turn.branch.tip.as_ref()).await?;
+                    let path = substructure_agent::path(&turn.nodes)?;
                     let (before, last) = compacted(before, &path);
                     actions.reset(None);
                     actions.config(&config, true)?;

@@ -2,7 +2,7 @@ mod actions;
 
 pub use actions::{Actions, command};
 
-use actor_host::{Host, Run};
+use actor_host::Run;
 use serde::Deserialize;
 use serde_json::Value;
 use substructure::{BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, Node, NodeId, Outcome};
@@ -30,6 +30,9 @@ pub struct Turn {
     /// The tool calls of the last answer on the branch's path that no
     /// result after it answers, as [`Turn::read`] sets them.
     pub unanswered: Vec<String>,
+    /// The nodes on the path to the branch's tip, once the request has
+    /// opened: the one read of the path a decision needs.
+    pub nodes: Vec<Node>,
     id: CallId,
     made: Vec<(Call, Value)>,
     ended: Vec<CallId>,
@@ -67,7 +70,8 @@ impl Turn {
         let context = events(start, decision.since).await?;
         let new = events(decision.since, decision.until).await?;
         let mut turn = Self::new(branch, decision.current, &context, &new);
-        turn.keep_answers(unanswered(host, session, turn.branch.tip.clone()).await?);
+        turn.nodes = nodes(run, turn.branch.tip.as_ref()).await?;
+        turn.keep_answers(unanswered(&turn.nodes));
         Ok(turn)
     }
 
@@ -94,6 +98,7 @@ impl Turn {
             closed: Vec::new(),
             pending: Vec::new(),
             unanswered: Vec::new(),
+            nodes: Vec::new(),
             id,
             made: Vec::new(),
             ended: Vec::new(),
@@ -309,12 +314,12 @@ pub fn said(body: &Value) -> String {
     text.collect::<Vec<_>>().join("\n")
 }
 
-/// The messages on the path to node `tip` in `run`'s session, passing
-/// over config nodes.
-pub async fn path(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Message>, String> {
-    let nodes = nodes(run, tip).await?.into_iter();
-    let nodes = nodes.filter(|node| node.body.get("config").is_none());
-    let messages = nodes.map(|node| serde_json::from_value(node.body));
+/// The messages of the path `nodes`, passing over config nodes.
+pub fn path(nodes: &[Node]) -> Result<Vec<Message>, String> {
+    let nodes = nodes
+        .iter()
+        .filter(|node| node.body.get("config").is_none());
+    let messages = nodes.map(|node| Message::deserialize(&node.body));
     messages.collect::<Result<_, _>>().map_err(say)
 }
 
@@ -356,20 +361,11 @@ fn text_or_file(part: &Part) -> bool {
     matches!(part, Part::Text { .. } | Part::Blob { .. })
 }
 
-/// The tool calls of the last answer on the path to `tip` that no tool
-/// result after it answers, read back from the tip a node at a time. A node
-/// that is not a message is passed over.
-async fn unanswered(
-    host: &Host,
-    session: &str,
-    tip: Option<NodeId>,
-) -> Result<Vec<String>, String> {
+/// The tool calls of the last answer on the path `nodes` that no tool
+/// result after it answers. A node that is not a message is passed over.
+fn unanswered(nodes: &[Node]) -> Vec<String> {
     let mut answered = Vec::new();
-    let mut next = tip;
-    while let Some(id) = next {
-        let node = host.node(session, &id).await.map_err(say)?;
-        let node = node.ok_or_else(|| format!("no node {id}"))?;
-        next = node.parent;
+    for node in nodes.iter().rev() {
         let Ok(message) = Message::deserialize(&node.body) else {
             continue;
         };
@@ -378,11 +374,11 @@ async fn unanswered(
                 Part::ToolCall { id, .. } => Some(id),
                 _ => None,
             });
-            return Ok(calls.filter(|id| !answered.contains(id)).collect());
+            return calls.filter(|id| !answered.contains(id)).collect();
         }
         answered.extend(message.tool_call_id);
     }
-    Ok(Vec::new())
+    Vec::new()
 }
 
 /// A close body as content: its parts, the text parts of a message such as

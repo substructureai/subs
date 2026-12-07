@@ -10,7 +10,7 @@ use std::time::Duration;
 use actor_host::{Executor, Host, Run};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Call, Command, Fork, NodeId, Outcome};
+use substructure::{Action, BRANCH, Command, Fork, NodeId, Outcome};
 use substructure_agent::{
     AGENT, Actions, Agent, Catalog, Config, Context, Manifest, McpExecutor, McpServer, ModelCall,
     Profile, Subagent, Turn, Worker, command, fold, user,
@@ -39,26 +39,13 @@ async fn ask(host: &Arc<Host>, session: &str, id: &str, body: Value) -> Outcome 
     ended(&mut updates, id).await.0
 }
 
-/// A run on `host` in `session`, to read paths with.
-fn run(host: &Arc<Host>, session: &str) -> Run {
-    Run {
-        host: host.clone(),
-        session: session.into(),
-        call: Call {
-            id: "read".into(),
-            kind: "read".into(),
-            branch: "main".into(),
-            maker: None,
-            parent: None,
-            root: "read".into(),
-            cause: None,
-            from: None,
-            trace: None,
-            deadline: None,
-        },
-        body: Value::Null,
-        attempt: 1,
-    }
+/// The config of the path to node `tip` in `session`.
+async fn config_at(host: &Host, session: &str, tip: Option<&NodeId>) -> Option<Config> {
+    let path = match tip {
+        Some(tip) => host.path(session, tip).await.unwrap(),
+        None => Vec::new(),
+    };
+    fold(&path).unwrap()
 }
 
 async fn tip(host: &Host, session: &str, branch: &str) -> Option<NodeId> {
@@ -87,8 +74,7 @@ async fn a_full_config_and_its_updates_fold_and_a_fork_inherits_them() {
     let fork = Command::Act(fork);
     host.apply(SESSION, &"child".into(), fork).await.unwrap();
 
-    let read = run(&host, SESSION);
-    let config = fold(&read, main.as_ref()).await.unwrap().unwrap();
+    let config = config_at(&host, SESSION, main.as_ref()).await.unwrap();
     assert_eq!(
         (
             config.system.as_str(),
@@ -99,7 +85,7 @@ async fn a_full_config_and_its_updates_fold_and_a_fork_inherits_them() {
     );
     assert_eq!(config.model, "claude-opus-5-5");
     let child = tip(&host, SESSION, "child").await;
-    let inherited = fold(&read, child.as_ref()).await.unwrap();
+    let inherited = config_at(&host, SESSION, child.as_ref()).await;
     assert_eq!(inherited, Some(config));
     let full = configs(&host, SESSION).await;
     let full: Vec<bool> = full.iter().map(|node| node["full"] == true).collect();
@@ -263,7 +249,7 @@ async fn a_null_takes_a_field_out_and_a_field_no_config_has_is_passed_over() {
 
     assert_eq!(provider.sent().len(), 1);
     let main = tip(&host, SESSION, "main").await;
-    let config = fold(&run(&host, SESSION), main.as_ref()).await.unwrap();
+    let config = config_at(&host, SESSION, main.as_ref()).await;
     assert_eq!(config.unwrap().compact_at, 0.8);
     let stored = &configs(&host, SESSION).await[0]["config"];
     assert_eq!(
@@ -406,8 +392,7 @@ async fn start(host: &Arc<Host>, body: Value) -> Outcome {
 /// The config of `session`'s main branch.
 async fn config_of(host: &Arc<Host>, session: &str) -> Config {
     let main = tip(host, session, "main").await;
-    let config = fold(&run(host, session), main.as_ref()).await;
-    config.unwrap().unwrap()
+    config_at(host, session, main.as_ref()).await.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

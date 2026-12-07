@@ -1,10 +1,9 @@
-use actor_host::{Blob, Run};
+use actor_host::Blob;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use substructure::NodeId;
+use substructure::Node;
 
 use crate::error::say;
-use crate::turn::nodes;
 use crate::units::strict;
 use crate::{Profile, Subagent, Tool};
 
@@ -74,13 +73,12 @@ pub fn compact_at() -> f64 {
     0.8
 }
 
-/// The config of the path to node `tip` in `run`'s session, from its config
-/// nodes in order: `{"config": {...}, "full": true}` is a whole config, and
+/// The config of the path `nodes`, from its config nodes in order: `{"config": {...}, "full": true}` is a whole config, and
 /// `{"config": {...}}` an update whose fields replace the config's. In
 /// either, `null` takes a field out. None for a path with no config node.
-pub async fn fold(run: &Run, tip: Option<&NodeId>) -> Result<Option<Config>, String> {
+pub fn fold(nodes: &[Node]) -> Result<Option<Config>, String> {
     let mut config: Option<Map<String, Value>> = None;
-    for node in nodes(run, tip).await? {
+    for node in nodes {
         let Some(fields) = node.body.get("config") else {
             continue;
         };

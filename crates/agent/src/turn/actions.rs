@@ -16,8 +16,6 @@ pub struct Actions {
     pub list: Vec<Action>,
     branch: BranchName,
     request: CallId,
-    /// The branch's tip before the decision.
-    start: Option<NodeId>,
     tip: Option<NodeId>,
     /// How many calls under the request are in flight, but background
     /// subagents.
@@ -36,7 +34,6 @@ impl Actions {
             list: Vec::new(),
             branch: turn.branch.name.clone(),
             request: turn.id.clone(),
-            start: turn.branch.tip.clone(),
             tip: turn.branch.tip.clone(),
             in_flight,
             working,
@@ -84,9 +81,10 @@ impl Actions {
     }
 
     /// The nodes on the path to the tip, as the appends and resets so far
-    /// move it, in `run`'s session.
-    pub async fn nodes(&self, run: &Run) -> Result<Vec<Node>, String> {
-        let mut nodes = super::nodes(run, self.start.as_ref()).await?;
+    /// move it from `turn`'s, in `run`'s session. Only a reset to a node off
+    /// the path reads it.
+    pub async fn nodes(&self, run: &Run, turn: &Turn) -> Result<Vec<Node>, String> {
+        let mut nodes = turn.nodes.clone();
         for action in &self.list {
             match action {
                 Action::Append { node, body } => nodes.push(Node {

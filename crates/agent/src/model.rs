@@ -14,7 +14,7 @@ use crate::blob::{shown, stored};
 use crate::error::say;
 use crate::{
     Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Price, Provider, Reply,
-    Target, anthropic, fold, path, render,
+    Target, anthropic, fold, nodes, path, render,
 };
 
 /// Runs model calls.
@@ -91,13 +91,14 @@ impl ModelExecutor {
     async fn request(&self, run: &Run) -> Result<Request, String> {
         let call = ModelCall::deserialize(&run.body).map_err(say)?;
         let from = run.call.from.as_ref();
-        let config = fold(run, from).await?;
+        let nodes = nodes(run, from).await?;
+        let config = fold(&nodes)?;
         let config = config.ok_or("the path has no config")?;
         let llm = self.catalog.llm(&config.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", config.llm))?;
         let profile = self.catalog.model(&config.llm, &config.model).await?;
         let target = Target::new(&llm, &config)?;
-        let path = path(run, from).await?;
+        let path = path(&nodes)?;
         let contents = self.contents(&path).await?;
         let body = render(&path, &call, &config, &target, &contents).map_err(say)?;
         Ok(Request {

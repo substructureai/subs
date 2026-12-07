@@ -35,10 +35,10 @@ impl Worker {
         let mut actions = Actions::new(&turn);
         if let Some(request) = &turn.request {
             if let Some(change) = request.get("config") {
-                if let Err(reason) = self.change(run, &turn, &mut actions, change).await {
+                if let Err(reason) = self.change(&turn, &mut actions, change) {
                     actions.fail(reason);
                 }
-            } else if let Some(config) = self.config(run, &turn, &mut actions).await? {
+            } else if let Some(config) = self.config(&turn, &mut actions)? {
                 self.turn(run, &turn, &mut actions, &config).await?
             }
         }
@@ -49,14 +49,9 @@ impl Worker {
     /// the request's `depth`, or 0, read with an `agent` call and appended
     /// whole. A request whose `depth` the path's config does not have, a
     /// forked subagent's, appends it as an update. None while it is read.
-    pub async fn config(
-        &self,
-        run: &Run,
-        turn: &Turn,
-        actions: &mut Actions,
-    ) -> Result<Option<Config>, String> {
+    pub fn config(&self, turn: &Turn, actions: &mut Actions) -> Result<Option<Config>, String> {
         let depth = turn.request.as_ref().and_then(|r| r["depth"].as_u64());
-        if let Some(mut config) = fold(run, turn.branch.tip.as_ref()).await? {
+        if let Some(mut config) = fold(&turn.nodes)? {
             if let Some(depth) = depth.filter(|depth| *depth != config.depth) {
                 actions.config(json!({ "depth": depth }), false)?;
                 config.depth = depth;
@@ -81,13 +76,7 @@ impl Worker {
     /// Refused, with nothing appended, if it is not an object, asks
     /// `limits`, or a tool that is not a client's, or merged is not a
     /// config, or asks more `max_tokens` than the model writes.
-    pub async fn change(
-        &self,
-        run: &Run,
-        turn: &Turn,
-        actions: &mut Actions,
-        change: &Value,
-    ) -> Result<(), String> {
+    pub fn change(&self, turn: &Turn, actions: &mut Actions, change: &Value) -> Result<(), String> {
         let mut update = change.as_object().cloned().ok_or("a config is an object")?;
         let named = match update.remove("agent") {
             Some(Value::String(name)) => Some(name),
@@ -97,7 +86,7 @@ impl Worker {
         if update.contains_key("limits") {
             return Err("limits are the model's, read with it".into());
         }
-        let path = fold(run, turn.branch.tip.as_ref()).await?;
+        let path = fold(&turn.nodes)?;
         let depth = path.as_ref().map_or(0, |path| path.depth);
         let name = named.as_deref().unwrap_or(&turn.branch.worker);
         let mut read = json!({"agent": name, "depth": depth});
@@ -207,7 +196,7 @@ impl Worker {
             match (closed.answer(), closed.summary(), tool_result(closed)) {
                 (Some(Ok(answer)), ..) => self.0.follow(actions, &answer, config).await?,
                 (Some(Err(reason)), ..) if closed.overflowed() => {
-                    let nodes = actions.nodes(run).await?;
+                    let nodes = actions.nodes(run, turn).await?;
                     match config.compacts(&nodes, true) {
                         Some(at) => actions.compact(agent, call, SUMMARISE, Some(at))?,
                         None => actions.fail(reason),
@@ -219,7 +208,7 @@ impl Worker {
                     if closed.call.from != turn.branch.tip {
                         summary = format!("{summary}\n\n{LEFT_OUT}");
                     }
-                    let path = path(run, turn.branch.tip.as_ref()).await?;
+                    let path = path(&turn.nodes)?;
                     let (summary, last) = compacted(Message::user(summary), &path);
                     let summary = self.0.attach(summary, |file| Some(config.name(file)));
                     actions.reset(None);
@@ -238,7 +227,7 @@ impl Worker {
             for closed in &turn.pending {
                 actions.append(&attach(closed.heard()).await?)?;
             }
-            let nodes = actions.nodes(run).await?;
+            let nodes = actions.nodes(run, turn).await?;
             let answer = nodes
                 .last()
                 .and_then(|tip| Message::deserialize(&tip.body).ok());

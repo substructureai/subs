@@ -39,7 +39,7 @@ impl ShowAll {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
         let mut actions = Actions::new(&turn);
-        let started = start(&self.0, run, &turn, &mut actions, |_| Ok(())).await?;
+        let started = start(&self.0, &turn, &mut actions, |_| Ok(()))?;
         let (Some(request), Some(config)) = (&turn.request, started) else {
             return Ok(actions);
         };
@@ -67,14 +67,13 @@ impl ShowAll {
 
 /// The config of the turn's path, or with none, its agent's, read with an
 /// `agent` call, as `edit` changes it, appended. None while it is read.
-async fn start(
+fn start(
     toolbox: &Toolbox,
-    run: &Run,
     turn: &Turn,
     actions: &mut Actions,
     edit: impl FnOnce(&mut Config) -> Result<(), String>,
 ) -> Result<Option<Config>, String> {
-    if let Some(config) = fold(run, turn.branch.tip.as_ref()).await? {
+    if let Some(config) = fold(&turn.nodes)? {
         return Ok(Some(config));
     }
     let read = json!({"agent": turn.branch.worker});
@@ -108,7 +107,7 @@ impl SearchBig {
             config.tools.retain(|tool| tool.name != "read_attachment");
             config.offer(search_file(self.kind), false)
         };
-        let started = start(&self.toolbox, run, &turn, &mut actions, own).await?;
+        let started = start(&self.toolbox, &turn, &mut actions, own)?;
         let (Some(request), Some(config)) = (&turn.request, started) else {
             return Ok(actions);
         };
@@ -188,7 +187,7 @@ impl AskFirst {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
         let mut actions = Actions::new(&turn);
-        let started = start(&self.0, run, &turn, &mut actions, |_| Ok(())).await?;
+        let started = start(&self.0, &turn, &mut actions, |_| Ok(()))?;
         let (Some(request), Some(config)) = (&turn.request, started) else {
             return Ok(actions);
         };
