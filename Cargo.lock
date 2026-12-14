@@ -3530,22 +3530,16 @@ version = "0.1.0"
 dependencies = [
  "actor-host",
  "anyhow",
- "async-trait",
  "axum",
  "clap",
- "futures-util",
- "reqwest",
- "rustyline",
  "serde",
  "serde_json",
- "substructure",
  "substructure-agent",
  "tempfile",
  "tokio",
  "toml",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
