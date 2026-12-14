@@ -1,0 +1,1162 @@
+<title>substructure v2</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column, a sticky contents rail on wide screens, actor-layer sections marked by a thin accent rule. */
+:root {
+  --bg: #fbfbfa;
+  --surface: #f1f2f0;
+  --fg: #1c1f1e;
+  --muted: #5d6562;
+  --rule: #dcdfdc;
+  --accent: #1f6f63;
+  --accent-soft: #e2efec;
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141716; --surface: #1c201f; --fg: #e6e9e7; --muted: #9aa39f;
+    --rule: #2c3230; --accent: #6cc4b4; --accent-soft: #1d2e2b; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #141716; --surface: #1c201f; --fg: #e6e9e7; --muted: #9aa39f;
+  --rule: #2c3230; --accent: #6cc4b4; --accent-soft: #1d2e2b; color-scheme: dark;
+}
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--font-body); font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.page { max-width: 1080px; margin: 0 auto; padding-block: 48px 96px;
+  display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 56px; }
+nav { position: sticky; top: calc(24px + env(safe-area-inset-top, 0px)); align-self: start; font-size: 13px; }
+nav p { font-family: var(--font-display); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; font-size: 12px; }
+nav ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+nav a { color: var(--muted); text-decoration: none; }
+nav a:hover, nav a:focus-visible { color: var(--accent); }
+main { min-width: 0; }
+main :is(header, p, ul, ol) { max-width: 68ch; }
+header h1 { font-family: var(--font-display); font-weight: 600; font-size: 40px; line-height: 1.1; margin: 0 0 12px; text-wrap: balance; }
+header .lede { font-size: 19px; color: var(--muted); margin: 0 0 8px; }
+.meta { font-size: 13px; color: var(--muted); font-family: var(--font-mono); }
+h2 { font-family: var(--font-display); font-weight: 600; font-size: 24px; margin: 56px 0 12px; text-wrap: balance; scroll-margin-top: 24px; }
+h3 { font-family: var(--font-display); font-weight: 500; font-size: 18px; margin: 28px 0 8px; }
+p, ul, ol { margin: 0 0 12px; }
+ul { padding-left: 20px; }
+li { margin: 3px 0; }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--surface); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { font-family: var(--font-mono); font-size: 13px; line-height: 1.55; background: var(--surface); padding: 14px 16px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 16px; }
+pre code { background: none; padding: 0; }
+.layer { border-left: 3px solid var(--rule); padding-left: 18px; margin: 0 0 8px; }
+.layer.core { border-left-color: var(--accent); }
+.tag { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); background: var(--accent-soft); border-radius: 3px; padding: 1px 6px; margin-left: 6px; vertical-align: 3px; }
+.stack { display: grid; gap: 6px; margin: 16px 0 24px; }
+.stack div { display: grid; grid-template-columns: 170px minmax(0,1fr); gap: 14px; padding: 10px 14px; background: var(--surface); border-radius: 6px; font-size: 14px; }
+.stack b { font-family: var(--font-mono); font-weight: 500; font-size: 13px; }
+.stack div.core { background: var(--accent-soft); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 0 0 16px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; letter-spacing: .05em; text-transform: uppercase; }
+td { overflow-wrap: break-word; }
+.note { color: var(--muted); font-size: 14px; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 860px) {
+  .page { grid-template-columns: minmax(0,1fr); gap: 24px; padding-block: 28px 64px; }
+  nav { position: static; }
+  nav ol { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .stack div { grid-template-columns: minmax(0,1fr); gap: 2px; }
+  header h1 { font-size: 32px; }
+}
+</style>
+
+<div class="page">
+<nav aria-label="Contents">
+  <p>Contents</p>
+  <ol>
+    <li><a href="#idea">The idea</a></li>
+    <li><a href="#layers">Layers</a></li>
+    <li><a href="#history">1. History</a></li>
+    <li><a href="#calls">Calls</a></li>
+    <li><a href="#requests">Requests</a></li>
+    <li><a href="#decisions">Decisions</a></li>
+    <li><a href="#commands">Commands</a></li>
+    <li><a href="#rules">Rules</a></li>
+    <li><a href="#log">The log</a></li>
+    <li><a href="#storage">Storage</a></li>
+    <li><a href="#reading">Reading</a></li>
+    <li><a href="#traces">Traces</a></li>
+    <li><a href="#example">A turn, step by step</a></li>
+    <li><a href="#glossary">Glossary</a></li>
+    <li><a href="#host">2. Host</a></li>
+    <li><a href="#agent">3. Agent layer</a></li>
+    <li><a href="#worker">4. Workers</a></li>
+    <li><a href="#clients">5. Clients</a></li>
+    <li><a href="#dropped">What v2 drops</a></li>
+    <li><a href="#build">How we build it</a></li>
+    <li><a href="#open">Open questions</a></li>
+  </ol>
+</nav>
+
+<main>
+<header>
+  <h1>substructure v2</h1>
+  <p class="lede">Durable, forkable actors with branched history. AI agents are built on top.</p>
+  <p class="meta">Draft spec · implemented on the v2 branch</p>
+</header>
+
+<h2 id="idea">The idea</h2>
+<ul>
+  <li>An actor is a session. It has an id, a log and a history.</li>
+  <li>The log is the truth. The history and the branches are built from it.</li>
+  <li>The history is a tree of nodes. A node never changes.</li>
+  <li>A branch is a line through the history. It is the unit of state. Each branch has a worker that decides what it does.</li>
+  <li>All work is calls. Calls nest like spans in a trace.</li>
+  <li>Every call closes exactly once. When it closes, everything open under it is cancelled.</li>
+  <li>Every change is an event in the log. Replay gives the same state.</li>
+  <li>A session can grow forever. A command costs what it touches, not the size of the session.</li>
+  <li>The same events drive the agent features and export as OpenTelemetry traces.</li>
+  <li>The actor layer knows nothing about AI.</li>
+</ul>
+
+<h2 id="layers">Layers</h2>
+<p>Each layer uses only the layers below it.</p>
+<div class="stack" role="list">
+  <div role="listitem"><b>clients</b><span>The CLI and Slack read sessions and send to them.</span></div>
+  <div role="listitem"><b>workers</b><span>Decide what each branch does next. The default worker is built in.</span></div>
+  <div role="listitem"><b>substructure-agent</b><span>What an agent session is: messages, rendering to provider bytes, executors for models, MCP tools, the sandbox and files.</span></div>
+  <div role="listitem"><b>substructure-host</b><span>Runs actors: a SQLite store, executors, deadlines, HTTP and the event stream.</span></div>
+  <div role="listitem" class="core"><b>substructure</b><span>History, branches, calls, rules, the log and the store interface. Nothing else.</span></div>
+</div>
+
+<h2 id="history">1. History <span class="tag">substructure</span></h2>
+<div class="layer core">
+<h3>Actor</h3>
+<ul>
+  <li>An actor has an id, one owner, a log and a history.</li>
+  <li>Actors share nothing.</li>
+  <li>The agent layer calls an actor a <em>session</em>. The ids are the same.</li>
+</ul>
+
+<h3>Node</h3>
+<pre><code>node { id, parent?, depth, body }</code></pre>
+<ul>
+  <li>A node is one entry in history. All nodes form one tree.</li>
+  <li>The body is opaque. The actor layer never reads it.</li>
+  <li>A path runs from the root to a node, root first.</li>
+</ul>
+
+<h3>Branch</h3>
+<pre><code>branch { name, tip, worker, current?, queue, decision?, open, due, since, last_decision? }</code></pre>
+<div class="tablewrap"><table>
+  <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>tip</code></td><td>The node it points at. None for an empty root.</td></tr>
+    <tr><td><code>worker</code></td><td>Who decides for it.</td></tr>
+    <tr><td><code>current</code></td><td>The request it is working on.</td></tr>
+    <tr><td><code>queue</code></td><td>Requests waiting their turn, oldest first.</td></tr>
+    <tr><td><code>decision</code></td><td>Its open decision.</td></tr>
+    <tr><td><code>open</code></td><td>Its other open calls: the branch calls it made, and the non-branch calls that work on it.</td></tr>
+    <tr><td><code>due</code></td><td>Something happened that its worker has not seen, so it needs a new decision.</td></tr>
+    <tr><td><code>since</code></td><td>Where its last decision opened, or where it was forked. The next decision is told what happened from here on.</td></tr>
+    <tr><td><code>last_decision</code></td><td>Its last decision's id. A close that decision caused does not make the branch due.</td></tr>
+  </tbody>
+</table></div>
+<ul>
+  <li>A branch keeps its whole present in one entry. There is no other state.</li>
+  <li>Its path is the path to its tip. Appending a node moves the tip forward.</li>
+  <li>A reset points a branch somewhere else, such as back to an earlier node or to another branch's tip. A fork starts a new branch at an existing node.</li>
+  <li>Closed calls leave the branch. Their record is the log.</li>
+  <li><code>main</code> is the branch that outside calls reach by default. No rule treats it differently.</li>
+</ul>
+</div>
+
+<h2 id="calls">Calls</h2>
+<div class="layer core">
+<pre><code>call { id, kind, branch, maker?, parent?, root, cause?, from?, trace?, deadline? }</code></pre>
+<div class="tablewrap"><table>
+  <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>kind</code></td><td>What the call is for, such as <code>model</code>, <code>mcp</code>, <code>timer</code>, <code>branch</code> or <code>decide</code>.</td></tr>
+    <tr><td><code>branch</code></td><td>The branch the call works on. See below.</td></tr>
+    <tr><td><code>maker</code></td><td>The branch that made it. None from outside.</td></tr>
+    <tr><td><code>parent</code></td><td>The call it runs under: the request its maker was working on. Closing the parent cancels it.</td></tr>
+    <tr><td><code>root</code></td><td>The first call of its tree. It is the trace id.</td></tr>
+    <tr><td><code>cause</code></td><td>For a send, the request its maker was working on. A record only.</td></tr>
+    <tr><td><code>from</code></td><td>The node it was made from, such as the model message that holds a tool call. It is cancelled if a reset takes that node off its maker's path.</td></tr>
+    <tr><td><code>trace</code></td><td>An outside trace context a client passed in.</td></tr>
+    <tr><td><code>deadline</code></td><td>When the call times out.</td></tr>
+  </tbody>
+</table></div>
+<p>A call is structure only. Its body lives in its <code>call.opened</code> event.</p>
+
+<h3>The branch a call works on</h3>
+<ul>
+  <li>A <code>branch</code> call is a request. It works on the branch it names, which holds it in <code>current</code> or <code>queue</code>. Its maker holds it in <code>open</code>.</li>
+  <li>Any other call a decision makes works on the decision's branch. Only branch calls can work on another branch; naming one is refused.</li>
+  <li>Every other open call sits in its branch's <code>open</code>.</li>
+</ul>
+
+<h3>Kinds</h3>
+<ul>
+  <li>The actor layer reads two kinds: <code>branch</code>, which asks a branch to work on a request, and <code>decide</code>, which asks a branch's worker what to do next.</li>
+  <li>Every other kind is a name. The host sends it to an executor for that kind.</li>
+  <li>The host has no kinds of its own. A timer is a call of kind <code>timer</code>, run by an ordinary executor: its body is <code>{"at": ms since the epoch}</code>, and it closes <code>ok</code> then, or at once if that has passed.</li>
+</ul>
+
+<h3>Call and send</h3>
+<ul>
+  <li><code>call</code> makes a call and waits for it. It runs under the request its maker is working on. Its maker hears when it closes, and closing the request cancels it.</li>
+  <li><code>send</code> makes a call and does not wait. It starts its own tree, with the current request as its <code>cause</code>, so traces stay connected. Its maker does not hear when it closes.</li>
+  <li>Everything else is the same for both.</li>
+</ul>
+
+<h3>How a call closes</h3>
+<ul>
+  <li>A call closes exactly once, with one outcome: <code>ok</code>, <code>error</code>, <code>cancelled</code> or <code>timed_out</code>.</li>
+  <li>It closes with a <code>close</code>, from an executor, a worker or the host. It is also cancelled when the call above it closes, or when a reset takes its node off its maker's path. Nothing else closes a call.</li>
+  <li>A close is sent to <code>call.branch</code>. Closing a call that is not open there does nothing, whether it is closed or unknown.</li>
+  <li>A close carries an optional body and opaque <code>attributes</code>, such as token counts.</li>
+  <li>Every failed close the engine writes, the host's, an executor's or a worker's, has one body: <code>{"message": "...", "code"?: "..."}</code>, built by <code>Close::failed(call, message, code)</code>. <code>code</code> is there only for a failure a worker may act on. A remote executor's own close is passed on as it sent it.</li>
+  <li>A close never appends a node. The maker hears about it, and its worker appends what it wants.</li>
+</ul>
+
+<h3>Progress</h3>
+<ul>
+  <li>While a call is open, its executor may send progress: tokens, output lines, tool progress, or an empty heartbeat.</li>
+  <li>Progress is not an event. Replay ignores it, and the close replaces it.</li>
+  <li>Progress always comes before the close.</li>
+</ul>
+</div>
+
+<h2 id="requests">Requests</h2>
+<div class="layer core">
+<ul>
+  <li>A <code>branch</code> call is a request. It asks its <code>branch</code> to work on something.</li>
+  <li>A branch is created by a <code>fork</code>, at an existing node or as an empty root, with its worker. Its worker never changes. A call to a missing branch is refused.</li>
+  <li>A branch works on one request at a time, oldest first. Everything it does meanwhile runs under that request.</li>
+  <li>Requests that arrive while a branch is busy wait in its queue, and the branch decides again. Its worker can <code>close</code> a waiting request to refuse it, merge it or cancel it.</li>
+  <li>A <code>call</code> to a branch that waits on the maker, directly or through others, is refused. No branch waits on itself.</li>
+  <li>A branch ends its current request with a <code>close</code>. A branch with nothing open under its request is waiting; the next thing that happens for it wakes it.</li>
+</ul>
+<div class="tablewrap"><table>
+  <thead><tr><th>Case</th><th>How it is made</th></tr></thead>
+  <tbody>
+    <tr><td>A person's message to <code>main</code></td><td><code>send</code> to <code>main</code></td></tr>
+    <tr><td>A subagent, blocking or in the background, a summary branch, a fan-out fork, <code>run_code</code></td><td><code>call</code> to a branch</td></tr>
+  </tbody>
+</table></div>
+<p class="note">The agent layer calls a request that <code>main</code> works on a <em>turn</em>. The actor layer has no turns.</p>
+</div>
+
+<h2 id="decisions">Decisions</h2>
+<div class="layer core">
+<ul>
+  <li>A decision is a call of kind <code>decide</code> that asks the branch's worker what to do next. It works on the branch and runs under the branch's current request.</li>
+  <li>The actor makes its id, a short hash of its position. This page writes it as <code>@8</code>.</li>
+  <li>A branch decides only while it works on a request. A decision opens when something new happens for it: it starts a request, a request arrives in its queue, or a call under its current request closes.</li>
+  <li>A branch has one decision at a time. If something new happens while one is open, the next opens when that one closes.</li>
+  <li>The worker answers with a <code>decide</code> command. Its actions apply and the decision closes <code>ok</code>.</li>
+  <li>A <code>close</code> of a decision also works. Any outcome but <code>ok</code> means the worker can't decide, so the branch's current request fails too. An <code>ok</code> close is a decision with no actions.</li>
+  <li>A decide on a decision that is not open does nothing.</li>
+  <li>The answer is logged. Replay never asks the worker again, so a worker does not need to be deterministic.</li>
+  <li>Decisions are delivered, retried and timed out like any other call.</li>
+</ul>
+
+<h3>What a decision carries</h3>
+<pre><code>decide { branch, current, since, until }</code></pre>
+<ul>
+  <li><code>current</code> is the request to decide about.</li>
+  <li><code>since</code> is where the branch's last decision opened, or where it was forked. <code>until</code> is this decision's position.</li>
+  <li>What is new is the events from <code>since</code> up to <code>until</code> that concern the branch.</li>
+  <li>A decision always has this shape, however long the session is. Anything older is a read.</li>
+</ul>
+<pre><code>let new = store.events(decision.since, decision.until, Some(&amp;decision.branch))?;</code></pre>
+
+<h3>Actions</h3>
+<div class="tablewrap"><table>
+  <thead><tr><th>Action</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>append {id, body}</code></td><td>Add a node at the branch's tip.</td></tr>
+    <tr><td><code>fork {branch, tip, worker}</code></td><td>Start a new branch at a node, or as an empty root. Refused if it exists.</td></tr>
+    <tr><td><code>reset {branch, tip}</code></td><td>Point an existing branch at another node.</td></tr>
+    <tr><td><code>call {id, kind, branch, from?, trace?, body, deadline?}</code></td><td>Make a call under the current request, and wait for it.</td></tr>
+    <tr><td><code>send {id, kind, branch, from?, trace?, body, deadline?}</code></td><td>Make a call that starts its own tree, and don't wait.</td></tr>
+    <tr><td><code>close {call, outcome, body?, attributes?}</code></td><td>Close an open call, a decision too. Cancelling is a close with <code>cancelled</code>.</td></tr>
+  </tbody>
+</table></div>
+<p class="note">A subagent is a <code>fork</code>, then a <code>call</code> to the new branch, in one decision. The default worker's are described under <a href="#subagents">Subagents</a>. Waiting until later is a <code>call</code> of kind <code>timer</code> with body <code>{"at": ms}</code>.</p>
+</div>
+
+<h2 id="commands">Commands</h2>
+<div class="layer core">
+<pre><code>apply(at, branch, command) -&gt; Result&lt;Vec&lt;Event&gt;, Error&gt;</code></pre>
+<div class="tablewrap"><table>
+  <thead><tr><th>Command</th><th>What it is</th></tr></thead>
+  <tbody>
+    <tr><td><code>act(action)</code></td><td>One action from outside.</td></tr>
+    <tr><td><code>decide { call, actions }</code></td><td>A worker's answer.</td></tr>
+    <tr><td><code>dispatched { call, attempt }</code></td><td>The host sent a call to the executor for its kind.</td></tr>
+  </tbody>
+</table></div>
+<ul>
+  <li>Every command addresses one branch. <code>at</code> is the time.</li>
+  <li><code>act</code> is an action from outside, such as a person's <code>send</code>, an executor's <code>close</code> or the host's <code>fork</code>. Only a decision can <code>call</code> or <code>append</code>.</li>
+  <li><code>apply</code> returns the events it wrote. <code>Error</code> is <code>Refused</code> or <code>Store</code>.</li>
+</ul>
+
+<h3>Ids</h3>
+<ul>
+  <li>An id is opaque. It carries no meaning.</li>
+  <li>Whoever makes a node or a call picks its id: a client for its send, a worker for its appends and calls. A worker may use a provider's tool-call id.</li>
+  <li>Calls and nodes share one id space.</li>
+  <li>Making a node or call whose id exists already, in the store or earlier in this command, does nothing, so retries are safe. A client can retry a send with the same id.</li>
+  <li>A command asks the store about all the ids it makes at once, with one read.</li>
+  <li>The actor makes one kind of id: a decision's. It is a short hash of its position. If a caller has taken it, the actor hashes again until it finds a free one.</li>
+  <li>A caller knows its ids in advance, so a decision can append a node and make a call <code>from</code> it.</li>
+</ul>
+
+<h3>Retries</h3>
+<ul>
+  <li><strong>The host resends a call.</strong> Same id. The log gains another <code>call.dispatched</code>.</li>
+  <li><strong>The worker tries again.</strong> A new call with a new id, in its next decision.</li>
+  <li><strong>A client retries a request.</strong> Same id. The repeat does nothing.</li>
+</ul>
+</div>
+
+<h2 id="rules">Rules</h2>
+<div class="layer core">
+<p>These are everything the actor layer guarantees.</p>
+<ol>
+  <li><strong>One close.</strong> A call closes only once.</li>
+  <li><strong>Cascade.</strong> Closing a call first cancels every open call under it, innermost first, on any branch.</li>
+  <li><strong>Reset cancels abandoned work.</strong> A call must be made from a node on its maker's path. A reset cancels the open calls on a branch that were made from nodes no longer on its path. The check walks back from the tip only to that node's depth. The reset walks back only as far as the shallowest of those nodes.</li>
+  <li><strong>One request at a time.</strong> A branch works on one request at a time, oldest first. The rest wait in its queue.</li>
+  <li><strong>One decision at a time.</strong> A branch has at most one open decision.</li>
+  <li><strong>Wake on news.</strong> A branch decides again when something new happened for it. News its own decision caused does not count.</li>
+  <li><strong>No waiting on yourself.</strong> No branch waits on itself. A <code>call</code> to a branch is refused if that branch waits on the maker, directly or through other branches. A branch waits on the branches of its open branch calls, not counting sends.</li>
+  <li><strong>A call needs a request.</strong> A call waits under the request its maker is working on, so a <code>call</code> from an idle branch is refused.</li>
+  <li><strong>Own closes.</strong> A close that a branch's own decision caused does not make it decide again.</li>
+  <li><strong>All or nothing.</strong> A refused command changes nothing. A decision's actions all apply, or none do.</li>
+</ol>
+</div>
+
+<h2 id="log">The log</h2>
+<div class="layer core">
+<p>These six events are everything the actor layer writes. Each carries its time. Its position is its place in the log.</p>
+<pre><code>call.opened      { at, call, body }
+call.dispatched  { at, call, attempt }
+call.closed      { at, call, outcome, body?, attributes?, by? }
+node.appended    { at, node, branch, by }
+branch.forked    { at, branch, tip, worker, by }
+branch.reset     { at, branch, tip, by }</code></pre>
+<div class="tablewrap"><table>
+  <thead><tr><th>Event</th><th>Means</th></tr></thead>
+  <tbody>
+    <tr><td><code>call.opened</code></td><td>A call started. The body is here and nowhere else.</td></tr>
+    <tr><td><code>call.dispatched</code></td><td>The host sent it to an executor. One per attempt.</td></tr>
+    <tr><td><code>call.closed</code></td><td>It closed, with its outcome, body and attributes. <code>by</code> is the decision that caused the close, directly or as a side effect, or none for a close from outside.</td></tr>
+    <tr><td><code>node.appended</code></td><td>A branch grew. <code>by</code> is the decision that did it.</td></tr>
+    <tr><td><code>branch.forked</code></td><td>A branch started. <code>by</code> is the decision that did it, or none from outside.</td></tr>
+    <tr><td><code>branch.reset</code></td><td>A branch pointed somewhere else.</td></tr>
+  </tbody>
+</table></div>
+<ul>
+  <li>Every call event carries the whole call. An event can be read on its own.</li>
+  <li><code>event.branches()</code> names the branches an event concerns, straight off the event: a node's, fork's or reset's branch, and a call's <code>branch</code> and <code>maker</code>. Stores index by it.</li>
+  <li>The branches and nodes are a fold of these events. Replay gives the same.</li>
+</ul>
+</div>
+
+<h2 id="storage">Storage</h2>
+<div class="layer core">
+<p>A session can hold millions of events and a million branches, most idle for months. The actor never holds it all. Memory holds only the branches one command touches.</p>
+<pre><code>pub trait Store {
+    type Error;
+    fn head(&amp;self) -&gt; Result&lt;Position, Self::Error&gt;;
+    fn branch(&amp;self, name: &amp;BranchName) -&gt; Result&lt;Option&lt;Branch&gt;, Self::Error&gt;;
+    fn node(&amp;self, id: &amp;NodeId) -&gt; Result&lt;Option&lt;Node&gt;, Self::Error&gt;;
+    fn existing(&amp;self, ids: &amp;[Id]) -&gt; Result&lt;Vec&lt;Id&gt;, Self::Error&gt;;
+    fn path(&amp;self, tip: &amp;NodeId) -&gt; Result&lt;Vec&lt;Node&gt;, Self::Error&gt;;  // provided
+    fn events(&amp;self, since: Position, until: Position, branch: Option&lt;&amp;BranchName&gt;)
+        -&gt; Result&lt;Vec&lt;Event&gt;, Self::Error&gt;;
+    fn commit(&amp;mut self, commit: &amp;Commit) -&gt; Result&lt;(), Self::Error&gt;;
+}
+
+pub struct Commit {
+    pub at: Position,
+    pub events: Vec&lt;Event&gt;,
+    pub branches: Vec&lt;Branch&gt;,
+}</code></pre>
+<ul>
+  <li>The store holds the log, the branches and the nodes.</li>
+  <li>The crate defines the trait. The host implements it on SQLite. The host stores; it runs no rules.</li>
+  <li>It is synchronous, with its own error type.</li>
+  <li><code>head</code> is the position the next event takes.</li>
+  <li><code>existing</code> says which of a command's ids are taken, in one read.</li>
+  <li><code>events</code> with a branch returns only that branch's events. With none, the whole range.</li>
+  <li><code>path</code> has a default that walks the nodes. A store may do it in one query.</li>
+  <li><code>commit</code> is atomic. A commit at a head other than the store's is refused and changes nothing. This fences off a second owner.</li>
+  <li>The crate ships <code>MemoryStore</code>.</li>
+  <li>There is no cache. A cache comes later, as a store that wraps another.</li>
+</ul>
+
+<h3>How a command runs</h3>
+<ol>
+  <li>Load the addressed branch into a working set. Load other branches the first time a rule touches them.</li>
+  <li>Rules emit events. Each event folds into the working set at once.</li>
+  <li>Decisions open only on branches in the working set. No other branch changed, so no other can need one.</li>
+  <li>Commit the events and the branches that changed. The new nodes are in the <code>node.appended</code> events. No events, no commit.</li>
+  <li>If the command is refused, drop the working set. Nothing is written.</li>
+</ol>
+<ul>
+  <li>Replay folds the events with the same code into an empty store.</li>
+  <li><code>Actor&lt;S: Store&gt;</code> holds the store and the head. <code>Actor::open(store)</code> reads only <code>head()</code>.</li>
+</ul>
+
+<h3>The test kit</h3>
+<p>The crate ships a small test kit that every store must pass. The host runs it against SQLite.</p>
+<ul>
+  <li>Commits and reads round-trip.</li>
+  <li>A commit at the wrong head is refused and changes nothing.</li>
+  <li>A path comes root first.</li>
+  <li>Events replayed into an empty store give the same branches and nodes.</li>
+</ul>
+</div>
+
+<h2 id="reading">Reading</h2>
+<div class="layer core">
+<div class="tablewrap"><table>
+  <thead><tr><th>Read</th><th>What it gives</th></tr></thead>
+  <tbody>
+    <tr><td><code>branch(name)</code></td><td>The branch, with its tip, worker and open calls.</td></tr>
+    <tr><td><code>path(tip)</code></td><td>The nodes from the root to this node, root first.</td></tr>
+    <tr><td><code>events(since, until)</code></td><td>The events from since up to until.</td></tr>
+    <tr><td><code>event.concerns(name)</code></td><td>Whether an event is about a branch.</td></tr>
+  </tbody>
+</table></div>
+<ul>
+  <li>Nodes never change, so a path never changes. It can be cached forever.</li>
+  <li>There are no reads at a past position. Replay the log into a <code>MemoryStore</code> to see a past state.</li>
+  <li>Every reader uses these: workers, executors and clients. There is no other way to read.</li>
+  <li>A worker reads its decision's range and its branch's path. It learns about other branches only from the requests it works on and the closes of the calls it makes.</li>
+  <li>Clients can read any branch they are allowed to.</li>
+  <li>Events and progress share one stream. Events have positions; progress does not.</li>
+</ul>
+</div>
+
+<h2 id="traces">Traces</h2>
+<div class="layer core">
+<p>The log exports as OpenTelemetry traces with no extra data.</p>
+<div class="tablewrap"><table>
+  <thead><tr><th>Actor layer</th><th>OpenTelemetry</th></tr></thead>
+  <tbody>
+    <tr><td>call</td><td>span; <code>kind</code> is its name</td></tr>
+    <tr><td><code>root</code>, <code>id</code>, <code>parent</code></td><td>trace id, span id, parent span id</td></tr>
+    <tr><td><code>call.opened</code>, <code>call.closed</code></td><td>span start and end</td></tr>
+    <tr><td>outcome</td><td>span status</td></tr>
+    <tr><td><code>attributes</code></td><td>span attributes</td></tr>
+    <tr><td><code>cause</code></td><td>span link</td></tr>
+    <tr><td><code>trace</code></td><td>the root span's parent context</td></tr>
+    <tr><td><code>call.dispatched</code>, <code>node.appended</code>, <code>branch.forked</code>, <code>branch.reset</code></td><td>span events</td></tr>
+    <tr><td>progress</td><td>live span events, never stored</td></tr>
+    <tr><td><code>branch</code>, <code>maker</code></td><td>span attributes</td></tr>
+    <tr><td>actor</td><td>resource</td></tr>
+  </tbody>
+</table></div>
+<p class="note">The agent layer adds GenAI attributes, such as the model, from bodies. Token counts are already in <code>attributes</code>.</p>
+</div>
+
+<h2 id="example">A turn, step by step</h2>
+<div class="layer core">
+<p>The user asks "What's in the README?" on <code>main</code>. The model reads the file and answers.</p>
+<div class="tablewrap"><table>
+  <thead><tr><th>@</th><th>Event</th><th>What happened</th></tr></thead>
+  <tbody>
+    <tr><td>0</td><td><code>branch.forked main</code></td><td>The host forks <code>main</code> as an empty root, worker <code>default</code>.</td></tr>
+    <tr><td>1</td><td><code>call.opened turn-1</code></td><td>The client sends the question with id <code>turn-1</code>. Kind <code>branch</code>. <code>main</code> starts working on it.</td></tr>
+    <tr><td>2</td><td><code>call.opened @2</code></td><td><code>main</code> needs a decision. Decision <code>@2</code>, since 0, until 2.</td></tr>
+    <tr><td>3</td><td><code>call.closed @2</code></td><td>The worker answers. The decision closes <code>ok</code>, then its actions apply.</td></tr>
+    <tr><td>4</td><td><code>node.appended @2/u1</code></td><td>It appends the question.</td></tr>
+    <tr><td>5</td><td><code>call.opened @2/model-1</code></td><td>It calls the model from <code>@2/u1</code>.</td></tr>
+    <tr><td>6</td><td><code>call.dispatched @2/model-1</code></td><td>The host sends it to the model executor.</td></tr>
+    <tr><td>7</td><td><code>call.closed @2/model-1</code></td><td>The model asks for <code>read_file</code>. Token counts go in attributes.</td></tr>
+    <tr><td>8</td><td><code>call.opened @8</code></td><td>The close is news for <code>main</code>. Decision <code>@8</code>, since 2, until 8.</td></tr>
+    <tr><td>9</td><td><code>call.closed @8</code></td><td>The worker answers.</td></tr>
+    <tr><td>10</td><td><code>node.appended @8/a1</code></td><td>It appends the model's message.</td></tr>
+    <tr><td>11</td><td><code>call.opened @8/read-1</code></td><td>It calls the tool from <code>@8/a1</code>.</td></tr>
+    <tr><td>12</td><td><code>call.dispatched @8/read-1</code></td><td>The host sends it to the MCP executor.</td></tr>
+    <tr><td>13</td><td><code>call.closed @8/read-1</code></td><td>The tool closes with the file.</td></tr>
+    <tr><td>14</td><td><code>call.opened @14</code></td><td>Decision <code>@14</code>, since 8, until 14.</td></tr>
+    <tr><td>15</td><td><code>call.closed @14</code></td><td>The worker answers.</td></tr>
+    <tr><td>16</td><td><code>node.appended @14/r1</code></td><td>It appends the result.</td></tr>
+    <tr><td>17</td><td><code>call.opened @14/model-2</code></td><td>It calls the model from <code>@14/r1</code>.</td></tr>
+    <tr><td>18</td><td><code>call.dispatched @14/model-2</code></td><td>The host sends it to the model executor.</td></tr>
+    <tr><td>19</td><td><code>call.closed @14/model-2</code></td><td>The model answers.</td></tr>
+    <tr><td>20</td><td><code>call.opened @20</code></td><td>Decision <code>@20</code>, since 14, until 20.</td></tr>
+    <tr><td>21</td><td><code>call.closed @20</code></td><td>The worker answers.</td></tr>
+    <tr><td>22</td><td><code>node.appended @20/a2</code></td><td>It appends the answer.</td></tr>
+    <tr><td>23</td><td><code>call.closed turn-1</code></td><td>It closes the turn <code>ok</code>. <code>main</code> is idle again.</td></tr>
+  </tbody>
+</table></div>
+<p class="note">The host also logs a <code>call.dispatched</code> before each decision runs. This table leaves those out, so real positions differ.</p>
+
+<h3>The commands</h3>
+<pre><code>apply(t0, main, act(fork { branch: main, tip: none, worker: default }))
+apply(t1, main, act(send { id: turn-1, kind: branch, branch: main, body: question }))
+apply(t2, main, decide { call: @2, actions: [
+    append { id: @2/u1, body: question },
+    call { id: @2/model-1, kind: model, branch: main, from: @2/u1, body: settings },
+] })
+apply(t3, main, dispatched { call: @2/model-1, attempt: 1 })
+apply(t4, main, act(close { call: @2/model-1, outcome: ok, body: message, attributes: tokens }))
+apply(t5, main, decide { call: @8, actions: [
+    append { id: @8/a1, body: message },
+    call { id: @8/read-1, kind: mcp, branch: main, from: @8/a1, body: { name: read_file, arguments, tool_call_id, server } },
+] })
+...</code></pre>
+<p>The worker picks every id. This page names them after their decision so they are easy to follow; real ids are opaque. A decision can append a node and call from it in one command, because the worker knows the node's id already.</p>
+
+<h3>What decision @8 reads</h3>
+<pre><code>events(2, 8, main)
+
+2  call.opened     @2            the last decision
+3  call.closed     @2
+4  node.appended   @2/u1
+5  call.opened     @2/model-1
+6  call.dispatched @2/model-1
+7  call.closed     @2/model-1    the model's message: read_file</code></pre>
+<p>The worker sees the model's message at 7. It appends it as <code>@8/a1</code> and calls the tool from that node. The path at the end is <code>@2/u1</code>, <code>@8/a1</code>, <code>@14/r1</code>, <code>@20/a2</code>.</p>
+</div>
+
+<h2 id="glossary">Glossary</h2>
+<div class="layer core">
+<div class="tablewrap"><table>
+  <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td>actor</td><td>A session: an id, a log and a history.</td></tr>
+    <tr><td>log</td><td>Every event, in order. The truth.</td></tr>
+    <tr><td>event</td><td>One change, with its time. Self-contained.</td></tr>
+    <tr><td>position</td><td>An event's place in the log.</td></tr>
+    <tr><td>head</td><td>The position the next event takes.</td></tr>
+    <tr><td>node</td><td>One entry in history. Never changes.</td></tr>
+    <tr><td>path</td><td>The nodes from the root to a node, root first.</td></tr>
+    <tr><td>tip</td><td>The node a branch points at.</td></tr>
+    <tr><td>branch</td><td>A name for a line through history, with its whole present state. The unit of storage.</td></tr>
+    <tr><td>worker</td><td>Who decides for a branch.</td></tr>
+    <tr><td>call</td><td>A unit of work. Opens once, closes once.</td></tr>
+    <tr><td>kind</td><td>What a call is for. Only <code>branch</code> and <code>decide</code> are read.</td></tr>
+    <tr><td>maker</td><td>The branch that made a call.</td></tr>
+    <tr><td>parent</td><td>The call a call runs under: the request its maker was working on.</td></tr>
+    <tr><td>root</td><td>The first call of a tree. The trace id.</td></tr>
+    <tr><td>cause</td><td>For a send, the request its maker was working on.</td></tr>
+    <tr><td>from</td><td>The node a call was made from.</td></tr>
+    <tr><td>request</td><td>A <code>branch</code> call: it asks a branch to work on something.</td></tr>
+    <tr><td>current</td><td>The request a branch is working on.</td></tr>
+    <tr><td>queue</td><td>Requests waiting their turn, oldest first.</td></tr>
+    <tr><td>open</td><td>The other open calls a branch holds.</td></tr>
+    <tr><td>due</td><td>Something happened that a branch's worker has not seen, so it needs a new decision.</td></tr>
+    <tr><td>decision</td><td>A <code>decide</code> call: it asks a branch's worker what to do next.</td></tr>
+    <tr><td>since, until</td><td>The range of the log a decision covers.</td></tr>
+    <tr><td>id</td><td>An opaque name for a call or node, chosen by whoever makes it. A repeat does nothing.</td></tr>
+    <tr><td>depth</td><td>A node's distance from its root.</td></tr>
+    <tr><td>action</td><td>One of <code>append</code>, <code>fork</code>, <code>reset</code>, <code>call</code>, <code>send</code>, <code>close</code>.</td></tr>
+    <tr><td>command</td><td>What <code>apply</code> takes: <code>act</code>, <code>decide</code> or <code>dispatched</code>.</td></tr>
+    <tr><td>outcome</td><td>How a call closed: <code>ok</code>, <code>error</code>, <code>cancelled</code> or <code>timed_out</code>.</td></tr>
+    <tr><td>attributes</td><td>Opaque data on a close, such as token counts.</td></tr>
+    <tr><td>cascade</td><td>Closing a call cancels every open call under it.</td></tr>
+    <tr><td>off path</td><td>No longer on a branch's path. A reset cancels the open calls made from such nodes.</td></tr>
+    <tr><td>branches</td><td>The branches an event is about, read off the event.</td></tr>
+    <tr><td>store</td><td>Where the log, branches and nodes live. The host implements it.</td></tr>
+    <tr><td>commit</td><td>One atomic write: events, changed branches, new nodes.</td></tr>
+    <tr><td>working set</td><td>The branches one command has loaded.</td></tr>
+    <tr><td>fold</td><td>Applying an event to state.</td></tr>
+    <tr><td>replay</td><td>Folding the log into an empty store.</td></tr>
+    <tr><td>executor</td><td>What the host sends a call of some kind to.</td></tr>
+    <tr><td>progress</td><td>Live updates on an open call. Never stored.</td></tr>
+  </tbody>
+</table></div>
+</div>
+
+<h2 id="host">2. Host <span class="tag">actor-host</span></h2>
+<div class="layer">
+<p>The crate is <code>actor-host</code> until v1 is deleted, then <code>substructure-host</code>. It is a library: it gives a router and never opens a port.</p>
+
+<h3>Storage</h3>
+<ul>
+  <li>One SQLite file holds every session. A session is the rows with its id.</li>
+  <li><code>events</code>: one row per event. <code>event_branches</code>: which events concern a branch.</li>
+  <li><code>branches</code>: one row per branch, replaced when it changes.</li>
+  <li><code>nodes</code>: each node's parent and the position of the event that appended it. The node itself is read from that event, so it is stored once.</li>
+  <li><code>calls</code>: where each call opened, its deadline, its attempts and whether it is open. Closed calls keep their row, so their ids stay taken.</li>
+  <li>A commit is one immediate transaction. It checks the head, then writes everything.</li>
+  <li>A path is one recursive query. Checking ids is one query.</li>
+  <li>WAL, a 5 s busy timeout and SQLite's full sync, so a commit the host reported survives a power cut.</li>
+  <li>Schema versions are a list of scripts, counted in <code>user_version</code>.</li>
+  <li>It passes the core's store test kit.</li>
+</ul>
+
+<h3>Running</h3>
+<ul>
+  <li><code>Host::apply(session, branch, command)</code> is the only way to change a session. Commands take turns under one lock, across all sessions. Executors run in parallel outside it.</li>
+  <li>After a commit, the host publishes the new events and acts on them: a <code>call.opened</code> starts a task, a <code>call.closed</code> stops the call's task.</li>
+  <li>Reads open their own connections, so they don't wait for the lock.</li>
+  <li>The host starts only in a tokio runtime, which it needs to be multi-thread. Every call runs on it, and SQLite on its blocking pool.</li>
+</ul>
+
+<h3>Executors and workers</h3>
+<ul>
+  <li>One trait: given the call, its body, its attempt and the host, return the command that answers it.</li>
+  <li>Executors are found by call kind, each time a call runs, through a <code>Registry</code>: one async method, <code>executor(kind)</code>. A map of executors is one; the agent layer's adds remote executors from its catalog, so a change takes the next call without a restart.</li>
+  <li>Decisions go to the executor for <code>decide</code>, which runs the agent the branch's worker names.</li>
+  <li>Before each run the host logs <code>call.dispatched</code> with the attempt number, decisions included.</li>
+  <li>A call with no executor stays open until something outside closes it.</li>
+  <li>If the executor panics, or its answer is refused or doesn't close the call, the host closes the call <code>error</code> with <code>{message}</code>, the reason.</li>
+  <li>On restart, every open call with an executor runs again as a new attempt. An executor gets the call id, so it can avoid repeating a side effect.</li>
+  <li>Retries and concurrency limits belong to the executor.</li>
+</ul>
+
+<h3>Deadlines</h3>
+<ul>
+  <li>Once a second, calls past their <code>deadline</code> close <code>timed_out</code>, whatever their kind.</li>
+</ul>
+
+<h3>Blobs</h3>
+<ul>
+  <li>A blob is bytes, stored once by their SHA-256: <code>put(bytes) -&gt; {hash, size}</code> and <code>get(hash) -&gt; bytes</code>, behind a <code>Blobs</code> trait. The SQLite one is a <code>blobs</code> table in the sessions' database.</li>
+  <li>A blob is at most <code>max_blob</code> bytes, a server setting passed to the store and the router, 32 MB unless given. The host stores any bytes; what they are is said by the message that uses them.</li>
+  <li>Blobs are not session data: the log holds only hashes.</li>
+  <li>Known gap: blobs belong to no session or tenant, so anyone who knows a hash can read it. Ownership comes with tenants.</li>
+</ul>
+
+<h3>Stream</h3>
+<ul>
+  <li><code>subscribe(session, since)</code> gives stored events from <code>since</code>, then live events and progress. No event is missed or repeated.</li>
+  <li>It catches up in pages of 500, and joins the live feed under the lock.</li>
+  <li>Progress is live only and never stored.</li>
+  <li>A subscriber more than 1,000 updates behind has its stream ended. It reconnects from its last position.</li>
+</ul>
+
+<h3>HTTP</h3>
+<pre><code>POST /sessions/{session}/branches/{branch}      one action; returns the new events
+GET  /sessions/{session}/branches/{branch}
+GET  /sessions/{session}/nodes/{node}/path
+GET  /sessions/{session}/events?since&amp;until&amp;branch
+GET  /sessions/{session}/stream?since              server-sent events; the id is the position
+POST /sessions/{session}/calls/{call}/progress      JSON progress, shown to subscribers while the call is open
+POST /blobs                                        the raw body; returns {hash, size}
+GET  /blobs/{hash}                                 the bytes, as a download</code></pre>
+<ul>
+  <li>Forking <code>main</code> starts a session.</li>
+  <li>The stream accepts <code>Last-Event-ID</code>.</li>
+  <li>A refusal is a 400 with its message. A store failure is a 500 that shows nothing inside.</li>
+  <li>There is no auth. Whoever mounts the router adds it. Remote workers and executors call back with credentials the embedder issues.</li>
+  <li>Progress for a call that is not open is a 404, and is not shown.</li>
+  <li>A blob is served as <code>application/octet-stream</code>, <code>nosniff</code> and <code>attachment</code>, so nothing uploaded runs as a page on the server's origin.</li>
+</ul>
+
+<h3>Not in the host</h3>
+<ul>
+  <li>Auth, owners and tenants. Retries, backoff and concurrency limits. Time limits on decisions, so a worker that hangs holds its branch until a restart.</li>
+  <li>Saved progress, several host processes, Postgres, metrics and session lists. Remote workers and executors are the agent layer's.</li>
+</ul>
+</div>
+
+<h2 id="agent">3. Agent layer <span class="tag">substructure-agent</span></h2>
+<div class="layer">
+<h3>The rule</h3>
+<ul>
+  <li>The engine stores and runs. The worker decides.</li>
+  <li>The core, the host, the renderer and the executors make no choices about what the model sees: they write no text the model reads, read no agent settings, and drop or reshape no content.</li>
+  <li>Every choice is in the worker. The default worker is built only from public parts that a custom worker can reuse or replace.</li>
+</ul>
+
+<h3>Sessions are actors whose nodes are messages</h3>
+<pre><code>message { role, content, tool_call_id?, error?, tokens?, call_id? }</code></pre>
+<ul>
+  <li><code>role</code> is <code>user</code>, <code>assistant</code>, <code>tool</code> or <code>system</code>. A <code>system</code> message changes the instructions from where it sits, and leaves the call's system text as it was. See <a href="#config">A path's config</a>.</li>
+  <li>Content is parts: text, tool calls, reasoning and files.</li>
+  <li>Reasoning is <code>{type: reasoning, provider, block, binding?}</code>: one block as the provider sent it, sent back only to that provider, unchanged, and only under the system text and tools it was made under.</li>
+  <li>A tool call's <code>arguments</code> are stored as the model streamed them: keys in its order, and numbers as it wrote them, such as <code>1.50</code>. They are kept as the exact JSON text the model sent.</li>
+  <li>Each tool call in a model message is a call the worker makes. Its body carries the model's id for the tool call, so the worker can name the call its result answers.</li>
+  <li>When a tool call closes, the worker appends its result as a node, in the order the calls close. The path only grows, so the cache holds.</li>
+  <li>The renderer fails a model call whose path has a tool call without a result.</li>
+  <li>A file is a part <code>{type: blob, hash, size, mime, name?, shown?}</code>: stored bytes, and the client's word for what they are. Rendering goes by <code>mime</code>, and leaves out a part with <code>shown: false</code>.</li>
+  <li>Text is <code>{type: text, text}</code>, or text kept in a blob, <code>{type: text, blob, size, shown?}</code>. Kept text is still text, not a file: the renderer fetches it and renders it exactly as inline text.</li>
+  <li>An answer carries <code>tokens</code>: what its model call used, input, cache reads, cache writes and output, as <code>Usage::total</code> counts them. The default worker sets it from the close's attributes when it appends the answer; a remote worker that appends answers itself does the same. No other message has it.</li>
+  <li>A background subagent's answer, a user message, carries <code>call_id</code>: the id of the call it answers, as a tool result carries <code>tool_call_id</code>. No other message has it.</li>
+  <li>Renderers ignore <code>tokens</code> and <code>call_id</code>.</li>
+</ul>
+
+<h3>Turns</h3>
+<ul>
+  <li>A turn is a request that <code>main</code> works on. Its id is the turn id.</li>
+  <li>Stopping a turn closes that call as <code>cancelled</code>, and everything under it.</li>
+  <li>A turn's usage is the sum of the token counts in the close attributes under it.</li>
+</ul>
+
+<h3>Tools</h3>
+<pre><code>tool { name, description, input_schema, kind, server?, defer? }
+call { kind, from: tip, body: { name, arguments, tool_call_id, server? } }</code></pre>
+<ul>
+  <li>A tool says which executor runs it: its <code>kind</code>. The model is sent only its name, description and schema, and nothing of a deferred tool.</li>
+  <li>When the model calls a tool, the worker makes a call of that tool's kind. Every tool call's body is the tool's name, its arguments and the model's <code>tool_call_id</code>, which executors ignore; an MCP tool's call names its server too. Call ids stay opaque. The kind picks the executor, and the name picks the tool inside it.</li>
+  <li>MCP tools are kind <code>mcp</code>. File tools are kind <code>files</code>: so far only <code>read_attachment</code>. <code>tool_search</code> is kind <code>tool_search</code>, and <code>call_tool</code> kind <code>call_tool</code>, and the worker answers both itself. The <code>subagent</code> tool is kind <code>branch</code>; no executor runs it, as each of its calls is a call to a new branch. A client's own tools are kind <code>client</code>, and the client closes them. A custom worker can offer its own tools of its own kinds, each served by an executor that runs one tool or several.</li>
+  <li>Two tools with one name, as the model sees it, fail the decision that makes the settings, with a reason naming both sources: <code>github and gitlab both offer tool search</code>.</li>
+  <li>A tool result from outside the worker, an MCP server's, a remote executor's or a client's close, holds only text and files. A close body with another part becomes a failed result that names its type, <code>a tool result holds only text and files, not tool_call</code>, and the branch goes on.</li>
+</ul>
+
+<h3 id="mcp">MCP servers</h3>
+<pre><code>[mcp.github]
+url = "https://mcp.example/github"
+description = "Issues and pull requests of our repos."</code></pre>
+<ul>
+  <li>An agent gets every tool its servers list. A worker that wants fewer drops them from the config.</li>
+  <li>A model sees each tool under its server's own name.</li>
+  <li><b>What each is for.</b> The default worker's config of an agent holds, in <code>servers</code>, a section sent after the agent's own text: <code>MCP servers:</code> and a line <code>- NAME: TEXT</code> for each of the agent's servers, by name. The text is the server's <code>description</code> if set, or else the <code>instructions</code> it gave when it connected, as the <code>agent</code> call reads them. A server with neither is left out, and with none the section is. A <code>config</code> update of <code>system</code> replaces only the agent's text.</li>
+  <li>Only an <code>agent</code> call lists a server's tools, filtered as its settings say. See <a href="#config">A path's config</a>.</li>
+</ul>
+
+<h3 id="deferred">Deferred tools and <code>tool_search</code></h3>
+<pre><code>[agent.lead]
+mcp = ["github", "slack"]
+defer = true</code></pre>
+<ul>
+  <li>An agent's <code>defer</code> is all or nothing: <code>false</code> unless given, and with <code>true</code>, every one of its MCP servers' tools is deferred. A client's tools are sent. The worker's own tools never are: <code>read_attachment</code>, the <code>subagent</code> tool, <code>tool_search</code> and <code>call_tool</code>.</li>
+  <li>It works the same on every provider and model. A deferred tool is in the config's <code>deferred</code>, apart from <code>tools</code>, so the worker can run it but it is never sent. With any tool deferred, the default worker's config offers <code>tool_search</code> and <code>call_tool</code>, from the first call, so the prefix is fixed. No provider's own deferral is used.</li>
+  <li><code>tool_search</code> takes <code>{query}</code>. No executor runs it: the worker answers it in the same decision, as it does a tool that does not exist, and asks the model again. It finds the deferred tools with the most of the query's words in their name or description, ignoring case, the best 5, first ones first. Its result is text: <code>Found tools:</code>, then a line for each, its name, description and input schema as JSON; with no match, <code>No tool matches.</code> Its description, not its result, says to call what it finds with <code>call_tool</code>. The result is sized like any tool result: past <code>max_inline</code> it is kept in a blob and named, to read with <code>read_attachment</code>.</li>
+  <li><code>call_tool</code> takes <code>{name, arguments}</code>, and runs only a deferred tool. The worker runs it as a call of the tool it names, of that tool's kind, with its server and the <code>call_tool</code> call's id, so the executor sees an ordinary tool call, and the transcript keeps the model's <code>call_tool</code> call as it was sent. Otherwise the result is an error, and nothing runs: <code>arguments</code> missing or not a JSON object gets <code>call_tool takes NAME's arguments as an object</code>; a tool sent in <code>tools</code>, <code>call NAME directly, not with call_tool</code>; and a name that is no tool of the branch, <code>no tool is named NAME</code>.</li>
+  <li>A deferred tool the model calls by its own name is run like any other. The worker does not police it.</li>
+  <li><b>Arguments are checked.</b> Before the default worker runs a tool call, it checks the arguments against the tool's <code>input_schema</code>, and a <code>call_tool</code>'s inner arguments against the named tool's. If they don't match, nothing runs, and the result is an error such as <code>create_issue's arguments are wrong: "title" is a required property</code>. The model reads it and tries again. A schema that does not compile, or names a remote <code>$ref</code>, checks nothing. The check is the toolbox part <code>check(tool, arguments)</code>, so a custom worker can use it or not.</li>
+  <li>A forked subagent inherits its caller's config, deferred tools, <code>tool_search</code> and <code>call_tool</code> included.</li>
+  <li>All of it is toolbox parts: <code>Config::offer(tool, defer)</code>, which adds a tool to <code>tools</code> or <code>deferred</code>; <code>config.deferred</code>, for any search to read; <code>tool_search()</code> and <code>search(id, arguments, config)</code>, the search's result; <code>Toolbox::follow</code>, which answers a <code>tool_search</code> itself, attached as any tool result is, and appends it, so a worker can't leave a search unanswered; <code>call_tool()</code>; and <code>Actions::call_tool(id, arguments, config)</code>, which runs one. A custom worker can offer its own search under its own name, such as one by embeddings or a remote service, answer it with <code>Actions::append</code>, and run what it finds with <code>Actions::call_tool</code>. Nothing in the renderer or the executors knows <code>tool_search</code> or <code>call_tool</code>.</li>
+</ul>
+
+<h3 id="client-tools">Tools run by a client</h3>
+<ul>
+  <li>A client offers its own tools with a <code>config</code> request: <code>{"config": {"tools": [{"name", "description"?, "input_schema", "kind"?}]}}</code>. A tool with no <code>kind</code> is <code>client</code>.</li>
+  <li>A request's <code>tools</code> are the client's whole list, and so are its <code>deferred</code>. Each tool must be of kind <code>client</code>, with no server, or the request fails and nothing is appended. The default worker proposes the path's tools with every <code>client</code> tool replaced by these, every other kept, sorted by name, as an update of <code>tools</code>, and likewise <code>deferred</code>; a name another tool has fails. The fold is unchanged: an update's <code>tools</code> still replace the list, so only the worker merges. Changing <code>tools</code> costs the cache, and on models that bind reasoning, earlier reasoning is no longer sent; offering them in <code>deferred</code> keeps both.</li>
+  <li>They outlast a compaction, whose new root starts with the path's config, whole, and reach a forked subagent through its path.</li>
+  <li>No executor runs kind <code>client</code>. When the model calls one, its call stays open, and the branch waits, until the client closes it with the host's close action, as it does an interrupt. Its close body is the tool result: text, or parts of text and files. Any other part makes it a failed result; see <a href="#agent">Tools</a>. An <code>error</code> close is a failed result.</li>
+  <li>Cancelling the turn cancels it, as it does any call.</li>
+</ul>
+<pre><code>// A client that offers one tool, sees its call on the stream, and closes it.
+const host = "http://localhost:4000", session = "s1";
+const act = (action: object) =&gt;
+  fetch(`${host}/sessions/${session}/branches/main`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(action),
+  });
+const send = (id: string, body: unknown) =&gt;
+  act({ type: "send", id, kind: "branch", branch: "main", body });
+
+await send("tools", { config: { tools: [{
+  name: "screen",
+  description: "What is on the user's screen.",
+  input_schema: { type: "object", properties: {} },
+}] } });
+await send("turn-1", "What am I looking at?");
+
+const stream = await fetch(`${host}/sessions/${session}/stream`);
+const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+let buffer = "";
+for (;;) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buffer += value;
+  const lines = buffer.split("\n");
+  buffer = lines.pop()!;
+  for (const line of lines) {
+    if (!line.startsWith("data: ")) continue;
+    const event = JSON.parse(line.slice(6));
+    if (event.type === "call.opened" &amp;&amp; event.call.kind === "client") {
+      await act({ type: "close", call: event.call.id, outcome: "ok", body: "A cat on a mat." });
+    }
+  }
+}</code></pre>
+
+<h3>Rendering</h3>
+<pre><code>call { kind: model, from: tip, body: { cache_key? } }
+config node { config: hash, full?: true }   its blob a config, or with no full, an update</code></pre>
+<ul>
+  <li>The worker makes a <code>model</code> call from the branch's current tip.</li>
+  <li>A model call's body is only OpenAI's cache key. Everything else its request needs is the config of the path it is made from: see <a href="#config">A path's config</a>. Equal configs are one blob across sessions, so the log never repeats the prompt or the tools.</li>
+  <li>A config is stored as JSON with every object's keys sorted, and rendered exactly as stored: the default worker keeps its tools by name, so equal configs give one hash and the same request bytes.</li>
+  <li>The renderer takes what the call is for, <code>render(path, call, config, target, contents)</code>. <code>Target::new(llm, config)</code> holds only what rendering needs: the block's provider, which picks the renderer; the config's binding; whether the model takes <code>system</code> messages, from the config's <code>limits</code>; and whether to drop reasoning bound elsewhere, from the block's URL and the effort. The model executor makes it once per request.</li>
+  <li>The model executor reads the path to <code>from</code> once, then its messages, <code>path(nodes)</code>, and its config, <code>fold(nodes)</code>, and turns them into provider request bytes, on the model block the config names. Anthropic and OpenAI each have a renderer; OpenRouter uses OpenAI's. A path with no config fails the call.</li>
+  <li>Rendering is a pure function of the path, the model and the settings. The same call gives the same bytes on every attempt, so retries and prompt caching hold.</li>
+  <li>The cache TTL maps to each provider: Anthropic's breakpoint <code>cache_control.ttl</code>, and OpenAI's <code>prompt_cache_retention</code>, <code>24h</code> for <code>24h</code> and <code>in_memory</code> for any other. With none, nothing is sent and the provider's default applies.</li>
+  <li><code>max_tokens</code> is sent only when the settings have it; the toolbox always gives Anthropic's.</li>
+  <li>The renderer adds no text. An image is an image block. A PDF is a document, which OpenAI calls <code>document.pdf</code> if it has no name. A text file is, for Anthropic, a document with a plain text source titled with the file's name, in a message or a tool result; for OpenAI, a text part of the file's text. A worker that wants a heading adds a text part.</li>
+  <li>OpenAI's tool messages hold only text, so a tool result's images and PDFs follow the run of tool results as a user message.</li>
+  <li>The executor streams tokens as progress. It closes the call with the model message as the body and token counts, and the cost, in attributes, or fails it with <code>{message, code?}</code>.</li>
+  <li>If a reset takes the call's node off the branch's path while the call is open, the call is cancelled.</li>
+  <li>The worker never sends the transcript. It only says which node to render from.</li>
+</ul>
+
+<h3 id="config">A path's config</h3>
+<p>A provider caches a request by its prefix: system text, tools, then messages. Newer Claude models (Opus 5.5 for new accounts; Fable 5.2 and Mythos 5.2 for every account) also bind each thinking block to the system text, the tools and every message before it, so a block sent back after any of those changed is a 400, not only a cache miss. So everything a request is made with is on the path, and changes only when a worker says so.</p>
+<pre><code>{"config": {...a whole config...}, "full": true}
+{"config": {"effort": "low"}}      an update of the fields it has
+
+config { llm, model, system?, servers?, tools?, deferred?, max_tokens?, effort?, cache_ttl?,
+         limits: profile, max_inline?, depth, max_depth, compact_at, subagents? }</code></pre>
+<ul>
+  <li><b>The node.</b> A config node is a node whose body is <code>{config, full?}</code>: the config itself, inline, or with no <code>full</code>, an update: an object with some of its fields. There is no hash form: a config lives in the tree, not in the blobs. It is not a message: rendering, <code>path</code> and <code>Turn</code> pass over it. Any field can be updated: the model block, the model, the system text, the servers section, the tools sent and deferred, <code>max_tokens</code>, effort, cache TTL, the model's limits, the path's depth, the default worker's rules and the subagents its <code>subagent</code> tool may start. The rules are top-level fields, so an update of <code>max_depth</code> keeps <code>max_inline</code>; <code>limits</code> is the only nested object, and an update replaces it whole. <code>limits</code> is the model's profile without its price: the model executor prices each call from the catalog.</li>
+  <li><b>Old fields.</b> A config read back from a path passes over fields it does not have, so a stored one outlives a field taken out. A <code>config</code> request and the catalog still refuse a field they do not know.</li>
+  <li><b>The fold.</b> A path's config is its config nodes in order: a whole config replaces what came before, and an update's fields replace the config's. In either, <code>null</code> takes a field out, so it takes its default. A path with no config node has none. <code>fold(nodes)</code>, over the path's nodes, is the one way anything reads it, the default worker and the model executor alike, so a path's config survives a restart. A fork inherits its caller's, as it shares the path. In TypeScript:
+<pre><code>let config = null;
+for (const node of path) if (node.body.config) {
+  const c = node.body.full ? { ...node.body.config } : { ...config, ...node.body.config };
+  for (const k in node.body.config) if (node.body.config[k] === null) delete c[k];
+  config = c;
+}</code></pre>
+A worker may keep its own view instead, folding only the nodes appended since its last decision, read from the events.</li>
+  <li><b>A request is rendered from the fold exactly.</b> The system never changes the prefix on its own: no catalog edit, MCP list change, profile change or restart reaches a running path. A worker that updates <code>system</code> or <code>tools</code> loses the cache, and on models that bind reasoning, earlier reasoning is no longer sent; that is its choice. <code>{"effort": "low"}</code> keeps the prefix.</li>
+  <li><b>The binding.</b> <code>Config::binding()</code> is the hash of the config's <code>system</code>, <code>servers</code> and <code>tools</code>, exactly as stored. Deferred tools are kept apart in <code>deferred</code>, so they are never in it, and nothing is derived again in code, so a later build that sends tools differently keeps the reasoning on running paths. The model executor marks each reasoning part of an answer with its call's binding, and the renderer sends a reasoning part back only under the same one. A part with no binding, stored before bindings, is sent as before.</li>
+  <li><b>The <code>agent</code> call.</b> A call of kind <code>agent</code>, <code>{"agent": "NAME", "depth": n, "llm"?, "model"?}</code>, closes with the whole config, inline, as its body: the config the default worker starts a path of that agent with, <code>depth</code> below a request from outside, as the catalog has the agent now. That is its model block and model, or the <code>llm</code> and <code>model</code> the body names, with that model's limits, so they match it; its system text, effort and cache TTL; <code>max_tokens</code>, its own or its model's most, whichever is less; the servers section; its MCP servers' tools, in <code>deferred</code> if it defers, with <code>tool_search</code> and <code>call_tool</code>; <code>read_attachment</code> if <code>max_inline</code> is set; below <code>max_depth</code>, the <code>subagent</code> tool, describing each subagent; its rules, <code>max_inline</code> defaulted; its subagents; and <code>depth</code>, as the body says. No keys. An unknown agent or subagent, a forked subagent that is another agent, a cache TTL its model does not take, two tools with one name, or a server with no list at all fails it. It is the only way any worker reads the catalog or lists MCP servers. A remote worker starts a path by appending that object, <code>{"config": {...}, "full": true}</code>, and the default worker does exactly the same, so their first requests are equal byte for byte.</li>
+  <li><b>MCP lists are cached as the spec says.</b> The MCP executor keeps one connection per server, and lists through its cache, which keeps a <code>tools/list</code> result for the <code>ttlMs</code> the server sent with it. With no <code>ttlMs</code> a list is stale at once (2026-07-28 caching: "clients SHOULD assume a default of 0"), so the next <code>agent</code> call lists again. <code>notifications/tools/list_changed</code> drops the cached list; the executor subscribes to it with <code>subscriptions/listen</code> when the server says <code>listChanged</code>. A list past its TTL that can't be listed again is served as it was, as SEP-2549 allows and rmcp does by default. A connection that dropped is opened again, for a list as for a call, so a dead one never serves its old list for good. A server with no list at all fails the <code>agent</code> call. The cache only decides how fresh an <code>agent</code> call's lists are: it never touches a path.</li>
+  <li><b>When the default worker reads an agent.</b> Only to start a path that has no config, a new session's first branch or a fresh subagent's, from the branch's agent; and when a <code>config</code> request names an agent, <code>llm</code> or <code>model</code>. Forks, compaction summaries and forked subagents inherit through the path. A request makes at most one <code>agent</code> call.</li>
+  <li><b><code>config</code> requests.</b> Changes from outside are requests whose body is <code>{"config": …}</code>: a partial config, or <code>{"agent": "NAME"}</code>, or both. The default worker proposes exactly what was asked: the named agent's config, whole, as its <code>agent</code> call closed with it, then the rest as one update, and finishes the request with the update. A path with no config starts with its branch's agent's the same way. A request that names <code>llm</code> or <code>model</code> opens the <code>agent</code> call for the path's agent with them, and the update takes <code>llm</code>, <code>model</code>, <code>limits</code> and <code>max_tokens</code> from its close; a <code>max_tokens</code> the request names wins, but may not be more than the model writes. <code>limits</code> is written only from such a close, so a request may not name it. The whole request is checked, its <code>agent</code> call included, before anything is proposed: one that fails, such as <code>{"model": null}</code>, or whose merge is not a config, appends nothing. The engine never sends these requests itself; clients and the cloud do.</li>
+  <li><b>Proposed, like everything else.</b> Config nodes are appends in the proposal, so a remote worker built on the default can keep, edit or drop them, such as to give a subagent's config another model.</li>
+  <li><b>Compaction</b> writes a whole config from the path's own fold: the new root starts with it. A model switch is an update, as above.</li>
+  <li><b>Subagents.</b> A fresh subagent's path starts with the config its worker proposes from its agent. A forked one is its caller's own agent, since a fork keeps its caller's config: a catalog that forks another agent is refused. Its path holds its caller's config, and a worker appends an update if it wants another. Subagent calls carry no config, only <code>task</code> and <code>depth</code>, so that a forked child's first decision can append <code>{"depth": n}</code>; <code>depth</code> is not in the binding, so the prefix holds.</li>
+  <li><b>Tool calls.</b> A tool call's <code>arguments</code> are stored as the exact text the model sent, a string, and go back byte for byte. Text that is not a JSON object goes to Anthropic as <code>{}</code>. A worker reads them parsed with <code>Message::tool_calls</code>.</li>
+  <li><b><code>drop_block</code>.</b> On Anthropic's own API, with adaptive thinking, which an effort turns on, the request sets <code>thinking.block_binding.prefix_mismatch_behavior: "drop_block"</code> with the <code>anthropic-beta: thinking-binding-controls-2026-08-01</code> header, so an edit nothing foresaw drops reasoning instead of failing the turn. What the provider dropped comes back as <code>input_transformations</code>, kept in the close's attributes and logged as a warning.</li>
+  <li><b><code>system</code> messages.</b> A worker that changes instructions mid-conversation can append a message of role <code>system</code>, text only, instead of updating <code>system</code>. Whether a model takes them is its profile's <code>system_messages</code>: built in, Anthropic's Opus 4.8, Opus 5 and 5.5, Fable and Mythos 5, Sonnet 5.5 and Haiku 5.5, by model id or a later or dated one; OpenAI's is not known, and takes them. Otherwise the renderer refuses the path. It goes right after a user message or tool results, and then last or before the model's answer; never first. The default worker never appends one.</li>
+</ul>
+
+<h3>Executors</h3>
+<p>They run what they are asked, and nothing else.</p>
+<ul>
+  <li><code>model</code>: a provider call, exactly as its body and settings say, cache key included. It tries again, up to the block's <code>retries</code>, when the provider is busy, unreachable or cut off, waiting at most <code>max_retry_wait</code>, and gives up on a provider silent for <code>stream_timeout</code>. It streams tokens as progress and closes with the message, stored as parsed, so thinking and caching hold. Its attributes are <code>{input, output, cache_read, cache_write, stop, cost?, input_transformations?}</code>. <code>stop</code> is one string: <code>end</code>, <code>tool_use</code>, <code>max_tokens</code>, or the provider's own reason as it gave it, such as <code>refusal</code>. It marks each reasoning part of the answer with the settings' binding. <code>input_transformations</code> is what the provider says it changed of the request before the model read it, such as Anthropic's dropped reasoning, there only if it is not empty, and logged as a warning. A call that fails closes <code>error</code> with <code>{message, code?}</code>: <code>message</code> is the status and the provider's own text, and <code>code</code> is there only for a failure a worker may act on. So far there is one, <code>context_overflow</code>, for a request too long for the model's context: Anthropic's 400 whose message says <code>prompt is too long</code> or, before 4.5, that input length and <code>max_tokens</code> <code>exceed context limit</code>, OpenAI's <code>context_length_exceeded</code>, and OpenRouter's 400 whose message says the endpoint's <code>maximum context length</code>, or whose <code>metadata.raw</code> passes on the provider's own of these. <code>input</code> counts only tokens neither read from nor written to the cache, for OpenAI <code>prompt_tokens</code> less cache reads and writes, so each token is priced once. <code>cost</code> is in dollars, at the price of the model's profile when the call runs, and is there only if that price covers every count that is not zero; a price of zero is a price. It is stored with the call, so a later price change does not move it.</li>
+  <li><code>mcp</code>: a tool call on the MCP server the call names. It closes with everything the server sent, as parts: text, and images, audio and resources as blobs with their types, in full. A block that is neither is its JSON, as the server sent it.</li>
+  <li><code>agent</code>: reads an agent from the catalog and lists its MCP servers through the MCP executor's cache, and closes with it, inline. See <a href="#config">A path's config</a>.</li>
+  <li><code>files</code>: file tools, on a file the call's path holds. <code>read_attachment</code> closes with exactly the lines it is asked for, as a text part, and which they are as attributes: <code>{from, to, total}</code>. A name it does not know closes <code>error</code>.</li>
+  <li><code>script</code>: code in the sandbox, with process limits.</li>
+  <li>Any other kind: the remote executor the catalog names for it, if any. See <a href="#worker">Workers</a>.</li>
+</ul>
+
+<h3>Model profiles</h3>
+<pre><code>profile { context?, max_output?, inputs?, max_image?, max_pdf?, cache?, system_messages?, price? }
+price   { input?, output?, cache_read?, cache_write? }   dollars per million tokens</code></pre>
+<p>A profile describes one model on one model block: its context window and most output tokens, the inputs it takes (<code>text</code>, <code>image</code>, <code>pdf</code>), its file limits in bytes, the cache TTLs it accepts, and its price. It only describes; what to do with it is the worker's choice. A field not known is left out, and limits nothing. A model nothing is known of has only what its API takes of any model, which for OpenAI's is nothing.</p>
+<p><code>Catalog::model(llm, model)</code> returns the whole profile. The toolbox, the workers and the executors see only that, so a cloud catalog can build it from a database. The manifest, the CLI's catalog, builds it from two layers, the second over the first:</p>
+<ol>
+  <li><b>Built in,</b> <code>Profile::built_in(llm, model)</code>, with no network:
+    <ul>
+      <li>A copy of <a href="https://models.dev">models.dev</a>'s data, compiled into the crate as <code>crates/agent/models.json</code> and parsed once. It is used when the block's URL is a provider it knows: <code>api.anthropic.com</code> is <code>anthropic</code>, <code>api.openai.com</code> <code>openai</code>, and <code>openrouter.ai</code> and its subdomains <code>openrouter</code>. A model's <code>limit.context</code>, <code>limit.output</code>, <code>modalities.input</code> and <code>cost</code> give its <code>context</code>, <code>max_output</code>, inputs and price. Any other URL, such as a gateway, vLLM or Ollama, has no entry.</li>
+      <li>Under it, what each API takes of any model, which models.dev does not say, in one small place in code. Anthropic: <code>max_output</code> 64,000, since its API needs <code>max_tokens</code>; cache <code>5m</code> and <code>1h</code>; <code>system_messages</code> by model id, as in <a href="#config">A path's config</a>. OpenAI: a model that takes images takes PDFs, as <code>file</code> parts, though models.dev lists none for some.</li>
+    </ul>
+  </li>
+  <li><b>The block's own,</b> <code>[llm.NAME.model."ID"]</code> in <code>subs.toml</code>, with any profile field. A <code>price</code> there replaces the built-in one whole, so two blocks serving one model can price it differently.</li>
+</ol>
+<pre><code>[llm.claude.model."claude-opus-5-5"]
+price = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 }
+
+[llm.local]
+provider = "openai"
+base_url = "http://gpu-box:8000/v1"
+
+[llm.local.model."qwen3-coder"]
+context = 128000
+inputs = ["text"]
+price = { input = 0, output = 0 }</code></pre>
+<ul>
+  <li><code>models.json</code> holds only the three providers, and of each model only those four fields. It is made, never at run time, with:
+<pre><code>curl -fsSL https://models.dev/api.json | jq -S '{anthropic, openai, openrouter} | map_values(.models | map_values({limit: (.limit | {context, output}), modalities: {input: .modalities.input}} + if .cost then {cost: (.cost | {input, output, cache_read, cache_write} | with_entries(select(.value != null)))} else {} end))' &gt; crates/agent/models.json</code></pre></li>
+  <li>The toolbox's settings take <code>max_tokens</code> from the profile's <code>max_output</code>, unless the agent sets its own, and refuse an agent's <code>cache_ttl</code> the profile's <code>cache</code> does not list.</li>
+  <li>The default worker's config of an agent keeps its model's profile, but its price, as <code>limits</code>, which the <code>agent</code> call reads from the catalog. A catalog change, a new copy of models.dev, or a restart never changes a running path's tools or limits; only its config does. See <a href="#config">A path's config</a>.</li>
+  <li>The price is not kept: the model executor prices each call with the profile the catalog has when the call runs. See the model executor.</li>
+  <li>The default worker's attachments follow the profile; see the default worker.</li>
+</ul>
+
+<h3>Big outputs</h3>
+<ul>
+  <li>An executor that returns content closes through one public helper, <code>close_with_parts</code>. The text of any text part over <code>max_text_part</code> bytes is kept in a blob, and the part holds its hash and size, so the log holds no big text. Blob parts stay for files with a type. <code>mcp</code> and <code>files</code> use it; a custom executor can.</li>
+  <li><code>max_text_part</code> is a server setting in <code>subs.toml</code>, 16 KB unless given, passed to the executors when they are built. It is about storage and transport, and changes no byte the model is sent: it is not an agent setting, and the worker still decides what is shown, named or cut down.</li>
+  <li>It never applies to the model's own answers.</li>
+</ul>
+
+<h3>Settings</h3>
+<pre><code>max_blob, max_text_part   server-wide: the largest blob, and the largest text part a tool result keeps in the log
+[llm.NAME]                provider, base_url, api_key_env, retries, max_retry_wait, stream_timeout
+[llm.NAME.model."ID"]     a model's profile on that block, over what is built in
+[mcp.NAME]                url, headers, timeout, description
+[agent.NAME]              llm, model, description, effort, system, mcp, defer, max_tokens, cache_ttl, subagents, worker
+[agent.NAME.WORKER]       that worker's settings, such as [agent.NAME.default] max_inline, max_depth, compact_at
+[worker.NAME]             a remote worker: url, headers, base, timeout
+[executor.KIND]           a remote executor of calls of KIND: url, headers, timeout</code></pre>
+<ul>
+  <li>Sizes are written as <code>"200KB"</code> or <code>"32MB"</code>, a KB being 1,024 bytes, or in a profile as a plain number of bytes; durations as <code>"30s"</code> or <code>"10m"</code>.</li>
+  <li>Unless given: <code>max_blob</code> 32 MB, <code>max_text_part</code> 16 KB; a model block tries 3 more times, waits at most 60 s between tries, and gives up on a stream silent for 300 s; an MCP server's <code>timeout</code>, for connecting and listing its tools, is 10 s; an agent's <code>worker</code> is <code>default</code>; a remote worker has no <code>base</code>, and its <code>timeout</code>, for one decision, is 60 s; a remote executor's <code>timeout</code>, for one call, is 10 minutes. A remote executor of a built-in kind, or a remote worker named <code>default</code>, is refused. Everything else is fixed in code.</li>
+  <li>An edit to an agent, a model block's profile or an MCP server's tools reaches a path only when the path reads the agent: a new path, or a <code>config</code> request that names it. See <a href="#config">A path's config</a>.</li>
+  <li>An MCP server's <code>description</code> is what a model is told it is for, over what it says of itself. An agent's <code>defer</code> is <code>true</code> or <code>false</code>. See <a href="#mcp">MCP servers</a> and <a href="#deferred">Deferred tools</a>.</li>
+  <li>Agent settings describe the agent: its model block, model, effort, prompt, MCP servers, whether it <code>defer</code>s its tools, the <code>max_tokens</code> and <code>cache_ttl</code> it asks for, its <code>description</code>, which is what other agents' models are told of it, and its <code>subagents</code>: <code>{agent, description?, context?}</code>, where <code>context</code> is <code>fresh</code>, the default, or <code>fork</code>, which only the agent itself may be, and a missing <code>description</code> is the subagent's own. A subagent the file does not define is refused.</li>
+  <li>Any other table is a worker's settings, by the worker's name, untyped. Each worker reads only its own: the default worker reads <code>default</code> into its rules, top-level fields of a config, and a custom worker reads its own. A field of the agent that is neither is refused.</li>
+  <li>The default worker's settings so far are <code>max_inline</code>, <code>max_depth</code> and <code>compact_at</code>. Unset, <code>max_inline</code> is a tenth of the model's context, at about 4 bytes a token, <code>max_depth</code> is 2, and <code>compact_at</code>, the share of the context a model call may use before the branch is compacted, above 0 and at most 1, is 0.8. They are the default worker's rules, not the engine's.</li>
+</ul>
+
+<h3>Known limits</h3>
+<ul>
+  <li>An MCP block that is neither text nor a file, such as a resource link, reaches the model as its JSON, as the server sent it.</li>
+  <li>The search is plain word matching on names and descriptions, not argument names.</li>
+  <li>Setting <code>max_inline</code> reaches a path only when it reads its agent, as any agent setting does.</li>
+  <li>models.dev has one <code>cache_write</code> price, so 1-hour cache writes on Anthropic are priced at the 5-minute rate unless the block's <code>price</code> says otherwise.</li>
+  <li>A price has no tiers: a request over a context size, such as 200,000 tokens, is priced at the base rate.</li>
+  <li>serde_json writes an exponent with its sign, so arguments the model wrote as <code>1e3</code> go back as <code>1e+3</code>.</li>
+  <li>OpenAI's tool call arguments are a string. It is sent back as the arguments' compact JSON, so whitespace the model streamed between tokens is not kept.</li>
+</ul>
+</div>
+
+<h2 id="worker">4. Workers</h2>
+<div class="layer">
+<h3>A worker answers decisions</h3>
+<ul>
+  <li>A worker is an executor for <code>decide</code> calls.</li>
+  <li>A decision comes in, and actions go out.</li>
+  <li>A worker reads its decision's range and its branch's path through the read API.</li>
+  <li>A branch's <code>worker</code> names its agent, and the agent's <code>worker</code> names who decides: <code>default</code>, the built-in the embedder wires, or a remote worker in the catalog. v2 ships one built-in.</li>
+  <li>A remote worker can name a built-in as its base. The decision then carries the base's proposal, which the worker keeps, edits or replaces.</li>
+</ul>
+
+<h3>Remote workers</h3>
+<p>A worker in another service, in any language, over HTTP. Its settings are in the catalog, <code>Catalog::worker(name)</code>, looked up at each decision, so the cloud can change them without a restart.</p>
+<pre><code>[agent.researcher]
+llm = "claude"
+model = "claude-opus-5-5"
+worker = "files"
+
+[worker.files]
+url = "https://my-app.example/worker"
+base = "default"
+headers = { authorization = "Bearer …" }</code></pre>
+<ul>
+  <li>The <code>decide</code> executor reads the branch's agent, then its <code>worker</code>. <code>default</code>, or an agent the catalog does not have, runs the default worker. Any other name must be in the catalog, or the decision fails.</li>
+  <li>It posts to <code>url</code>, with <code>headers</code>:
+<pre><code>{"session": "s1",
+ "decision": {"branch": "main", "current": "req-7", "since": 48, "until": 51},
+ "branch": {"tip": "n9", "worker": "researcher", "state": …},
+ "current_since": 31,
+ "events": [ …the events from since to until that concern the branch… ],
+ "proposal": [ …the default worker's actions, only when base = "default"… ]}</code></pre>
+  Nothing else. <code>branch</code> is the branch's <code>tip</code>, <code>worker</code> and <code>state</code>, read when it posts. <code>current_since</code> is where the current request opened, or <code>null</code> if it can't be found. <code>events</code> are exactly what <code>GET /sessions/s1/events?since=48&amp;until=51&amp;branch=main</code> returns: what the worker has not seen. They are read from the log when it posts, and stored nowhere else; the decide call's body is unchanged. The default worker reads the same range in-process. Anything older, paths and blobs, the worker reads over the host's HTTP API. A config it wants, such as one with its own tools, it appends inline.</li>
+  <li>The reply is <code>{"actions": [...], "state": …}</code>. <code>actions</code> is the full list to apply; there is no accept or replace. <code>state</code> replaces the branch's, and none keeps it. The default worker proposes no state, so the state sent is always the branch's, which is the remote's own.</li>
+  <li><b>The rule.</b> A worker decides from events. The branch is read when the worker is asked, so it can be ahead of <code>events</code>, and it is sent only for what is safe to read late: <code>tip</code>, which only decisions and an outside reset move, and appends land on the live tip anyway; <code>worker</code>, which never changes; and <code>state</code>, which only this branch's decisions change. Never <code>open</code>, <code>queue</code> or <code>current</code>: a close or a send can change them at any time, so a call missing from <code>open</code> may have closed after <code>until</code>, unseen. A worker never treats a call as finished because it is missing from <code>open</code>; it hears of the close in a later decision's events. The default worker works out what is in flight from events, not from the branch.</li>
+  <li><b>Keeping a copy of the path.</b> A worker can keep its own copy of a branch's path. It starts from <code>GET /sessions/{s}/nodes/{tip}/path</code>, and extends it from each decision's <code>events</code>: <code>node.appended</code> adds a node, and <code>branch.reset</code> and <code>branch.forked</code> move the tip, cutting the copy back to it. When the copy's last node isn't <code>branch.tip</code>, such as after a reset that landed after <code>until</code>, it reads the path again. Nodes never change, so a copy that ends at <code>tip</code> is right.</li>
+  <li><b>A stateless worker</b> reads the request's earlier events with <code>GET /sessions/{s}/events?since=CURRENT_SINCE&amp;until=SINCE&amp;branch=B</code>, then the <code>events</code> it was sent, exactly as the default worker does in-process. A worker that keeps its own view never needs it.</li>
+  <li>If the base fails, its close is the decision's, and the remote is not asked.</li>
+  <li>A non-2xx status, a timeout or an unreadable reply closes the decision <code>error</code>, and with it the request, with <code>{message}</code>, a short reason such as <code>worker files answered 500 Internal Server Error</code>. No secrets, URLs or bodies go in the reason.</li>
+  <li>Connection errors and 5xx are tried again 3 times, after 0.2, 0.4 and 0.8 s, inside one attempt. It is the same decision, so a repeat is harmless. <code>timeout</code> bounds the whole decision, retries included.</li>
+  <li>A reply is at most <code>max_blob</code> bytes; a bigger one fails. Redirects are not followed, so headers go only to <code>url</code>.</li>
+  <li>The default worker runs the model's tool calls with the tools of the path's config, so a tool a remote worker adds with a config node runs as its kind in the next proposal. A tool the model was not offered gets a failed result.</li>
+</ul>
+
+<h3>Remote executors</h3>
+<p>An executor in another service, over HTTP, for calls of one kind: <code>Catalog::executor(kind)</code>, looked up each time a call of a kind with no executor of its own runs. The built-in kinds, <code>model</code>, <code>mcp</code>, <code>agent</code>, <code>files</code>, <code>timer</code> and <code>decide</code>, and <code>branch</code>, which no executor runs, are never sent to a remote: the agent crate's <code>BUILT_IN</code>, which the CLI refuses as <code>[executor.KIND]</code>.</p>
+<pre><code>[executor.read_file]
+url = "https://my-app.example/read-file"</code></pre>
+<ul>
+  <li>It posts to <code>url</code>, with <code>headers</code>: <code>{"session": "s1", "call": {…the call…}, "body": {…its body…}, "attempt": 1}</code>.</li>
+  <li>The reply is a close: <code>{"outcome": "ok", "body": …, "attributes": …}</code>. A body of text or parts closes as parts through <code>close_with_parts</code>, so text over <code>max_text_part</code> is kept in a blob, as a built-in's is.</li>
+  <li>It can send progress with <code>POST /sessions/{s}/calls/{c}/progress</code> while the call is open.</li>
+  <li>Failures, retries, the reply's size and redirects are as for remote workers, with the reason <code>executor KIND …</code>. <code>timeout</code>, or the call's deadline if sooner, bounds the whole run, retries included; past it, the call closes <code>timed_out</code>.</li>
+  <li>If the catalog can't be read, the failure is logged and the call stays open, as for a kind with no executor, until a restart or its deadline.</li>
+</ul>
+
+<h3>Known limits</h3>
+<ul>
+  <li>A remote worker can use anything in the catalog, such as any agent's settings or model block. That holds until tenants.</li>
+  <li>Settings a model call names that are not stored fail the decision that follows its answer.</li>
+  <li>Progress posted over HTTP takes the host's write lock, to check the call is open.</li>
+</ul>
+
+<h3>An example</h3>
+<p>A remote worker <code>files</code>, built on the default worker, and a remote executor <code>read_file</code>, as the agent crate's tests run them on local servers:</p>
+<ul>
+  <li>In each user <code>append</code> of the proposal, a text file over 50 KB keeps its blob part with <code>shown: false</code>, followed by <code>&lt;file id="HASH" name="NAME"/&gt; Too long to show. Use read_file.</code></li>
+  <li>In each whole config node, it swaps <code>read_attachment</code> for <code>read_file</code> (kind <code>read_file</code>) in the inline config.</li>
+  <li>Nothing else: the default worker's proposal already runs the model's <code>read_file</code> calls as calls of that kind.</li>
+  <li>The executor checks the file is on the path from <code>call.from</code> (<code>GET /sessions/{s}/nodes/{from}/path</code>), reads it with <code>GET /blobs/{hash}</code>, and closes with the lines asked for.</li>
+</ul>
+
+<h3>The toolbox</h3>
+<p>Small public parts, from which the default worker is built and a custom worker can be. <code>Worker::turn</code> shows how they fit.</p>
+<div class="tablewrap"><table>
+  <tbody>
+    <tr><td><code>Toolbox</code></td><td>The blobs, and parts that read and write them: <code>read_agent(turn, actions, body)</code>: the config an <code>agent</code> call with <code>body</code> under the request closed with, none while it runs, after making it if it is not made; <code>follow(actions, answer, config)</code>: appends the model's answer, runs its tools as the config defines them, the <code>subagent</code> tool as <code>Actions::run_subagent</code> does, a <code>call_tool</code> as <code>Actions::call_tool</code> does, runs nothing for a call whose arguments fail <code>check</code>, answers a <code>tool_search</code>, attached, fails tools it does not have, or finishes, unless the request <code>waits</code> for a background subagent; <code>attach(message, not_shown)</code>: each file's size read from the store, and each file <code>not_shown</code> gives text for kept, not shown, and named by that text; a result's text, a tool's or a background subagent's (<code>call_id</code>), judged as a <code>text/plain</code> file.</td></tr>
+    <tr><td><code>Turn</code></td><td><code>read</code> from a decision: the branch, the <code>request</code>, whether the model has been asked, whether a <code>reset</code> came, whether it has <code>compacted</code>, the calls under the request that <code>closed</code> in the decision's range, but those its own decisions closed and background subagents', the background subagents' answers <code>pending</code>, the tool calls the tip left <code>unanswered</code> before anything is made, and <code>nodes</code>, the path to the tip: the one read of the path a decision needs.</td></tr>
+    <tr><td><code>Closed</code></td><td>Its call, outcome, opening body, and close attributes. <code>answer</code>: a model call's answer, with its <code>tokens</code>, or why it failed, its <code>message</code>, skipping one a reset left behind. <code>usage</code>: a model call's token counts. <code>overflowed</code>: it failed <code>context_overflow</code>. <code>summary</code>: a summary's text or why it failed. <code>tool_result</code>: the result of any call whose body has a <code>tool_call_id</code>, whatever its kind: a failure's <code>message</code>, or its parts, the text parts of a message such as a subagent's answer, or its text. <code>heard</code>: a background subagent's answer, as the user message that names its call.</td></tr>
+    <tr><td><code>Actions</code></td><td><code>append</code>, <code>config(config, full)</code>, which appends a config node, inline, <code>ask_model</code>, <code>call_tool(id, arguments, config)</code>, <code>run_tool</code>, <code>run_subagent(id, arguments, at, config)</code> (fork, then call, and for a background one, append the handle; <code>follow</code> uses it for a <code>branch</code> tool, with <code>at</code> the node before the answer), <code>waits</code> (a background subagent works, or its answer is pending), <code>nodes(run, turn)</code> (the path to the tip, as this decision's appends and resets move it, read again only for a reset off the path), <code>call</code> (such as an <code>interrupt</code>), <code>compact(worker, call, task, at)</code> (fork at node <code>at</code> and ask for a summary of its path), <code>tip</code>, <code>reset(tip)</code>, <code>finish</code>, <code>fail</code> (with <code>{message}</code>), and <code>idle</code> (open, with nothing in flight but background subagents). Each call is made from the tip, as the appends before it move it, but a summary's, made from <code>at</code>.</td></tr>
+    <tr><td>Others</td><td><code>user(request)</code>, which also takes a subagent call's <code>task</code>, <code>background(kind, body)</code>, whether a call is a background subagent's, <code>command(run, actions)</code>, <code>File</code>, <code>Config</code> and <code>fold</code>, the one reader of a path's config, <code>Config::merge</code>, <code>Config::not_shown(file)</code>, <code>Config::name(file)</code>, its text for a file not shown, <code>Config::compacts(nodes, overflow)</code>, where to compact a path, <code>Config::clamp</code>, <code>Config::binding()</code>, <code>Config::system_text</code>, the agent's text and then the servers section, <code>AgentExecutor::read(body)</code>, what an <code>agent</code> call closes with, <code>Turn::made(kind)</code>, <code>Closed::reason</code>, <code>Usage::total</code>, <code>SUMMARISE</code>, <code>compacted(summary, path)</code>, <code>summarise(turn)</code>, <code>summarises(body)</code>, whether a request asks for a summary, and <code>said(body)</code>, a close body's text, <code>read_attachment()</code>, <code>Worker::config(turn, actions)</code>, the path's config or its agent's, read and appended, with a forked subagent's depth, <code>Worker::change(turn, actions, change)</code>, which proposes what a <code>config</code> request asks, <code>Message::system</code>, <code>call_tool()</code>, <code>check(tool, arguments)</code>, <code>tool_search()</code>, <code>search(id, arguments, config)</code>, <code>CLIENT</code>, <code>Target</code>, <code>Tool::seen</code>, what a model is sent of a tool, <code>Agent::new(llm, model)</code> and <code>Tool::new(name, description, schema, kind)</code> with the usual fields, <code>path(run, tip)</code>, the messages on the path to a node, passing over config nodes, <code>close_with_parts</code> and <code>Close::failed(call, message, code)</code>.</td></tr>
+  </tbody>
+</table></div>
+
+<h3>The default worker</h3>
+<p>A short <code>decide</code> over the toolbox. It keeps no branch state: everything it decides from is on the path, its config included, or in the request's events. It keeps prompts cache-friendly: a path's history only grows, and its config changes only when it is asked to. Its model calls' cache key is the session, in the call's body.</p>
+<ul>
+  <li>A request with a <code>config</code> body proposes exactly what it asks, as a config node; see <a href="#config">A path's config</a>. Any other request is a turn: text, or a user message of text and files, or the request fails and nothing is appended.</li>
+  <li>A path with no config, a new session's or a fresh subagent's, starts with its agent's: the worker makes an <code>agent</code> call, and when it closes, appends its config as a whole config node, then the request. Every model call renders the path's config.</li>
+  <li>It appends the request and asks the model; appends each tool result as it closes; and follows the model's answer with the tools the model was offered, read from the settings its call names. Whenever the request is left open with nothing in flight but background subagents, such as after the last tool result, the close of another worker's <code>interrupt</code>, or a reset, it first appends the pending background answers, then, if the path ends with the model's answer, waits while a background subagent works or its answer is pending, or else finishes with that answer if it has no tool calls; otherwise it asks the model again from the tip.</li>
+  <li>It attaches requests and tool results alike: a file must be stored, and its size is read from the store. It sends a file whole only if it is an image or PDF that the model takes, within the model's <code>max_image</code> or <code>max_pdf</code>, whose first bytes match its type; or text at most <code>max_inline</code>. Never an empty file, which the renderer refuses. Any other file stays in the message with <code>shown: false</code>, and a text part after it names it. The model's own answers are not checked. Nothing counts what a path has shown: a request the provider refuses as too large fails with the provider's reason.</li>
+  <li>With a text limit, it offers <code>read_attachment</code>. It clamps each read to at most 2,000 lines in the <code>files</code> call, never in the model's answer, which is stored exactly as it came. The tool result is the lines read, and a text part saying which they are unless they are the whole file. It does not attach a read's result, so its lines are always shown: naming them would only ask for another read.</li>
+  <li>It judges a tool result's text, and a background subagent's answer's, by its size, inline or kept, so <code>max_inline</code> alone decides what is named. Text over it is kept in a blob, not shown, named, and read with <code>read_attachment</code>. A user's own text is never named.</li>
+  <li>It offers the agent's subagents with one <code>subagent</code> tool, on a branch less deep than <code>max_depth</code>, and hears a background subagent's answer when the branch is idle. See <a href="#subagents">Subagents</a>.</li>
+  <li>It compacts a branch whose context fills. See <a href="#compaction">Compaction</a>.</li>
+  <li>It defers its agent's MCP and client's tools if the agent says so, and offers <code>tool_search</code> and <code>call_tool</code>; see <a href="#deferred">Deferred tools</a>. It offers a client's own tools; see <a href="#client-tools">Tools run by a client</a>.</li>
+  <li>To come: tool changes on a running branch, skills, code mode, busy branches, retries and fallbacks, all as toolbox parts.</li>
+</ul>
+
+<h3 id="subagents">Subagents</h3>
+<p>A subagent is another agent, working on its own branch in the same session. Every one is a <code>call</code> of kind <code>branch</code> under the caller's request: the core cancels it when that request closes. The worker builds it from core actions alone, <code>fork</code>, <code>call</code>, <code>append</code> and <code>close</code>, so a remote worker can build its own the same way.</p>
+<pre><code>[agent.lead]
+llm = "claude"
+model = "claude-opus-5-5"
+subagents = [{agent = "researcher"}, {agent = "lead", context = "fork"}]
+
+[agent.researcher]
+description = "Finds and reads sources."
+llm = "claude"
+model = "claude-sonnet-5-5"</code></pre>
+<ul>
+  <li><b>The tool.</b> One tool, <code>subagent</code>, kind <code>branch</code>, offered when the config has subagents and its <code>depth</code> is below <code>max_depth</code>:
+<pre><code>{"name": "subagent",
+ "description": "Give a task to another agent. The agents:\n- researcher: Finds and reads sources.\n- lead: …",
+ "input_schema": {"type": "object",
+   "properties": {
+     "agent": {"type": "string", "enum": ["researcher", "lead"]},
+     "task": {"type": "string"},
+     "background": {"type": "boolean", "description": "Keep working, and hear its answer later."}},
+   "required": ["agent", "task"]}}</code></pre>
+    Each agent is described by its subagent's <code>description</code>, or else its agent's.</li>
+  <li><b>Depth.</b> A request from outside has depth 0, and a subagent's is its caller's plus 1, carried in its request's body. It is the config's <code>depth</code>: a fresh child's <code>agent</code> call sets it, and a forked child's first decision appends <code>{"depth": n}</code> when its inherited config has another. After that the config is the only source, and a later request from outside leaves it. A forked child has its caller's config, and so its tools and prefix. A subagent called at <code>max_depth</code> starts nothing, and its result fails at once: <code>NAME can't start: the depth limit, N, is reached</code>.</li>
+  <li><b>Starting one.</b> When the model calls <code>subagent</code>, the worker, in the decision that appends the answer, finds the subagent <code>agent</code> names, then:
+    <ol>
+      <li><code>fork</code>s a branch with a random name, the handle, whose worker is the subagent's agent: <code>tip: null</code> for <code>fresh</code>; for <code>fork</code>, the parent's last node before the answer, the node the model call was made from, so the child sees what the parent saw and has its config, so it shares its cache prefix;</li>
+      <li><code>call</code>s it with <code>{task, depth}</code>, <code>depth</code> one below the config's. No config goes in the body: a fresh child reads its own agent, and a forked one has its caller's on its path. A blocking call is made from the answer and carries <code>tool_call_id</code>, as every tool call does. A background call's body is <code>{task, depth, background: true}</code>, with no <code>tool_call_id</code>, and it is made from no node, so a compaction's reset does not cancel it. A call is a background subagent's if and only if it is a <code>branch</code> call whose body says <code>background: true</code>.</li>
+    </ol>
+    Several in one answer run at once.
+  </li>
+  <li><b>Blocking</b>, the default. The call's close is the tool result: the text parts of the child's answer, or with any other outcome, an error result with the reason. The parent goes on as after any tool result.</li>
+  <li><b>Background</b>, with <code>background: true</code>. The tool result is appended at once: <code>researcher is working as HANDLE.</code> When the call closes, its answer is appended as a user message, <code>HANDLE answered: TEXT</code>, or <code>HANDLE failed: REASON</code>, with <code>call_id</code> naming the call. It is attached as a tool result is, so text past <code>max_inline</code> is kept in a blob and named. It is appended only when the branch is idle, with no model call in flight and every tool call answered, so never under a running model call: one that closes during a model call comes after that call's tool results. Then the worker asks the model.</li>
+  <li><b>Pending answers.</b> An answer is pending if its call closed under the current request and no node appended under the request names that call. The worker finds them in the request's events, with no state, so a restart loses none. A summary covers an answer appended before a compaction, and it is not appended again; one that is the path's last message is carried onto the new root.</li>
+  <li><b>Ending a request.</b> The worker finishes a request only when the model's answer has no tool calls, no background call it made is open, and nothing is pending. Otherwise it waits, and does not ask the model while the path ends with its answer and a background call is open or an answer pending; the call's close makes the branch due again. A request never stalls: when it is idle with nothing open and nothing pending, the worker finishes with the path's last message if it is an answer with no tool calls, as after a reset to an earlier answer while the model runs, and otherwise asks the model.</li>
+  <li><b>The child.</b> The default worker takes a request's <code>task</code> as the user's message, and its depth from <code>depth</code>. A fresh child's path starts with its own agent's config, read with the <code>agent</code> call at <code>depth</code>, which its worker proposes, so a remote worker built on it can edit it, such as to run another model. A forked child's path holds its caller's config, whatever its agent, and its request extends its caller's. It finishes by closing its request with the answer, as any request does. A forked child neither sees nor waits for its caller's background calls: they are under its caller's request, not its own.</li>
+  <li><b>A turn's own closes.</b> A call under the request that one of its own decisions closed is not in a later <code>Turn::closed</code>: the decision that closed it already appended its result.</li>
+  <li><b>Which results go in.</b> <code>Turn::read</code> reads the path to the tip once, as <code>turn.nodes</code>, and walks it back, passing over nodes that are not messages, to the last answer, and finds its tool calls that have no result yet: <code>unanswered</code>. A tool result is appended if and only if it answers one of them, once; everything else is dropped. So a call a reset leaves running, such as a subagent's, keeps its result, and one whose answer is off the path is dropped. A model answer or other call made before the branch's last reset is still dropped. A background answer is not a tool result: it is pending until heard.</li>
+  <li><b>Calls left open.</b> A request that starts where a cancelled one left tool calls with no result first appends an error result for each, <code>The request ended before this call did.</code>, so the path renders.</li>
+  <li><b>Stopping</b> the parent's request cancels every subagent it started, blocking or background, and their model calls, through the core's cascade.</li>
+  <li>A child branch stays after its request ends, as the tree is append-only. It is never reused.</li>
+  <li>All of it is toolbox parts: <code>subagent_tool</code>, <code>Config::depth</code> and <code>max_depth</code>, <code>Turn::pending</code> and <code>Turn::unanswered</code>, <code>background</code>, <code>Toolbox::follow</code>, <code>Actions::run_subagent</code>, <code>Actions::waits</code>, <code>Closed::heard</code>, <code>Toolbox::attach</code>, <code>user</code> and <code>Closed::tool_result</code>. A custom worker starts and hears subagents with the same parts.</li>
+</ul>
+<p class="note">Known limits: a session's <code>config</code> changes do not reach its subagents.</p>
+
+<h3 id="compaction">Compaction</h3>
+<p>When a branch's context fills, the default worker starts it again from a summary. It is the worker's choice: the engine only stores and runs.</p>
+<pre><code>[agent.lead.default]
+compact_at = 0.8</code></pre>
+<ul>
+  <li><b>When.</b> Before it asks the model, from the path alone: if the last answer on it has <code>tokens</code> more than <code>compact_at</code> of the context in the config's <code>limits</code>, it compacts to the tip, unless the first answer since the root was over too and the last has not grown by at least a quarter of the context since. A first answer with no <code>tokens</code>, such as one a worker appended, does not stop it. With no context known, it never compacts this way. When a model call fails <code>context_overflow</code>, it compacts to the parent of the last answer on the path, whose request fit, then asks again.</li>
+  <li><b>The loop guard.</b> A path whose base, its first answer since the root, is already over <code>compact_at</code>, as straight after a summary of a long conversation, is not summarised again until it has grown by a quarter of the context, so it is not compacted every other call. An overflow on a path with fewer than two answers since its root fails with the reason, as compacting it would loop; so does one with no answer. A new session's first answer is the same.</li>
+  <li><b>Forks.</b> A forked path holds its caller's answers and their <code>tokens</code>, so a forked subagent compacts from its inherited path, an overflow on its first call included, with no state of its own.</li>
+  <li><b>The summary.</b> It forks a branch whose worker is the same agent, and calls it, as a blocking forked subagent, with <code>{compact: true, task, call}</code>: the task text, <code>SUMMARISE</code>, and the model call the branch would have made. It forks at the tip, or after an overflow at the last answer's parent: that request fit, and is cached. The child appends the task as a user message and makes exactly that call, once, so its request is the forked path plus one message, with the same config, and extends the request made from there: it shares its cache. It finishes with the answer, whose tool calls it does not run. It fails if the call fails, or the answer has no text, or stopped for anything but its end, such as <code>max_tokens</code>. Its usage and cost are recorded like any model call's.</li>
+  <li><b>The new root.</b> When the summary closes, in one decision, the worker resets the branch to no node and appends the path's config, whole, then a user message, <code>The conversation so far, in summary:</code> and the summary, saying, if it forked before the tip, that it leaves out the last steps. After it come every file on the old path, once, and every text a tool output kept in a blob, as a <code>text/plain</code> file, not shown and named as any file not shown is, so <code>read_attachment</code> can still read a text one. If the old path ended with a user's message, the request's own or a background subagent's answer, a copy of it is appended, as it was, so after an overflow the model still sees an answer the summary stopped short of. A last tool result is left out: the summary covers it. Then it asks the model as usual.</li>
+  <li><b>After it.</b> The new root starts with the path's config as it was, its depth included, so nothing is read again.</li>
+  <li><b>Calls around it.</b> Nothing is in flight when it compacts but background subagents, whose calls are made from no node, so the reset leaves them running, and their answers come after it as before. A forked subagent started later forks from the new root's path. Cancelling the turn during the summary cancels its call through the core's cascade, and the branch stays as it was. A failed summary fails the turn with its reason, and the branch stays as it was.</li>
+  <li>A custom worker compacts the same way, or its own way, with <code>Actions::compact</code> and <code>Actions::tip</code>, <code>summarises</code> and <code>summarise</code> for the child, <code>Closed::summary</code> and <code>Closed::overflowed</code>, <code>Config::compacts</code>, <code>Actions::nodes</code>, <code>path</code>, <code>compacted</code> and <code>Actions::reset</code>.</li>
+</ul>
+<p class="note">Known limits: after an overflow, the steps after the last request that fit are not in the summary; only their files are carried.</p>
+
+<h3>Other workers</h3>
+<p>The agent crate's tests build three, each only from the toolbox: one that sends every file whole, one that names big files in its own words and searches them with its own <code>search_file</code> tool on its own executor, offered by storing its own settings, and one that asks a person before each tool call.</p>
+
+<h3>Interrupts</h3>
+<ul>
+  <li>An interrupt is a call of kind <code>interrupt</code> that a worker makes to ask a person something. No executor runs it: a client answers by closing it.</li>
+  <li>The branch waits while it is open, like any call in flight. Cancelling the request cancels it.</li>
+  <li>Its body is the question and its close body is the answer. Their shape is up to the worker and its clients.</li>
+  <li>Approvals and questions are built by custom workers. A remote worker can turn a tool call in the default worker's proposal into an interrupt.</li>
+  <li>The default worker never opens one. Another worker's call under its request is in flight until it ends; then, if nothing else is, the default worker asks the model again.</li>
+</ul>
+
+<h3>Script worker</h3>
+<ul>
+  <li>It runs the script from the start in the sandbox.</li>
+  <li>Each <code>await</code> is a call. An await whose call has closed returns from the log.</li>
+  <li>The first open await becomes the decision.</li>
+  <li>When the script returns, it closes its current request.</li>
+</ul>
+</div>
+
+<h2 id="clients">5. Clients</h2>
+<div class="layer">
+<ul>
+  <li>The CLI and Slack read the event stream and <code>send</code> to <code>main</code>.</li>
+  <li>They show main's turns by default.</li>
+  <li>A trace view in the CLI is the same call tree.</li>
+  <li>So far the v2 CLI only serves: <code>subs-v2 serve</code>. Its chat command is gone.</li>
+</ul>
+<p class="note">The cloud is out of scope for v2. It will be redesigned separately, billing included.</p>
+</div>
+
+<h2 id="dropped">What v2 drops</h2>
+<ul>
+  <li>AG-UI.</li>
+  <li>Cross-session subagents.</li>
+  <li>Turns, messages, detached calls and timers as actor-layer or host concepts.</li>
+  <li>Compaction, subagents, approvals, tool search and skills as engine concepts.</li>
+  <li>Text written by the engine.</li>
+  <li>Held calls, <code>under</code>, and engine-side lineage.</li>
+  <li>Special rules for <code>main</code>.</li>
+  <li>The two-step turn end, and <code>fail</code>, <code>reply</code> and <code>cancel</code> as separate actions. <code>close</code> does all three.</li>
+  <li>Reply nodes and <code>answers</code>. The worker appends results.</li>
+  <li>Guards, actor config and the unanswered-calls rule. The renderer checks for missing results.</li>
+  <li>The <code>Fact</code> wrapper. An event carries its own time.</li>
+  <li><code>usage</code> as an engine field. Token counts are attributes.</li>
+  <li>Refusing a taken id. A repeat now does nothing.</li>
+  <li><code>move</code>. <code>fork</code> starts a branch and <code>reset</code> points it elsewhere. A worker never changes.</li>
+  <li>Quiet. The actor never closes a call by itself.</li>
+  <li>The deadline clamp. Cascade already cancels what is under a call that times out.</li>
+  <li>Removing branches. The log and the tree are append only.</li>
+  <li>Holding a whole session in memory, and reads at a past position.</li>
+  <li>Code mode's engine path: script records and the replay check.</li>
+  <li>The token-delta side channel.</li>
+  <li>A separate registry for worker kinds, and the word "decider".</li>
+  <li>Sending the transcript with every decision.</li>
+  <li>Migrating v1 data. v2 starts from a fresh schema, with numbered versions from there.</li>
+</ul>
+
+<h2 id="build">How we build it</h2>
+<ol>
+  <li><strong>Agree this spec.</strong></li>
+  <li><strong>Write the cache tests first.</strong> They check properties, not v1's bytes:
+    <ul>
+      <li>the same call renders the same bytes on every attempt;</li>
+      <li>appending to a branch keeps the earlier request bytes as a prefix;</li>
+      <li>branches forked from the same node share bytes up to that node;</li>
+      <li>a summary branch and a subagent fork share bytes with the branch they came from, up to the fork.</li>
+    </ul>
+  </li>
+  <li><strong>Write <code>substructure</code> fresh</strong>, with a property test for every rule, <code>MemoryStore</code> and the store test kit. <em>Done.</em></li>
+  <li><strong>Write the host:</strong> a SQLite store that passes the test kit, executors, deadlines, HTTP and the stream. <em>Done.</em></li>
+  <li><strong>Build <code>substructure-agent</code>.</strong> Write messages and rendering fresh, against the cache tests. Port the providers, MCP and the sandbox.</li>
+  <li><strong>Port the default worker</strong> from v1's <code>propose/</code>, then add the script worker.</li>
+  <li><strong>Adapt the CLI and Slack.</strong></li>
+</ol>
+<p class="note">v2 lives in this repo, on a new branch from <code>main</code>. feat/tree stays frozen as the reference. Each step ends with a simplification review.</p>
+<p class="note">Production code never panics. Outside tests and the store test kit, <code>substructure</code>, <code>actor-host</code>, <code>substructure-agent</code> and the CLI deny <code>unwrap</code>, <code>expect</code>, <code>panic!</code>, <code>unreachable!</code>, <code>todo!</code> and <code>unimplemented!</code> with clippy lints in each crate root, so the gate refuses one. A failure is an error: a command refused, or a call closed with its reason.</p>
+
+<h2 id="open">Open questions</h2>
+<ol>
+  <li>When a branch's current request fails, should the requests waiting in its queue fail too?</li>
+  <li>Cancelling a waiting request can still make its branch decide once for nothing. Worth fixing?</li>
+</ol>
+</main>
+</div>
