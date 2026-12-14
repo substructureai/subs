@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
-use actor_host::{Blob, Executors, SqliteBlobs, router};
-use axum::Router;
+use actor_host::{Blob, Caller, Executors, SqliteBlobs, router};
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use axum::{Extension, Router};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -30,9 +30,16 @@ async fn post(app: &Router, path: &str, action: &Action) -> (StatusCode, Vec<u8>
     send(app, request.unwrap()).await
 }
 
-fn app(dir: &std::path::Path, host: Arc<actor_host::Host>) -> Router {
+/// The routes, with no caller.
+fn routes(dir: &std::path::Path, host: Arc<actor_host::Host>) -> Router {
     let blobs = SqliteBlobs::open(dir.join("sessions.db"), 1024).unwrap();
     router(host, Arc::new(blobs), 1024)
+}
+
+/// The routes, called by `owner("alex")`.
+fn app(dir: &std::path::Path, host: Arc<actor_host::Host>) -> Router {
+    let alex = Caller::Owner(owner("alex"));
+    routes(dir, host).layer(Extension(alex))
 }
 
 async fn read<T: DeserializeOwned>(app: &Router, path: &str) -> T {
@@ -163,4 +170,40 @@ async fn progress_posted_for_an_open_call_reaches_subscribers_and_not_once_it_cl
         (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)
     );
     assert_eq!(support::progress(&mut updates).await, json!({"done": 0.5}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_reached_only_by_its_owner_and_its_tenant() {
+    let dir = tempdir().unwrap();
+    let routes = routes(dir.path(), start(dir.path(), Executors::new()));
+    let by = |caller| routes.clone().layer(Extension(caller));
+    let alex = by(Caller::Owner(owner("alex")));
+    let sam = by(Caller::Owner(owner("sam")));
+    let tenant = by(Caller::Tenant("tenant".into()));
+    let elsewhere = by(Caller::Tenant("elsewhere".into()));
+    let main = "/sessions/session/branches/main";
+
+    let (unstarted, _) = post(&tenant, main, &fork("main")).await;
+    let (started, _) = post(&alex, main, &fork("main")).await;
+    let (taken, _) = post(&sam, main, &Action::Send(call(BRANCH))).await;
+    let (sent, _) = post(&tenant, main, &Action::Send(call(BRANCH))).await;
+
+    let (found, missing) = (StatusCode::OK, StatusCode::NOT_FOUND);
+    assert_eq!(
+        [unstarted, started, taken, sent],
+        [missing, found, missing, found]
+    );
+    let head = |session: &str| Request::get(format!("/sessions/{session}/head"));
+    let reads = [
+        (&alex, "session", StatusCode::OK),
+        (&tenant, "session", StatusCode::OK),
+        (&sam, "session", StatusCode::NOT_FOUND),
+        (&elsewhere, "session", StatusCode::NOT_FOUND),
+        (&alex, "unknown", StatusCode::NOT_FOUND),
+        (&routes, "session", StatusCode::INTERNAL_SERVER_ERROR),
+    ];
+    for (app, session, status) in reads {
+        let (read, _) = send(app, head(session).body(Body::empty()).unwrap()).await;
+        assert_eq!(read, status, "{session}");
+    }
 }

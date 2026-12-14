@@ -12,6 +12,8 @@ use thiserror::Error;
 use tokio::runtime::{Handle, TryCurrentError};
 use tokio::task::JoinError;
 
+use crate::Owner;
+
 /// One SQLite file that holds every session.
 pub struct Database(Connection);
 
@@ -27,6 +29,8 @@ pub enum StoreError {
     Blocking(#[from] JoinError),
     #[error(transparent)]
     NoRuntime(#[from] TryCurrentError),
+    #[error("session {0} is no one's")]
+    Unowned(String),
 }
 
 /// Runs `work` on `runtime`'s blocking pool. A task waiting for it stops
@@ -40,7 +44,11 @@ pub async fn blocking<T: Send + 'static>(
 
 /// The schema's versions, oldest first. `PRAGMA user_version` counts those
 /// applied.
-const VERSIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("blobs.sql")];
+const VERSIONS: [&str; 3] = [
+    include_str!("schema.sql"),
+    include_str!("blobs.sql"),
+    include_str!("owners.sql"),
+];
 
 /// How long a connection waits for another's lock.
 const BUSY: Duration = Duration::from_secs(5);
@@ -85,6 +93,29 @@ impl Database {
     /// The open calls whose deadline has passed at `now`.
     pub fn overdue_calls(&self, now: Time) -> Result<Vec<(String, Event)>, StoreError> {
         self.calls("open AND deadline <= ?1", [sql_integer(now.0)])
+    }
+
+    pub fn owner(&self, session: &str) -> Result<Option<Owner>, StoreError> {
+        let found = self.0.query_row(
+            "SELECT tenant, owner FROM owners WHERE session = ?1",
+            [session],
+            |row| {
+                Ok(Owner {
+                    tenant: row.get(0)?,
+                    id: row.get(1)?,
+                })
+            },
+        );
+        Ok(found.optional()?)
+    }
+
+    /// Makes `session` `owner`'s, unless it is someone's already.
+    pub fn own(&self, session: &str, owner: &Owner) -> Result<(), StoreError> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO owners (session, tenant, owner) VALUES (?1, ?2, ?3)",
+            params![session, owner.tenant, owner.id],
+        )?;
+        Ok(())
     }
 
     pub fn put_blob(&self, hash: &str, bytes: &[u8]) -> Result<(), StoreError> {

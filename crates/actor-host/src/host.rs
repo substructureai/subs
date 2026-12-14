@@ -18,7 +18,7 @@ use tokio::task::AbortHandle;
 
 use crate::store::blocking;
 use crate::stream::{PAGE, Subscribers, numbered};
-use crate::{Database, Registry, Run, StoreError, Update, Updates};
+use crate::{Database, Owner, Registry, Run, StoreError, Update, Updates};
 
 pub type Error = substructure::Error<StoreError>;
 
@@ -59,8 +59,9 @@ impl Host {
         Ok(host)
     }
 
-    /// The only way to change a session. An abort can only land while it
-    /// waits for the lock; after that it runs to the end.
+    /// The only way to change a session, which must be someone's. An abort
+    /// can only land while it waits for the lock; after that it runs to the
+    /// end.
     pub async fn apply(
         self: &Arc<Self>,
         session: &str,
@@ -72,6 +73,9 @@ impl Host {
         let session = session.to_owned();
         let branch = branch.clone();
         let apply = move || {
+            if db.owner(&session).map_err(Error::Store)?.is_none() {
+                return Err(Error::Store(StoreError::Unowned(session)));
+            }
             let mut actor = Actor::open(db.session(&session)).map_err(Error::Store)?;
             let at = actor.head();
             let events = actor.apply(Time::now(), &branch, command)?;
@@ -86,6 +90,18 @@ impl Host {
             Ok(events)
         };
         blocking(&self.runtime, apply).await.map_err(Error::Store)?
+    }
+
+    /// Makes `session` `owner`'s, unless it is someone's already.
+    pub async fn own(&self, session: &str, owner: &Owner) -> Result<(), StoreError> {
+        let db = self.db.clone().lock_owned().await;
+        let (session, owner) = (session.to_owned(), owner.clone());
+        blocking(&self.runtime, move || db.own(&session, &owner)).await?
+    }
+
+    pub async fn owner(&self, session: &str) -> Result<Option<Owner>, StoreError> {
+        let session = session.to_owned();
+        self.read(move |db| db.owner(&session)).await
     }
 
     /// Where the session's next event will go.
@@ -279,8 +295,11 @@ impl Host {
         };
 
         let (name, id) = (session.to_owned(), call.id.clone());
-        let attempts = self.read(move |db| db.session(&name).attempts(&id)).await;
-        let attempt = attempts.map_err(Error::Store)? + 1;
+        let read = move |db: &Database| {
+            let owner = db.owner(&name)?.ok_or(StoreError::Unowned(name.clone()))?;
+            Ok((db.session(&name).attempts(&id)? + 1, owner))
+        };
+        let (attempt, owner) = self.read(read).await.map_err(Error::Store)?;
         let dispatched = Command::Dispatched {
             call: call.id.clone(),
             attempt,
@@ -296,6 +315,7 @@ impl Host {
         let answer = executor.run(Run {
             host: self.clone(),
             session: session.to_owned(),
+            owner,
             call: call.clone(),
             body,
             attempt,

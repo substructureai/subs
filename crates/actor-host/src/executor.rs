@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use substructure::{Call, Command};
 
-use crate::Host;
+use crate::{Host, Owner};
 
 #[async_trait]
 pub trait Executor: Send + Sync {
@@ -35,6 +35,7 @@ impl Registry for Executors {
 pub struct Run {
     pub host: Arc<Host>,
     pub session: String,
+    pub owner: Owner,
     pub call: Call,
     pub body: Value,
     pub attempt: u32,

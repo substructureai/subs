@@ -2,8 +2,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Blobs, Executor, Executors, Host, Registry, SqliteBlobs, Update, Updates};
+use actor_host::{
+    Blobs, Caller, Executor, Executors, Host, Owner, Registry, SqliteBlobs, Update, Updates, router,
+};
 use async_trait::async_trait;
+use axum::{Extension, Router};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
@@ -17,6 +20,20 @@ use super::sse;
 pub const SESSION: &str = "session";
 pub const MAX_TEXT_PART: u64 = 16 * 1024;
 pub const MAX_BLOB: u64 = 32 << 20;
+
+/// Whose every session is.
+pub fn owner() -> Owner {
+    Owner {
+        tenant: "tenant".into(),
+        id: "alex".into(),
+    }
+}
+
+/// The host's routes, every request the owner's.
+pub fn routes(host: &Arc<Host>, dir: &Path) -> Router {
+    let app = router(host.clone(), blobs(dir), MAX_BLOB);
+    app.layer(Extension(Caller::Owner(owner())))
+}
 
 /// The blobs in the database in `dir`.
 pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
@@ -83,6 +100,7 @@ pub fn asking(text: &str, attached: Vec<Part>) -> Value {
 
 /// Starts `main` in `session` with `agent`, and sends it a turn.
 pub async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, body: Value) -> Updates {
+    host.own(session, &owner()).await.unwrap();
     let fork = Action::Fork(Fork {
         branch: "main".into(),
         tip: None,

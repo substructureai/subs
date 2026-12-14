@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Executor, Executors, Host, Run, Update, Updates};
+use actor_host::{Executor, Executors, Host, Owner, Run, Update, Updates};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -13,6 +13,13 @@ use substructure::{Action, Close, Command, DECIDE, Decision, Event, Fork, NewCal
 use tokio::sync::Notify;
 
 pub const SESSION: &str = "session";
+
+pub fn owner(id: &str) -> Owner {
+    Owner {
+        tenant: "tenant".into(),
+        id: id.into(),
+    }
+}
 
 /// Answers each call with its function.
 #[derive(Clone, Copy)]
@@ -99,7 +106,9 @@ pub fn start(dir: &Path, executors: Executors) -> Arc<Host> {
     Host::start(dir.join("sessions.db"), executors).unwrap()
 }
 
+/// Acts on `SESSION`, which is `owner("alex")`'s.
 pub async fn act(host: &Arc<Host>, branch: &str, action: Action) -> Vec<Event> {
+    host.own(SESSION, &owner("alex")).await.unwrap();
     let command = Command::Act(action);
     host.apply(SESSION, &branch.into(), command).await.unwrap()
 }

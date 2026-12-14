@@ -595,6 +595,7 @@ apply(t5, main, decide { call: @8, actions: [
   <li><code>branches</code>: one row per branch, replaced when it changes.</li>
   <li><code>nodes</code>: each node's parent and the position of the event that appended it. The node itself is read from that event, so it is stored once.</li>
   <li><code>calls</code>: where each call opened, its deadline, its attempts and whether it is open. Closed calls keep their row, so their ids stay taken.</li>
+  <li><code>owners</code>: each session's tenant and owner, set once.</li>
   <li>A commit is one immediate transaction. It checks the head, then writes everything.</li>
   <li>A path is one recursive query. Checking ids is one query.</li>
   <li>WAL, a 5 s busy timeout and SQLite's full sync, so a commit the host reported survives a power cut.</li>
@@ -608,6 +609,15 @@ apply(t5, main, decide { call: @8, actions: [
   <li>After a commit, the host publishes the new events and acts on them: a <code>call.opened</code> starts a task, a <code>call.closed</code> stops the call's task.</li>
   <li>Reads open their own connections, so they don't wait for the lock.</li>
   <li>The host starts only in a tokio runtime, which it needs to be multi-thread. Every call runs on it, and SQLite on its blocking pool.</li>
+</ul>
+
+<h3 id="owners">Owners</h3>
+<ul>
+  <li>Every session has an owner: a tenant and an id. The host only compares them. What they mean is the embedder's: a person (<code>app:u1</code>), a channel (<code>slack:C123</code>), a project or a job.</li>
+  <li>The owner is whose secrets the session uses. Whoever can read the session must be allowed to use them, so the embedder picks it: a person for a private chat, a channel for a channel.</li>
+  <li><code>Host::own(session, owner)</code> makes a session the owner's, unless it is someone's already. It never changes.</li>
+  <li><code>Host::apply</code> refuses a session that is no one's, so a session is someone's before it starts.</li>
+  <li>Every executor run is given the session's owner, in <code>Run</code>. Subagents are branches of the same session, so they share it.</li>
 </ul>
 
 <h3>Executors and workers</h3>
@@ -654,16 +664,24 @@ POST /blobs                                        the raw body; returns {hash, 
 GET  /blobs/{hash}                                 the bytes, as a download</code></pre>
 <ul>
   <li>Forking <code>main</code> starts a session.</li>
+  <li>Who sent a request is a <code>Caller</code>, which whoever mounts the router puts in each request's extensions, after its own auth. A request without one fails.
+    <ul>
+      <li><code>Caller::Owner(owner)</code> reaches only that owner's sessions. Its first action on a session that is no one's makes the session its own.</li>
+      <li><code>Caller::Tenant(tenant)</code> reaches every session of its tenant, and starts none. A backend that acts for its users is one, or names each user as an owner.</li>
+      <li>A session the caller can't reach is a 404, the same as one that doesn't exist.</li>
+    </ul>
+  </li>
   <li>The stream accepts <code>Last-Event-ID</code>.</li>
   <li>A refusal is a 400 with its message. A store failure is a 500 that shows nothing inside.</li>
-  <li>There is no auth. Whoever mounts the router adds it. Remote workers and executors call back with credentials the embedder issues.</li>
+  <li>The host has no auth of its own: no logins, keys or tokens. Remote workers and executors call back with credentials the embedder issues, as a caller.</li>
+  <li>Session ids are chosen by clients and shared by all tenants, so they should be hard to guess. An id another owner holds is a 404.</li>
   <li>Progress for a call that is not open is a 404, and is not shown.</li>
   <li>A blob is served as <code>application/octet-stream</code>, <code>nosniff</code> and <code>attachment</code>, so nothing uploaded runs as a page on the server's origin.</li>
 </ul>
 
 <h3>Not in the host</h3>
 <ul>
-  <li>Auth, owners and tenants. Retries, backoff and concurrency limits. Time limits on decisions, so a worker that hangs holds its branch until a restart.</li>
+  <li>Auth: who a caller is. Retries, backoff and concurrency limits. Time limits on decisions, so a worker that hangs holds its branch until a restart.</li>
   <li>Saved progress, several host processes, Postgres, metrics and session lists. Remote workers and executors are the agent layer's.</li>
 </ul>
 </div>

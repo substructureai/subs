@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use actor_host::{Executor, Run, Update, router};
+use actor_host::{Executor, Run, Update};
 use async_trait::async_trait;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -460,7 +460,7 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     manifest.workers = HashMap::from([("files".into(), worker(&files, Some(Base::Default)))]);
     manifest.executors = HashMap::from([("read_file".into(), executor(&read_file))]);
     let host = host(dir.path(), Arc::new(manifest));
-    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    serve_on(listener, routes(&host, dir.path()));
 
     let asked = asking("What is on lines 2 and 3?", vec![notes]);
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
@@ -532,7 +532,7 @@ async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
     let manifest = Arc::new(manifest(&provider.url, "default"));
     let host = host(dir.path(), manifest);
     let (listener, host_url) = bind().await;
-    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    serve_on(listener, routes(&host, dir.path()));
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let change = json!({"config": {"effort": "low", "max_inline": null}});
@@ -569,7 +569,7 @@ async fn a_remote_worker_keeps_its_own_copy_of_the_path_from_its_events_and_the_
     let catalog = Changing::new(manifest);
     let hold = catalog.hold.clone();
     let host = host(dir.path(), catalog);
-    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    serve_on(listener, routes(&host, dir.path()));
     let act = async |branch: &str, action: Action| {
         let command = Command::Act(action);
         host.apply(SESSION, &branch.into(), command).await.unwrap();
@@ -683,7 +683,7 @@ async fn a_stateless_remote_worker_reads_its_request_from_where_it_opened_and_he
     let catalog = Changing::new(manifest);
     let hold = catalog.hold.clone();
     let host = host(dir.path(), catalog);
-    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    serve_on(listener, routes(&host, dir.path()));
     let answer = async |id: &str, body: &str| {
         let close = Close {
             body: Some(json!(body)),
@@ -753,7 +753,7 @@ async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_suba
     manifest.agents.insert("helper".into(), helper);
     manifest.workers = HashMap::from([("delegates".into(), worker(&delegates, None))]);
     let host = host(dir.path(), Arc::new(manifest));
-    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    serve_on(listener, routes(&host, dir.path()));
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Find sources.")).await;
 
@@ -829,7 +829,7 @@ async fn a_remote_executor_sends_progress_then_closes() {
         |_| Arc::new(CallsOnce("count")),
         vec![],
     );
-    serve_on(listener, router(host.clone(), blobs(dir.path()), MAX_BLOB));
+    serve_on(listener, routes(&host, dir.path()));
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Count.")).await;
     let mut seen = Vec::new();

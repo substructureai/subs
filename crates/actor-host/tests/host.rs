@@ -270,6 +270,7 @@ async fn an_overdue_call_that_fails_to_close_does_not_block_the_next() {
             deadline: Some(Time(deadline)),
             ..call("approval")
         };
+        host.own(session, &owner("alex")).await.unwrap();
         for action in [fork("main"), Action::Send(approval)] {
             let command = Command::Act(action);
             host.apply(session, &"main".into(), command).await.unwrap();
@@ -297,4 +298,23 @@ async fn a_call_reads_back_as_the_event_that_opened_it_and_where() {
     assert_eq!(events[position], opened);
     assert!(matches!(opened, Event::CallOpened { call, .. } if call.id == "tool".into()));
     assert_eq!(host.opened(SESSION, &"other".into()).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_its_first_owners_and_its_calls_run_for_them() {
+    let dir = tempdir().unwrap();
+    let tool = Answer(|run| Command::Act(close(&run.call.id.0, json!(run.owner.id))));
+    let host = start(dir.path(), only("tool", tool));
+    let main = "main".into();
+    let unowned = host.apply(SESSION, &main, Command::Act(fork("main"))).await;
+    assert!(unowned.is_err());
+
+    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+    act(&host, "main", fork("main")).await;
+    act(&host, "main", Action::Send(call("tool"))).await;
+
+    host.own(SESSION, &owner("sam")).await.unwrap();
+    assert_eq!(host.owner(SESSION).await.unwrap(), Some(owner("alex")));
+    let tool = closed(&mut updates, "tool").await;
+    assert_eq!(tool, (Outcome::Ok, Some(json!("alex"))));
 }

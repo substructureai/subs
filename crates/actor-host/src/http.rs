@@ -2,7 +2,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::sse::{self, Sse};
 use axum::routing::{get, post};
@@ -12,10 +12,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use substructure::{Action, Branch, BranchName, CallId, Command, Event, Node, NodeId, Position};
 
-use crate::{Blob, BlobError, Blobs, Error, Host, Update};
+use crate::{Blob, BlobError, Blobs, Caller, Error, Host, Update};
 
 /// The sessions and blobs over HTTP, taking uploads of at most `max_blob`
-/// bytes. It has no auth, so whoever mounts it adds that.
+/// bytes. It has no auth: whoever mounts it puts a [`Caller`] in each
+/// request's extensions, and a session's routes fail without one. A session
+/// the caller cannot reach is not found.
 pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>, max_blob: u64) -> Router {
     let limit = DefaultBodyLimit::max(max_blob as usize);
     let blobs = Router::new()
@@ -63,11 +65,19 @@ async fn download(
     Ok((headers, bytes.ok_or(StatusCode::NOT_FOUND)?))
 }
 
+/// An owner's first action makes the session theirs.
 async fn act(
     State(host): State<Arc<Host>>,
+    Extension(caller): Extension<Caller>,
     Path((session, branch)): Path<(String, BranchName)>,
     Json(action): Json<Action>,
 ) -> Result<Json<Vec<Event>>, (StatusCode, String)> {
+    if let Caller::Owner(owner) = &caller {
+        let owned = host.own(&session, owner).await;
+        owned.map_err(|error| (failed(error), String::new()))?;
+    }
+    let reached = reach(&host, &caller, &session).await;
+    reached.map_err(|status| (status, String::new()))?;
     match host.apply(&session, &branch, Command::Act(action)).await {
         Ok(events) => Ok(Json(events)),
         Err(Error::Refused(refused)) => Err((StatusCode::BAD_REQUEST, refused.to_string())),
@@ -77,23 +87,29 @@ async fn act(
 
 async fn branch(
     State(host): State<Arc<Host>>,
+    Extension(caller): Extension<Caller>,
     Path((session, branch)): Path<(String, BranchName)>,
 ) -> Result<Json<Branch>, StatusCode> {
+    reach(&host, &caller, &session).await?;
     let branch = host.branch(&session, &branch).await.map_err(failed)?;
     branch.map(Json).ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn head(
     State(host): State<Arc<Host>>,
+    Extension(caller): Extension<Caller>,
     Path(session): Path<String>,
 ) -> Result<Json<Position>, StatusCode> {
+    reach(&host, &caller, &session).await?;
     host.head(&session).await.map(Json).map_err(failed)
 }
 
 async fn path(
     State(host): State<Arc<Host>>,
+    Extension(caller): Extension<Caller>,
     Path((session, node)): Path<(String, NodeId)>,
 ) -> Result<Json<Vec<Node>>, StatusCode> {
+    reach(&host, &caller, &session).await?;
     let path = host.path(&session, &node).await.map_err(failed)?;
     if path.is_empty() {
         return Err(StatusCode::NOT_FOUND);
@@ -104,9 +120,13 @@ async fn path(
 /// Shows the body to the session's subscribers, if the call is open.
 async fn progress(
     State(host): State<Arc<Host>>,
+    Extension(caller): Extension<Caller>,
     Path((session, call)): Path<(String, CallId)>,
     Json(body): Json<Value>,
 ) -> StatusCode {
+    if let Err(status) = reach(&host, &caller, &session).await {
+        return status;
+    }
     match host.progress_if_open(&session, &call, body).await {
         Ok(true) => StatusCode::NO_CONTENT,
         Ok(false) => StatusCode::NOT_FOUND,
@@ -123,9 +143,11 @@ struct EventsQuery {
 
 async fn events(
     State(host): State<Arc<Host>>,
+    Extension(caller): Extension<Caller>,
     Path(session): Path<String>,
     Query(query): Query<EventsQuery>,
 ) -> Result<Json<Vec<Event>>, StatusCode> {
+    reach(&host, &caller, &session).await?;
     let since = query.since.unwrap_or(0);
     let until = query.until.unwrap_or(Position::MAX);
     let events = host.events(&session, since, until, query.branch.as_ref());
@@ -140,10 +162,12 @@ struct StreamQuery {
 /// `Last-Event-ID` is the last position read, and wins over `since`.
 async fn stream(
     State(host): State<Arc<Host>>,
+    Extension(caller): Extension<Caller>,
     Path(session): Path<String>,
     Query(query): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Sse<impl Stream<Item = Result<sse::Event, axum::Error>>>, StatusCode> {
+    reach(&host, &caller, &session).await?;
     let since = match headers.get("last-event-id") {
         Some(last) => {
             let last = last.to_str().ok().and_then(|last| last.parse().ok());
@@ -163,6 +187,16 @@ fn server_sent(update: Update) -> Result<sse::Event, axum::Error> {
         Update::Progress { call, body } => sent
             .event("progress")
             .json_data(json!({ "call": call.0, "body": body })),
+    }
+}
+
+/// A session `caller` cannot reach is not found, as is one that is no
+/// one's.
+async fn reach(host: &Host, caller: &Caller, session: &str) -> Result<(), StatusCode> {
+    let owner = host.owner(session).await.map_err(failed)?;
+    match owner.is_some_and(|owner| caller.reaches(&owner)) {
+        true => Ok(()),
+        false => Err(StatusCode::NOT_FOUND),
     }
 }
 

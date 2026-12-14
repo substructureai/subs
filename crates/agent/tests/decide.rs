@@ -13,7 +13,7 @@ use substructure_agent::{
     Actions, Config, Context, FILES, File, MCP, MODEL, Manifest, Message, ModelCall, Part,
     Provider, Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tool,
 };
-use support::host::{SESSION, blobs, host};
+use support::host::{SESSION, blobs, host, owner};
 use support::*;
 use tempfile::tempdir;
 
@@ -42,6 +42,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let run = Run {
         host,
         session: SESSION.into(),
+        owner: owner(),
         call: call("decision", DECIDE, None),
         body: json!({"branch": "main", "current": "turn", "since": since, "until": until}),
         attempt: 1,
