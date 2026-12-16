@@ -197,18 +197,9 @@ pub struct RemoteWorker {
     pub url: String,
     #[serde(default)]
     pub headers: Headers,
-    /// The built-in worker whose proposal it is sent.
-    #[serde(default)]
-    pub base: Option<Base>,
     /// The longest one decision may take, retries included.
     #[serde(default = "worker_timeout", deserialize_with = "duration")]
     pub timeout: Duration,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Base {
-    Default,
 }
 
 fn worker_timeout() -> Duration {

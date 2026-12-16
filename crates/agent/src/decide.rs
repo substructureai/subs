@@ -4,12 +4,12 @@ use actor_host::{Executor, Run};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use substructure::{Action, Command, Decision};
+use substructure::{Action, Close, Command, Decision};
 use tokio::time::Instant;
 
 use crate::error::say;
 use crate::remote::Client;
-use crate::{Base, Catalog, command};
+use crate::{Catalog, command};
 
 /// Runs each decision on the worker its branch's agent names: `default`,
 /// or a remote worker as the catalog has it now. A branch whose agent the
@@ -29,11 +29,11 @@ struct Reply {
 
 impl DecideExecutor {
     /// Asks the remote worker that decides for `run`, unless it is the
-    /// default. It is sent the session, the decision, the events in its
-    /// range that concern its branch, where its request opened, the
-    /// branch's tip, worker and state as they are when it is asked, and,
-    /// with base `default`, the default worker's proposal. The reply's
-    /// state replaces the branch's, and none keeps it.
+    /// default. It is sent the session and its owner, the decision, the
+    /// events in its range that concern its branch, where its request
+    /// opened, the branch's tip, worker and state as they are when it is
+    /// asked, and the default worker's proposal: null, with why, if it
+    /// fails. The reply's state replaces the branch's, and none keeps it.
     async fn ask(&self, run: &Run) -> Result<Option<Command>, String> {
         let decision: Decision = serde_json::from_value(run.body.clone()).map_err(say)?;
         let branch = run.host.branch(&run.session, &decision.branch).await;
@@ -59,14 +59,18 @@ impl DecideExecutor {
         let mut asked = json!({
             "session": run.session, "owner": run.owner, "decision": run.body, "events": events,
         });
-        if remote.base == Some(Base::Default) {
-            match self.default.run(run.clone()).await {
-                Command::Decide { actions, .. } => {
-                    asked["proposal"] = serde_json::to_value(actions).map_err(say)?
+        asked["proposal"] = match self.default.run(run.clone()).await {
+            Command::Decide { actions, .. } => serde_json::to_value(actions).map_err(say)?,
+            failed => {
+                if let Command::Act(Action::Close(Close {
+                    body: Some(body), ..
+                })) = failed
+                {
+                    asked["proposal_error"] = body["message"].clone();
                 }
-                failed => return Ok(Some(failed)),
+                Value::Null
             }
-        }
+        };
         let opened = run.host.opened(&run.session, &decision.current).await;
         asked["current_since"] = json!(opened.map_err(say)?.map(|(at, _)| at));
         let branch = run.host.branch(&run.session, &decision.branch).await;

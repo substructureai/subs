@@ -912,7 +912,7 @@ price = { input = 0, output = 0 }</code></pre>
 [mcp.NAME]                url, headers, timeout, description
 [agent.NAME]              llm, model, description, effort, system, mcp, defer, max_tokens, cache_ttl, subagents, worker
 [agent.NAME.WORKER]       that worker's settings, such as [agent.NAME.default] max_inline, max_depth, compact_at
-[worker.NAME]             a remote worker: url, headers, base, timeout
+[worker.NAME]             a remote worker: url, headers, timeout
 [executor.KIND]           a remote executor of calls of KIND: url, headers, timeout</code></pre>
 <ul>
   <li>Sizes are written as <code>"200KB"</code> or <code>"32MB"</code>, a KB being 1,024 bytes, or in a profile as a plain number of bytes; durations as <code>"30s"</code> or <code>"10m"</code>.</li>
@@ -944,7 +944,7 @@ price = { input = 0, output = 0 }</code></pre>
   <li>A decision comes in, and actions go out.</li>
   <li>A worker reads its decision's range and its branch's path through the read API.</li>
   <li>A branch's <code>worker</code> names its agent, and the agent's <code>worker</code> names who decides: <code>default</code>, the built-in the embedder wires, or a remote worker in the catalog. v2 ships one built-in.</li>
-  <li>A remote worker can name a built-in as its base. The decision then carries the base's proposal, which the worker keeps, edits or replaces.</li>
+  <li>A remote worker is always sent the default worker's proposal, which it keeps, edits or replaces.</li>
 </ul>
 
 <h3>Remote workers</h3>
@@ -956,7 +956,6 @@ worker = "files"
 
 [worker.files]
 url = "https://my-app.example/worker"
-base = "default"
 headers = { authorization = "Bearer …" }</code></pre>
 <ul>
   <li>The <code>decide</code> executor reads the branch's agent, then its <code>worker</code>. <code>default</code>, or an agent the catalog does not have, runs the default worker. Any other name must be in the catalog, or the decision fails.</li>
@@ -967,13 +966,12 @@ headers = { authorization = "Bearer …" }</code></pre>
  "branch": {"tip": "n9", "worker": "researcher", "state": …},
  "current_since": 31,
  "events": [ …the events from since to until that concern the branch… ],
- "proposal": [ …the default worker's actions, only when base = "default"… ]}</code></pre>
-  Nothing else. <code>owner</code> is the session's. <code>branch</code> is the branch's <code>tip</code>, <code>worker</code> and <code>state</code>, read when it posts. <code>current_since</code> is where the current request opened, or <code>null</code> if it can't be found. <code>events</code> are exactly what <code>GET /sessions/s1/events?since=48&amp;until=51&amp;branch=main</code> returns: what the worker has not seen. They are read from the log when it posts, and stored nowhere else; the decide call's body is unchanged. The default worker reads the same range in-process. Anything older, paths and blobs, the worker reads over the host's HTTP API. A config it wants, such as one with its own tools, it appends inline.</li>
+ "proposal": [ …the default worker's actions… ]}</code></pre>
+  Nothing else. <code>owner</code> is the session's. <code>proposal</code> is what the default worker would do; if it can't decide, as on a path with a config it can't read, it is <code>null</code> and <code>proposal_error</code> says why. <code>branch</code> is the branch's <code>tip</code>, <code>worker</code> and <code>state</code>, read when it posts. <code>current_since</code> is where the current request opened, or <code>null</code> if it can't be found. <code>events</code> are exactly what <code>GET /sessions/s1/events?since=48&amp;until=51&amp;branch=main</code> returns: what the worker has not seen. They are read from the log when it posts, and stored nowhere else; the decide call's body is unchanged. The default worker reads the same range in-process. Anything older, paths and blobs, the worker reads over the host's HTTP API. A config it wants, such as one with its own tools, it appends inline.</li>
   <li>The reply is <code>{"actions": [...], "state": …}</code>. <code>actions</code> is the full list to apply; there is no accept or replace. <code>state</code> replaces the branch's, and none keeps it. The default worker proposes no state, so the state sent is always the branch's, which is the remote's own.</li>
   <li><b>The rule.</b> A worker decides from events. The branch is read when the worker is asked, so it can be ahead of <code>events</code>, and it is sent only for what is safe to read late: <code>tip</code>, which only decisions and an outside reset move, and appends land on the live tip anyway; <code>worker</code>, which never changes; and <code>state</code>, which only this branch's decisions change. Never <code>open</code>, <code>queue</code> or <code>current</code>: a close or a send can change them at any time, so a call missing from <code>open</code> may have closed after <code>until</code>, unseen. A worker never treats a call as finished because it is missing from <code>open</code>; it hears of the close in a later decision's events. The default worker works out what is in flight from events, not from the branch.</li>
   <li><b>Keeping a copy of the path.</b> A worker can keep its own copy of a branch's path. It starts from <code>GET /sessions/{s}/nodes/{tip}/path</code>, and extends it from each decision's <code>events</code>: <code>node.appended</code> adds a node, and <code>branch.reset</code> and <code>branch.forked</code> move the tip, cutting the copy back to it. When the copy's last node isn't <code>branch.tip</code>, such as after a reset that landed after <code>until</code>, it reads the path again. Nodes never change, so a copy that ends at <code>tip</code> is right.</li>
   <li><b>A stateless worker</b> reads the request's earlier events with <code>GET /sessions/{s}/events?since=CURRENT_SINCE&amp;until=SINCE&amp;branch=B</code>, then the <code>events</code> it was sent, exactly as the default worker does in-process. A worker that keeps its own view never needs it.</li>
-  <li>If the base fails, its close is the decision's, and the remote is not asked.</li>
   <li>A non-2xx status, a timeout or an unreadable reply closes the decision <code>error</code>, and with it the request, with <code>{message}</code>, a short reason such as <code>worker files answered 500 Internal Server Error</code>. No secrets, URLs or bodies go in the reason.</li>
   <li>Connection errors and 5xx are tried again 3 times, after 0.2, 0.4 and 0.8 s, inside one attempt. It is the same decision, so a repeat is harmless. <code>timeout</code> bounds the whole decision, retries included.</li>
   <li>A reply is at most <code>max_blob</code> bytes; a bigger one fails. Redirects are not followed, so headers go only to <code>url</code>.</li>

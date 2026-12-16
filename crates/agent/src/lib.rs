@@ -67,7 +67,7 @@ pub use attachment::{File, read_attachment};
 pub use blob::{Contents, Kind};
 pub use call::{ModelCall, Provider, Tool};
 pub use catalog::{
-    Agent, Base, Catalog, Headers, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker, Secret,
+    Agent, Catalog, Headers, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker, Secret,
 };
 pub use compact::{SUMMARISE, compacted, summarise};
 pub use config::{CLIENT, Config, fold};

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use subs_v2::Config;
-use substructure_agent::{Base, Catalog, Context, Input, Price, Profile, Provider, Subagent};
+use substructure_agent::{Catalog, Context, Input, Price, Profile, Provider, Subagent};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
@@ -41,7 +41,6 @@ worker = "files"
 
 [worker.files]
 url = "https://my-app.example/worker"
-base = "default"
 headers = { authorization = "Bearer worker" }
 timeout = "20s"
 
@@ -132,7 +131,6 @@ fn the_example_parses() {
     );
     let worker = &config.worker["files"];
     assert_eq!(worker.url, "https://my-app.example/worker");
-    assert_eq!(worker.base, Some(Base::Default));
     assert_eq!(worker.headers.0["authorization"], "Bearer worker");
     assert_eq!(worker.timeout, Duration::from_secs(20));
     let read_file = &config.executor["read_file"];
@@ -194,7 +192,7 @@ fn unwritten_settings_are_the_usual_ones() {
     );
     assert!(agent.subagents.is_empty());
     let files = &plain.worker["files"];
-    assert_eq!((files.base, files.timeout), (None, Duration::from_secs(60)));
+    assert_eq!(files.timeout, Duration::from_secs(60));
 }
 
 #[test]
@@ -213,8 +211,8 @@ fn a_size_or_duration_must_say_its_unit() {
     assert!(field.contains("unknown field `caches`"), "{field}");
     let field = refused("retries", "retry");
     assert!(field.contains("unknown field `retry`"), "{field}");
-    let base = refused("base = \"default\"", "base = \"plain\"");
-    assert!(base.contains("unknown variant `plain`"), "{base}");
+    let base = refused("timeout = \"20s\"", "base = \"default\"");
+    assert!(base.contains("unknown field `base`"), "{base}");
     let mode = refused(
         "{agent = \"researcher\"}",
         "{agent = \"researcher\", mode = \"any\"}",

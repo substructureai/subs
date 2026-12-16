@@ -191,7 +191,7 @@ async fn a_worker_edits_a_subagents_proposed_config_and_its_request_uses_it() {
     );
 }
 
-/// A worker with no base: it starts its path with the config an `agent`
+/// A worker of its own: it starts its path with the config an `agent`
 /// call closes with, as its function edits it.
 struct Plain(fn(&mut Value));
 

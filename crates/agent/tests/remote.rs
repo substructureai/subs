@@ -20,7 +20,7 @@ use substructure::{
     Node, NodeId, Outcome, Reset,
 };
 use substructure_agent::{
-    Actions, Agent, Base, Config, Headers, Manifest, Message, Part, Provider, RemoteExecutor,
+    Actions, Agent, Config, Headers, Manifest, Message, Part, Provider, RemoteExecutor,
     RemoteWorker, Role, Tool, Turn, command, said,
 };
 use support::host::*;
@@ -180,6 +180,22 @@ async fn fixed_worker(State(remote): State<Remote>, Json(asked): Json<Value>) ->
         ..Close::new(request, Outcome::Ok)
     };
     Json(json!({ "actions": [Action::Close(close)] })).into_response()
+}
+
+/// Keeps a config of its own on the path, which the default worker can't
+/// read, and closes every request with a fixed text.
+async fn own_worker(State(remote): State<Remote>, Json(asked): Json<Value>) -> Json<Value> {
+    remote.asked.lock().unwrap().push(asked.clone());
+    let request: CallId = serde_json::from_value(asked["decision"]["current"].clone()).unwrap();
+    let mine = Action::Append {
+        node: NodeId(format!("mine-{}", request.0)),
+        body: json!({"config": "mine"}),
+    };
+    let close = Close {
+        body: Some(json!("Fixed.")),
+        ..Close::new(request, Outcome::Ok)
+    };
+    Json(json!({ "actions": [mine, Action::Close(close)] }))
 }
 
 /// Gives `helper` each request in the background, with only `fork`,
@@ -415,11 +431,10 @@ fn manifest(llm: &str, worker: &str) -> Manifest {
     support::manifest(llm, vec![("default", agent)], vec![])
 }
 
-fn worker(url: &str, base: Option<Base>) -> RemoteWorker {
+fn worker(url: &str) -> RemoteWorker {
     RemoteWorker {
         url: url.into(),
         headers: Headers([("authorization".into(), "Bearer worker".into())].into()),
-        base,
         timeout: Duration::from_secs(10),
     }
 }
@@ -457,7 +472,7 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     let read_file = Router::new().route("/", post(read_file_executor));
     let read_file = listen(read_file.with_state(reads.clone())).await;
     let mut manifest = manifest(&provider.url, "files");
-    manifest.workers = HashMap::from([("files".into(), worker(&files, Some(Base::Default)))]);
+    manifest.workers = HashMap::from([("files".into(), worker(&files))]);
     manifest.executors = HashMap::from([("read_file".into(), executor(&read_file))]);
     let host = host(dir.path(), Arc::new(manifest));
     serve_on(listener, routes(&host, dir.path()));
@@ -567,7 +582,7 @@ async fn a_remote_worker_keeps_its_own_copy_of_the_path_from_its_events_and_the_
     let copying = Router::new().route("/", post(copying_worker));
     let copying = listen(copying.with_state(copier.clone())).await;
     let mut manifest = manifest("http://127.0.0.1:1", "copying");
-    manifest.workers = HashMap::from([("copying".into(), worker(&copying, None))]);
+    manifest.workers = HashMap::from([("copying".into(), worker(&copying))]);
     let catalog = Changing::new(manifest);
     let hold = catalog.hold.clone();
     let host = host(dir.path(), catalog);
@@ -663,6 +678,7 @@ async fn a_remote_worker_keeps_its_own_copy_of_the_path_from_its_events_and_the_
             "decision",
             "events",
             "owner",
+            "proposal",
             "session",
         ];
         assert_eq!(keys, sent);
@@ -688,7 +704,7 @@ async fn a_stateless_remote_worker_reads_its_request_from_where_it_opened_and_he
     let stateless = Router::new().route("/", post(stateless_worker));
     let stateless = listen(stateless.with_state(remote.clone())).await;
     let mut manifest = manifest("http://127.0.0.1:1", "stateless");
-    manifest.workers = HashMap::from([("stateless".into(), worker(&stateless, None))]);
+    manifest.workers = HashMap::from([("stateless".into(), worker(&stateless))]);
     let catalog = Changing::new(manifest);
     let hold = catalog.hold.clone();
     let host = host(dir.path(), catalog);
@@ -760,7 +776,7 @@ async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_suba
     let mut manifest = manifest(&provider.url, "delegates");
     let helper = Agent::new("claude", model(Provider::Anthropic));
     manifest.agents.insert("helper".into(), helper);
-    manifest.workers = HashMap::from([("delegates".into(), worker(&delegates, None))]);
+    manifest.workers = HashMap::from([("delegates".into(), worker(&delegates))]);
     let host = host(dir.path(), Arc::new(manifest));
     serve_on(listener, routes(&host, dir.path()));
 
@@ -794,6 +810,7 @@ async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_suba
                 "decision",
                 "events",
                 "owner",
+                "proposal",
                 "session"
             ]
         );
@@ -808,13 +825,13 @@ async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_suba
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_remote_worker_with_no_base_answers_every_request_its_own_way() {
+async fn a_remote_worker_is_sent_the_default_proposal_or_why_there_is_none() {
     let dir = tempdir().unwrap();
     let remote = Remote::new("");
-    let fixed = Router::new().route("/", post(fixed_worker));
-    let fixed = listen(fixed.with_state(remote.clone())).await;
-    let mut manifest = manifest("http://127.0.0.1:1", "fixed");
-    manifest.workers = HashMap::from([("fixed".into(), worker(&fixed, None))]);
+    let own = Router::new().route("/", post(own_worker));
+    let own = listen(own.with_state(remote.clone())).await;
+    let mut manifest = manifest("http://127.0.0.1:1", "own");
+    manifest.workers = HashMap::from([("own".into(), worker(&own))]);
     let host = host(dir.path(), Arc::new(manifest));
 
     let mut updates = turn_in(&host, SESSION, "default", json!("Hi.")).await;
@@ -826,8 +843,14 @@ async fn a_remote_worker_with_no_base_answers_every_request_its_own_way() {
     assert_eq!((first, again), (fixed.clone(), fixed));
     let asked = remote.asked();
     assert_eq!(asked.len(), 2);
-    assert!(asked.iter().all(|asked| asked.get("proposal").is_none()));
+    assert!(asked[0]["proposal"].is_array());
+    assert_eq!(asked[0].get("proposal_error"), None);
     assert_eq!(asked[1]["decision"]["current"], "again");
+    let unread = json!("a config node's config is an object");
+    assert_eq!(
+        (&asked[1]["proposal"], &asked[1]["proposal_error"]),
+        (&Value::Null, &unread)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -882,7 +905,7 @@ async fn a_remote_worker_that_fails_is_asked_again_and_then_its_decision_fails()
     let fixed = Router::new().route("/", post(fixed_worker));
     let fixed = listen(fixed.with_state(remote.clone())).await;
     let mut manifest = manifest("http://127.0.0.1:1", "fixed");
-    manifest.workers = HashMap::from([("fixed".into(), worker(&fixed, None))]);
+    manifest.workers = HashMap::from([("fixed".into(), worker(&fixed))]);
     let host = host(dir.path(), Arc::new(manifest));
 
     *remote.failures.lock().unwrap() = 1;
@@ -1005,7 +1028,7 @@ async fn a_remote_workers_timeout_bounds_its_retries() {
     let mut manifest = manifest("http://127.0.0.1:1", "slow");
     let slow = RemoteWorker {
         timeout: Duration::from_secs(1),
-        ..worker(&slow, None)
+        ..worker(&slow)
     };
     manifest.workers = HashMap::from([("slow".into(), slow)]);
     let host = host(dir.path(), Arc::new(manifest));
@@ -1037,7 +1060,7 @@ async fn a_remote_worker_on_the_default_keeps_its_own_state() {
     };
     let mine = listen(Router::new().route("/", post(mine))).await;
     let mut manifest = manifest(&provider.url, "mine");
-    manifest.workers = HashMap::from([("mine".into(), worker(&mine, Some(Base::Default)))]);
+    manifest.workers = HashMap::from([("mine".into(), worker(&mine))]);
     let host = host(dir.path(), Arc::new(manifest));
 
     let change = json!({"config": {"system": "Changed system."}});
