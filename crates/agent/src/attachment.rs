@@ -48,12 +48,13 @@ impl File<'_> {
 /// it, and then the text that names it.
 pub async fn file(
     blobs: &dyn Blobs,
+    tenant: &str,
     hash: String,
     mime: String,
     name: Option<String>,
     not_shown: &mut impl FnMut(&File) -> Option<String>,
 ) -> Result<(Part, Option<Part>), String> {
-    let bytes = stored(blobs, &hash).await?;
+    let bytes = stored(blobs, tenant, &hash).await?;
     let file = File {
         hash: &hash,
         mime: &mime,
@@ -76,12 +77,13 @@ pub async fn file(
 /// `blobs` and followed by the text that names it.
 pub async fn output(
     blobs: &dyn Blobs,
+    tenant: &str,
     text: String,
     kept: Option<String>,
     not_shown: &mut impl FnMut(&File) -> Option<String>,
 ) -> Result<(Part, Option<Part>), String> {
     let read = match &kept {
-        Some(hash) => Some(stored(blobs, hash).await?),
+        Some(hash) => Some(stored(blobs, tenant, hash).await?),
         None => None,
     };
     let bytes = read.as_deref().unwrap_or(text.as_bytes());
@@ -98,7 +100,7 @@ pub async fn output(
         if named.is_none() {
             return Ok((Part::text(text), None));
         }
-        blobs.put(text.into_bytes()).await.map_err(say)?;
+        blobs.put(tenant, text.into_bytes()).await.map_err(say)?;
     }
     let part = Part::Text {
         text: String::new(),

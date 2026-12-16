@@ -51,8 +51,10 @@ impl ShowAll {
         for closed in &turn.closed {
             match closed.answer() {
                 Some(Ok(answer)) => {
-                    let follow = self.0.follow(&mut actions, &answer, &config);
-                    follow.await?;
+                    let tenant = &run.owner.tenant;
+                    self.0
+                        .follow(tenant, &mut actions, &answer, &config)
+                        .await?;
                 }
                 Some(Err(reason)) => actions.fail(reason),
                 None => {}
@@ -113,14 +115,17 @@ impl SearchBig {
         };
         let call = ModelCall::default();
         if !turn.model_asked() {
-            actions.append(&self.toolbox.attach(user(request)?, big).await?)?;
+            let attached = self.toolbox.attach(&run.owner.tenant, user(request)?, big);
+            actions.append(&attached.await?)?;
             actions.ask_model(&call)?;
         }
         for closed in &turn.closed {
             match (closed.answer(), closed.tool_result()) {
                 (Some(Ok(answer)), _) => {
-                    let follow = self.toolbox.follow(&mut actions, &answer, &config);
-                    follow.await?;
+                    let tenant = &run.owner.tenant;
+                    self.toolbox
+                        .follow(tenant, &mut actions, &answer, &config)
+                        .await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, Some(result)) => actions.append(&result)?,
@@ -161,7 +166,7 @@ impl Executor for Search {
     async fn run(&self, run: Run) -> Command {
         let arguments = &run.body["arguments"];
         let hash = arguments["blob"].as_str().unwrap();
-        let bytes = self.0.get(hash).await.unwrap().unwrap();
+        let bytes = self.0.get(&run.owner.tenant, hash).await.unwrap().unwrap();
         let text = String::from_utf8(bytes).unwrap();
         let word = arguments["word"].as_str().unwrap();
         let lines: Vec<&str> = text.lines().filter(|line| line.contains(word)).collect();
@@ -209,8 +214,8 @@ impl AskFirst {
             let id = asked["tool_call_id"].as_str().unwrap_or_default();
             match (closed.answer(), closed.call.kind.as_str()) {
                 (Some(Ok(answer)), _) => {
-                    let follow = self.0.follow(&mut actions, &answer, &ask);
-                    follow.await?;
+                    let tenant = &run.owner.tenant;
+                    self.0.follow(tenant, &mut actions, &answer, &ask).await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, INTERRUPT) if closed.outcome == Outcome::Ok => {

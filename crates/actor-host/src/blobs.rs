@@ -10,12 +10,12 @@ use tokio::runtime::Handle;
 use crate::store::blocking;
 use crate::{Database, StoreError};
 
-/// Bytes by their hash, stored once. What they are is said where they are
-/// used.
+/// Bytes by their hash, stored once for each tenant, which reads only its
+/// own. What they are is said where they are used.
 #[async_trait]
 pub trait Blobs: Send + Sync {
-    async fn put(&self, bytes: Vec<u8>) -> Result<Blob, BlobError>;
-    async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError>;
+    async fn put(&self, tenant: &str, bytes: Vec<u8>) -> Result<Blob, BlobError>;
+    async fn get(&self, tenant: &str, hash: &str) -> Result<Option<Vec<u8>>, BlobError>;
 }
 
 /// A stored blob. `hash` is its bytes' SHA-256, in hex.
@@ -59,23 +59,24 @@ impl SqliteBlobs {
 
 #[async_trait]
 impl Blobs for SqliteBlobs {
-    async fn put(&self, bytes: Vec<u8>) -> Result<Blob, BlobError> {
+    async fn put(&self, tenant: &str, bytes: Vec<u8>) -> Result<Blob, BlobError> {
         if bytes.len() as u64 > self.max {
             return Err(BlobError::TooBig(self.max));
         }
         let blob = Blob::new(&bytes);
         let db = self.db.clone();
-        let hash = blob.hash.clone();
+        let (tenant, hash) = (tenant.to_owned(), blob.hash.clone());
         let runtime = Handle::try_current().map_err(StoreError::from)?;
-        blocking(&runtime, move || lock(&db).put_blob(&hash, &bytes)).await??;
+        let put = move || lock(&db).put_blob(&tenant, &hash, &bytes);
+        blocking(&runtime, put).await??;
         Ok(blob)
     }
 
-    async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
+    async fn get(&self, tenant: &str, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
         let db = self.db.clone();
-        let hash = hash.to_owned();
+        let (tenant, hash) = (tenant.to_owned(), hash.to_owned());
         let runtime = Handle::try_current().map_err(StoreError::from)?;
-        Ok(blocking(&runtime, move || lock(&db).blob(&hash)).await??)
+        Ok(blocking(&runtime, move || lock(&db).blob(&tenant, &hash)).await??)
     }
 }
 

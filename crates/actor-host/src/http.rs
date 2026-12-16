@@ -16,8 +16,8 @@ use crate::{Blob, BlobError, Blobs, Caller, Error, Host, Update};
 
 /// The sessions and blobs over HTTP, taking uploads of at most `max_blob`
 /// bytes. It has no auth: whoever mounts it puts a [`Caller`] in each
-/// request's extensions, and a session's routes fail without one. A session
-/// the caller cannot reach is not found.
+/// request's extensions, and every route fails without one. A session the
+/// caller cannot reach is not found, nor is a blob of another tenant's.
 pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>, max_blob: u64) -> Router {
     let limit = DefaultBodyLimit::max(max_blob as usize);
     let blobs = Router::new()
@@ -40,9 +40,10 @@ pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>, max_blob: u64) -> Router {
 
 async fn upload(
     State(blobs): State<Arc<dyn Blobs>>,
+    Extension(caller): Extension<Caller>,
     bytes: Bytes,
 ) -> Result<Json<Blob>, (StatusCode, String)> {
-    match blobs.put(bytes.into()).await {
+    match blobs.put(caller.tenant(), bytes.into()).await {
         Ok(blob) => Ok(Json(blob)),
         Err(error @ BlobError::TooBig(_)) => {
             Err((StatusCode::PAYLOAD_TOO_LARGE, error.to_string()))
@@ -54,9 +55,10 @@ async fn upload(
 /// As a download, so a browser never runs it as a page on this origin.
 async fn download(
     State(blobs): State<Arc<dyn Blobs>>,
+    Extension(caller): Extension<Caller>,
     Path(hash): Path<String>,
 ) -> Result<([(HeaderName, &'static str); 3], Vec<u8>), StatusCode> {
-    let bytes = blobs.get(&hash).await.map_err(failed)?;
+    let bytes = blobs.get(caller.tenant(), &hash).await.map_err(failed)?;
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),

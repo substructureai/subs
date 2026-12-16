@@ -489,8 +489,10 @@ impl Compacts {
         for closed in &turn.closed {
             match (closed.answer(), closed.summary()) {
                 (Some(Ok(answer)), _) => {
-                    let follow = self.0.follow(&mut actions, &answer, &config);
-                    follow.await?;
+                    let tenant = &run.owner.tenant;
+                    self.0
+                        .follow(tenant, &mut actions, &answer, &config)
+                        .await?;
                 }
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
                 (_, Some(Ok(summary))) => {

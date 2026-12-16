@@ -116,7 +116,7 @@ impl McpExecutor {
     }
 
     /// The call's outcome and parts.
-    async fn call(&self, body: &Value) -> Result<(Outcome, Vec<Part>), String> {
+    async fn call(&self, tenant: &str, body: &Value) -> Result<(Outcome, Vec<Part>), String> {
         let name = body["name"].as_str().unwrap_or_default();
         let Some(server) = body["server"].as_str() else {
             return Err(format!("no server offers {name}"));
@@ -133,12 +133,12 @@ impl McpExecutor {
             Some(true) => Outcome::Error,
             _ => Outcome::Ok,
         };
-        Ok((outcome, self.parts(result).await?))
+        Ok((outcome, self.parts(tenant, result).await?))
     }
 
-    /// Text, and files put in the blobs with their types. What is neither
-    /// is its JSON, as the server sent it.
-    async fn parts(&self, result: CallToolResult) -> Result<Vec<Part>, String> {
+    /// Text, and files put in `tenant`'s blobs with their types. What is
+    /// neither is its JSON, as the server sent it.
+    async fn parts(&self, tenant: &str, result: CallToolResult) -> Result<Vec<Part>, String> {
         let mut parts = Vec::new();
         for block in result.content {
             parts.push(match block {
@@ -148,7 +148,7 @@ impl McpExecutor {
                 })
                 | ContentBlock::Audio(AudioContent {
                     data, mime_type, ..
-                }) => self.blob(decode(&data)?, mime_type, None).await?,
+                }) => self.blob(tenant, decode(&data)?, mime_type, None).await?,
                 ContentBlock::Resource(resource) => match resource.resource {
                     ResourceContents::TextResourceContents {
                         uri,
@@ -157,7 +157,8 @@ impl McpExecutor {
                         ..
                     } => {
                         let mime = mime_type.unwrap_or_else(|| "text/plain".into());
-                        self.blob(text.into_bytes(), mime, file_name(&uri)).await?
+                        self.blob(tenant, text.into_bytes(), mime, file_name(&uri))
+                            .await?
                     }
                     ResourceContents::BlobResourceContents {
                         uri,
@@ -166,7 +167,8 @@ impl McpExecutor {
                         ..
                     } => {
                         let mime = mime_type.unwrap_or_else(|| "application/octet-stream".into());
-                        self.blob(decode(&blob)?, mime, file_name(&uri)).await?
+                        self.blob(tenant, decode(&blob)?, mime, file_name(&uri))
+                            .await?
                     }
                     other => json_text(&other)?,
                 },
@@ -178,11 +180,12 @@ impl McpExecutor {
 
     async fn blob(
         &self,
+        tenant: &str,
         bytes: Vec<u8>,
         mime: String,
         name: Option<String>,
     ) -> Result<Part, String> {
-        let blob = self.blobs.put(bytes).await.map_err(say)?;
+        let blob = self.blobs.put(tenant, bytes).await.map_err(say)?;
         Ok(Part::Blob {
             hash: blob.hash,
             size: blob.size,
@@ -196,11 +199,10 @@ impl McpExecutor {
 #[async_trait]
 impl Executor for McpExecutor {
     async fn run(&self, run: Run) -> Command {
-        let (id, blobs) = (run.call.id, &*self.blobs);
-        let close = match self.call(&run.body).await {
-            Ok((outcome, parts)) => {
-                close_with_parts(blobs, self.max_text_part, id, outcome, parts).await
-            }
+        let (blobs, tenant, max) = (&*self.blobs, &run.owner.tenant, self.max_text_part);
+        let id = run.call.id;
+        let close = match self.call(tenant, &run.body).await {
+            Ok((outcome, parts)) => close_with_parts(blobs, tenant, max, id, outcome, parts).await,
             Err(reason) => Close::failed(id, reason, None),
         };
         Command::Act(Action::Close(close))

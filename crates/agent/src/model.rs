@@ -99,7 +99,7 @@ impl ModelExecutor {
         let profile = self.catalog.model(&config.llm, &config.model).await?;
         let target = Target::new(&llm, &config)?;
         let path = path(&nodes)?;
-        let contents = self.contents(&path).await?;
+        let contents = self.contents(&run.owner.tenant, &path).await?;
         let body = render(&path, &call, &config, &target, &contents).map_err(say)?;
         Ok(Request {
             llm,
@@ -142,14 +142,14 @@ impl ModelExecutor {
         }
     }
 
-    /// The bytes of the blobs shown on `path`, by hash.
-    async fn contents(&self, path: &[Message]) -> Result<Contents, String> {
+    /// The bytes of `tenant`'s blobs shown on `path`, by hash.
+    async fn contents(&self, tenant: &str, path: &[Message]) -> Result<Contents, String> {
         let mut contents = Contents::new();
         let parts = path.iter().flat_map(|message| &message.content);
         let parts = parts.filter(|part| shown(part));
         for hash in parts.filter_map(Part::blob) {
             if !contents.contains_key(hash) {
-                let bytes = stored(&*self.blobs, hash).await?;
+                let bytes = stored(&*self.blobs, tenant, hash).await?;
                 contents.insert(hash.clone(), bytes);
             }
         }

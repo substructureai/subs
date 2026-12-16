@@ -111,9 +111,13 @@ async fn the_stream_ids_events_by_position_and_resumes_after_the_last_event_id()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_blob_uploaded_downloads_as_bytes_a_browser_never_runs() {
+async fn a_blob_uploaded_downloads_as_bytes_a_browser_never_runs_and_only_for_its_tenant() {
     let dir = tempdir().unwrap();
-    let app = app(dir.path(), start(dir.path(), Executors::new()));
+    let routes = routes(dir.path(), start(dir.path(), Executors::new()));
+    let app = routes
+        .clone()
+        .layer(Extension(Caller::Owner(owner("alex"))));
+    let elsewhere = routes.layer(Extension(Caller::Tenant("elsewhere".into())));
     let page = b"<script>alert(document.cookie)</script>".to_vec();
 
     let upload = Request::post("/blobs")
@@ -121,10 +125,12 @@ async fn a_blob_uploaded_downloads_as_bytes_a_browser_never_runs() {
         .body(Body::from(page.clone()));
     let (status, body) = send(&app, upload.unwrap()).await;
     let blob: Blob = serde_json::from_slice(&body).unwrap();
-    let download = Request::get(format!("/blobs/{}", blob.hash)).body(Body::empty());
-    let response = app.clone().oneshot(download.unwrap()).await.unwrap();
+    let download = || Request::get(format!("/blobs/{}", blob.hash)).body(Body::empty());
+    let response = app.clone().oneshot(download().unwrap()).await.unwrap();
+    let (unseen, _) = send(&elsewhere, download().unwrap()).await;
 
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(unseen, StatusCode::NOT_FOUND);
     assert_eq!(blob.size, page.len() as u64);
     let headers = response.headers();
     assert_eq!(headers[header::CONTENT_TYPE], "application/octet-stream");

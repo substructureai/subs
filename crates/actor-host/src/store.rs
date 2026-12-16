@@ -44,10 +44,11 @@ pub async fn blocking<T: Send + 'static>(
 
 /// The schema's versions, oldest first. `PRAGMA user_version` counts those
 /// applied.
-const VERSIONS: [&str; 3] = [
+const VERSIONS: [&str; 4] = [
     include_str!("schema.sql"),
     include_str!("blobs.sql"),
     include_str!("owners.sql"),
+    include_str!("tenant_blobs.sql"),
 ];
 
 /// How long a connection waits for another's lock.
@@ -118,20 +119,20 @@ impl Database {
         Ok(())
     }
 
-    pub fn put_blob(&self, hash: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    pub fn put_blob(&self, tenant: &str, hash: &str, bytes: &[u8]) -> Result<(), StoreError> {
         self.0.execute(
-            "INSERT OR IGNORE INTO blobs (hash, bytes) VALUES (?1, ?2)",
-            params![hash, bytes],
+            "INSERT OR IGNORE INTO blobs (tenant, hash, bytes) VALUES (?1, ?2, ?3)",
+            params![tenant, hash, bytes],
         )?;
         Ok(())
     }
 
-    pub fn blob(&self, hash: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        let found = self
-            .0
-            .query_row("SELECT bytes FROM blobs WHERE hash = ?1", [hash], |row| {
-                row.get(0)
-            });
+    pub fn blob(&self, tenant: &str, hash: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let found = self.0.query_row(
+            "SELECT bytes FROM blobs WHERE tenant = ?1 AND hash = ?2",
+            [tenant, hash],
+            |row| row.get(0),
+        );
         Ok(found.optional()?)
     }
 

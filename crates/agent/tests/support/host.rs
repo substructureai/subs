@@ -75,7 +75,10 @@ impl Registry for Over {
 /// Puts `bytes` in the blobs in `dir`, as a file of type `mime` named
 /// `name`.
 pub async fn attach(dir: &Path, bytes: &[u8], mime: &str, name: &str) -> Part {
-    let blob = blobs(dir).put(bytes.to_vec()).await.unwrap();
+    let blob = blobs(dir)
+        .put(&owner().tenant, bytes.to_vec())
+        .await
+        .unwrap();
     Part::Blob {
         hash: blob.hash,
         size: blob.size,

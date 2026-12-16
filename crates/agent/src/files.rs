@@ -45,7 +45,8 @@ impl FilesExecutor {
             _ => None,
         });
         let mime = mime.ok_or_else(|| format!("no file here has blob {hash}"))?;
-        read_lines(arguments, mime, &stored(&*self.blobs, hash).await?)
+        let bytes = stored(&*self.blobs, &run.owner.tenant, hash).await?;
+        read_lines(arguments, mime, &bytes)
     }
 }
 
@@ -75,11 +76,12 @@ fn read_lines(arguments: &Value, mime: &str, bytes: &[u8]) -> Result<(String, Va
 #[async_trait]
 impl Executor for FilesExecutor {
     async fn run(&self, run: Run) -> Command {
-        let (id, blobs) = (run.call.id.clone(), &*self.blobs);
+        let (blobs, tenant, max) = (&*self.blobs, &run.owner.tenant, self.max_text_part);
+        let id = run.call.id.clone();
         let close = match self.run_tool(&run).await {
             Ok((text, range)) => {
                 let parts = vec![Part::text(text)];
-                let close = close_with_parts(blobs, self.max_text_part, id, Outcome::Ok, parts);
+                let close = close_with_parts(blobs, tenant, max, id, Outcome::Ok, parts);
                 Close {
                     attributes: Some(range),
                     ..close.await

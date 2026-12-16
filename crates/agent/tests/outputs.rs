@@ -9,19 +9,19 @@ use substructure::{CallId, Outcome};
 use substructure_agent::{Contents, Message, Part, Provider, close_with_parts};
 use support::*;
 
-/// Blobs in memory.
+/// One tenant's blobs, in memory.
 #[derive(Default)]
 struct Memory(Mutex<HashMap<String, Vec<u8>>>);
 
 #[async_trait]
 impl Blobs for Memory {
-    async fn put(&self, bytes: Vec<u8>) -> Result<Blob, BlobError> {
+    async fn put(&self, _: &str, bytes: Vec<u8>) -> Result<Blob, BlobError> {
         let blob = Blob::new(&bytes);
         self.0.lock().unwrap().insert(blob.hash.clone(), bytes);
         Ok(blob)
     }
 
-    async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
+    async fn get(&self, _: &str, hash: &str) -> Result<Option<Vec<u8>>, BlobError> {
         Ok(self.0.lock().unwrap().get(hash).cloned())
     }
 }
@@ -32,7 +32,7 @@ async fn sent(text: &str, max_text_part: u64) -> Vec<u8> {
     let blobs = Memory::default();
     let parts = vec![Part::text(text)];
     let id = CallId::from("c");
-    let close = close_with_parts(&blobs, max_text_part, id, Outcome::Ok, parts).await;
+    let close = close_with_parts(&blobs, "tenant", max_text_part, id, Outcome::Ok, parts).await;
     let content: Vec<Part> = serde_json::from_value(close.body.unwrap()).unwrap();
     let mut contents = Contents::new();
     for part in &content {
@@ -40,7 +40,8 @@ async fn sent(text: &str, max_text_part: u64) -> Vec<u8> {
             blob: Some(hash), ..
         } = part
         {
-            contents.insert(hash.clone(), blobs.get(hash).await.unwrap().unwrap());
+            let bytes = blobs.get("tenant", hash).await.unwrap().unwrap();
+            contents.insert(hash.clone(), bytes);
         }
     }
     let path = [

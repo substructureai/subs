@@ -148,7 +148,7 @@ impl Executor for Remote {
         let asked = json!({
             "session": run.session, "call": call, "body": run.body, "attempt": run.attempt,
         });
-        let id = run.call.id;
+        let (id, tenant) = (run.call.id, &run.owner.tenant);
         let close = match self
             .client
             .post::<Reply>(&what, url, headers, &asked, deadline)
@@ -161,8 +161,8 @@ impl Executor for Remote {
             }) => {
                 let close = match parts(&body) {
                     Some(parts) => {
-                        let blobs = &*self.blobs;
-                        close_with_parts(blobs, self.max_text_part, id, outcome, parts).await
+                        let (blobs, max) = (&*self.blobs, self.max_text_part);
+                        close_with_parts(blobs, tenant, max, id, outcome, parts).await
                     }
                     None => Close {
                         body,

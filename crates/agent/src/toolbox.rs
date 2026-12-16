@@ -57,6 +57,7 @@ impl Toolbox {
     /// subagent.
     pub async fn follow(
         &self,
+        tenant: &str,
         actions: &mut Actions,
         answer: &Message,
         config: &Config,
@@ -88,7 +89,7 @@ impl Toolbox {
                 BRANCH => actions.run_subagent(id, &arguments, before.clone(), config)?,
                 TOOL_SEARCH => {
                     let found = search(id, &arguments, config);
-                    let found = self.attach(found, |file| config.not_shown(file));
+                    let found = self.attach(tenant, found, |file| config.not_shown(file));
                     actions.append(&found.await?)?;
                 }
                 CALL_TOOL => actions.call_tool(id, &arguments, config)?,
@@ -98,7 +99,7 @@ impl Toolbox {
         Ok(())
     }
 
-    /// `message` with each file's size read from the blobs. A file
+    /// `message` with each file's size read from `tenant`'s blobs. A file
     /// `not_shown` gives text for is kept, not shown, and named by that
     /// text after it. A result's text, a tool's or a background subagent's,
     /// is judged as a `text/plain` file, whether inline or kept in the
@@ -106,6 +107,7 @@ impl Toolbox {
     /// stored.
     pub async fn attach(
         &self,
+        tenant: &str,
         message: Message,
         mut not_shown: impl FnMut(&File) -> Option<String> + Send,
     ) -> Result<Message, String> {
@@ -116,9 +118,9 @@ impl Toolbox {
             let (part, named) = match part {
                 Part::Blob {
                     hash, mime, name, ..
-                } => file(blobs, hash, mime, name, &mut not_shown).await?,
+                } => file(blobs, tenant, hash, mime, name, &mut not_shown).await?,
                 Part::Text { text, blob, .. } if tool && (!text.is_empty() || blob.is_some()) => {
-                    output(blobs, text, blob, &mut not_shown).await?
+                    output(blobs, tenant, text, blob, &mut not_shown).await?
                 }
                 part => (part, None),
             };

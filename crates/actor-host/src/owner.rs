@@ -16,6 +16,13 @@ pub enum Caller {
 }
 
 impl Caller {
+    pub fn tenant(&self) -> &str {
+        match self {
+            Caller::Owner(owner) => &owner.tenant,
+            Caller::Tenant(tenant) => tenant,
+        }
+    }
+
     pub fn reaches(&self, owner: &Owner) -> bool {
         match self {
             Caller::Owner(caller) => caller == owner,

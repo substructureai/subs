@@ -25,7 +25,10 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
     let worker = Worker(Toolbox::new(blobs(dir.path())));
     let host = host(dir.path(), Arc::new(Manifest::default()));
-    blobs(dir.path()).put(PNG.to_vec()).await.unwrap();
+    blobs(dir.path())
+        .put(&owner().tenant, PNG.to_vec())
+        .await
+        .unwrap();
     let branch = Branch {
         name: "main".into(),
         tip: Some(tip.into()),

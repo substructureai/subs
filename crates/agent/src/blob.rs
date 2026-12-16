@@ -137,8 +137,8 @@ pub fn essence(mime: &str) -> String {
     essence.trim().to_ascii_lowercase()
 }
 
-/// Blob `hash`'s bytes, or why there are none.
-pub async fn stored(blobs: &dyn Blobs, hash: &str) -> Result<Vec<u8>, String> {
-    let bytes = blobs.get(hash).await.map_err(say)?;
+/// `tenant`'s blob `hash`'s bytes, or why there are none.
+pub async fn stored(blobs: &dyn Blobs, tenant: &str, hash: &str) -> Result<Vec<u8>, String> {
+    let bytes = blobs.get(tenant, hash).await.map_err(say)?;
     bytes.ok_or_else(|| format!("blob {hash} is not stored"))
 }

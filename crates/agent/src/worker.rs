@@ -180,7 +180,11 @@ impl Worker {
         let call = &ModelCall {
             cache_key: Some(run.session.clone()),
         };
-        let attach = |message| self.0.attach(message, |file| config.not_shown(file));
+        let tenant = &run.owner.tenant;
+        let attach = |message| {
+            self.0
+                .attach(tenant, message, |file| config.not_shown(file))
+        };
         if !turn.model_asked() && !turn.compacted() {
             for id in &turn.unanswered {
                 let ended = "The request ended before this call did.";
@@ -194,7 +198,7 @@ impl Worker {
         let agent = &turn.branch.worker;
         for closed in &turn.closed {
             match (closed.answer(), closed.summary(), tool_result(closed)) {
-                (Some(Ok(answer)), ..) => self.0.follow(actions, &answer, config).await?,
+                (Some(Ok(answer)), ..) => self.0.follow(tenant, actions, &answer, config).await?,
                 (Some(Err(reason)), ..) if closed.overflowed() => {
                     let nodes = actions.nodes(run, turn).await?;
                     match config.compacts(&nodes, true) {
@@ -210,7 +214,9 @@ impl Worker {
                     }
                     let path = path(&turn.nodes)?;
                     let (summary, last) = compacted(Message::user(summary), &path);
-                    let summary = self.0.attach(summary, |file| Some(config.name(file)));
+                    let summary = self
+                        .0
+                        .attach(tenant, summary, |file| Some(config.name(file)));
                     actions.reset(None);
                     actions.config(config, true)?;
                     actions.append(&summary.await?)?;
