@@ -2,12 +2,14 @@ mod support;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use actor_host::{Blob, Executor, Host, Run, Update, Updates};
 use async_trait::async_trait;
-use axum::http::StatusCode;
+use axum::Router;
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::Redirect;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
@@ -152,6 +154,30 @@ async fn a_provider_error_fails_the_model_call_and_the_turn() {
         closed(&mut updates, BRANCH).await,
         (Outcome::Error, Some(json!({ "message": reason })))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirected_model_call_fails_and_its_key_goes_nowhere_else() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let heard = keys.clone();
+    let elsewhere = listen(
+        Router::new().fallback(move |headers: HeaderMap| async move {
+            heard
+                .lock()
+                .unwrap()
+                .push(headers.get("x-api-key").cloned());
+        }),
+    )
+    .await;
+    let to = |uri: Uri| async move { Redirect::temporary(&format!("{elsewhere}{uri}")) };
+    let provider = listen(Router::new().fallback(to)).await;
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), Arc::new(manifest(&provider)), None);
+
+    let mut updates = turn(&host, "Hi.").await;
+
+    assert_eq!(closed(&mut updates, MODEL).await.0, Outcome::Error);
+    assert!(keys.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use actor_host::{Blobs, Executor, Executors, Registry, Timer};
 use async_trait::async_trait;
+use reqwest::redirect::Policy;
 use substructure::{BRANCH, DECIDE};
 
 use crate::decide::DecideExecutor;
@@ -40,7 +41,9 @@ pub fn executors(
     max_reply: u64,
     worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
 ) -> Result<AgentExecutors, reqwest::Error> {
-    let http = reqwest::Client::builder().build()?;
+    let http = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .build()?;
     let mcp = Arc::new(McpExecutor::new(
         catalog.clone(),
         blobs.clone(),
