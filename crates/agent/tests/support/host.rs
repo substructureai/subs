@@ -64,10 +64,10 @@ struct Over(Executors, AgentExecutors);
 
 #[async_trait]
 impl Registry for Over {
-    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
+    async fn executor(&self, tenant: &str, kind: &str) -> Option<Arc<dyn Executor>> {
         match self.0.get(kind) {
             Some(executor) => Some(executor.clone()),
-            None => self.1.executor(kind).await,
+            None => self.1.executor(tenant, kind).await,
         }
     }
 }
@@ -103,7 +103,18 @@ pub fn asking(text: &str, attached: Vec<Part>) -> Value {
 
 /// Starts `main` in `session` with `agent`, and sends it a turn.
 pub async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, body: Value) -> Updates {
-    host.own(session, &owner()).await.unwrap();
+    turn_as(host, &owner(), session, agent, body).await
+}
+
+/// [`turn_in`] a session of `owner`'s.
+pub async fn turn_as(
+    host: &Arc<Host>,
+    owner: &Owner,
+    session: &str,
+    agent: &str,
+    body: Value,
+) -> Updates {
+    host.own(session, owner).await.unwrap();
     let fork = Action::Fork(Fork {
         branch: "main".into(),
         tip: None,

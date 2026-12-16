@@ -624,7 +624,7 @@ apply(t5, main, decide { call: @8, actions: [
 <h3>Executors and workers</h3>
 <ul>
   <li>One trait: given the call, its body, its attempt and the host, return the command that answers it.</li>
-  <li>Executors are found by call kind, each time a call runs, through a <code>Registry</code>: one async method, <code>executor(kind)</code>. A map of executors is one; the agent layer's adds remote executors from its catalog, so a change takes the next call without a restart.</li>
+  <li>Executors are found by call kind, each time a call runs, through a <code>Registry</code>: one async method, <code>executor(tenant, kind)</code>, with the tenant of the session's owner. A map of executors is one, the same for every tenant; the agent layer's adds the tenant's remote executors from its catalog, so a change takes the next call without a restart.</li>
   <li>Decisions go to the executor for <code>decide</code>, which runs the agent the branch's worker names.</li>
   <li>Before each run the host logs <code>call.dispatched</code> with the attempt number, decisions included.</li>
   <li>A call with no executor stays open until something outside closes it.</li>
@@ -739,6 +739,7 @@ description = "Issues and pull requests of our repos."</code></pre>
   <li>An agent gets every tool its servers list. A worker that wants fewer drops them from the config.</li>
   <li>A model sees each tool under its server's own name.</li>
   <li><b>What each is for.</b> The default worker's config of an agent holds, in <code>servers</code>, a section sent after the agent's own text: <code>MCP servers:</code> and a line <code>- NAME: TEXT</code> for each of the agent's servers, by name. The text is the server's <code>description</code> if set, or else the <code>instructions</code> it gave when it connected, as the <code>agent</code> call reads them. A server with neither is left out, and with none the section is. A <code>config</code> update of <code>system</code> replaces only the agent's text.</li>
+  <li>The MCP executor keeps a connection for each tenant's server, and never uses one for another tenant.</li>
   <li>Only an <code>agent</code> call lists a server's tools, filtered as its settings say. See <a href="#config">A path's config</a>.</li>
 </ul>
 
@@ -867,7 +868,7 @@ A worker may keep its own view instead, folding only the nodes appended since it
 <pre><code>profile { context?, max_output?, inputs?, max_image?, max_pdf?, cache?, system_messages?, price? }
 price   { input?, output?, cache_read?, cache_write? }   dollars per million tokens</code></pre>
 <p>A profile describes one model on one model block: its context window and most output tokens, the inputs it takes (<code>text</code>, <code>image</code>, <code>pdf</code>), its file limits in bytes, the cache TTLs it accepts, and its price. It only describes; what to do with it is the worker's choice. A field not known is left out, and limits nothing. A model nothing is known of has only what its API takes of any model, which for OpenAI's is nothing.</p>
-<p><code>Catalog::model(llm, model)</code> returns the whole profile. The toolbox, the workers and the executors see only that, so a cloud catalog can build it from a database. The manifest, the CLI's catalog, builds it from two layers, the second over the first:</p>
+<p><code>Catalog::model(tenant, llm, model)</code> returns the whole profile. The toolbox, the workers and the executors see only that, so a cloud catalog can build it from a database. The manifest, the CLI's catalog, builds it from two layers, the second over the first:</p>
 <ol>
   <li><b>Built in,</b> <code>Profile::built_in(llm, model)</code>, with no network:
     <ul>
@@ -947,7 +948,7 @@ price = { input = 0, output = 0 }</code></pre>
 </ul>
 
 <h3>Remote workers</h3>
-<p>A worker in another service, in any language, over HTTP. Its settings are in the catalog, <code>Catalog::worker(name)</code>, looked up at each decision, so the cloud can change them without a restart.</p>
+<p>A worker in another service, in any language, over HTTP. Its settings are in the catalog, <code>Catalog::worker(tenant, name)</code>, looked up at each decision, so the cloud can change them without a restart.</p>
 <pre><code>[agent.researcher]
 llm = "claude"
 model = "claude-opus-5-5"
@@ -961,12 +962,13 @@ headers = { authorization = "Bearer …" }</code></pre>
   <li>The <code>decide</code> executor reads the branch's agent, then its <code>worker</code>. <code>default</code>, or an agent the catalog does not have, runs the default worker. Any other name must be in the catalog, or the decision fails.</li>
   <li>It posts to <code>url</code>, with <code>headers</code>:
 <pre><code>{"session": "s1",
+ "owner": {"tenant": "acme", "id": "app:u1"},
  "decision": {"branch": "main", "current": "req-7", "since": 48, "until": 51},
  "branch": {"tip": "n9", "worker": "researcher", "state": …},
  "current_since": 31,
  "events": [ …the events from since to until that concern the branch… ],
  "proposal": [ …the default worker's actions, only when base = "default"… ]}</code></pre>
-  Nothing else. <code>branch</code> is the branch's <code>tip</code>, <code>worker</code> and <code>state</code>, read when it posts. <code>current_since</code> is where the current request opened, or <code>null</code> if it can't be found. <code>events</code> are exactly what <code>GET /sessions/s1/events?since=48&amp;until=51&amp;branch=main</code> returns: what the worker has not seen. They are read from the log when it posts, and stored nowhere else; the decide call's body is unchanged. The default worker reads the same range in-process. Anything older, paths and blobs, the worker reads over the host's HTTP API. A config it wants, such as one with its own tools, it appends inline.</li>
+  Nothing else. <code>owner</code> is the session's. <code>branch</code> is the branch's <code>tip</code>, <code>worker</code> and <code>state</code>, read when it posts. <code>current_since</code> is where the current request opened, or <code>null</code> if it can't be found. <code>events</code> are exactly what <code>GET /sessions/s1/events?since=48&amp;until=51&amp;branch=main</code> returns: what the worker has not seen. They are read from the log when it posts, and stored nowhere else; the decide call's body is unchanged. The default worker reads the same range in-process. Anything older, paths and blobs, the worker reads over the host's HTTP API. A config it wants, such as one with its own tools, it appends inline.</li>
   <li>The reply is <code>{"actions": [...], "state": …}</code>. <code>actions</code> is the full list to apply; there is no accept or replace. <code>state</code> replaces the branch's, and none keeps it. The default worker proposes no state, so the state sent is always the branch's, which is the remote's own.</li>
   <li><b>The rule.</b> A worker decides from events. The branch is read when the worker is asked, so it can be ahead of <code>events</code>, and it is sent only for what is safe to read late: <code>tip</code>, which only decisions and an outside reset move, and appends land on the live tip anyway; <code>worker</code>, which never changes; and <code>state</code>, which only this branch's decisions change. Never <code>open</code>, <code>queue</code> or <code>current</code>: a close or a send can change them at any time, so a call missing from <code>open</code> may have closed after <code>until</code>, unseen. A worker never treats a call as finished because it is missing from <code>open</code>; it hears of the close in a later decision's events. The default worker works out what is in flight from events, not from the branch.</li>
   <li><b>Keeping a copy of the path.</b> A worker can keep its own copy of a branch's path. It starts from <code>GET /sessions/{s}/nodes/{tip}/path</code>, and extends it from each decision's <code>events</code>: <code>node.appended</code> adds a node, and <code>branch.reset</code> and <code>branch.forked</code> move the tip, cutting the copy back to it. When the copy's last node isn't <code>branch.tip</code>, such as after a reset that landed after <code>until</code>, it reads the path again. Nodes never change, so a copy that ends at <code>tip</code> is right.</li>
@@ -979,11 +981,11 @@ headers = { authorization = "Bearer …" }</code></pre>
 </ul>
 
 <h3>Remote executors</h3>
-<p>An executor in another service, over HTTP, for calls of one kind: <code>Catalog::executor(kind)</code>, looked up each time a call of a kind with no executor of its own runs. The built-in kinds, <code>model</code>, <code>mcp</code>, <code>agent</code>, <code>files</code>, <code>timer</code> and <code>decide</code>, and <code>branch</code>, which no executor runs, are never sent to a remote: the agent crate's <code>BUILT_IN</code>, which the CLI refuses as <code>[executor.KIND]</code>.</p>
+<p>An executor in another service, over HTTP, for calls of one kind: <code>Catalog::executor(tenant, kind)</code>, looked up each time a call of a kind with no executor of its own runs. The built-in kinds, <code>model</code>, <code>mcp</code>, <code>agent</code>, <code>files</code>, <code>timer</code> and <code>decide</code>, and <code>branch</code>, which no executor runs, are never sent to a remote: the agent crate's <code>BUILT_IN</code>, which the CLI refuses as <code>[executor.KIND]</code>.</p>
 <pre><code>[executor.read_file]
 url = "https://my-app.example/read-file"</code></pre>
 <ul>
-  <li>It posts to <code>url</code>, with <code>headers</code>: <code>{"session": "s1", "call": {…the call…}, "body": {…its body…}, "attempt": 1}</code>.</li>
+  <li>It posts to <code>url</code>, with <code>headers</code>: <code>{"session": "s1", "owner": {…the session's owner…}, "call": {…the call…}, "body": {…its body…}, "attempt": 1}</code>.</li>
   <li>The reply is a close: <code>{"outcome": "ok", "body": …, "attributes": …}</code>. A body of text or parts closes as parts through <code>close_with_parts</code>, so text over <code>max_text_part</code> is kept in a blob, as a built-in's is.</li>
   <li>It can send progress with <code>POST /sessions/{s}/calls/{c}/progress</code> while the call is open.</li>
   <li>Failures, retries, the reply's size and redirects are as for remote workers, with the reason <code>executor KIND …</code>. <code>timeout</code>, or the call's deadline if sooner, bounds the whole run, retries included; past it, the call closes <code>timed_out</code>.</li>
@@ -992,7 +994,7 @@ url = "https://my-app.example/read-file"</code></pre>
 
 <h3>Known limits</h3>
 <ul>
-  <li>A remote worker can use anything in the catalog, such as any agent's settings or model block. That holds until tenants.</li>
+  <li>A remote worker can use anything in its tenant's catalog, such as any agent's settings or model block.</li>
   <li>Settings a model call names that are not stored fail the decision that follows its answer.</li>
   <li>Progress posted over HTTP takes the host's write lock, to check the call is open.</li>
 </ul>

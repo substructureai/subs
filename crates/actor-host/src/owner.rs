@@ -1,5 +1,7 @@
+use serde::Serialize;
+
 /// Whose a session is. Opaque to the host, which only compares them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Owner {
     pub tenant: String,
     pub id: String,

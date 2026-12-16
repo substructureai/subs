@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actor_host::{Blob, Executor, Host, Run, Update, Updates};
+use actor_host::{Blob, Executor, Host, Owner, Run, Update, Updates};
 use async_trait::async_trait;
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -13,8 +13,8 @@ use axum::response::Redirect;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, Config, Headers, Input, MCP, MODEL, Manifest, McpServer, Message, Part,
-    Profile, Provider, Role, Worker,
+    Agent, Catalog, Config, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part,
+    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Worker,
 };
 use support::host::*;
 use support::llm;
@@ -321,6 +321,69 @@ async fn each_agent_runs_on_its_own_model_block() {
 
     assert_eq!(asked_for(&one), [(json!("claude-opus-5-5"), json!("high"))]);
     assert_eq!(asked_for(&two), [(json!("claude-sonnet-5"), json!("high"))]);
+}
+
+/// Each tenant's own settings.
+struct Tenants(HashMap<String, Manifest>);
+
+impl Tenants {
+    fn of(&self, tenant: &str) -> Result<&Manifest, String> {
+        self.0
+            .get(tenant)
+            .ok_or_else(|| format!("no tenant {tenant}"))
+    }
+}
+
+#[async_trait]
+impl Catalog for Tenants {
+    async fn agent(&self, tenant: &str, name: &str) -> Result<Option<Agent>, String> {
+        self.of(tenant)?.agent(tenant, name).await
+    }
+
+    async fn llm(&self, tenant: &str, name: &str) -> Result<Option<Llm>, String> {
+        self.of(tenant)?.llm(tenant, name).await
+    }
+
+    async fn mcp(&self, tenant: &str, name: &str) -> Result<Option<McpServer>, String> {
+        self.of(tenant)?.mcp(tenant, name).await
+    }
+
+    async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String> {
+        self.of(tenant)?.model(tenant, llm, model).await
+    }
+
+    async fn worker(&self, tenant: &str, name: &str) -> Result<Option<RemoteWorker>, String> {
+        self.of(tenant)?.worker(tenant, name).await
+    }
+
+    async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {
+        self.of(tenant)?.executor(tenant, kind).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_session_runs_on_its_owners_tenants_agent() {
+    let (one, two) = (
+        serve(vec![answer("One.")]).await,
+        serve(vec![answer("Two.")]).await,
+    );
+    let other = Owner {
+        tenant: "other".into(),
+        id: "bea".into(),
+    };
+    let tenants = HashMap::from([
+        (owner().tenant, manifest(&one.url)),
+        (other.tenant.clone(), manifest(&two.url)),
+    ]);
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), Arc::new(Tenants(tenants)), None);
+
+    let mut first = turn(&host, "Hi.").await;
+    let mut second = turn_as(&host, &other, "theirs", "default", json!("Hi.")).await;
+
+    assert_eq!(closed(&mut first, BRANCH).await.1, Some(finished("One.")));
+    assert_eq!(closed(&mut second, BRANCH).await.1, Some(finished("Two.")));
+    assert_eq!((one.sent().len(), two.sent().len()), (1, 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]

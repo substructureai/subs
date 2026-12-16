@@ -94,12 +94,16 @@ impl ModelExecutor {
         let nodes = nodes(run, from).await?;
         let config = fold(&nodes)?;
         let config = config.ok_or("the path has no config")?;
-        let llm = self.catalog.llm(&config.llm).await?;
+        let tenant = &run.owner.tenant;
+        let llm = self.catalog.llm(tenant, &config.llm).await?;
         let llm = llm.ok_or_else(|| format!("no llm is named {}", config.llm))?;
-        let profile = self.catalog.model(&config.llm, &config.model).await?;
+        let profile = self
+            .catalog
+            .model(tenant, &config.llm, &config.model)
+            .await?;
         let target = Target::new(&llm, &config)?;
         let path = path(&nodes)?;
-        let contents = self.contents(&run.owner.tenant, &path).await?;
+        let contents = self.contents(tenant, &path).await?;
         let body = render(&path, &call, &config, &target, &contents).map_err(say)?;
         Ok(Request {
             llm,

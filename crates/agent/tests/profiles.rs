@@ -58,7 +58,7 @@ async fn a_known_providers_model_is_as_models_dev_says() {
             block(Provider::Openai, Some("https://eu.openrouter.ai/api/v1")),
         ),
     ]);
-    let profile = async |llm, model| manifest.model(llm, model).await.unwrap();
+    let profile = async |llm, model| manifest.model("local", llm, model).await.unwrap();
 
     assert_eq!(
         profile("claude", "claude-opus-5-5").await,
@@ -104,7 +104,7 @@ async fn a_known_providers_model_is_as_models_dev_says() {
     let sonnet = profile("claude", "claude-sonnet-5").await;
     assert_eq!(sonnet.system_messages, Some(false));
     assert_eq!(profile("gpt", "gpt-next").await, Profile::default());
-    let missing = manifest.model("nowhere", "gpt-5.1").await;
+    let missing = manifest.model("local", "nowhere", "gpt-5.1").await;
     assert_eq!(missing, Err("no llm is named nowhere".into()));
 }
 
@@ -116,10 +116,12 @@ async fn openais_api_takes_pdfs_with_any_model_that_takes_images() {
     for model in ["gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.4-mini"] {
         let input = &listed["openai"][model]["modalities"]["input"];
         assert_eq!(*input, json!(["text", "image"]), "{model}");
-        let profile = manifest.model("gpt", model).await.unwrap();
+        let profile = manifest.model("local", "gpt", model).await.unwrap();
         assert_eq!(profile.inputs, Some(vec![Text, Image, Pdf]), "{model}");
     }
-    let embedding = manifest.model("gpt", "text-embedding-3-small").await;
+    let embedding = manifest
+        .model("local", "gpt", "text-embedding-3-small")
+        .await;
     assert_eq!(embedding.unwrap().inputs, Some(vec![Text]));
 }
 
@@ -139,8 +141,8 @@ async fn a_blocks_own_profile_is_over_what_is_built_in_and_its_price_is_whole() 
         ("deal", saying(block(Provider::Anthropic, None), opus, own)),
     ]);
 
-    let listed = manifest.model("claude", opus).await.unwrap();
-    let dealt = manifest.model("deal", opus).await.unwrap();
+    let listed = manifest.model("local", "claude", opus).await.unwrap();
+    let dealt = manifest.model("local", "deal", opus).await.unwrap();
     assert_eq!(listed.price, price(4.0, 20.0, 0.2, Some(5.0)));
     assert_eq!(
         dealt,
@@ -173,9 +175,18 @@ async fn a_custom_url_starts_empty_and_is_what_its_block_says() {
         ("local", saying(local, "qwen3-coder", own.clone())),
     ]);
 
-    let bare = manifest.model("bare", "qwen3-coder").await.unwrap();
+    let bare = manifest
+        .model("local", "bare", "qwen3-coder")
+        .await
+        .unwrap();
     assert_eq!(bare, Profile::default());
-    assert_eq!(manifest.model("local", "qwen3-coder").await.unwrap(), own);
+    assert_eq!(
+        manifest
+            .model("local", "local", "qwen3-coder")
+            .await
+            .unwrap(),
+        own
+    );
     let usage = Usage {
         input: 1000,
         output: 50,

@@ -29,9 +29,9 @@ pub const MCP: &str = "mcp";
 const PREFERRED: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
-/// Runs `mcp` calls on the MCP server each names. It connects to a server
-/// when it is first used, and again when its settings in the catalog
-/// change. A result closes with all its parts, each file and each text over
+/// Runs `mcp` calls on the MCP server each names, of the session's tenant.
+/// It connects to a tenant's server when it is first used, and again when
+/// its settings in the catalog change. A result closes with all its parts, each file and each text over
 /// `max_text_part` bytes put in `blobs`. It lists a server's tools through
 /// the connection's cache, which keeps a list for the `ttlMs` the server
 /// sent with it, none without, and drops it on `tools/list_changed`. A list
@@ -41,7 +41,7 @@ pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
     max_text_part: u64,
-    servers: Mutex<HashMap<String, Arc<Server>>>,
+    servers: Mutex<HashMap<(String, String), Arc<Server>>>,
 }
 
 struct Server {
@@ -61,13 +61,14 @@ impl McpExecutor {
         }
     }
 
-    /// Server `name`'s settings in the catalog, its tools, and what it said
-    /// of itself.
+    /// `tenant`'s server `name`'s settings in the catalog, its tools, and
+    /// what it said of itself.
     pub async fn listed(
         &self,
+        tenant: &str,
         name: &str,
     ) -> Result<(McpServer, Vec<Tool>, Option<String>), String> {
-        let server = self.server(name).await?;
+        let server = self.server(tenant, name).await?;
         let wait = server.settings.timeout;
         let listed = server.ask(|session| async move {
             let tools = timeout(wait, session.list_all_tools()).await;
@@ -91,15 +92,16 @@ impl McpExecutor {
         Ok((server.settings.clone(), tools.collect(), instructions))
     }
 
-    /// Server `name`, connected with its settings in the catalog.
-    async fn server(&self, name: &str) -> Result<Arc<Server>, String> {
-        let settings = self.catalog.mcp(name).await?;
+    /// `tenant`'s server `name`, connected with its settings in the catalog.
+    async fn server(&self, tenant: &str, name: &str) -> Result<Arc<Server>, String> {
+        let settings = self.catalog.mcp(tenant, name).await?;
         let settings = settings.ok_or_else(|| format!("no mcp server is named {name}"))?;
+        let key = (tenant.to_owned(), name.to_owned());
         let kept = self
             .servers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
+            .get(&key)
             .cloned();
         if let Some(server) = kept.filter(|server| server.settings == settings) {
             return Ok(server);
@@ -111,7 +113,7 @@ impl McpExecutor {
             session: Mutex::new(Arc::new(session)),
         });
         let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
-        servers.insert(name.to_owned(), server.clone());
+        servers.insert(key, server.clone());
         Ok(server)
     }
 
@@ -123,7 +125,7 @@ impl McpExecutor {
         };
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = body["arguments"].as_object().cloned();
-        let server = self.server(server).await?;
+        let server = self.server(tenant, server).await?;
         let call = |session: Arc<Session>| {
             let params = params.clone();
             async move { session.call_tool(params).await }

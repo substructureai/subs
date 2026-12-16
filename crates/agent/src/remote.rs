@@ -146,7 +146,8 @@ impl Executor for Remote {
             }
         };
         let asked = json!({
-            "session": run.session, "call": call, "body": run.body, "attempt": run.attempt,
+            "session": run.session, "owner": run.owner, "call": call, "body": run.body,
+            "attempt": run.attempt,
         });
         let (id, tenant) = (run.call.id, &run.owner.tenant);
         let close = match self

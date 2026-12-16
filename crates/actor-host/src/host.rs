@@ -290,16 +290,15 @@ impl Host {
         call: &Call,
         body: Value,
     ) -> Result<(), Error> {
-        let Some(executor) = self.executors.executor(&call.kind).await else {
-            return Ok(());
-        };
-
         let (name, id) = (session.to_owned(), call.id.clone());
         let read = move |db: &Database| {
             let owner = db.owner(&name)?.ok_or(StoreError::Unowned(name.clone()))?;
             Ok((db.session(&name).attempts(&id)? + 1, owner))
         };
         let (attempt, owner) = self.read(read).await.map_err(Error::Store)?;
+        let Some(executor) = self.executors.executor(&owner.tenant, &call.kind).await else {
+            return Ok(());
+        };
         let dispatched = Command::Dispatched {
             call: call.id.clone(),
             attempt,

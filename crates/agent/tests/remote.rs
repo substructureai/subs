@@ -491,15 +491,17 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
             "current_since",
             "decision",
             "events",
+            "owner",
             "proposal",
             "session",
         ];
         assert_eq!(keys, sent);
     }
     let read = &reads.asked()[0];
+    let owner = json!({"tenant": "tenant", "id": "alex"});
     assert_eq!(
-        (&read["session"], &read["attempt"]),
-        (&json!(SESSION), &json!(1))
+        (&read["session"], &read["owner"], &read["attempt"]),
+        (&json!(SESSION), &owner, &json!(1))
     );
     assert_eq!(read["call"]["kind"], "read_file");
 }
@@ -655,7 +657,14 @@ async fn a_remote_worker_keeps_its_own_copy_of_the_path_from_its_events_and_the_
     for (asked, branch, copy) in seen {
         let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
         keys.sort();
-        let sent = ["branch", "current_since", "decision", "events", "session"];
+        let sent = [
+            "branch",
+            "current_since",
+            "decision",
+            "events",
+            "owner",
+            "session",
+        ];
         assert_eq!(keys, sent);
         let read =
             json!({"tip": branch["tip"], "worker": branch["worker"], "state": branch["state"]});
@@ -779,8 +788,16 @@ async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_suba
         keys.sort();
         assert_eq!(
             keys,
-            ["branch", "current_since", "decision", "events", "session"]
+            [
+                "branch",
+                "current_since",
+                "decision",
+                "events",
+                "owner",
+                "session"
+            ]
         );
+        assert_eq!(asked["owner"], json!({"tenant": "tenant", "id": "alex"}));
     }
     let path = path(&host, SESSION).await;
     assert_eq!(path[1].call_id.as_deref(), Some("task"));

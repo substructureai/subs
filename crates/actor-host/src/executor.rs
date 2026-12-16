@@ -14,18 +14,18 @@ pub trait Executor: Send + Sync {
     async fn run(&self, run: Run) -> Command;
 }
 
-/// Where the host finds the executor for a kind of call, each time one
-/// runs. A kind with none stays open.
+/// Where the host finds the executor for a kind of call of a tenant's
+/// session, each time one runs. A kind with none stays open.
 #[async_trait]
 pub trait Registry: Send + Sync {
-    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>>;
+    async fn executor(&self, tenant: &str, kind: &str) -> Option<Arc<dyn Executor>>;
 }
 
 pub type Executors = HashMap<String, Arc<dyn Executor>>;
 
 #[async_trait]
 impl Registry for Executors {
-    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
+    async fn executor(&self, _: &str, kind: &str) -> Option<Arc<dyn Executor>> {
         self.get(kind).cloned()
     }
 }

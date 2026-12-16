@@ -38,14 +38,15 @@ impl DecideExecutor {
         let decision: Decision = serde_json::from_value(run.body.clone()).map_err(say)?;
         let branch = run.host.branch(&run.session, &decision.branch).await;
         let branch = branch.map_err(say)?.ok_or("the branch is gone")?;
-        let Some(agent) = self.catalog.agent(&branch.worker).await? else {
+        let tenant = &run.owner.tenant;
+        let Some(agent) = self.catalog.agent(tenant, &branch.worker).await? else {
             return Ok(None);
         };
         if agent.worker == "default" {
             return Ok(None);
         }
         let name = agent.worker;
-        let remote = self.catalog.worker(&name).await?;
+        let remote = self.catalog.worker(tenant, &name).await?;
         let remote = remote.ok_or_else(|| format!("no worker is named {name}"))?;
         let deadline = Instant::now() + remote.timeout;
         let events = run.host.events(
@@ -55,7 +56,9 @@ impl DecideExecutor {
             Some(&decision.branch),
         );
         let events = serde_json::to_value(events.await.map_err(say)?).map_err(say)?;
-        let mut asked = json!({"session": run.session, "decision": run.body, "events": events});
+        let mut asked = json!({
+            "session": run.session, "owner": run.owner, "decision": run.body, "events": events,
+        });
         if remote.base == Some(Base::Default) {
             match self.default.run(run.clone()).await {
                 Command::Decide { actions, .. } => {

@@ -50,13 +50,13 @@ impl AgentExecutor {
     /// Refused if it, or a subagent of its, is not an agent, a forked
     /// subagent is another agent, its model does not take its cache TTL,
     /// or two tools have one name.
-    pub async fn read(&self, body: &Value) -> Result<Config, String> {
+    pub async fn read(&self, tenant: &str, body: &Value) -> Result<Config, String> {
         let read = Read::deserialize(body).map_err(|error| format!("an agent call: {error}"))?;
         let name = &read.agent;
-        let mut agent = self.agent(name).await?;
+        let mut agent = self.agent(tenant, name).await?;
         agent.llm = read.llm.unwrap_or(agent.llm);
         agent.model = read.model.unwrap_or(agent.model);
-        let mut limits = self.catalog.model(&agent.llm, &agent.model).await?;
+        let mut limits = self.catalog.model(tenant, &agent.llm, &agent.model).await?;
         limits.price = None;
         if let (Some(ttl), Some(cache)) = (&agent.cache_ttl, &limits.cache)
             && !cache.contains(ttl)
@@ -69,7 +69,7 @@ impl AgentExecutor {
                 let fork = &subagent.agent;
                 return Err(format!("{name} forks {fork}: a fork keeps {name}'s config"));
             }
-            let own = self.agent(&subagent.agent).await?.description;
+            let own = self.agent(tenant, &subagent.agent).await?.description;
             subagent.description = subagent.description.take().or(own);
         }
         let (max_inline, max_depth, compact_at) = rules(&agent.workers, &limits)?;
@@ -95,7 +95,7 @@ impl AgentExecutor {
         servers.sort();
         let mut about = Vec::new();
         for server in servers {
-            let (settings, tools, said) = self.mcp.listed(&server).await?;
+            let (settings, tools, said) = self.mcp.listed(tenant, &server).await?;
             for tool in tools {
                 config.offer(tool, agent.defer)?;
             }
@@ -119,8 +119,8 @@ impl AgentExecutor {
         Ok(config)
     }
 
-    async fn agent(&self, name: &str) -> Result<Agent, String> {
-        let agent = self.catalog.agent(name).await?;
+    async fn agent(&self, tenant: &str, name: &str) -> Result<Agent, String> {
+        let agent = self.catalog.agent(tenant, name).await?;
         agent.ok_or_else(|| format!("no agent is named {name}"))
     }
 }
@@ -128,8 +128,8 @@ impl AgentExecutor {
 #[async_trait]
 impl Executor for AgentExecutor {
     async fn run(&self, run: Run) -> Command {
-        let id = run.call.id;
-        let read = async { serde_json::to_value(self.read(&run.body).await?).map_err(say) };
+        let (id, tenant) = (run.call.id, &run.owner.tenant);
+        let read = async { serde_json::to_value(self.read(tenant, &run.body).await?).map_err(say) };
         let close = match read.await {
             Ok(config) => Close {
                 body: Some(config),

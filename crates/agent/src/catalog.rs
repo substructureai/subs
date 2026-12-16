@@ -10,17 +10,17 @@ use crate::profile;
 use crate::units::{duration, strict};
 use crate::{Profile, Provider, Subagent};
 
-/// Where settings are looked up by name, when they are used.
+/// Where a tenant's settings are looked up by name, when they are used.
 #[async_trait]
 pub trait Catalog: Send + Sync {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, String>;
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, String>;
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String>;
+    async fn agent(&self, tenant: &str, name: &str) -> Result<Option<Agent>, String>;
+    async fn llm(&self, tenant: &str, name: &str) -> Result<Option<Llm>, String>;
+    async fn mcp(&self, tenant: &str, name: &str) -> Result<Option<McpServer>, String>;
     /// The profile of `model` on model block `llm`.
-    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String>;
-    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String>;
+    async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String>;
+    async fn worker(&self, tenant: &str, name: &str) -> Result<Option<RemoteWorker>, String>;
     /// The remote executor of calls of `kind`.
-    async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String>;
+    async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String>;
 }
 
 /// An agent: its model and what it may use. Any other field is one
@@ -255,7 +255,7 @@ impl fmt::Debug for Headers {
     }
 }
 
-/// Settings held as plain data.
+/// Settings held as plain data, the same for every tenant.
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
     pub agents: HashMap<String, Agent>,
@@ -270,32 +270,32 @@ pub struct Manifest {
 
 #[async_trait]
 impl Catalog for Manifest {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
+    async fn agent(&self, _: &str, name: &str) -> Result<Option<Agent>, String> {
         Ok(self.agents.get(name).cloned())
     }
 
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
+    async fn llm(&self, _: &str, name: &str) -> Result<Option<Llm>, String> {
         if let Some(variable) = self.unkeyed.get(name) {
             return Err(format!("the llm {name} needs {variable} set"));
         }
         Ok(self.llms.get(name).cloned())
     }
 
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
+    async fn mcp(&self, _: &str, name: &str) -> Result<Option<McpServer>, String> {
         Ok(self.mcp.get(name).cloned())
     }
 
-    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
-        let block = self.llm(llm).await?;
+    async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String> {
+        let block = self.llm(tenant, llm).await?;
         let block = block.ok_or_else(|| format!("no llm is named {llm}"))?;
         Ok(block.profile(model))
     }
 
-    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
+    async fn worker(&self, _: &str, name: &str) -> Result<Option<RemoteWorker>, String> {
         Ok(self.workers.get(name).cloned())
     }
 
-    async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String> {
+    async fn executor(&self, _: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {
         Ok(self.executors.get(kind).cloned())
     }
 }

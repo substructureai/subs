@@ -53,35 +53,35 @@ impl Changing {
 
 #[async_trait]
 impl Catalog for Changing {
-    async fn agent(&self, name: &str) -> Result<Option<Agent>, String> {
-        self.now().agent(name).await
+    async fn agent(&self, tenant: &str, name: &str) -> Result<Option<Agent>, String> {
+        self.now().agent(tenant, name).await
     }
 
-    async fn llm(&self, name: &str) -> Result<Option<Llm>, String> {
-        self.now().llm(name).await
+    async fn llm(&self, tenant: &str, name: &str) -> Result<Option<Llm>, String> {
+        self.now().llm(tenant, name).await
     }
 
-    async fn mcp(&self, name: &str) -> Result<Option<McpServer>, String> {
-        self.now().mcp(name).await
+    async fn mcp(&self, tenant: &str, name: &str) -> Result<Option<McpServer>, String> {
+        self.now().mcp(tenant, name).await
     }
 
-    async fn model(&self, llm: &str, model: &str) -> Result<Profile, String> {
-        self.now().model(llm, model).await
+    async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String> {
+        self.now().model(tenant, llm, model).await
     }
 
-    async fn worker(&self, name: &str) -> Result<Option<RemoteWorker>, String> {
+    async fn worker(&self, tenant: &str, name: &str) -> Result<Option<RemoteWorker>, String> {
         if self.hold.armed.swap(false, Ordering::SeqCst) {
             self.hold.held.notify_one();
             self.hold.go.notified().await;
         }
-        self.now().worker(name).await
+        self.now().worker(tenant, name).await
     }
 
-    async fn executor(&self, kind: &str) -> Result<Option<RemoteExecutor>, String> {
+    async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {
         if self.executors_down {
             return Err("the catalog is down".into());
         }
-        self.now().executor(kind).await
+        self.now().executor(tenant, kind).await
     }
 }
 
@@ -135,7 +135,9 @@ pub async fn read_agent(
     name: &str,
 ) -> Result<Config, String> {
     let reader = AgentExecutor { catalog, mcp };
-    reader.read(&json!({ "agent": name })).await
+    reader
+        .read(&host::owner().tenant, &json!({ "agent": name }))
+        .await
 }
 
 /// Serves `app` on a local port, and returns its URL.

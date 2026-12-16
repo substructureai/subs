@@ -82,13 +82,13 @@ pub fn executors(
 #[async_trait]
 impl Registry for AgentExecutors {
     /// None, so the call waits, if the catalog can't be read.
-    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
+    async fn executor(&self, tenant: &str, kind: &str) -> Option<Arc<dyn Executor>> {
         if let Some(built_in) = self.built_in.get(kind) {
             return Some(built_in.clone());
         }
-        let remote = self.catalog.executor(kind).await;
+        let remote = self.catalog.executor(tenant, kind).await;
         let remote = remote.inspect_err(|error| {
-            tracing::error!(%error, kind, "could not look up a remote executor");
+            tracing::error!(%error, tenant, kind, "could not look up a remote executor");
         });
         Some(Arc::new(Remote {
             kind: kind.to_owned(),

@@ -21,7 +21,7 @@ struct Later(Arc<std::sync::Mutex<Executors>>);
 
 #[async_trait::async_trait]
 impl Registry for Later {
-    async fn executor(&self, kind: &str) -> Option<Arc<dyn Executor>> {
+    async fn executor(&self, _: &str, kind: &str) -> Option<Arc<dyn Executor>> {
         self.0.lock().unwrap().get(kind).cloned()
     }
 }

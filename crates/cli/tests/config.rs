@@ -272,21 +272,28 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
         .unwrap();
 
     assert_eq!(manifest.agents["default"].system, "You help.");
-    let files = manifest.worker("files").await.unwrap().unwrap();
+    let files = manifest.worker("local", "files").await.unwrap().unwrap();
     assert_eq!(files.url, "https://my-app.example/worker");
-    let read_file = manifest.executor("read_file").await.unwrap().unwrap();
+    let read_file = manifest
+        .executor("local", "read_file")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(read_file.url, "https://my-app.example/read-file");
-    assert_eq!(manifest.executor("model").await.unwrap(), None);
-    let claude = manifest.llm("claude").await.unwrap().unwrap();
+    assert_eq!(manifest.executor("local", "model").await.unwrap(), None);
+    let claude = manifest.llm("local", "claude").await.unwrap().unwrap();
     assert_eq!(
         (claude.key.0.as_str(), claude.base_url.as_deref()),
         ("key", None)
     );
     assert!(format!("{claude:?}").contains(r#"key: "***""#));
-    let opus = manifest.model("claude", "claude-opus-5-5").await.unwrap();
+    let opus = manifest
+        .model("local", "claude", "claude-opus-5-5")
+        .await
+        .unwrap();
     assert_eq!(opus.context, Some(200_000));
     assert_eq!(opus.max_output, Some(128_000));
-    let missing = manifest.llm("gpt").await.err().unwrap();
+    let missing = manifest.llm("local", "gpt").await.err().unwrap();
     assert_eq!(missing.to_string(), "the llm gpt needs OPENAI_API_KEY set");
 }
 
