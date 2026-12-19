@@ -14,13 +14,12 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Node, NodeId, Outcome};
 use substructure_agent::{
-    Actions, Agent, Config, Context, MODEL, Manifest, McpExecutor, Message, ModelCall, Part,
-    Profile, Provider, SUMMARISE, Subagent, Toolbox, Turn, Worker, command, compacted, summarise,
-    summarises, user,
+    Actions, Agent, Config, MODEL, Manifest, Message, ModelCall, Part, Profile, Provider,
+    SUMMARISE, Subagent, Toolbox, Turn, Worker, command, compacted, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
-use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, llm, read_agent, sse};
+use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, llm, sse};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -125,7 +124,14 @@ async fn an_answer_over_compact_at_compacts_before_the_next_ask_after_a_restart(
         .collect();
     assert_eq!(
         tokens,
-        [json!(null), json!(null), json!(15), json!(null), json!(905)]
+        [
+            json!(null),
+            json!(null),
+            json!(null),
+            json!(15),
+            json!(null),
+            json!(905)
+        ]
     );
 
     let host = host(dir.path(), &provider.url);
@@ -145,6 +151,64 @@ async fn an_answer_over_compact_at_compacts_before_the_next_ask_after_a_restart(
             Message::assistant("Done."),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_runs_with_the_configs_compaction_patch_and_a_bad_one_never_enters() {
+    let provider = serve(vec![
+        answer("Hello."),
+        says("Fine.", 900),
+        answer("They said hi."),
+        answer("Done."),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let patch = json!({"llm": "claude", "model": RESEARCHER, "max_tokens": 500});
+    let lead = Agent {
+        compaction: patch.as_object().cloned(),
+        ..agent(LEAD)
+    };
+    let manifest = manifest(&provider.url, vec![("lead", lead)]);
+    let host = support::host::host(dir.path(), Arc::new(manifest));
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Hi.")).await;
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&host, SESSION, "next", json!("Next.")).await;
+    assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
+
+    send(&host, SESSION, "again", json!("Again.")).await;
+
+    assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
+    let sent = provider.sent();
+    let models: Vec<&str> = sent.iter().map(|r| r["model"].as_str().unwrap()).collect();
+    assert_eq!(models, [LEAD, LEAD, RESEARCHER, LEAD]);
+    assert_eq!(
+        (last_said(&sent[2]), &sent[2]["max_tokens"]),
+        (SUMMARISE, &json!(500))
+    );
+    assert_eq!(
+        path(&host, SESSION).await,
+        [
+            Message::user(summary("They said hi.")),
+            Message::user("Again."),
+            Message::assistant("Done."),
+        ]
+    );
+    for (compaction, reason) in [
+        (json!({"colour": "red"}), "a compaction has no field colour"),
+        (
+            json!({"model": RESEARCHER}),
+            "a compaction that names llm or model names both",
+        ),
+        (
+            json!({"limits": {}}),
+            "limits are the model's, read with it",
+        ),
+        (json!("short"), "a compaction is a config's patch"),
+    ] {
+        let body = json!({"config": {"compaction": compaction}});
+        let refused = refused(&host, SESSION, body).await;
+        assert!(refused.contains(reason), "{refused}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -179,6 +243,28 @@ async fn an_overflow_summarises_to_the_last_answers_parent_and_asks_again() {
             Message::assistant("Done."),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_whose_compact_at_is_0_never_compacts() {
+    let provider = serve(vec![
+        answer("Hello."),
+        says("Fine.", 900),
+        overflow(TOO_LONG),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), &provider.url);
+    let never = json!({"agent": "lead", "config": {"compact_at": 0}, "text": "Hi."});
+    let mut updates = begin(&host, SESSION, never).await;
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    send(&host, SESSION, "next", json!("Next.")).await;
+    assert_eq!(ended(&mut updates, "next").await.0, Outcome::Ok);
+
+    send(&host, SESSION, "again", json!("Again.")).await;
+
+    assert_eq!(ended(&mut updates, "again").await, failed(REFUSED));
+    assert_eq!(provider.requests.lock().unwrap().len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -225,11 +311,12 @@ async fn a_forked_subagent_compacts_from_its_inherited_path() {
     ])
     .await;
     let lead = Agent {
-        subagents: vec![Subagent {
-            agent: "lead".into(),
-            description: None,
-            context: Context::Fork,
-        }],
+        subagents: Some(vec![Subagent {
+            name: "lead".into(),
+            description: "Works on a part.".into(),
+            agent: None,
+            config: None,
+        }]),
         ..agent(LEAD)
     };
     let dir = tempdir().unwrap();
@@ -319,11 +406,12 @@ async fn a_background_answer_still_arrives_after_a_compaction() {
     live.push(LEAD, answer("Waiting."));
     live.push(LEAD, answer("Done."));
     let lead = Agent {
-        subagents: vec![Subagent {
-            agent: "researcher".into(),
-            description: None,
-            context: Context::Fresh,
-        }],
+        subagents: Some(vec![Subagent {
+            name: "researcher".into(),
+            description: "Finds sources.".into(),
+            agent: Some("researcher".into()),
+            config: None,
+        }]),
         ..agent(LEAD)
     };
     let agents = vec![("lead", lead), ("researcher", agent(RESEARCHER))];
@@ -453,8 +541,9 @@ async fn each_providers_overflow_closes_the_model_call_with_its_code() {
     }
 }
 
-/// Compacts at the start of each request but the first, in its own words,
-/// and keeps the files on the path as they were.
+/// Compacts at the start of each request but the first, unless its
+/// config never compacts, in its own words, and keeps the files on the
+/// path as they were.
 struct Compacts(Toolbox);
 
 #[async_trait]
@@ -470,9 +559,6 @@ impl Compacts {
         let Some(request) = &turn.request else {
             return Ok(Actions::new(&turn));
         };
-        if summarises(request) {
-            return Ok(summarise(&turn));
-        }
         let mut actions = Actions::new(&turn);
         let worker = Worker(self.0.clone());
         let Some(config) = worker.config(&turn, &mut actions)? else {
@@ -480,10 +566,10 @@ impl Compacts {
         };
         let call = ModelCall::default();
         if !turn.model_asked() && !turn.compacted() {
-            actions.append(&user(request)?)?;
-            if turn.branch.tip.is_some() {
-                let task = "Sum up in one line.";
-                actions.compact(&turn.branch.worker, &call, task, actions.tip())?;
+            actions.append(&user(request)?.ok_or("a request has a message")?)?;
+            let compacts = config.compact_at > 0.0;
+            if let (Some(_), Some(at), true) = (&turn.branch.tip, actions.tip(), compacts) {
+                actions.compact("Sum up in one line.", at, &config);
             }
         }
         for closed in &turn.closed {
@@ -500,7 +586,7 @@ impl Compacts {
                     let path = substructure_agent::path(&turn.nodes)?;
                     let (before, last) = compacted(before, &path);
                     actions.reset(None);
-                    actions.config(&config, true)?;
+                    actions.config(&config)?;
                     actions.append(&before)?;
                     actions.append(&last.ok_or("the request is last")?)?;
                 }
@@ -593,23 +679,11 @@ async fn a_path_over_compact_at_since_a_summary_compacts_again_once_grown_by_a_q
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_summary_with_no_text_or_cut_short_fails_and_keeps_the_branch() {
-    let read = tool_use(0, "r1", "read_attachment", json!({"blob": "x"}));
-    let cases = [
-        (asks(&[read]), "the summary stopped early, for tool_use"),
-        (
-            reply(
-                json!({"input_tokens": 10}),
-                &[text(0, "They said")],
-                "max_tokens",
-            ),
-            "the summary stopped early, for max_tokens",
-        ),
-        (
-            reply(json!({"input_tokens": 10}), &[text(0, " ")], "end_turn"),
-            "the summary has no text",
-        ),
-    ];
+async fn a_summary_with_no_text_fails_and_keeps_the_branch() {
+    let cases = [(
+        reply(json!({"input_tokens": 10}), &[text(0, " ")], "end_turn"),
+        "the summary has no text",
+    )];
     for (summary, reason) in cases {
         let provider = serve(vec![answer("Hello."), says("Hi.", 900), summary]).await;
         let dir = tempdir().unwrap();
@@ -663,22 +737,21 @@ fn compacted_carries_tool_outputs_kept_in_blobs_as_files() {
     assert_eq!(last, None);
 }
 
-#[tokio::test]
-async fn compact_at_is_a_share_above_0_and_at_most_1() {
+#[tokio::test(flavor = "multi_thread")]
+async fn compact_at_is_a_share_at_most_1_or_0_never() {
     let read = async |compact_at: f64| {
         let lead = Agent {
-            workers: BTreeMap::from([("default".into(), json!({ "compact_at": compact_at }))]),
+            compact_at: Some(compact_at),
             ..agent(LEAD)
         };
         let catalog = Arc::new(manifest("", vec![("lead", lead)]));
-        let dir = tempdir().unwrap();
-        let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
-        read_agent(catalog, Arc::new(mcp), "lead").await
+        started(catalog, "lead").await
     };
-    for refused in [-1.0, 0.0, 1.5] {
+    for refused in [-1.0, 1.5] {
         let reason = read(refused).await.err().unwrap_or_default();
         assert!(reason.contains("compact_at"), "{refused}: {reason}");
     }
+    assert_eq!(read(0.0).await.unwrap().compact_at, 0.0);
     assert_eq!(read(1.0).await.unwrap().compact_at, 1.0);
 }
 

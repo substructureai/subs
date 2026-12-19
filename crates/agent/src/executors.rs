@@ -3,24 +3,25 @@ use std::sync::Arc;
 use actor_host::{Blobs, Executor, Executors, Registry, Timer};
 use async_trait::async_trait;
 use reqwest::redirect::Policy;
-use substructure::{BRANCH, DECIDE};
+use substructure::{Action, BRANCH, DECIDE, Fork};
 
 use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};
 use crate::{
-    AGENT, AgentExecutor, Catalog, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor,
-    Toolbox,
+    Catalog, DEFAULT, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor, Toolbox, enter,
 };
 
 pub const TIMER: &str = "timer";
 
 /// The kinds of call never sent to a remote executor: those built in, and
 /// `branch`, which no executor runs.
-pub const BUILT_IN: [&str; 7] = [MODEL, MCP, AGENT, FILES, DECIDE, TIMER, BRANCH];
+pub const BUILT_IN: [&str; 6] = [MODEL, MCP, FILES, DECIDE, TIMER, BRANCH];
 
 /// The built-in executors, and for any other kind the remote executor the
 /// catalog has for it when its call runs. A built-in kind is never sent
-/// to a remote.
+/// to a remote. An action from outside enters as [`enter`] has it, and a
+/// send to a session with no events forks its branch first, an empty
+/// root, with the worker its config names, or `default`.
 pub struct AgentExecutors {
     built_in: Executors,
     catalog: Arc<dyn Catalog>,
@@ -29,11 +30,11 @@ pub struct AgentExecutors {
     client: Client,
 }
 
-/// The executors of timers; of model, MCP, agent and file calls on
-/// `catalog` and `blobs`, with text over `max_text_part` bytes in a tool's
-/// output kept in `blobs`; of decisions, by the default worker, `worker` made from their
-/// toolbox, or a remote one; and of any other kind the catalog names a
-/// remote executor for. A remote's reply is at most `max_reply` bytes.
+/// The executors of timers; of model, MCP and file calls on `catalog` and
+/// `blobs`, with text over `max_text_part` bytes in a tool's output kept
+/// in `blobs`; of decisions, by the default worker, `worker` made from
+/// their toolbox, or a remote one; and of any other kind the catalog names
+/// a remote executor for. A remote's reply is at most `max_reply` bytes.
 pub fn executors(
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
@@ -50,10 +51,6 @@ pub fn executors(
         max_text_part,
     ));
     let toolbox = Toolbox::new(blobs.clone());
-    let agent = AgentExecutor {
-        catalog: catalog.clone(),
-        mcp: mcp.clone(),
-    };
     let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);
     let client = Client::new(max_reply)?;
     let decide = DecideExecutor {
@@ -65,7 +62,6 @@ pub fn executors(
     let built_in = Executors::from([
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
         (MCP.to_owned(), mcp),
-        (AGENT.to_owned(), Arc::new(agent)),
         (FILES.to_owned(), Arc::new(files)),
         (DECIDE.to_owned(), Arc::new(decide)),
         (TIMER.to_owned(), Arc::new(Timer)),
@@ -97,5 +93,27 @@ impl Registry for AgentExecutors {
             blobs: self.blobs.clone(),
             max_text_part: self.max_text_part,
         }))
+    }
+
+    async fn enter(
+        &self,
+        tenant: &str,
+        empty: bool,
+        action: Action,
+    ) -> Result<Vec<Action>, String> {
+        let mut actions = enter(&*self.catalog, tenant, vec![action]).await?;
+        if let [Action::Send(send)] = &actions[..]
+            && empty
+            && send.kind == BRANCH
+        {
+            let worker = send.body["config"]["worker"].as_str().unwrap_or(DEFAULT);
+            let fork = Action::Fork(Fork {
+                branch: send.branch.clone(),
+                tip: None,
+                worker: worker.into(),
+            });
+            actions.insert(0, fork);
+        }
+        Ok(actions)
     }
 }

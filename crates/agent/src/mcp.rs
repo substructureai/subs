@@ -15,28 +15,34 @@ use rmcp::model::{
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome};
 use tokio::time::timeout;
 
 use crate::error::say;
 use crate::{Catalog, McpServer, Part, Tool, close_with_parts};
 
-/// Runs MCP tools.
+/// Runs MCP tools, and lists them.
 pub const MCP: &str = "mcp";
+
+/// The MCP method a call of kind `mcp` may name.
+pub const TOOLS_LIST: &str = "tools/list";
 
 const PREFERRED: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
-/// Runs `mcp` calls on the MCP server each names, of the session's tenant.
-/// It connects to a tenant's server when it is first used, and again when
-/// its settings in the catalog change. A result closes with all its parts, each file and each text over
-/// `max_text_part` bytes put in `blobs`. It lists a server's tools through
-/// the connection's cache, which keeps a list for the `ttlMs` the server
-/// sent with it, none without, and drops it on `tools/list_changed`. A list
-/// past its TTL that can't be listed again is used as it was, with a
-/// warning; a server with none fails.
+/// Runs `mcp` calls on the MCP server each names, of the session's tenant:
+/// a tool call, `{server, name, arguments}`, sent as `tools/call`, closes
+/// with all its result's parts, each file and each text over
+/// `max_text_part` bytes put in `blobs`; and `{server, method:
+/// "tools/list"}` closes with every page of the list, in MCP's shape, with
+/// the server's `instructions` and its settings' `description`. It
+/// connects to a tenant's server when it is first used, and again when its
+/// settings in the catalog change. It lists through the connection's
+/// cache, which keeps a list for the `ttlMs` the server sent with it, none
+/// without, and drops it on `tools/list_changed`. A list past its TTL that
+/// can't be listed again is used as it was, with a warning.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
@@ -61,13 +67,9 @@ impl McpExecutor {
         }
     }
 
-    /// `tenant`'s server `name`'s settings in the catalog, its tools, and
-    /// what it said of itself.
-    pub async fn listed(
-        &self,
-        tenant: &str,
-        name: &str,
-    ) -> Result<(McpServer, Vec<Tool>, Option<String>), String> {
+    /// `tenant`'s server `name`'s tools, with what it and its settings say
+    /// of it.
+    async fn list(&self, tenant: &str, name: &str) -> Result<Value, String> {
         let server = self.server(tenant, name).await?;
         let wait = server.settings.timeout;
         let listed = server.ask(|session| async move {
@@ -81,15 +83,14 @@ impl McpExecutor {
         let (tools, instructions) = listed
             .await
             .map_err(|reason| format!("server {name}: {reason}"))?;
-        let tools = tools.into_iter().map(|tool| {
-            let description = tool.description.unwrap_or_default();
-            let schema = Value::Object((*tool.input_schema).clone());
-            Tool {
-                server: Some(name.to_owned()),
-                ..Tool::new(&tool.name, description, schema, MCP)
-            }
-        });
-        Ok((server.settings.clone(), tools.collect(), instructions))
+        let mut listed = json!({ "tools": tools });
+        if let Some(instructions) = instructions {
+            listed["instructions"] = json!(instructions);
+        }
+        if let Some(description) = &server.settings.description {
+            listed["description"] = json!(description);
+        }
+        Ok(listed)
     }
 
     /// `tenant`'s server `name`, connected with its settings in the catalog.
@@ -118,7 +119,7 @@ impl McpExecutor {
     }
 
     /// The call's outcome and parts.
-    async fn call(&self, tenant: &str, body: &Value) -> Result<(Outcome, Vec<Part>), String> {
+    async fn call_tool(&self, tenant: &str, body: &Value) -> Result<(Outcome, Vec<Part>), String> {
         let name = body["name"].as_str().unwrap_or_default();
         let Some(server) = body["server"].as_str() else {
             return Err(format!("no server offers {name}"));
@@ -202,10 +203,23 @@ impl McpExecutor {
 impl Executor for McpExecutor {
     async fn run(&self, run: Run) -> Command {
         let (blobs, tenant, max) = (&*self.blobs, &run.owner.tenant, self.max_text_part);
-        let id = run.call.id;
-        let close = match self.call(tenant, &run.body).await {
-            Ok((outcome, parts)) => close_with_parts(blobs, tenant, max, id, outcome, parts).await,
-            Err(reason) => Close::failed(id, reason, None),
+        let (id, body) = (run.call.id, &run.body);
+        let server = body["server"].as_str().unwrap_or_default();
+        let close = match body.get("method").map(|method| method.as_str()) {
+            Some(Some(TOOLS_LIST)) => match self.list(tenant, server).await {
+                Ok(listed) => Close {
+                    body: Some(listed),
+                    ..Close::new(id, Outcome::Ok)
+                },
+                Err(reason) => Close::failed(id, reason, None),
+            },
+            Some(_) => Close::failed(id, format!("an mcp call's method is {TOOLS_LIST}"), None),
+            None => match self.call_tool(tenant, body).await {
+                Ok((outcome, parts)) => {
+                    close_with_parts(blobs, tenant, max, id, outcome, parts).await
+                }
+                Err(reason) => Close::failed(id, reason, None),
+            },
         };
         Command::Act(Action::Close(close))
     }
@@ -278,6 +292,21 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
         }
     }
     Ok(session)
+}
+
+/// The tools of server `server` in `listed`, a `tools/list` result.
+pub fn mcp_tools(server: &str, listed: &Value) -> Result<Vec<Tool>, String> {
+    let tools = Vec::<rmcp::model::Tool>::deserialize(&listed["tools"]);
+    let tools = tools.map_err(|error| format!("server {server}'s tools: {error}"))?;
+    let tools = tools.into_iter().map(|tool| {
+        let description = tool.description.unwrap_or_default();
+        let schema = Value::Object((*tool.input_schema).clone());
+        Tool {
+            server: Some(server.to_owned()),
+            ..Tool::new(&tool.name, description, schema, MCP)
+        }
+    });
+    Ok(tools.collect())
 }
 
 fn json_text(value: &impl Serialize) -> Result<Part, String> {

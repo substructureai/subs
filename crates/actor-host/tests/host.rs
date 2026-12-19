@@ -5,11 +5,12 @@ use std::sync::{Arc, mpsc};
 use std::task::{Context, Wake, Waker};
 use std::time::Duration;
 
-use actor_host::{Executor, Executors, Host, Registry, Run};
+use actor_host::{ActError, Error, Executor, Executors, Host, Registry, Run};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, Close, Command, Event, NewCall, NodeId, Outcome, Position, Time,
+    Action, BRANCH, Close, Command, DECIDE, Event, NewCall, NodeId, Outcome, Position, Refused,
+    Time,
 };
 use support::*;
 use tempfile::tempdir;
@@ -24,6 +25,56 @@ impl Registry for Later {
     async fn executor(&self, _: &str, kind: &str) -> Option<Arc<dyn Executor>> {
         self.0.lock().unwrap().get(kind).cloned()
     }
+}
+
+/// Forks a send's branch first in an empty session, and refuses a send
+/// with no body.
+struct Starts(Executors);
+
+#[async_trait::async_trait]
+impl Registry for Starts {
+    async fn executor(&self, _: &str, kind: &str) -> Option<Arc<dyn Executor>> {
+        self.0.get(kind).cloned()
+    }
+
+    async fn enter(&self, _: &str, empty: bool, action: Action) -> Result<Vec<Action>, String> {
+        match action {
+            Action::Send(send) if send.body.is_null() => Err("a send has a body".into()),
+            Action::Send(send) if empty => Ok(vec![fork(&send.branch.0), Action::Send(send)]),
+            action => Ok(vec![action]),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_enters_as_the_registry_makes_it_all_at_once_or_not_at_all() {
+    let dir = tempdir().unwrap();
+    let tool = Answer(|_| Command::Act(close("tool", json!(42))));
+    let starts = Starts(tool_and_worker(tool, CallsATool));
+    let host = Host::start(dir.path().join("sessions.db"), starts).unwrap();
+    host.own(SESSION, &owner("alex")).await.unwrap();
+    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+    let send = |kind: &str, body: Value| Action::Send(NewCall { body, ..call(kind) });
+
+    let refused = host
+        .act(SESSION, &"main".into(), send(BRANCH, Value::Null))
+        .await;
+    assert!(matches!(refused, Err(ActError::Entry(why)) if why == "a send has a body"));
+    let refused = host
+        .act(SESSION, &"main".into(), send(DECIDE, json!("Hi.")))
+        .await;
+    let opens = Refused::OpensDecision;
+    assert!(matches!(refused, Err(ActError::Apply(Error::Refused(why))) if why == opens));
+    assert_eq!(host.head(SESSION).await.unwrap(), 0);
+    let events = host
+        .act(SESSION, &"main".into(), send(BRANCH, json!("Hi.")))
+        .await;
+
+    let events = events.unwrap();
+    assert!(matches!(&events[0], Event::BranchForked { branch, .. } if branch.0 == "main"));
+    assert!(matches!(&events[1], Event::CallOpened { call, .. } if call.kind == BRANCH));
+    let answer = closed(&mut updates, BRANCH).await;
+    assert_eq!(answer, (Outcome::Ok, Some(json!(42))));
 }
 
 /// Each call runs on the executor found when it runs, not when the host

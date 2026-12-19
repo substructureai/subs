@@ -62,12 +62,14 @@ impl Remote {
     }
 }
 
-/// `config` with `read_file` for `read_attachment`.
-fn with_read_file(config: Value) -> Value {
-    let mut config: Config = serde_json::from_value(config).unwrap();
-    config.tools.retain(|tool| tool.name != "read_attachment");
-    config.offer(read_file(), false).unwrap();
-    json!(config)
+/// A config patch, with `read_file` for `read_attachment` in its tools.
+fn with_read_file(mut patch: Value) -> Value {
+    let mut tools: Vec<Tool> = serde_json::from_value(patch["tools"].take()).unwrap();
+    tools.retain(|tool| tool.name != "read_attachment");
+    tools.push(read_file());
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    patch["tools"] = json!(tools);
+    patch
 }
 
 fn read_file() -> Tool {
@@ -92,8 +94,11 @@ async fn files_worker(State(remote): State<Remote>, Json(asked): Json<Value>) ->
     let mut actions = Vec::new();
     for action in proposal {
         actions.push(match action {
-            Action::Append { node, mut body } if body["full"] == true => {
+            Action::Append { node, mut body } if body["config"].get("tools").is_some() => {
                 body["config"] = with_read_file(body["config"].take());
+                Action::Append { node, body }
+            }
+            Action::Append { node, body } if body.get("config").is_some() => {
                 Action::Append { node, body }
             }
             Action::Append { node, body } => {
@@ -209,7 +214,7 @@ async fn delegating_worker(State(remote): State<Remote>, Json(asked): Json<Value
     for event in events {
         match event {
             Event::CallOpened { call, body, .. } if call.id == decision.current => {
-                let task = body.as_str().unwrap();
+                let task = body["text"].as_str().unwrap();
                 actions.extend([
                     Action::Append {
                         node: "asked".into(),
@@ -218,13 +223,13 @@ async fn delegating_worker(State(remote): State<Remote>, Json(asked): Json<Value
                     Action::Fork(Fork {
                         branch: "helper".into(),
                         tip: None,
-                        worker: "helper".into(),
+                        worker: "default".into(),
                     }),
                     Action::Call(NewCall {
                         id: "task".into(),
                         kind: BRANCH.into(),
                         branch: "helper".into(),
-                        body: json!({"task": task, "depth": 1, "background": true}),
+                        body: json!({"agent": "helper", "task": task, "depth": 1, "background": true}),
                         ..Default::default()
                     }),
                 ]);
@@ -423,9 +428,9 @@ fn serve_on(listener: TcpListener, app: Router) {
 /// makes, and whose text the default worker shows up to 1 MB.
 fn manifest(llm: &str, worker: &str) -> Manifest {
     let agent = Agent {
-        system: "You read files.".into(),
-        worker: worker.into(),
-        workers: [("default".into(), json!({"max_inline": 1 << 20}))].into(),
+        system: Some("You read files.".into()),
+        worker: Some(worker.into()),
+        max_inline: Some(1 << 20),
         ..Agent::new("claude", model(Provider::Anthropic))
     };
     support::manifest(llm, vec![("default", agent)], vec![])
@@ -521,25 +526,27 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     assert_eq!(read["call"]["kind"], "read_file");
 }
 
-/// A path's config from its nodes alone, folded as the spec's TypeScript
-/// does.
-fn folded(path: &[Node]) -> Map<String, Value> {
-    let mut config = Map::new();
-    for node in path {
-        let Some(Value::Object(fields)) = node.body.get("config") else {
-            continue;
+/// A path's config from its nodes alone, each config node's patch applied
+/// as RFC 7386 says.
+fn folded(path: &[Node]) -> Value {
+    fn merge_patch(target: Value, patch: &Value) -> Value {
+        let Value::Object(patch) = patch else {
+            return patch.clone();
         };
-        if node.body["full"] == true {
-            config.clear();
+        let mut target = match target {
+            Value::Object(target) => target,
+            _ => Map::new(),
+        };
+        for (key, value) in patch {
+            let field = target.remove(key).unwrap_or(Value::Null);
+            if !value.is_null() {
+                target.insert(key.clone(), merge_patch(field, value));
+            }
         }
-        for (key, value) in fields {
-            match value {
-                Value::Null => config.remove(key),
-                value => config.insert(key.clone(), value.clone()),
-            };
-        }
+        Value::Object(target)
     }
-    config
+    let patches = path.iter().filter_map(|node| node.body.get("config"));
+    patches.fold(json!({}), merge_patch)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -564,7 +571,7 @@ async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
         .json()
         .await
         .unwrap();
-    let config: Config = serde_json::from_value(Value::Object(folded(&path))).unwrap();
+    let config: Config = serde_json::from_value(folded(&path)).unwrap();
 
     assert_eq!(config.system, "You read files.");
     assert_eq!(config.effort.as_deref(), Some("low"));
@@ -605,7 +612,7 @@ async fn a_remote_worker_keeps_its_own_copy_of_the_path_from_its_events_and_the_
     let fork = Fork {
         branch: "side".into(),
         tip: Some("turn-said".into()),
-        worker: "default".into(),
+        worker: "copying".into(),
     };
     act("side", Action::Fork(fork)).await;
     let aside = NewCall {
@@ -671,6 +678,7 @@ async fn a_remote_worker_keeps_its_own_copy_of_the_path_from_its_events_and_the_
     assert_eq!(resets(&seen[6].0), 0, "six's reset is not in its events");
     for (asked, branch, copy) in seen {
         let mut keys: Vec<&String> = asked.as_object().unwrap().keys().collect();
+        keys.retain(|key| *key != "proposal_error");
         keys.sort();
         let sent = [
             "branch",
@@ -846,7 +854,7 @@ async fn a_remote_worker_is_sent_the_default_proposal_or_why_there_is_none() {
     assert!(asked[0]["proposal"].is_array());
     assert_eq!(asked[0].get("proposal_error"), None);
     assert_eq!(asked[1]["decision"]["current"], "again");
-    let unread = json!("a config node's config is an object");
+    let unread = json!("the path's config: invalid type: string \"mine\", expected struct Config");
     assert_eq!(
         (&asked[1]["proposal"], &asked[1]["proposal_error"]),
         (&Value::Null, &unread)
@@ -871,7 +879,7 @@ async fn a_remote_executor_sends_progress_then_closes() {
     );
     serve_on(listener, routes(&host, dir.path()));
 
-    let mut updates = turn_in(&host, SESSION, "default", json!("Count.")).await;
+    let mut updates = begin(&host, SESSION, json!("Count.")).await;
     let mut seen = Vec::new();
     loop {
         match next(&mut updates).await {
@@ -946,7 +954,7 @@ async fn a_changed_executor_url_takes_the_next_call_without_a_restart() {
         vec![],
     );
 
-    let mut updates = turn_in(&host, SESSION, "default", json!("Count.")).await;
+    let mut updates = begin(&host, SESSION, json!("Count.")).await;
     let first = closed(&mut updates, BRANCH).await;
     let b = executor(&b);
     catalog
@@ -976,7 +984,7 @@ async fn a_call_whose_executor_the_catalog_cant_look_up_stays_open() {
         vec![],
     );
 
-    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    let mut updates = begin(&host, SESSION, json!("Go.")).await;
     let waited = tokio::time::timeout(Duration::from_secs(1), closed(&mut updates, "external"));
 
     assert!(waited.await.is_err(), "the call closed");
@@ -996,7 +1004,7 @@ async fn answered(reply: Value) -> (Outcome, Option<Value>) {
         |_| Arc::new(CallsOnce("big")),
         vec![],
     );
-    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    let mut updates = begin(&host, SESSION, json!("Go.")).await;
     closed(&mut updates, "big").await
 }
 
@@ -1094,7 +1102,7 @@ async fn a_remote_executor_that_never_answers_times_out() {
         vec![],
     );
 
-    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    let mut updates = begin(&host, SESSION, json!("Go.")).await;
 
     let timed_out = (
         Outcome::TimedOut,
@@ -1131,7 +1139,7 @@ async fn a_remote_is_not_followed_where_it_redirects() {
         vec![],
     );
 
-    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    let mut updates = begin(&host, SESSION, json!("Go.")).await;
 
     let refused = json!({"message": "executor go answered 307 Temporary Redirect"});
     assert_eq!(

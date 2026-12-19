@@ -13,42 +13,40 @@ use serde_json::{Value, json};
 use substructure::{
     Action, BRANCH, CallId, Close, Command, DECIDE, Event, NewCall, Outcome, Reset,
 };
-use substructure_agent::{
-    Agent, CLIENT, Context, MODEL, Message, Part, Role, Subagent, background,
-};
+use substructure_agent::{Agent, CLIENT, MODEL, Message, Part, Role, Subagent, background};
 use support::host::*;
 use support::provider::{Answer, Live, serve_live};
 use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, manifest, sse, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
-fn subagent(agent: &str, context: Context) -> Subagent {
+/// Subagent `name`, which starts as preset `agent`, or forks with none.
+fn subagent(name: &str, agent: Option<&str>) -> Subagent {
     Subagent {
-        agent: agent.into(),
-        description: None,
-        context,
+        name: name.into(),
+        description: format!("{name} works on it."),
+        agent: agent.map(str::to_owned),
+        config: None,
     }
 }
 
-/// `lead` with `subagents` and its default worker's `settings`, and
+/// `lead` with `subagents` and `settings` over its preset, and
 /// `researcher`, on `live`.
 fn host(dir: &Path, live: &Live, subagents: Vec<Subagent>, settings: Value) -> Arc<Host> {
-    let mut lead = Agent {
-        description: Some("Leads.".into()),
-        subagents,
+    let mut lead = json!(Agent {
+        subagents: Some(subagents),
         ..agent(LEAD)
-    };
-    lead.workers.insert("default".into(), settings);
-    let researcher = Agent {
-        description: Some("Finds sources.".into()),
-        ..agent(RESEARCHER)
-    };
-    let agents = vec![("lead", lead), ("researcher", researcher)];
+    });
+    for (field, value) in settings.as_object().unwrap() {
+        lead[field] = value.clone();
+    }
+    let lead: Agent = serde_json::from_value(lead).unwrap();
+    let agents = vec![("lead", lead), ("researcher", agent(RESEARCHER))];
     support::host::host(dir, Arc::new(manifest(&live.url, agents, vec![])))
 }
 
 fn researches(host: &Path, live: &Live) -> Arc<Host> {
-    let subagents = vec![subagent("researcher", Context::Fresh)];
+    let subagents = vec![subagent("researcher", Some("researcher"))];
     self::host(host, live, subagents, json!({}))
 }
 
@@ -271,8 +269,8 @@ async fn a_forked_child_neither_sees_nor_waits_for_its_callers_background_subage
     live.push(LEAD, answer("All done."));
     let dir = tempdir().unwrap();
     let subagents = vec![
-        subagent("researcher", Context::Fresh),
-        subagent("lead", Context::Fork),
+        subagent("researcher", Some("researcher")),
+        subagent("lead", None),
     ];
     let host = host(dir.path(), &live, subagents, json!({}));
 
@@ -337,7 +335,7 @@ async fn a_long_blocking_answer_is_kept_and_named() {
     live.push(RESEARCHER, answer(&"x".repeat(200)));
     live.push(LEAD, answer("Done."));
     let dir = tempdir().unwrap();
-    let subagents = vec![subagent("researcher", Context::Fresh)];
+    let subagents = vec![subagent("researcher", Some("researcher"))];
     let host = host(dir.path(), &live, subagents, json!({"max_inline": 20}));
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
@@ -397,7 +395,7 @@ async fn a_branchs_depth_is_fixed_by_its_first_request() {
     live.push(LEAD, answer("Child done."));
     live.push(LEAD, answer("Lead done."));
     let dir = tempdir().unwrap();
-    let subagents = vec![subagent("lead", Context::Fresh)];
+    let subagents = vec![subagent("lead", Some("lead"))];
     let host = host(dir.path(), &live, subagents, json!({"max_depth": 1}));
     let mut updates = turn_in(&host, SESSION, "lead", json!("Dig.")).await;
     let child = forked(&mut updates).await;
@@ -446,7 +444,7 @@ async fn a_long_background_answer_is_kept_and_named() {
     live.push(RESEARCHER, answer(&"x".repeat(200)));
     live.push(LEAD, answer("Done."));
     let dir = tempdir().unwrap();
-    let subagents = vec![subagent("researcher", Context::Fresh)];
+    let subagents = vec![subagent("researcher", Some("researcher"))];
     let host = host(dir.path(), &live, subagents, json!({"max_inline": 20}));
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;

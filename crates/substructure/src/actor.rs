@@ -23,8 +23,21 @@ impl<S: Store> Actor<S> {
         branch: &BranchName,
         command: Command,
     ) -> Result<Vec<Event>, Error<S::Error>> {
+        self.apply_all(at, branch, [command])
+    }
+
+    /// [`Actor::apply`] for `commands` in order, as one: if one is
+    /// refused, none is written.
+    pub fn apply_all(
+        &mut self,
+        at: Time,
+        branch: &BranchName,
+        commands: impl IntoIterator<Item = Command>,
+    ) -> Result<Vec<Event>, Error<S::Error>> {
         let mut work = Work::new(&self.store, self.head, at);
-        work.run(branch, command)?;
+        for command in commands {
+            work.run(branch, command)?;
+        }
         work.open_decisions()?;
         self.commit(work.into_commit())
     }

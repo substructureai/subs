@@ -8,34 +8,41 @@ use actor_host::{Host, Update};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Event, Outcome};
-use substructure_agent::{Agent, Context, MODEL, Message, Subagent};
+use substructure_agent::{Agent, MODEL, Message, Subagent};
 use support::host::*;
 use support::provider::{Answer, serve};
 use support::{LEAD, RESEARCHER, assert_extends, manifest, sse, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
-/// An agent on block `claude`, with `subagents`.
-fn agent(model: &str, system: &str, subagents: &[(&str, Context)]) -> Agent {
-    let subagents = subagents.iter().map(|(agent, context)| Subagent {
-        agent: agent.to_string(),
-        description: None,
-        context: *context,
-    });
+/// Subagent `name`, which starts as preset `agent`, or forks with none.
+fn subagent(name: &str, agent: Option<&str>) -> Subagent {
+    let description = match name {
+        "researcher" => "Finds and summarises sources.",
+        _ => "Works on a part.",
+    };
+    Subagent {
+        name: name.into(),
+        description: description.into(),
+        agent: agent.map(str::to_owned),
+        config: None,
+    }
+}
+
+/// A preset on block `claude`, with `subagents`.
+fn agent(model: &str, system: &str, subagents: Vec<Subagent>) -> Agent {
     Agent {
-        system: system.into(),
-        subagents: subagents.collect(),
+        system: Some(system.into()),
+        subagents: Some(subagents),
         ..support::agent(model)
     }
 }
 
 /// `lead`, which calls `researcher` from an empty root.
 fn lead_and_researcher() -> Vec<(&'static str, Agent)> {
-    let lead = agent(LEAD, "You lead.", &[("researcher", Context::Fresh)]);
-    let researcher = Agent {
-        description: Some("Finds and summarises sources.".into()),
-        ..agent(RESEARCHER, "You research.", &[])
-    };
+    let researcher = subagent("researcher", Some("researcher"));
+    let lead = agent(LEAD, "You lead.", vec![researcher]);
+    let researcher = agent(RESEARCHER, "You research.", vec![]);
     vec![("lead", lead), ("researcher", researcher)]
 }
 
@@ -85,7 +92,7 @@ async fn a_forked_subagent_extends_its_callers_request() {
     ])
     .await;
     let dir = tempdir().unwrap();
-    let lead = agent(LEAD, "You lead.", &[("lead", Context::Fork)]);
+    let lead = agent(LEAD, "You lead.", vec![subagent("lead", None)]);
     let host = host(dir.path(), &provider.url, vec![("lead", lead)]);
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Review the plan.")).await;
@@ -112,7 +119,7 @@ async fn a_branch_at_max_depth_is_offered_no_subagents() {
     ])
     .await;
     let dir = tempdir().unwrap();
-    let lead = agent(LEAD, "You lead.", &[("lead", Context::Fresh)]);
+    let lead = agent(LEAD, "You lead.", vec![subagent("lead", Some("lead"))]);
     let host = host(dir.path(), &provider.url, vec![("lead", lead)]);
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Dig.")).await;
@@ -205,8 +212,8 @@ async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
     .await;
     let dir = tempdir().unwrap();
     let lead = Agent {
-        workers: [("default".into(), json!({"max_depth": 1}))].into(),
-        ..agent(LEAD, "You lead.", &[("lead", Context::Fork)])
+        max_depth: Some(1),
+        ..agent(LEAD, "You lead.", vec![subagent("lead", None)])
     };
     let host = host(dir.path(), &provider.url, vec![("lead", lead)]);
 
@@ -226,13 +233,15 @@ async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
         .unwrap()
         .into_iter()
         .filter_map(|event| match event {
-            Event::NodeAppended { node, .. } if node.body["config"].is_object() => Some(node.body),
+            Event::NodeAppended { node, branch, .. }
+                if node.body["config"].is_object() && branch != "main".into() =>
+            {
+                Some(node.body)
+            }
             _ => None,
         })
-        .filter(|body| body["full"] != true)
         .collect();
-    assert_eq!(updates.len(), 1);
-    assert_eq!(updates[0]["config"], json!({"depth": 1}));
+    assert_eq!(updates, [json!({"config": {"depth": 1}})]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

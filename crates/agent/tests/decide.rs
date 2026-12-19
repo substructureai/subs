@@ -10,8 +10,8 @@ use substructure::{
     Time,
 };
 use substructure_agent::{
-    Actions, Config, Context, FILES, File, MCP, MODEL, Manifest, Message, ModelCall, Part,
-    Provider, Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tool,
+    Actions, Config, FILES, File, MCP, MODEL, Manifest, Message, ModelCall, Part, Provider,
+    Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tool,
 };
 use support::host::{SESSION, blobs, host, owner};
 use support::*;
@@ -78,9 +78,10 @@ fn offered() -> Config {
     let mut config = config(Provider::Anthropic);
     config.offer(read_attachment(), false).unwrap();
     let helper = Subagent {
-        agent: "helper".into(),
-        description: None,
-        context: Context::Fork,
+        name: "helper".into(),
+        description: "Helps.".into(),
+        agent: None,
+        config: None,
     };
     let tool = subagent_tool(std::slice::from_ref(&helper)).unwrap();
     config.offer(tool, false).unwrap();

@@ -8,13 +8,14 @@ use uuid::Uuid;
 
 use super::background;
 use crate::error::say;
-use crate::{CALL_TOOL, Config, Context, MODEL, Message, ModelCall, Tool, Turn};
+use crate::{CALL_TOOL, Config, DEFAULT, MODEL, Message, ModelCall, Tool, Turn};
 
 /// A decision's actions for its request. Each call is made from the
 /// branch's tip, as the appends before it move it.
 pub struct Actions {
     pub list: Vec<Action>,
     branch: BranchName,
+    worker: String,
     request: CallId,
     tip: Option<NodeId>,
     /// How many calls under the request are in flight, but background
@@ -33,6 +34,7 @@ impl Actions {
         Self {
             list: Vec::new(),
             branch: turn.branch.name.clone(),
+            worker: turn.branch.worker.clone(),
             request: turn.id.clone(),
             tip: turn.branch.tip.clone(),
             in_flight,
@@ -115,39 +117,31 @@ impl Actions {
         self.tip = tip;
     }
 
-    /// Asks agent `worker`'s model, with `call`, to summarise the path to
-    /// node `at` as `task` says: forks a branch at `at`, and calls it, from
-    /// `at`, with `{compact: true, task, call}`. Its request extends the
-    /// one made from `at`, so it shares its cache.
-    pub fn compact(
-        &mut self,
-        worker: &str,
-        call: &ModelCall,
-        task: &str,
-        at: Option<NodeId>,
-    ) -> Result<(), String> {
-        let call = serde_json::to_value(call).map_err(say)?;
+    /// Asks for a summary of the path to node `at`, as `task` says: forks a
+    /// branch there with the branch's worker, and calls it with `task` as
+    /// its message and `config`'s `compaction` as its config, with
+    /// `compact_at` 0, so it never compacts the path it is to summarise.
+    /// With no other model, its model call extends the one made from `at`,
+    /// so it shares its cache. See [`Closed::summary`].
+    ///
+    /// [`Closed::summary`]: crate::Closed::summary
+    pub fn compact(&mut self, task: &str, at: NodeId, config: &Config) {
         let branch = BranchName(Uuid::new_v4().to_string());
         self.list.push(Action::Fork(Fork {
             branch: branch.clone(),
-            tip: at.clone(),
-            worker: worker.into(),
+            tip: Some(at.clone()),
+            worker: self.worker.clone(),
         }));
-        let body = json!({"compact": true, "task": task, "call": call});
-        self.call_on(branch, BRANCH, body, at);
-        Ok(())
+        let mut patch = config.compaction.clone();
+        patch.insert("compact_at".into(), json!(0));
+        let body = json!({"text": task, "config": patch});
+        self.call_on(branch, BRANCH, body, Some(at));
     }
 
-    /// Appends a config node: `{"config": config, "full": true}` for a
-    /// whole config, or without `full`, an update of the fields `config`
-    /// has. See [`fold`](crate::fold).
-    pub fn config(&mut self, config: impl Serialize, full: bool) -> Result<(), String> {
-        let config = serde_json::to_value(config).map_err(say)?;
-        let mut body = json!({ "config": config });
-        if full {
-            body["full"] = json!(true);
-        }
-        self.push(body);
+    /// Appends a config node, `{"config": patch}`. See [`fold`](crate::fold).
+    pub fn config(&mut self, patch: impl Serialize) -> Result<(), String> {
+        let patch = serde_json::to_value(patch).map_err(say)?;
+        self.push(json!({ "config": patch }));
         Ok(())
     }
 
@@ -189,14 +183,16 @@ impl Actions {
     }
 
     /// Starts the subagent of `config` that `arguments.agent` names, for
-    /// the model's tool call `id`, on a new branch: an empty root, or for a
-    /// forked one, at node `at`, whose config it keeps. It is called with
-    /// `{task, depth}`, its depth one below `config`'s. A blocking one's
-    /// call carries the `tool_call_id`, and its close is the result. A
-    /// `background` one's carries `background: true` and is made from no
-    /// node, so a compaction keeps it, and a result naming its handle, the
-    /// branch's name, is appended at once. At `config`'s `max_depth` none
-    /// starts, and the result says so.
+    /// the model's tool call `id`, on a new branch. A fork starts at node
+    /// `at`, with this branch's worker, and is called with `{task, depth}`;
+    /// any other starts as an empty root of the default worker, and its
+    /// call also carries its `agent` and `config`, which the call's entry
+    /// makes its config, and whose `worker` its branch gets. Its depth is one below `config`'s.
+    /// A blocking one's call carries the `tool_call_id`, and its close is
+    /// the result. A `background` one's carries `background: true` and is
+    /// made from no node, so a compaction keeps it, and a result naming
+    /// its handle, the branch's name, is appended at once. At `config`'s
+    /// `max_depth` none starts, and the result says so.
     pub fn run_subagent(
         &mut self,
         id: &str,
@@ -205,7 +201,7 @@ impl Actions {
         config: &Config,
     ) -> Result<(), String> {
         let name = arguments["agent"].as_str().unwrap_or_default();
-        let Some(subagent) = config.subagents.iter().find(|sub| sub.agent == name) else {
+        let Some(subagent) = config.subagents.iter().find(|sub| sub.name == name) else {
             return self.append(&Message::failed(id, format!("no subagent is named {name}")));
         };
         let max_depth = config.max_depth;
@@ -214,12 +210,23 @@ impl Actions {
             return self.append(&Message::failed(id, refused));
         }
         let handle = BranchName(Uuid::new_v4().to_string());
+        let forks = subagent.forks();
+        let worker = match forks {
+            true => self.worker.clone(),
+            false => DEFAULT.into(),
+        };
         self.list.push(Action::Fork(Fork {
             branch: handle.clone(),
-            tip: at.filter(|_| subagent.context == Context::Fork),
-            worker: subagent.agent.clone(),
+            tip: at.filter(|_| forks),
+            worker,
         }));
         let mut body = json!({"task": arguments["task"], "depth": config.depth + 1});
+        if let Some(agent) = &subagent.agent {
+            body["agent"] = json!(agent);
+        }
+        if let Some(patch) = &subagent.config {
+            body["config"] = patch.clone();
+        }
         if arguments["background"] == true {
             body["background"] = json!(true);
             self.call_on(handle.clone(), BRANCH, body, None);

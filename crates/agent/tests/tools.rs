@@ -6,13 +6,12 @@ use std::time::Duration;
 use actor_host::{Host, Updates};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
-use substructure_agent::{Agent, CALL_TOOL, CLIENT, Config, McpExecutor, McpServer, Message, Role};
+use substructure_agent::{Agent, CALL_TOOL, CLIENT, Config, McpServer, Message, Role};
 use support::host::{
-    MAX_TEXT_PART, SESSION, answer, ask, asks, blobs, closed, host, path, send, tool_use, turn_in,
-    until,
+    SESSION, answer, ask, asks, closed, host, path, send, started, tool_use, turn_in, until,
 };
 use support::provider::serve;
-use support::{Changing, assert_extends, manifest, mcp, read_agent, tools};
+use support::{Changing, assert_extends, manifest, mcp, tools};
 use tempfile::tempdir;
 
 /// Agent `default` on Anthropic block `claude` at `url`, with MCP servers
@@ -23,8 +22,8 @@ fn catalog(url: &str, agent: Agent, servers: Vec<(&str, McpServer)>) -> Arc<Chan
 
 fn agent(model: &str, mcp: &[&str]) -> Agent {
     Agent {
-        system: "You help.".into(),
-        mcp: mcp.iter().map(|name| name.to_string()).collect(),
+        system: Some("You help.".into()),
+        mcp: Some(mcp.iter().map(|name| name.to_string()).collect()),
         ..Agent::new("claude", model)
     }
 }
@@ -77,7 +76,7 @@ async fn the_system_text_says_what_each_server_is_for() {
     assert_eq!(listed.servers, servers);
     assert_eq!(listed.system_text(), format!("You help.\n\n{servers}"));
     let bare = Agent {
-        system: String::new(),
+        system: None,
         ..agent("m", &["three"])
     };
     assert_eq!(settings(bare).await.system_text(), "");
@@ -125,7 +124,7 @@ async fn a_deferred_tool_is_found_by_a_search_and_the_prefix_only_grows() {
     ])
     .await;
     let deferring = Agent {
-        defer: true,
+        defer: Some(true),
         ..agent("claude-opus-5-5", &["one", "two"])
     };
     let servers = vec![
@@ -260,7 +259,7 @@ async fn call_tool_checks_the_arguments_of_the_tool_it_names() {
     ])
     .await;
     let deferring = Agent {
-        defer: true,
+        defer: Some(true),
         ..agent("m", &["files"])
     };
     let files = McpServer::new(&mcp::serve().await);
@@ -319,11 +318,9 @@ async fn config_of(catalog: &Arc<Changing>, agent: Agent) -> Result<Config, Stri
     read(catalog.clone()).await
 }
 
-/// Agent `default` as an `agent` call reads it from `catalog`.
+/// The config a path of preset `default` in `catalog` starts with.
 async fn read(catalog: Arc<Changing>) -> Result<Config, String> {
-    let dir = tempdir().unwrap();
-    let mcp = McpExecutor::new(catalog.clone(), blobs(dir.path()), MAX_TEXT_PART);
-    read_agent(catalog, Arc::new(mcp), "default").await
+    started(catalog, "default").await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -334,7 +331,7 @@ async fn a_system_change_keeps_the_servers_section() {
     let config = read(catalog).await.unwrap();
 
     let update = json!({"system": "New."});
-    let changed = config.merge(update.as_object().unwrap()).unwrap();
+    let changed = config.patch(&update).unwrap();
 
     assert_eq!(changed.tools, config.tools);
     assert_eq!(changed.system_text(), "New.\n\nMCP servers:\n- one: One.");

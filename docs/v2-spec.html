@@ -99,6 +99,7 @@ a { color: var(--accent); }
     <li><a href="#agent">3. Agent layer</a></li>
     <li><a href="#worker">4. Workers</a></li>
     <li><a href="#clients">5. Clients</a></li>
+    <li><a href="#planned">Planned: keys and connections</a></li>
     <li><a href="#dropped">What v2 drops</a></li>
     <li><a href="#build">How we build it</a></li>
     <li><a href="#open">Open questions</a></li>
@@ -624,8 +625,8 @@ apply(t5, main, decide { call: @8, actions: [
 <h3>Executors and workers</h3>
 <ul>
   <li>One trait: given the call, its body, its attempt and the host, return the command that answers it.</li>
-  <li>Executors are found by call kind, each time a call runs, through a <code>Registry</code>: one async method, <code>executor(tenant, kind)</code>, with the tenant of the session's owner. A map of executors is one, the same for every tenant; the agent layer's adds the tenant's remote executors from its catalog, so a change takes the next call without a restart.</li>
-  <li>Decisions go to the executor for <code>decide</code>, which runs the agent the branch's worker names.</li>
+  <li>Executors are found by call kind, each time a call runs, through a <code>Registry</code>: one async method, <code>executor(tenant, kind)</code>, with the tenant of the session's owner, and one with a default, <code>enter(tenant, empty, action)</code>: the actions an action from outside is applied as, itself unless it says otherwise, or why it is refused. A map of executors is one, the same for every tenant; the agent layer's adds the tenant's remote executors from its catalog, so a change takes the next call without a restart.</li>
+  <li>Decisions go to the executor for <code>decide</code>, which runs the worker the branch names.</li>
   <li>Before each run the host logs <code>call.dispatched</code> with the attempt number, decisions included.</li>
   <li>A call with no executor stays open until something outside closes it.</li>
   <li>If the executor panics, or its answer is refused or doesn't close the call, the host closes the call <code>error</code> with <code>{message}</code>, the reason.</li>
@@ -664,7 +665,7 @@ POST /sessions/{session}/calls/{call}/progress      JSON progress, shown to subs
 POST /blobs                                        the raw body; returns {hash, size}
 GET  /blobs/{hash}                                 the bytes, as a download</code></pre>
 <ul>
-  <li>Forking <code>main</code> starts a session.</li>
+  <li>Forking <code>main</code> starts a session. An action posted is applied as the registry's <code>enter</code> makes it, all its actions as one: if one is refused, none is. A refusal is a 400 with the reason.</li>
   <li>Who sent a request is a <code>Caller</code>, which whoever mounts the router puts in each request's extensions, after its own auth. A request without one fails.
     <ul>
       <li><code>Caller::Owner(owner)</code> reaches only that owner's sessions. Its first action on a session that is no one's makes the session its own.</li>
@@ -736,11 +737,11 @@ call { kind, from: tip, body: { name, arguments, tool_call_id, server? } }</code
 url = "https://mcp.example/github"
 description = "Issues and pull requests of our repos."</code></pre>
 <ul>
-  <li>An agent gets every tool its servers list. A worker that wants fewer drops them from the config.</li>
+  <li>A path gets every tool its config's servers list. A worker that wants fewer drops them from the config.</li>
   <li>A model sees each tool under its server's own name.</li>
-  <li><b>What each is for.</b> The default worker's config of an agent holds, in <code>servers</code>, a section sent after the agent's own text: <code>MCP servers:</code> and a line <code>- NAME: TEXT</code> for each of the agent's servers, by name. The text is the server's <code>description</code> if set, or else the <code>instructions</code> it gave when it connected, as the <code>agent</code> call reads them. A server with neither is left out, and with none the section is. A <code>config</code> update of <code>system</code> replaces only the agent's text.</li>
+  <li><b>What each is for.</b> The default worker's config holds, in <code>servers</code>, a section sent after the config's own text: <code>MCP servers:</code> and a line <code>- NAME: TEXT</code> for each of its servers, by name. The text is the server's <code>description</code> if set, or else the <code>instructions</code> it gave when it connected, as its list closed with them. A server with neither is left out, and with none the section is. A <code>config</code> update of <code>system</code> replaces only the config's own text.</li>
   <li>The MCP executor keeps a connection for each tenant's server, and never uses one for another tenant.</li>
-  <li>Only an <code>agent</code> call lists a server's tools, filtered as its settings say. See <a href="#config">A path's config</a>.</li>
+  <li>Only an <code>mcp</code> call with <code>method: "tools/list"</code> lists a server's tools. See <a href="#config">A path's config</a>.</li>
 </ul>
 
 <h3 id="deferred">Deferred tools and <code>tool_search</code></h3>
@@ -748,7 +749,7 @@ description = "Issues and pull requests of our repos."</code></pre>
 mcp = ["github", "slack"]
 defer = true</code></pre>
 <ul>
-  <li>An agent's <code>defer</code> is all or nothing: <code>false</code> unless given, and with <code>true</code>, every one of its MCP servers' tools is deferred. A client's tools are sent. The worker's own tools never are: <code>read_attachment</code>, the <code>subagent</code> tool, <code>tool_search</code> and <code>call_tool</code>.</li>
+  <li>A config's <code>defer</code> is all or nothing: <code>false</code> unless given, and with <code>true</code>, every one of its MCP servers' tools is deferred. A client's tools are sent. The worker's own tools never are: <code>read_attachment</code>, the <code>subagent</code> tool, <code>tool_search</code> and <code>call_tool</code>.</li>
   <li>It works the same on every provider and model. A deferred tool is in the config's <code>deferred</code>, apart from <code>tools</code>, so the worker can run it but it is never sent. With any tool deferred, the default worker's config offers <code>tool_search</code> and <code>call_tool</code>, from the first call, so the prefix is fixed. No provider's own deferral is used.</li>
   <li><code>tool_search</code> takes <code>{query}</code>. No executor runs it: the worker answers it in the same decision, as it does a tool that does not exist, and asks the model again. It finds the deferred tools with the most of the query's words in their name or description, ignoring case, the best 5, first ones first. Its result is text: <code>Found tools:</code>, then a line for each, its name, description and input schema as JSON; with no match, <code>No tool matches.</code> Its description, not its result, says to call what it finds with <code>call_tool</code>. The result is sized like any tool result: past <code>max_inline</code> it is kept in a blob and named, to read with <code>read_attachment</code>.</li>
   <li><code>call_tool</code> takes <code>{name, arguments}</code>, and runs only a deferred tool. The worker runs it as a call of the tool it names, of that tool's kind, with its server and the <code>call_tool</code> call's id, so the executor sees an ordinary tool call, and the transcript keeps the model's <code>call_tool</code> call as it was sent. Otherwise the result is an error, and nothing runs: <code>arguments</code> missing or not a JSON object gets <code>call_tool takes NAME's arguments as an object</code>; a tool sent in <code>tools</code>, <code>call NAME directly, not with call_tool</code>; and a name that is no tool of the branch, <code>no tool is named NAME</code>.</li>
@@ -761,7 +762,7 @@ defer = true</code></pre>
 <h3 id="client-tools">Tools run by a client</h3>
 <ul>
   <li>A client offers its own tools with a <code>config</code> request: <code>{"config": {"tools": [{"name", "description"?, "input_schema", "kind"?}]}}</code>. A tool with no <code>kind</code> is <code>client</code>.</li>
-  <li>A request's <code>tools</code> are the client's whole list, and so are its <code>deferred</code>. Each tool must be of kind <code>client</code>, with no server, or the request fails and nothing is appended. The default worker proposes the path's tools with every <code>client</code> tool replaced by these, every other kept, sorted by name, as an update of <code>tools</code>, and likewise <code>deferred</code>; a name another tool has fails. The fold is unchanged: an update's <code>tools</code> still replace the list, so only the worker merges. Changing <code>tools</code> costs the cache, and on models that bind reasoning, earlier reasoning is no longer sent; offering them in <code>deferred</code> keeps both.</li>
+  <li>A request's <code>tools</code> are the client's whole list, and so are its <code>deferred</code>. Each tool must be of kind <code>client</code>, with no server, or the request fails and nothing is appended. The request is a patch like any other, and the update the default worker appends after it holds these, every server's tools and its own, sorted by name, in <code>tools</code> and likewise <code>deferred</code>; a name another tool has fails. The fold is unchanged: an update's <code>tools</code> still replace the list, so only the worker merges. Changing <code>tools</code> costs the cache, and on models that bind reasoning, earlier reasoning is no longer sent; offering them in <code>deferred</code> keeps both.</li>
   <li>They outlast a compaction, whose new root starts with the path's config, whole, and reach a forked subagent through its path.</li>
   <li>No executor runs kind <code>client</code>. When the model calls one, its call stays open, and the branch waits, until the client closes it with the host's close action, as it does an interrupt. Its close body is the tool result: text, or parts of text and files. Any other part makes it a failed result; see <a href="#agent">Tools</a>. An <code>error</code> close is a failed result.</li>
   <li>Cancelling the turn cancels it, as it does any call.</li>
@@ -804,7 +805,7 @@ for (;;) {
 
 <h3>Rendering</h3>
 <pre><code>call { kind: model, from: tip, body: { cache_key? } }
-config node { config: hash, full?: true }   its blob a config, or with no full, an update</code></pre>
+config node { config: PATCH }   a JSON Merge Patch over the path's config</code></pre>
 <ul>
   <li>The worker makes a <code>model</code> call from the branch's current tip.</li>
   <li>A model call's body is only OpenAI's cache key. Everything else its request needs is the config of the path it is made from: see <a href="#config">A path's config</a>. Equal configs are one blob across sessions, so the log never repeats the prompt or the tools.</li>
@@ -823,31 +824,39 @@ config node { config: hash, full?: true }   its blob a config, or with no full, 
 
 <h3 id="config">A path's config</h3>
 <p>A provider caches a request by its prefix: system text, tools, then messages. Newer Claude models (Opus 5.5 for new accounts; Fable 5.2 and Mythos 5.2 for every account) also bind each thinking block to the system text, the tools and every message before it, so a block sent back after any of those changed is a 400, not only a cache miss. So everything a request is made with is on the path, and changes only when a worker says so.</p>
-<pre><code>{"config": {...a whole config...}, "full": true}
-{"config": {"effort": "low"}}      an update of the fields it has
+<pre><code>{"config": {...every field...}}    a whole config
+{"config": {"effort": "low"}}      an update of the fields it names
 
 config { llm, model, system?, servers?, tools?, deferred?, max_tokens?, effort?, cache_ttl?,
-         limits: profile, max_inline?, depth, max_depth, compact_at, subagents? }</code></pre>
+         limits: profile, mcp, defer, worker?, max_inline?, depth, max_depth, compact_at,
+         subagents }</code></pre>
 <ul>
-  <li><b>The node.</b> A config node is a node whose body is <code>{config, full?}</code>: the config itself, inline, or with no <code>full</code>, an update: an object with some of its fields. There is no hash form: a config lives in the tree, not in the blobs. It is not a message: rendering, <code>path</code> and <code>Turn</code> pass over it. Any field can be updated: the model block, the model, the system text, the servers section, the tools sent and deferred, <code>max_tokens</code>, effort, cache TTL, the model's limits, the path's depth, the default worker's rules and the subagents its <code>subagent</code> tool may start. The rules are top-level fields, so an update of <code>max_depth</code> keeps <code>max_inline</code>; <code>limits</code> is the only nested object, and an update replaces it whole. <code>limits</code> is the model's profile without its price: the model executor prices each call from the catalog.</li>
+  <li><b>The node.</b> A config node is a node whose body is <code>{"config": PATCH}</code>, a JSON Merge Patch (RFC 7386) over the path's config. A whole config is a patch that names every field, <code>null</code> where unset, as a <code>Config</code> is written; an update names some. There is no hash form: a config lives in the tree, not in the blobs. It is not a message: rendering, <code>path</code> and <code>Turn</code> pass over it. Any field can be updated: the model block, the model, the system text, the servers section, the tools sent and deferred, <code>max_tokens</code>, effort, cache TTL, the model's limits, the path's depth, its MCP servers, whether it defers them, the worker a branch it starts gets, the default worker's rules and the subagents its <code>subagent</code> tool may start. The rules are top-level fields, so an update of <code>max_depth</code> keeps <code>max_inline</code>. <code>limits</code> is the only nested object, and is always written with every profile field, so it never mixes two models'. <code>limits</code> is the model's profile without its price: the model executor prices each call from the catalog.</li>
   <li><b>Old fields.</b> A config read back from a path passes over fields it does not have, so a stored one outlives a field taken out. A <code>config</code> request and the catalog still refuse a field they do not know.</li>
-  <li><b>The fold.</b> A path's config is its config nodes in order: a whole config replaces what came before, and an update's fields replace the config's. In either, <code>null</code> takes a field out, so it takes its default. A path with no config node has none. <code>fold(nodes)</code>, over the path's nodes, is the one way anything reads it, the default worker and the model executor alike, so a path's config survives a restart. A fork inherits its caller's, as it shares the path. In TypeScript:
-<pre><code>let config = null;
-for (const node of path) if (node.body.config) {
-  const c = node.body.full ? { ...node.body.config } : { ...config, ...node.body.config };
-  for (const k in node.body.config) if (node.body.config[k] === null) delete c[k];
-  config = c;
-}</code></pre>
+  <li><b>The fold.</b> A path's config is RFC 7386's <code>MergePatch</code> applied with each config node's patch in order, from <code>{}</code>. <code>null</code> takes a field out, so it takes its default; an array replaces the one before. A path with no config node has none. <code>fold(nodes)</code>, over the path's nodes, is the one way anything reads it, the default worker and the model executor alike, so a path's config survives a restart. A fork inherits its caller's, as it shares the path. In TypeScript:
+<pre><code>const isObject = (v) =&gt; v !== null &amp;&amp; typeof v === "object" &amp;&amp; !Array.isArray(v);
+const mergePatch = (target, patch) =&gt; {
+  if (!isObject(patch)) return patch;
+  const out = isObject(target) ? { ...target } : {};
+  for (const k in patch) {
+    if (patch[k] === null) delete out[k];
+    else out[k] = mergePatch(out[k], patch[k]);
+  }
+  return out;
+};
+let config = null;
+for (const node of path) if ("config" in node.body) config = mergePatch(config ?? {}, node.body.config);</code></pre>
 A worker may keep its own view instead, folding only the nodes appended since its last decision, read from the events.</li>
   <li><b>A request is rendered from the fold exactly.</b> The system never changes the prefix on its own: no catalog edit, MCP list change, profile change or restart reaches a running path. A worker that updates <code>system</code> or <code>tools</code> loses the cache, and on models that bind reasoning, earlier reasoning is no longer sent; that is its choice. <code>{"effort": "low"}</code> keeps the prefix.</li>
   <li><b>The binding.</b> <code>Config::binding()</code> is the hash of the config's <code>system</code>, <code>servers</code> and <code>tools</code>, exactly as stored. Deferred tools are kept apart in <code>deferred</code>, so they are never in it, and nothing is derived again in code, so a later build that sends tools differently keeps the reasoning on running paths. The model executor marks each reasoning part of an answer with its call's binding, and the renderer sends a reasoning part back only under the same one. A part with no binding, stored before bindings, is sent as before.</li>
-  <li><b>The <code>agent</code> call.</b> A call of kind <code>agent</code>, <code>{"agent": "NAME", "depth": n, "llm"?, "model"?}</code>, closes with the whole config, inline, as its body: the config the default worker starts a path of that agent with, <code>depth</code> below a request from outside, as the catalog has the agent now. That is its model block and model, or the <code>llm</code> and <code>model</code> the body names, with that model's limits, so they match it; its system text, effort and cache TTL; <code>max_tokens</code>, its own or its model's most, whichever is less; the servers section; its MCP servers' tools, in <code>deferred</code> if it defers, with <code>tool_search</code> and <code>call_tool</code>; <code>read_attachment</code> if <code>max_inline</code> is set; below <code>max_depth</code>, the <code>subagent</code> tool, describing each subagent; its rules, <code>max_inline</code> defaulted; its subagents; and <code>depth</code>, as the body says. No keys. An unknown agent or subagent, a forked subagent that is another agent, a cache TTL its model does not take, two tools with one name, or a server with no list at all fails it. It is the only way any worker reads the catalog or lists MCP servers. A remote worker starts a path by appending that object, <code>{"config": {...}, "full": true}</code>, and the default worker does exactly the same, so their first requests are equal byte for byte.</li>
-  <li><b>MCP lists are cached as the spec says.</b> The MCP executor keeps one connection per server, and lists through its cache, which keeps a <code>tools/list</code> result for the <code>ttlMs</code> the server sent with it. With no <code>ttlMs</code> a list is stale at once (2026-07-28 caching: "clients SHOULD assume a default of 0"), so the next <code>agent</code> call lists again. <code>notifications/tools/list_changed</code> drops the cached list; the executor subscribes to it with <code>subscriptions/listen</code> when the server says <code>listChanged</code>. A list past its TTL that can't be listed again is served as it was, as SEP-2549 allows and rmcp does by default. A connection that dropped is opened again, for a list as for a call, so a dead one never serves its old list for good. A server with no list at all fails the <code>agent</code> call. The cache only decides how fresh an <code>agent</code> call's lists are: it never touches a path.</li>
-  <li><b>When the default worker reads an agent.</b> Only to start a path that has no config, a new session's first branch or a fresh subagent's, from the branch's agent; and when a <code>config</code> request names an agent, <code>llm</code> or <code>model</code>. Forks, compaction summaries and forked subagents inherit through the path. A request makes at most one <code>agent</code> call.</li>
-  <li><b><code>config</code> requests.</b> Changes from outside are requests whose body is <code>{"config": …}</code>: a partial config, or <code>{"agent": "NAME"}</code>, or both. The default worker proposes exactly what was asked: the named agent's config, whole, as its <code>agent</code> call closed with it, then the rest as one update, and finishes the request with the update. A path with no config starts with its branch's agent's the same way. A request that names <code>llm</code> or <code>model</code> opens the <code>agent</code> call for the path's agent with them, and the update takes <code>llm</code>, <code>model</code>, <code>limits</code> and <code>max_tokens</code> from its close; a <code>max_tokens</code> the request names wins, but may not be more than the model writes. <code>limits</code> is written only from such a close, so a request may not name it. The whole request is checked, its <code>agent</code> call included, before anything is proposed: one that fails, such as <code>{"model": null}</code>, or whose merge is not a config, appends nothing. The engine never sends these requests itself; clients and the cloud do.</li>
+  <li><b>Presets and entry.</b> A request may carry <code>agent</code>, a preset's name, and <code>config</code>, a patch, with or without a message. On entry it is expanded: with <code>agent</code>, the preset's fields, then <code>config</code> over them, read into a whole config; with <code>config</code> alone, the patch as sent. A patch that names <code>llm</code> or <code>model</code> names both, and entry adds that model's <code>limits</code> and, unless the patch gives one, <code>max_tokens</code>, its most. The log holds only the expanded config, never a preset's name. An unknown preset or field, <code>limits</code>, or <code>llm</code> without <code>model</code> refuses the request, and nothing enters. There are two entries and one function, <code>expand(tenant, request)</code>: a request from outside, as the host's <code>enter</code> takes it, and a worker's <code>call</code> or <code>send</code> of kind <code>branch</code>, as the decide executor takes its actions, where a refusal fails the decision. No worker reads the catalog.</li>
+  <li><b>One call starts a session.</b> A <code>send</code> of kind <code>branch</code> to a session that has nothing forks its branch first, an empty root, whose worker is the config's <code>worker</code>, or <code>default</code>. A worker's fork with no tip, of a branch it calls in the same decision, gets its worker the same way.</li>
+  <li><b>Listing.</b> A request with a <code>config</code> lists the tools of each of the config's <code>mcp</code> servers, with calls of kind <code>mcp</code>, <code>{"server": NAME, "method": "tools/list"}</code>, all at once. Each closes with <code>{tools, instructions?, description?}</code>: every page of the list, in MCP's shape, the server's instructions and the file's description. When every list has closed, the default worker appends the patch, then an update of <code>tools</code>, <code>deferred</code> and <code>servers</code> made from them, together. A server whose list fails is left out of both, for that request. Every request with a <code>config</code> lists again; one with none lists nothing.</li>
+  <li><b>MCP lists are cached as the spec says.</b> The MCP executor keeps one connection per server, and lists through its cache, which keeps a <code>tools/list</code> result for the <code>ttlMs</code> the server sent with it. With no <code>ttlMs</code> a list is stale at once (2026-07-28 caching: "clients SHOULD assume a default of 0"), so the next list call lists again. <code>notifications/tools/list_changed</code> drops the cached list; the executor subscribes to it with <code>subscriptions/listen</code> when the server says <code>listChanged</code>. A list past its TTL that can't be listed again is served as it was, as SEP-2549 allows and rmcp does by default. A connection that dropped is opened again, for a list as for a call, so a dead one never serves its old list for good. A server with no list at all fails its list call. The cache only decides how fresh a list is: it never touches a path.</li>
+  <li><b><code>config</code> requests.</b> A request with no message only changes the config: the default worker appends it as above and finishes the request with the expanded config. The whole request is checked before anything is appended: a patch that makes no config, a <code>max_tokens</code> more than the model writes, a <code>cache_ttl</code> it does not take, two tools with one name, or a path with no config and a request with none, fails it, and nothing is appended. The engine never sends these requests itself; clients and the cloud do.</li>
   <li><b>Proposed, like everything else.</b> Config nodes are appends in the proposal, so a remote worker built on the default can keep, edit or drop them, such as to give a subagent's config another model.</li>
   <li><b>Compaction</b> writes a whole config from the path's own fold: the new root starts with it. A model switch is an update, as above.</li>
-  <li><b>Subagents.</b> A fresh subagent's path starts with the config its worker proposes from its agent. A forked one is its caller's own agent, since a fork keeps its caller's config: a catalog that forks another agent is refused. Its path holds its caller's config, and a worker appends an update if it wants another. Subagent calls carry no config, only <code>task</code> and <code>depth</code>, so that a forked child's first decision can append <code>{"depth": n}</code>; <code>depth</code> is not in the binding, so the prefix holds.</li>
+  <li><b>Subagents.</b> A subagent is <code>{name, description, agent?, config?}</code>: what the model is told, and the request that starts it. A fresh child's call is <code>{task, depth, agent?, config?}</code>, expanded on entry like any request, and its first decision appends that config with its depth. It inherits nothing from its caller. A subagent with neither <code>agent</code> nor <code>config</code> is a fork: its path holds its caller's config, and its first decision appends <code>{"depth": n}</code> if the inherited one has another; <code>depth</code> is not in the binding, so the prefix holds.</li>
   <li><b>Tool calls.</b> A tool call's <code>arguments</code> are stored as the exact text the model sent, a string, and go back byte for byte. Text that is not a JSON object goes to Anthropic as <code>{}</code>. A worker reads them parsed with <code>Message::tool_calls</code>.</li>
   <li><b><code>drop_block</code>.</b> On Anthropic's own API, with adaptive thinking, which an effort turns on, the request sets <code>thinking.block_binding.prefix_mismatch_behavior: "drop_block"</code> with the <code>anthropic-beta: thinking-binding-controls-2026-08-01</code> header, so an edit nothing foresaw drops reasoning instead of failing the turn. What the provider dropped comes back as <code>input_transformations</code>, kept in the close's attributes and logged as a warning.</li>
   <li><b><code>system</code> messages.</b> A worker that changes instructions mid-conversation can append a message of role <code>system</code>, text only, instead of updating <code>system</code>. Whether a model takes them is its profile's <code>system_messages</code>: built in, Anthropic's Opus 4.8, Opus 5 and 5.5, Fable and Mythos 5, Sonnet 5.5 and Haiku 5.5, by model id or a later or dated one; OpenAI's is not known, and takes them. Otherwise the renderer refuses the path. It goes right after a user message or tool results, and then last or before the model's answer; never first. The default worker never appends one.</li>
@@ -857,8 +866,7 @@ A worker may keep its own view instead, folding only the nodes appended since it
 <p>They run what they are asked, and nothing else.</p>
 <ul>
   <li><code>model</code>: a provider call, exactly as its body and settings say, cache key included. It tries again, up to the block's <code>retries</code>, when the provider is busy, unreachable or cut off, waiting at most <code>max_retry_wait</code>, and gives up on a provider silent for <code>stream_timeout</code>. It streams tokens as progress and closes with the message, stored as parsed, so thinking and caching hold. Its attributes are <code>{input, output, cache_read, cache_write, stop, cost?, input_transformations?}</code>. <code>stop</code> is one string: <code>end</code>, <code>tool_use</code>, <code>max_tokens</code>, or the provider's own reason as it gave it, such as <code>refusal</code>. It marks each reasoning part of the answer with the settings' binding. <code>input_transformations</code> is what the provider says it changed of the request before the model read it, such as Anthropic's dropped reasoning, there only if it is not empty, and logged as a warning. A call that fails closes <code>error</code> with <code>{message, code?}</code>: <code>message</code> is the status and the provider's own text, and <code>code</code> is there only for a failure a worker may act on. So far there is one, <code>context_overflow</code>, for a request too long for the model's context: Anthropic's 400 whose message says <code>prompt is too long</code> or, before 4.5, that input length and <code>max_tokens</code> <code>exceed context limit</code>, OpenAI's <code>context_length_exceeded</code>, and OpenRouter's 400 whose message says the endpoint's <code>maximum context length</code>, or whose <code>metadata.raw</code> passes on the provider's own of these. <code>input</code> counts only tokens neither read from nor written to the cache, for OpenAI <code>prompt_tokens</code> less cache reads and writes, so each token is priced once. <code>cost</code> is in dollars, at the price of the model's profile when the call runs, and is there only if that price covers every count that is not zero; a price of zero is a price. It is stored with the call, so a later price change does not move it.</li>
-  <li><code>mcp</code>: a tool call on the MCP server the call names. It closes with everything the server sent, as parts: text, and images, audio and resources as blobs with their types, in full. A block that is neither is its JSON, as the server sent it.</li>
-  <li><code>agent</code>: reads an agent from the catalog and lists its MCP servers through the MCP executor's cache, and closes with it, inline. See <a href="#config">A path's config</a>.</li>
+  <li><code>mcp</code>: a tool call on the MCP server the call names. It closes with everything the server sent, as parts: text, and images, audio and resources as blobs with their types, in full. A block that is neither is its JSON, as the server sent it. A call with <code>method: "tools/list"</code> lists the server's tools instead; see <a href="#config">A path's config</a>. Any other method fails.</li>
   <li><code>files</code>: file tools, on a file the call's path holds. <code>read_attachment</code> closes with exactly the lines it is asked for, as a text part, and which they are as attributes: <code>{from, to, total}</code>. A name it does not know closes <code>error</code>.</li>
   <li><code>script</code>: code in the sandbox, with process limits.</li>
   <li>Any other kind: the remote executor the catalog names for it, if any. See <a href="#worker">Workers</a>.</li>
@@ -892,8 +900,8 @@ price = { input = 0, output = 0 }</code></pre>
 <ul>
   <li><code>models.json</code> holds only the three providers, and of each model only those four fields. It is made, never at run time, with:
 <pre><code>curl -fsSL https://models.dev/api.json | jq -S '{anthropic, openai, openrouter} | map_values(.models | map_values({limit: (.limit | {context, output}), modalities: {input: .modalities.input}} + if .cost then {cost: (.cost | {input, output, cache_read, cache_write} | with_entries(select(.value != null)))} else {} end))' &gt; crates/agent/models.json</code></pre></li>
-  <li>The toolbox's settings take <code>max_tokens</code> from the profile's <code>max_output</code>, unless the agent sets its own, and refuse an agent's <code>cache_ttl</code> the profile's <code>cache</code> does not list.</li>
-  <li>The default worker's config of an agent keeps its model's profile, but its price, as <code>limits</code>, which the <code>agent</code> call reads from the catalog. A catalog change, a new copy of models.dev, or a restart never changes a running path's tools or limits; only its config does. See <a href="#config">A path's config</a>.</li>
+  <li>Entry takes <code>max_tokens</code> from the profile's <code>max_output</code> when a request names a model and gives none. <code>Config::check</code> refuses a <code>max_tokens</code> over it, and a <code>cache_ttl</code> the profile's <code>cache</code> does not list.</li>
+  <li>A config keeps its model's profile, but its price, as <code>limits</code>, which entry reads from the catalog. A catalog change, a new copy of models.dev, or a restart never changes a running path's tools or limits; only its config does. See <a href="#config">A path's config</a>.</li>
   <li>The price is not kept: the model executor prices each call with the profile the catalog has when the call runs. See the model executor.</li>
   <li>The default worker's attachments follow the profile; see the default worker.</li>
 </ul>
@@ -910,25 +918,23 @@ price = { input = 0, output = 0 }</code></pre>
 [llm.NAME]                provider, base_url, api_key_env, retries, max_retry_wait, stream_timeout
 [llm.NAME.model."ID"]     a model's profile on that block, over what is built in
 [mcp.NAME]                url, headers, timeout, description
-[agent.NAME]              llm, model, description, effort, system, mcp, defer, max_tokens, cache_ttl, subagents, worker
-[agent.NAME.WORKER]       that worker's settings, such as [agent.NAME.default] max_inline, max_depth, compact_at
+[agent.NAME]              a preset: llm, model, system or system_file, effort, max_tokens, cache_ttl, mcp, defer,
+                          max_inline, max_depth, compact_at, subagents, worker
 [worker.NAME]             a remote worker: url, headers, timeout
 [executor.KIND]           a remote executor of calls of KIND: url, headers, timeout</code></pre>
 <ul>
   <li>Sizes are written as <code>"200KB"</code> or <code>"32MB"</code>, a KB being 1,024 bytes, or in a profile as a plain number of bytes; durations as <code>"30s"</code> or <code>"10m"</code>.</li>
-  <li>Unless given: <code>max_blob</code> 32 MB, <code>max_text_part</code> 16 KB; a model block tries 3 more times, waits at most 60 s between tries, and gives up on a stream silent for 300 s; an MCP server's <code>timeout</code>, for connecting and listing its tools, is 10 s; an agent's <code>worker</code> is <code>default</code>; a remote worker has no <code>base</code>, and its <code>timeout</code>, for one decision, is 60 s; a remote executor's <code>timeout</code>, for one call, is 10 minutes. A remote executor of a built-in kind, or a remote worker named <code>default</code>, is refused. Everything else is fixed in code.</li>
-  <li>An edit to an agent, a model block's profile or an MCP server's tools reaches a path only when the path reads the agent: a new path, or a <code>config</code> request that names it. See <a href="#config">A path's config</a>.</li>
-  <li>An MCP server's <code>description</code> is what a model is told it is for, over what it says of itself. An agent's <code>defer</code> is <code>true</code> or <code>false</code>. See <a href="#mcp">MCP servers</a> and <a href="#deferred">Deferred tools</a>.</li>
-  <li>Agent settings describe the agent: its model block, model, effort, prompt, MCP servers, whether it <code>defer</code>s its tools, the <code>max_tokens</code> and <code>cache_ttl</code> it asks for, its <code>description</code>, which is what other agents' models are told of it, and its <code>subagents</code>: <code>{agent, description?, context?}</code>, where <code>context</code> is <code>fresh</code>, the default, or <code>fork</code>, which only the agent itself may be, and a missing <code>description</code> is the subagent's own. A subagent the file does not define is refused.</li>
-  <li>Any other table is a worker's settings, by the worker's name, untyped. Each worker reads only its own: the default worker reads <code>default</code> into its rules, top-level fields of a config, and a custom worker reads its own. A field of the agent that is neither is refused.</li>
-  <li>The default worker's settings so far are <code>max_inline</code>, <code>max_depth</code> and <code>compact_at</code>. Unset, <code>max_inline</code> is a tenth of the model's context, at about 4 bytes a token, <code>max_depth</code> is 2, and <code>compact_at</code>, the share of the context a model call may use before the branch is compacted, above 0 and at most 1, is 0.8. They are the default worker's rules, not the engine's.</li>
+  <li>Unless given: <code>max_blob</code> 32 MB, <code>max_text_part</code> 16 KB; a model block tries 3 more times, waits at most 60 s between tries, and gives up on a stream silent for 300 s; an MCP server's <code>timeout</code>, for connecting and listing its tools, is 10 s; a config's <code>worker</code> is <code>default</code>; a remote worker has no <code>base</code>, and its <code>timeout</code>, for one decision, is 60 s; a remote executor's <code>timeout</code>, for one call, is 10 minutes. A remote executor of a built-in kind, or a remote worker named <code>default</code>, is refused. Everything else is fixed in code.</li>
+  <li>An edit to a preset or a model's profile reaches a path only through a request that names the preset or the model; an MCP server's new tools, through any request with a <code>config</code>. See <a href="#config">A path's config</a>.</li>
+  <li>An MCP server's <code>description</code> is what a model is told it is for, over what it says of itself. A preset's <code>defer</code> is <code>true</code> or <code>false</code>. See <a href="#mcp">MCP servers</a> and <a href="#deferred">Deferred tools</a>.</li>
+  <li>A preset is config defaults and nothing more, read only when a request names it. <code>system_file</code> is a file whose text is <code>system</code>. Its <code>subagents</code> are <code>{name, description, agent?, config?}</code>: <code>name</code> and <code>description</code> are what the model is told, and <code>agent</code>, a preset, and <code>config</code>, a patch over it, are the request that starts one; with neither, it is a fork. Two subagents with one name, a preset the file does not define, a field a preset or a config does not have, or both <code>system</code> and <code>system_file</code>, is refused.</li>
+  <li>The default worker's rules so far are <code>max_inline</code>, <code>max_depth</code> and <code>compact_at</code>, top-level config fields. Unset, <code>max_inline</code> is a tenth of the model's context, at about 4 bytes a token, <code>max_depth</code> is 2, and <code>compact_at</code>, the share of the context a model call may use before the branch is compacted, above 0 and at most 1, is 0.8. They are the default worker's rules, not the engine's.</li>
 </ul>
 
 <h3>Known limits</h3>
 <ul>
   <li>An MCP block that is neither text nor a file, such as a resource link, reaches the model as its JSON, as the server sent it.</li>
   <li>The search is plain word matching on names and descriptions, not argument names.</li>
-  <li>Setting <code>max_inline</code> reaches a path only when it reads its agent, as any agent setting does.</li>
   <li>models.dev has one <code>cache_write</code> price, so 1-hour cache writes on Anthropic are priced at the 5-minute rate unless the block's <code>price</code> says otherwise.</li>
   <li>A price has no tiers: a request over a context size, such as 200,000 tokens, is priced at the base rate.</li>
   <li>serde_json writes an exponent with its sign, so arguments the model wrote as <code>1e3</code> go back as <code>1e+3</code>.</li>
@@ -943,7 +949,7 @@ price = { input = 0, output = 0 }</code></pre>
   <li>A worker is an executor for <code>decide</code> calls.</li>
   <li>A decision comes in, and actions go out.</li>
   <li>A worker reads its decision's range and its branch's path through the read API.</li>
-  <li>A branch's <code>worker</code> names its agent, and the agent's <code>worker</code> names who decides: <code>default</code>, the built-in the embedder wires, or a remote worker in the catalog. v2 ships one built-in.</li>
+  <li>A branch's <code>worker</code> names who decides: <code>default</code>, the built-in the embedder wires, or a remote worker in the catalog. v2 ships one built-in.</li>
   <li>A remote worker is always sent the default worker's proposal, which it keeps, edits or replaces.</li>
 </ul>
 
@@ -958,17 +964,17 @@ worker = "files"
 url = "https://my-app.example/worker"
 headers = { authorization = "Bearer …" }</code></pre>
 <ul>
-  <li>The <code>decide</code> executor reads the branch's agent, then its <code>worker</code>. <code>default</code>, or an agent the catalog does not have, runs the default worker. Any other name must be in the catalog, or the decision fails.</li>
+  <li>The <code>decide</code> executor reads the branch's <code>worker</code>. <code>default</code> runs the default worker. Any other name must be in the catalog, or the decision fails.</li>
   <li>It posts to <code>url</code>, with <code>headers</code>:
 <pre><code>{"session": "s1",
  "owner": {"tenant": "acme", "id": "app:u1"},
  "decision": {"branch": "main", "current": "req-7", "since": 48, "until": 51},
- "branch": {"tip": "n9", "worker": "researcher", "state": …},
+ "branch": {"tip": "n9", "worker": "files", "state": …},
  "current_since": 31,
  "events": [ …the events from since to until that concern the branch… ],
  "proposal": [ …the default worker's actions… ]}</code></pre>
   Nothing else. <code>owner</code> is the session's. <code>proposal</code> is what the default worker would do; if it can't decide, as on a path with a config it can't read, it is <code>null</code> and <code>proposal_error</code> says why. <code>branch</code> is the branch's <code>tip</code>, <code>worker</code> and <code>state</code>, read when it posts. <code>current_since</code> is where the current request opened, or <code>null</code> if it can't be found. <code>events</code> are exactly what <code>GET /sessions/s1/events?since=48&amp;until=51&amp;branch=main</code> returns: what the worker has not seen. They are read from the log when it posts, and stored nowhere else; the decide call's body is unchanged. The default worker reads the same range in-process. Anything older, paths and blobs, the worker reads over the host's HTTP API. A config it wants, such as one with its own tools, it appends inline.</li>
-  <li>The reply is <code>{"actions": [...], "state": …}</code>. <code>actions</code> is the full list to apply; there is no accept or replace. <code>state</code> replaces the branch's, and none keeps it. The default worker proposes no state, so the state sent is always the branch's, which is the remote's own.</li>
+  <li>The reply is <code>{"actions": [...], "state": …}</code>. <code>actions</code> is the full list to apply; there is no accept or replace. <code>state</code> replaces the branch's, and none keeps it. The default worker proposes no state, so the state sent is always the branch's, which is the remote's own. Its actions enter as a client's do: each <code>call</code> or <code>send</code> of kind <code>branch</code> is expanded, and a refusal fails the decision.</li>
   <li><b>The rule.</b> A worker decides from events. The branch is read when the worker is asked, so it can be ahead of <code>events</code>, and it is sent only for what is safe to read late: <code>tip</code>, which only decisions and an outside reset move, and appends land on the live tip anyway; <code>worker</code>, which never changes; and <code>state</code>, which only this branch's decisions change. Never <code>open</code>, <code>queue</code> or <code>current</code>: a close or a send can change them at any time, so a call missing from <code>open</code> may have closed after <code>until</code>, unseen. A worker never treats a call as finished because it is missing from <code>open</code>; it hears of the close in a later decision's events. The default worker works out what is in flight from events, not from the branch.</li>
   <li><b>Keeping a copy of the path.</b> A worker can keep its own copy of a branch's path. It starts from <code>GET /sessions/{s}/nodes/{tip}/path</code>, and extends it from each decision's <code>events</code>: <code>node.appended</code> adds a node, and <code>branch.reset</code> and <code>branch.forked</code> move the tip, cutting the copy back to it. When the copy's last node isn't <code>branch.tip</code>, such as after a reset that landed after <code>until</code>, it reads the path again. Nodes never change, so a copy that ends at <code>tip</code> is right.</li>
   <li><b>A stateless worker</b> reads the request's earlier events with <code>GET /sessions/{s}/events?since=CURRENT_SINCE&amp;until=SINCE&amp;branch=B</code>, then the <code>events</code> it was sent, exactly as the default worker does in-process. A worker that keeps its own view never needs it.</li>
@@ -979,7 +985,7 @@ headers = { authorization = "Bearer …" }</code></pre>
 </ul>
 
 <h3>Remote executors</h3>
-<p>An executor in another service, over HTTP, for calls of one kind: <code>Catalog::executor(tenant, kind)</code>, looked up each time a call of a kind with no executor of its own runs. The built-in kinds, <code>model</code>, <code>mcp</code>, <code>agent</code>, <code>files</code>, <code>timer</code> and <code>decide</code>, and <code>branch</code>, which no executor runs, are never sent to a remote: the agent crate's <code>BUILT_IN</code>, which the CLI refuses as <code>[executor.KIND]</code>.</p>
+<p>An executor in another service, over HTTP, for calls of one kind: <code>Catalog::executor(tenant, kind)</code>, looked up each time a call of a kind with no executor of its own runs. The built-in kinds, <code>model</code>, <code>mcp</code>, <code>files</code>, <code>timer</code> and <code>decide</code>, and <code>branch</code>, which no executor runs, are never sent to a remote: the agent crate's <code>BUILT_IN</code>, which the CLI refuses as <code>[executor.KIND]</code>.</p>
 <pre><code>[executor.read_file]
 url = "https://my-app.example/read-file"</code></pre>
 <ul>
@@ -992,7 +998,7 @@ url = "https://my-app.example/read-file"</code></pre>
 
 <h3>Known limits</h3>
 <ul>
-  <li>A remote worker can use anything in its tenant's catalog, such as any agent's settings or model block.</li>
+  <li>A remote worker can start a subagent with any of its tenant's presets.</li>
   <li>Settings a model call names that are not stored fail the decision that follows its answer.</li>
   <li>Progress posted over HTTP takes the host's write lock, to check the call is open.</li>
 </ul>
@@ -1001,7 +1007,7 @@ url = "https://my-app.example/read-file"</code></pre>
 <p>A remote worker <code>files</code>, built on the default worker, and a remote executor <code>read_file</code>, as the agent crate's tests run them on local servers:</p>
 <ul>
   <li>In each user <code>append</code> of the proposal, a text file over 50 KB keeps its blob part with <code>shown: false</code>, followed by <code>&lt;file id="HASH" name="NAME"/&gt; Too long to show. Use read_file.</code></li>
-  <li>In each whole config node, it swaps <code>read_attachment</code> for <code>read_file</code> (kind <code>read_file</code>) in the inline config.</li>
+  <li>In each config node with <code>tools</code>, it swaps <code>read_attachment</code> for <code>read_file</code> (kind <code>read_file</code>).</li>
   <li>Nothing else: the default worker's proposal already runs the model's <code>read_file</code> calls as calls of that kind.</li>
   <li>The executor checks the file is on the path from <code>call.from</code> (<code>GET /sessions/{s}/nodes/{from}/path</code>), reads it with <code>GET /blobs/{hash}</code>, and closes with the lines asked for.</li>
 </ul>
@@ -1010,56 +1016,58 @@ url = "https://my-app.example/read-file"</code></pre>
 <p>Small public parts, from which the default worker is built and a custom worker can be. <code>Worker::turn</code> shows how they fit.</p>
 <div class="tablewrap"><table>
   <tbody>
-    <tr><td><code>Toolbox</code></td><td>The blobs, and parts that read and write them: <code>read_agent(turn, actions, body)</code>: the config an <code>agent</code> call with <code>body</code> under the request closed with, none while it runs, after making it if it is not made; <code>follow(tenant, actions, answer, config)</code>: appends the model's answer, runs its tools as the config defines them, the <code>subagent</code> tool as <code>Actions::run_subagent</code> does, a <code>call_tool</code> as <code>Actions::call_tool</code> does, runs nothing for a call whose arguments fail <code>check</code>, answers a <code>tool_search</code>, attached, fails tools it does not have, or finishes, unless the request <code>waits</code> for a background subagent; <code>attach(tenant, message, not_shown)</code>: each file's size read from the store, and each file <code>not_shown</code> gives text for kept, not shown, and named by that text; a result's text, a tool's or a background subagent's (<code>call_id</code>), judged as a <code>text/plain</code> file.</td></tr>
-    <tr><td><code>Turn</code></td><td><code>read</code> from a decision: the branch, the <code>request</code>, whether the model has been asked, whether a <code>reset</code> came, whether it has <code>compacted</code>, the calls under the request that <code>closed</code> in the decision's range, but those its own decisions closed and background subagents', the background subagents' answers <code>pending</code>, the tool calls the tip left <code>unanswered</code> before anything is made, and <code>nodes</code>, the path to the tip: the one read of the path a decision needs.</td></tr>
+    <tr><td><code>Toolbox</code></td><td>The blobs, and parts that read and write them: <code>follow(tenant, actions, answer, config)</code>: appends the model's answer, runs its tools as the config defines them, the <code>subagent</code> tool as <code>Actions::run_subagent</code> does, a <code>call_tool</code> as <code>Actions::call_tool</code> does, runs nothing for a call whose arguments fail <code>check</code>, answers a <code>tool_search</code>, attached, fails tools it does not have, or finishes, unless the request <code>waits</code> for a background subagent; <code>attach(tenant, message, not_shown)</code>: each file's size read from the store, and each file <code>not_shown</code> gives text for kept, not shown, and named by that text; a result's text, a tool's or a background subagent's (<code>call_id</code>), judged as a <code>text/plain</code> file.</td></tr>
+    <tr><td><code>Turn</code></td><td><code>read</code> from a decision: the branch, the <code>request</code>, whether the model has been asked, whether a <code>reset</code> came, whether it has <code>compacted</code>, the calls under the request that <code>closed</code> in the decision's range, but those its own decisions closed and background subagents', every call under it that has closed, <code>finished</code>, but background subagents', the calls it made, <code>calls()</code>, the background subagents' answers <code>pending</code>, the tool calls the tip left <code>unanswered</code> before anything is made, and <code>nodes</code>, the path to the tip: the one read of the path a decision needs.</td></tr>
     <tr><td><code>Closed</code></td><td>Its call, outcome, opening body, and close attributes. <code>answer</code>: a model call's answer, with its <code>tokens</code>, or why it failed, its <code>message</code>, skipping one a reset left behind. <code>usage</code>: a model call's token counts. <code>overflowed</code>: it failed <code>context_overflow</code>. <code>summary</code>: a summary's text or why it failed. <code>tool_result</code>: the result of any call whose body has a <code>tool_call_id</code>, whatever its kind: a failure's <code>message</code>, or its parts, the text parts of a message such as a subagent's answer, or its text. <code>heard</code>: a background subagent's answer, as the user message that names its call.</td></tr>
-    <tr><td><code>Actions</code></td><td><code>append</code>, <code>config(config, full)</code>, which appends a config node, inline, <code>ask_model</code>, <code>call_tool(id, arguments, config)</code>, <code>run_tool</code>, <code>run_subagent(id, arguments, at, config)</code> (fork, then call, and for a background one, append the handle; <code>follow</code> uses it for a <code>branch</code> tool, with <code>at</code> the node before the answer), <code>waits</code> (a background subagent works, or its answer is pending), <code>nodes(run, turn)</code> (the path to the tip, as this decision's appends and resets move it, read again only for a reset off the path), <code>call</code> (such as an <code>interrupt</code>), <code>compact(worker, call, task, at)</code> (fork at node <code>at</code> and ask for a summary of its path), <code>tip</code>, <code>reset(tip)</code>, <code>finish</code>, <code>fail</code> (with <code>{message}</code>), and <code>idle</code> (open, with nothing in flight but background subagents). Each call is made from the tip, as the appends before it move it, but a summary's, made from <code>at</code>.</td></tr>
-    <tr><td>Others</td><td><code>user(request)</code>, which also takes a subagent call's <code>task</code>, <code>background(kind, body)</code>, whether a call is a background subagent's, <code>command(run, actions)</code>, <code>File</code>, <code>Config</code> and <code>fold</code>, the one reader of a path's config, <code>Config::merge</code>, <code>Config::not_shown(file)</code>, <code>Config::name(file)</code>, its text for a file not shown, <code>Config::compacts(nodes, overflow)</code>, where to compact a path, <code>Config::clamp</code>, <code>Config::binding()</code>, <code>Config::system_text</code>, the agent's text and then the servers section, <code>AgentExecutor::read(body)</code>, what an <code>agent</code> call closes with, <code>Turn::made(kind)</code>, <code>Closed::reason</code>, <code>Usage::total</code>, <code>SUMMARISE</code>, <code>compacted(summary, path)</code>, <code>summarise(turn)</code>, <code>summarises(body)</code>, whether a request asks for a summary, and <code>said(body)</code>, a close body's text, <code>read_attachment()</code>, <code>Worker::config(turn, actions)</code>, the path's config or its agent's, read and appended, with a forked subagent's depth, <code>Worker::change(turn, actions, change)</code>, which proposes what a <code>config</code> request asks, <code>Message::system</code>, <code>call_tool()</code>, <code>check(tool, arguments)</code>, <code>tool_search()</code>, <code>search(id, arguments, config)</code>, <code>CLIENT</code>, <code>Target</code>, <code>Tool::seen</code>, what a model is sent of a tool, <code>Agent::new(llm, model)</code> and <code>Tool::new(name, description, schema, kind)</code> with the usual fields, <code>path(run, tip)</code>, the messages on the path to a node, passing over config nodes, <code>close_with_parts</code> and <code>Close::failed(call, message, code)</code>.</td></tr>
+    <tr><td><code>Actions</code></td><td><code>append</code>, <code>config(patch)</code>, which appends a config node, inline, <code>ask_model</code>, <code>call_tool(id, arguments, config)</code>, <code>run_tool</code>, <code>run_subagent(id, arguments, at, config)</code> (fork, then call, and for a background one, append the handle; <code>follow</code> uses it for a <code>branch</code> tool, with <code>at</code> the node before the answer), <code>waits</code> (a background subagent works, or its answer is pending), <code>nodes(run, turn)</code> (the path to the tip, as this decision's appends and resets move it, read again only for a reset off the path), <code>call</code> (such as an <code>interrupt</code>), <code>compact(worker, call, task, at)</code> (fork at node <code>at</code> and ask for a summary of its path), <code>tip</code>, <code>reset(tip)</code>, <code>finish</code>, <code>fail</code> (with <code>{message}</code>), and <code>idle</code> (open, with nothing in flight but background subagents). Each call is made from the tip, as the appends before it move it, but a summary's, made from <code>at</code>.</td></tr>
+    <tr><td>Others</td><td><code>user(request)</code>, the request's message: text, a subagent call's <code>task</code>, or a user message's <code>content</code>, or none, <code>background(kind, body)</code>, whether a call is a background subagent's, <code>command(run, actions)</code>, <code>File</code>, <code>Config</code> and <code>fold</code>, the one reader of a path's config, <code>Config::from_patch</code>, <code>Config::patch</code>, <code>Config::check</code>, <code>Config::inline_limit</code>, <code>expand</code> and <code>enter</code>, a request as it enters, <code>mcp_tools(server, listed)</code>, the tools a list closed with, <code>TOOLS_LIST</code>, <code>Subagent</code>, <code>Config::not_shown(file)</code>, <code>Config::name(file)</code>, its text for a file not shown, <code>Config::compacts(nodes, overflow)</code>, where to compact a path, <code>Config::clamp</code>, <code>Config::binding()</code>, <code>Config::system_text</code>, the config's text and then the servers section, <code>Turn::made(kind)</code>, <code>Closed::reason</code>, <code>Usage::total</code>, <code>SUMMARISE</code>, <code>compacted(summary, path)</code>, <code>summarise(turn)</code>, <code>summarises(body)</code>, whether a request asks for a summary, and <code>said(body)</code>, a close body's text, <code>read_attachment()</code>, <code>Worker::config(turn, actions)</code>, the config a request runs with, its servers listed and its patch and update appended, none while they list, <code>Message::system</code>, <code>call_tool()</code>, <code>check(tool, arguments)</code>, <code>tool_search()</code>, <code>search(id, arguments, config)</code>, <code>CLIENT</code>, <code>Target</code>, <code>Tool::seen</code>, what a model is sent of a tool, <code>Agent::new(llm, model)</code> and <code>Tool::new(name, description, schema, kind)</code> with the usual fields, <code>path(run, tip)</code>, the messages on the path to a node, passing over config nodes, <code>close_with_parts</code> and <code>Close::failed(call, message, code)</code>.</td></tr>
   </tbody>
 </table></div>
 
 <h3>The default worker</h3>
 <p>A short <code>decide</code> over the toolbox. It keeps no branch state: everything it decides from is on the path, its config included, or in the request's events. It keeps prompts cache-friendly: a path's history only grows, and its config changes only when it is asked to. Its model calls' cache key is the session, in the call's body.</p>
 <ul>
-  <li>A request with a <code>config</code> body proposes exactly what it asks, as a config node; see <a href="#config">A path's config</a>. Any other request is a turn: text, or a user message of text and files, or the request fails and nothing is appended.</li>
-  <li>A path with no config, a new session's or a fresh subagent's, starts with its agent's: the worker makes an <code>agent</code> call, and when it closes, appends its config as a whole config node, then the request. Every model call renders the path's config.</li>
+  <li>A request with a <code>config</code> lists its servers and appends it; see <a href="#config">A path's config</a>. Then a request with a message is a turn: text, a subagent's <code>task</code>, or a user message of text and files. One with none finishes with its config. Any other request fails, and nothing is appended.</li>
+  <li>A path with no config, a new session's or a fresh subagent's, starts with its request's: a request with neither fails. Every model call renders the path's config.</li>
   <li>It appends the request and asks the model; appends each tool result as it closes; and follows the model's answer with the tools the model was offered, read from the settings its call names. Whenever the request is left open with nothing in flight but background subagents, such as after the last tool result, the close of another worker's <code>interrupt</code>, or a reset, it first appends the pending background answers, then, if the path ends with the model's answer, waits while a background subagent works or its answer is pending, or else finishes with that answer if it has no tool calls; otherwise it asks the model again from the tip.</li>
   <li>It attaches requests and tool results alike: a file must be stored, and its size is read from the store. It sends a file whole only if it is an image or PDF that the model takes, within the model's <code>max_image</code> or <code>max_pdf</code>, whose first bytes match its type; or text at most <code>max_inline</code>. Never an empty file, which the renderer refuses. Any other file stays in the message with <code>shown: false</code>, and a text part after it names it. The model's own answers are not checked. Nothing counts what a path has shown: a request the provider refuses as too large fails with the provider's reason.</li>
   <li>With a text limit, it offers <code>read_attachment</code>. It clamps each read to at most 2,000 lines in the <code>files</code> call, never in the model's answer, which is stored exactly as it came. The tool result is the lines read, and a text part saying which they are unless they are the whole file. It does not attach a read's result, so its lines are always shown: naming them would only ask for another read.</li>
   <li>It judges a tool result's text, and a background subagent's answer's, by its size, inline or kept, so <code>max_inline</code> alone decides what is named. Text over it is kept in a blob, not shown, named, and read with <code>read_attachment</code>. A user's own text is never named.</li>
-  <li>It offers the agent's subagents with one <code>subagent</code> tool, on a branch less deep than <code>max_depth</code>, and hears a background subagent's answer when the branch is idle. See <a href="#subagents">Subagents</a>.</li>
+  <li>It offers the config's subagents with one <code>subagent</code> tool, on a branch less deep than <code>max_depth</code>, and hears a background subagent's answer when the branch is idle. See <a href="#subagents">Subagents</a>.</li>
   <li>It compacts a branch whose context fills. See <a href="#compaction">Compaction</a>.</li>
-  <li>It defers its agent's MCP and client's tools if the agent says so, and offers <code>tool_search</code> and <code>call_tool</code>; see <a href="#deferred">Deferred tools</a>. It offers a client's own tools; see <a href="#client-tools">Tools run by a client</a>.</li>
+  <li>It defers the config's MCP tools if the config says so, and offers <code>tool_search</code> and <code>call_tool</code>; see <a href="#deferred">Deferred tools</a>. It offers a client's own tools; see <a href="#client-tools">Tools run by a client</a>.</li>
   <li>To come: tool changes on a running branch, skills, code mode, busy branches, retries and fallbacks, all as toolbox parts.</li>
 </ul>
 
 <h3 id="subagents">Subagents</h3>
-<p>A subagent is another agent, working on its own branch in the same session. Every one is a <code>call</code> of kind <code>branch</code> under the caller's request: the core cancels it when that request closes. The worker builds it from core actions alone, <code>fork</code>, <code>call</code>, <code>append</code> and <code>close</code>, so a remote worker can build its own the same way.</p>
+<p>A subagent is a request to another branch in the same session. Every one is a <code>call</code> of kind <code>branch</code> under the caller's request: the core cancels it when that request closes. The worker builds it from core actions alone, <code>fork</code>, <code>call</code>, <code>append</code> and <code>close</code>, so a remote worker can build its own the same way.</p>
 <pre><code>[agent.lead]
 llm = "claude"
 model = "claude-opus-5-5"
-subagents = [{agent = "researcher"}, {agent = "lead", context = "fork"}]
+subagents = [
+  { name = "researcher", description = "Finds and reads sources.", agent = "researcher" },
+  { name = "helper", description = "Works on a part of the task." },
+]
 
 [agent.researcher]
-description = "Finds and reads sources."
 llm = "claude"
 model = "claude-sonnet-5-5"</code></pre>
 <ul>
   <li><b>The tool.</b> One tool, <code>subagent</code>, kind <code>branch</code>, offered when the config has subagents and its <code>depth</code> is below <code>max_depth</code>:
 <pre><code>{"name": "subagent",
- "description": "Give a task to another agent. The agents:\n- researcher: Finds and reads sources.\n- lead: …",
+ "description": "Give a task to another agent. The agents:\n- researcher: Finds and reads sources.\n- helper: Works on a part of the task.",
  "input_schema": {"type": "object",
    "properties": {
-     "agent": {"type": "string", "enum": ["researcher", "lead"]},
+     "agent": {"type": "string", "enum": ["researcher", "helper"]},
      "task": {"type": "string"},
      "background": {"type": "boolean", "description": "Keep working, and hear its answer later."}},
    "required": ["agent", "task"]}}</code></pre>
-    Each agent is described by its subagent's <code>description</code>, or else its agent's.</li>
-  <li><b>Depth.</b> A request from outside has depth 0, and a subagent's is its caller's plus 1, carried in its request's body. It is the config's <code>depth</code>: a fresh child's <code>agent</code> call sets it, and a forked child's first decision appends <code>{"depth": n}</code> when its inherited config has another. After that the config is the only source, and a later request from outside leaves it. A forked child has its caller's config, and so its tools and prefix. A subagent called at <code>max_depth</code> starts nothing, and its result fails at once: <code>NAME can't start: the depth limit, N, is reached</code>.</li>
-  <li><b>Starting one.</b> When the model calls <code>subagent</code>, the worker, in the decision that appends the answer, finds the subagent <code>agent</code> names, then:
+    Each is described by its subagent's <code>description</code>.</li>
+  <li><b>Depth.</b> A request from outside has depth 0, and a subagent's is its caller's plus 1, carried in its request's body. It is the config's <code>depth</code>: a fresh child's first decision appends it with its config, and a forked child's first decision appends <code>{"depth": n}</code> when its inherited config has another. After that the config is the only source, and a later request from outside leaves it. A forked child has its caller's config, and so its tools and prefix. A subagent called at <code>max_depth</code> starts nothing, and its result fails at once: <code>NAME can't start: the depth limit, N, is reached</code>.</li>
+  <li><b>Starting one.</b> When the model calls <code>subagent</code>, the worker, in the decision that appends the answer, finds the subagent its <code>agent</code> argument names, then:
     <ol>
-      <li><code>fork</code>s a branch with a random name, the handle, whose worker is the subagent's agent: <code>tip: null</code> for <code>fresh</code>; for <code>fork</code>, the parent's last node before the answer, the node the model call was made from, so the child sees what the parent saw and has its config, so it shares its cache prefix;</li>
-      <li><code>call</code>s it with <code>{task, depth}</code>, <code>depth</code> one below the config's. No config goes in the body: a fresh child reads its own agent, and a forked one has its caller's on its path. A blocking call is made from the answer and carries <code>tool_call_id</code>, as every tool call does. A background call's body is <code>{task, depth, background: true}</code>, with no <code>tool_call_id</code>, and it is made from no node, so a compaction's reset does not cancel it. A call is a background subagent's if and only if it is a <code>branch</code> call whose body says <code>background: true</code>.</li>
+      <li><code>fork</code>s a branch with a random name, the handle: for a fresh one, <code>tip: null</code>, and the worker its config names, set as the call enters; for a fork, its caller's worker, and the parent's last node before the answer, the node the model call was made from, so the child sees what the parent saw and has its config, so it shares its cache prefix;</li>
+      <li><code>call</code>s it with <code>{task, depth, agent?, config?}</code>, <code>depth</code> one below the config's, and the subagent's <code>agent</code> and <code>config</code>; a fork's carries neither, as its caller's config is on its path. A blocking call is made from the answer and carries <code>tool_call_id</code>, as every tool call does. A background call's body has <code>background: true</code>, with no <code>tool_call_id</code>, and it is made from no node, so a compaction's reset does not cancel it. A call is a background subagent's if and only if it is a <code>branch</code> call whose body says <code>background: true</code>.</li>
     </ol>
     Several in one answer run at once.
   </li>
@@ -1067,7 +1075,7 @@ model = "claude-sonnet-5-5"</code></pre>
   <li><b>Background</b>, with <code>background: true</code>. The tool result is appended at once: <code>researcher is working as HANDLE.</code> When the call closes, its answer is appended as a user message, <code>HANDLE answered: TEXT</code>, or <code>HANDLE failed: REASON</code>, with <code>call_id</code> naming the call. It is attached as a tool result is, so text past <code>max_inline</code> is kept in a blob and named. It is appended only when the branch is idle, with no model call in flight and every tool call answered, so never under a running model call: one that closes during a model call comes after that call's tool results. Then the worker asks the model.</li>
   <li><b>Pending answers.</b> An answer is pending if its call closed under the current request and no node appended under the request names that call. The worker finds them in the request's events, with no state, so a restart loses none. A summary covers an answer appended before a compaction, and it is not appended again; one that is the path's last message is carried onto the new root.</li>
   <li><b>Ending a request.</b> The worker finishes a request only when the model's answer has no tool calls, no background call it made is open, and nothing is pending. Otherwise it waits, and does not ask the model while the path ends with its answer and a background call is open or an answer pending; the call's close makes the branch due again. A request never stalls: when it is idle with nothing open and nothing pending, the worker finishes with the path's last message if it is an answer with no tool calls, as after a reset to an earlier answer while the model runs, and otherwise asks the model.</li>
-  <li><b>The child.</b> The default worker takes a request's <code>task</code> as the user's message, and its depth from <code>depth</code>. A fresh child's path starts with its own agent's config, read with the <code>agent</code> call at <code>depth</code>, which its worker proposes, so a remote worker built on it can edit it, such as to run another model. A forked child's path holds its caller's config, whatever its agent, and its request extends its caller's. It finishes by closing its request with the answer, as any request does. A forked child neither sees nor waits for its caller's background calls: they are under its caller's request, not its own.</li>
+  <li><b>The child.</b> The default worker takes a request's <code>task</code> as the user's message, and its depth from <code>depth</code>. A fresh child's path starts with its request's config, as it entered, which its worker proposes, so a remote worker built on it can edit it, such as to run another model. A forked child's path holds its caller's config, and its request extends its caller's. It finishes by closing its request with the answer, as any request does. A forked child neither sees nor waits for its caller's background calls: they are under its caller's request, not its own.</li>
   <li><b>A turn's own closes.</b> A call under the request that one of its own decisions closed is not in a later <code>Turn::closed</code>: the decision that closed it already appended its result.</li>
   <li><b>Which results go in.</b> <code>Turn::read</code> reads the path to the tip once, as <code>turn.nodes</code>, and walks it back, passing over nodes that are not messages, to the last answer, and finds its tool calls that have no result yet: <code>unanswered</code>. A tool result is appended if and only if it answers one of them, once; everything else is dropped. So a call a reset leaves running, such as a subagent's, keeps its result, and one whose answer is off the path is dropped. A model answer or other call made before the branch's last reset is still dropped. A background answer is not a tool result: it is pending until heard.</li>
   <li><b>Calls left open.</b> A request that starts where a cancelled one left tool calls with no result first appends an error result for each, <code>The request ended before this call did.</code>, so the path renders.</li>
@@ -1079,13 +1087,13 @@ model = "claude-sonnet-5-5"</code></pre>
 
 <h3 id="compaction">Compaction</h3>
 <p>When a branch's context fills, the default worker starts it again from a summary. It is the worker's choice: the engine only stores and runs.</p>
-<pre><code>[agent.lead.default]
+<pre><code>[agent.lead]
 compact_at = 0.8</code></pre>
 <ul>
   <li><b>When.</b> Before it asks the model, from the path alone: if the last answer on it has <code>tokens</code> more than <code>compact_at</code> of the context in the config's <code>limits</code>, it compacts to the tip, unless the first answer since the root was over too and the last has not grown by at least a quarter of the context since. A first answer with no <code>tokens</code>, such as one a worker appended, does not stop it. With no context known, it never compacts this way. When a model call fails <code>context_overflow</code>, it compacts to the parent of the last answer on the path, whose request fit, then asks again.</li>
   <li><b>The loop guard.</b> A path whose base, its first answer since the root, is already over <code>compact_at</code>, as straight after a summary of a long conversation, is not summarised again until it has grown by a quarter of the context, so it is not compacted every other call. An overflow on a path with fewer than two answers since its root fails with the reason, as compacting it would loop; so does one with no answer. A new session's first answer is the same.</li>
   <li><b>Forks.</b> A forked path holds its caller's answers and their <code>tokens</code>, so a forked subagent compacts from its inherited path, an overflow on its first call included, with no state of its own.</li>
-  <li><b>The summary.</b> It forks a branch whose worker is the same agent, and calls it, as a blocking forked subagent, with <code>{compact: true, task, call}</code>: the task text, <code>SUMMARISE</code>, and the model call the branch would have made. It forks at the tip, or after an overflow at the last answer's parent: that request fit, and is cached. The child appends the task as a user message and makes exactly that call, once, so its request is the forked path plus one message, with the same config, and extends the request made from there: it shares its cache. It finishes with the answer, whose tool calls it does not run. It fails if the call fails, or the answer has no text, or stopped for anything but its end, such as <code>max_tokens</code>. Its usage and cost are recorded like any model call's.</li>
+  <li><b>The summary.</b> It forks a branch with the branch's own worker, and calls it, as a blocking forked subagent, with <code>{compact: true, task, call}</code>: the task text, <code>SUMMARISE</code>, and the model call the branch would have made. It forks at the tip, or after an overflow at the last answer's parent: that request fit, and is cached. The child appends the task as a user message and makes exactly that call, once, so its request is the forked path plus one message, with the same config, and extends the request made from there: it shares its cache. It finishes with the answer, whose tool calls it does not run. It fails if the call fails, or the answer has no text, or stopped for anything but its end, such as <code>max_tokens</code>. Its usage and cost are recorded like any model call's.</li>
   <li><b>The new root.</b> When the summary closes, in one decision, the worker resets the branch to no node and appends the path's config, whole, then a user message, <code>The conversation so far, in summary:</code> and the summary, saying, if it forked before the tip, that it leaves out the last steps. After it come every file on the old path, once, and every text a tool output kept in a blob, as a <code>text/plain</code> file, not shown and named as any file not shown is, so <code>read_attachment</code> can still read a text one. If the old path ended with a user's message, the request's own or a background subagent's answer, a copy of it is appended, as it was, so after an overflow the model still sees an answer the summary stopped short of. A last tool result is left out: the summary covers it. Then it asks the model as usual.</li>
   <li><b>After it.</b> The new root starts with the path's config as it was, its depth included, so nothing is read again.</li>
   <li><b>Calls around it.</b> Nothing is in flight when it compacts but background subagents, whose calls are made from no node, so the reset leaves them running, and their answers come after it as before. A forked subagent started later forks from the new root's path. Cancelling the turn during the summary cancels its call through the core's cascade, and the branch stays as it was. A failed summary fails the turn with its reason, and the branch stays as it was.</li>
@@ -1123,6 +1131,107 @@ compact_at = 0.8</code></pre>
   <li>So far the v2 CLI only serves: <code>subs-v2 serve</code>. Its chat command is gone.</li>
 </ul>
 <p class="note">The cloud is out of scope for v2. It will be redesigned separately, billing included.</p>
+</div>
+
+<h2 id="planned">Planned: keys and connections</h2>
+<div class="layer">
+<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, and listing as a call are built, and described above.</p>
+
+<h3>The file</h3>
+<pre><code>[llm.claude]
+provider = "anthropic"
+api_key = { env = "ANTHROPIC_API_KEY" }
+
+[mcp.jira]                  # the deployment's key
+url = "https://jira.acme.internal/mcp"
+api_key = { env = "JIRA_TOKEN" }
+
+[mcp.github]                # each owner signs in, if the server uses OAuth
+url = "https://api.githubcopilot.com/mcp/"
+
+[agent.dm]                  # a preset: config defaults
+llm = "claude"
+model = "claude-opus-5-5"
+system = "You are Ana's assistant."
+mcp = ["github", "jira"]
+subagents = [{ name = "researcher", description = "Digs through docs.", agent = "researcher" }]
+
+[agent.researcher]
+llm = "claude"
+model = "claude-sonnet-5-5"
+system = "You research. Be thorough."
+mcp = ["docs"]</code></pre>
+<ul>
+  <li><b>Resources</b>, <code>[llm.X]</code>, <code>[mcp.X]</code>, <code>[worker.X]</code> and <code>[executor.K]</code>, are looked up by name when used, so keys never enter the log.</li>
+  <li><code>[mcp.X]</code> is <code>url</code>, an optional <code>api_key</code>, <code>timeout</code>, <code>description</code>, and an optional <code>oauth = {client_id, client_secret}</code>, only for a server that takes nothing but a registered app.</li>
+  <li><code>api_key</code> is <code>{env = "NAME"}</code> or <code>{file = "/path"}</code>, sent as <code>Authorization: Bearer KEY</code>. Its optional <code>scheme</code> replaces <code>Bearer</code>.</li>
+  <li>The catalog gains <code>servers(tenant)</code>, the names of a tenant's servers.</li>
+</ul>
+
+<h3>Decisions</h3>
+<ul>
+  <li><code>owner</code> gains <code>connections</code>, read when sent. It is the same object in every decision and every remote executor's request. A worker in the process reads it with <code>connections(run)</code>.</li>
+</ul>
+
+<h3>MCP calls</h3>
+<ul>
+  <li>A call of kind <code>mcp</code> with a <code>method</code> other than <code>tools/list</code> is an MCP request, <code>{server, method, params?}</code>, sent as it is, and closes with the method's result.</li>
+  <li>An MCP error closes the call with <code>{message, mcp: {code, data}}</code>, as the server sent them.</li>
+  <li>A server is reached with the file's <code>api_key</code>, the owner's login or nothing. A server used with logins has a connection for each owner; any other, one for each tenant.</li>
+  <li>Subs says it takes URL elicitation, and passes its data through.</li>
+</ul>
+
+<h3>The default worker</h3>
+<ul>
+  <li>It lists only the config's usable servers. A server is usable if its <code>auth</code> is <code>api_key</code> or <code>none</code>, or <code>oauth</code> with a login. Any other is left out of the tools and the servers section, and the model is not told of it.</li>
+  <li>At the start of each request, it lists every server of the path that has a login now and no tools.</li>
+  <li>It never shows the model a link, or says a server is not connected.</li>
+</ul>
+
+<h3>Connections</h3>
+<ul>
+  <li><b>Learned from standards, not the file.</b> Whether a server uses OAuth, its issuer and scopes come from its OAuth Protected Resource Metadata (RFC 9728), which MCP's authorization spec requires; it is fetched once for each tenant and server, until the server's settings change. What it is called comes from its Server Card (SEP-2127). Subs names itself by a Client ID Metadata Document. The sign-in is OAuth 2.1 with PKCE and the <code>resource</code> parameter, through rmcp's <code>auth</code>.</li>
+  <li><b>Every server</b> is in <code>owner.connections</code>:
+<pre><code>"connections": {
+  "jira":   {"url": "https://jira.acme.internal/mcp", "auth": "api_key"},
+  "docs":   {"url": "https://docs.example.com/mcp", "auth": "none"},
+  "github": {"url": "https://api.githubcopilot.com/mcp/", "auth": "oauth",
+             "card": {"title": "GitHub", "description": "…", "icons": […], "websiteUrl": "…"},
+             "issuer": "https://github.com/login/oauth", "scopes_supported": ["repo", "read:org"],
+             "connect": "https://subs.example/connect/github?t=…",
+             "connected_at": "…", "refreshed_at": "…", "expires_at": "…", "last_used_at": "…",
+             "refreshable": true, "scopes": ["repo"], "scopes_wanted": ["repo", "workflow"],
+             "account": {"id": "12345", "name": "Ana", "email": "ana@acme.dev"}},
+  "gmail":  {"url": "…", "auth": "oauth", "connect": "…",
+             "connected_at": "…", "error": "invalid_grant", "error_at": "…", "error_description": "…"}
+}</code></pre>
+  </li>
+  <li><code>auth</code> is <code>api_key</code> when the file gives one, <code>oauth</code> when the server has the metadata, and <code>none</code> otherwise. <code>connect</code> is there exactly with <code>oauth</code>. The login's fields are there once the owner signs in; the error's, when it can no longer be refreshed. <code>scopes_wanted</code> is there when the server asked for more than was granted.</li>
+  <li><code>account</code> is there only when the token response holds an OpenID ID token whose <code>iss</code>, <code>aud</code> and <code>exp</code> check out: its <code>sub</code>, <code>name</code> and <code>email</code>. Subs asks for <code>openid</code> only when the server's metadata lists it. The ID token comes straight from the token endpoint over TLS, so its signature is not checked, as OpenID allows.</li>
+  <li><b>Whose account.</b> A key in the file is the deployment's, used by every session. A login is the owner's, used only by the owner's sessions. Nothing else picks an account. A channel's session is the channel's, so a person's login never reaches it.</li>
+  <li><b>Tokens</b> are kept for each tenant, owner and server, behind a <code>Tokens</code> trait; the host's is a table in its SQLite file, encrypted with a key from the environment. A token is never logged or returned by any API, and is sent only to its server's URL, which may not redirect. A connection never holds a token, a refresh token, an ID token or a client secret.</li>
+  <li><b>A <code>connect</code> link</b> is signed by subs, expires in 24 hours, and binds tenant, owner and server. Opening it starts a sign-in, used once and good for 10 minutes; the callback stores the token and sends the person to the server's <code>return_to</code>. Whoever opens it connects their own account to that owner, so an app shows it only to the person who should.</li>
+</ul>
+
+<h3>HTTP</h3>
+<pre><code>GET    /connect/{server}?t=…          the link: starts a sign-in
+GET    /oauth/callback                where the sign-in server sends the person back
+GET    /oauth/client.json             subs' client metadata
+GET    /connections                   the owner's connections
+DELETE /connections/{server}          signs out</code></pre>
+<ul>
+  <li>The CLI's <code>serve</code> takes <code>[access] key</code>, <code>public_url</code> and <code>return_to</code>. A request with the key and <code>Subs-Owner: ID</code> acts as that owner; with the key alone, as the tenant.</li>
+  <li><code>subs connect NAME</code> signs in through a callback on localhost.</li>
+</ul>
+
+<h3>Order</h3>
+<ol>
+  <li>MCP errors keep <code>code</code> and <code>data</code>; URL elicitation.</li>
+  <li><code>api_key</code> from env or file; <code>[access] key</code> and <code>Subs-Owner</code>.</li>
+  <li><code>owner.connections</code>, from resource metadata and Server Cards.</li>
+  <li>The token store, sign-in, refresh, links, the callback and client metadata.</li>
+  <li><code>/connections</code> and <code>subs connect</code>.</li>
+</ol>
 </div>
 
 <h2 id="dropped">What v2 drops</h2>
@@ -1175,7 +1284,6 @@ compact_at = 0.8</code></pre>
 <h2 id="open">Open questions</h2>
 <ol>
   <li>When a branch's current request fails, should the requests waiting in its queue fail too?</li>
-  <li>Cancelling a waiting request can still make its branch decide once for nothing. Worth fixing?</li>
-</ol>
+  <li>Cancelling a waiting request can still make its branch decide once for nothing. Worth fixing?</li></ol>
 </main>
 </div>

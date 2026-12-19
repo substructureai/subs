@@ -299,7 +299,7 @@ fn writing(max_output: u64) -> Profile {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_path_keeps_its_configs_limits_until_it_reads_its_agent_again() {
+async fn a_path_keeps_its_configs_limits_until_it_names_its_preset_again() {
     let answers = ["One.", "Two.", "Three.", "Four.", "Five.", "New."];
     let provider = serve(answers.map(cached).into()).await;
     let opus = "claude-opus-5-5";
@@ -325,9 +325,13 @@ async fn a_path_keeps_its_configs_limits_until_it_reads_its_agent_again() {
     ask("two", json!("Two?")).await;
     ask("low", json!({"config": {"effort": "low"}})).await;
     ask("three", json!("Three?")).await;
-    ask("sonnet", json!({"config": {"model": "claude-sonnet-5"}})).await;
+    ask(
+        "sonnet",
+        json!({"config": {"llm": "claude", "model": "claude-sonnet-5"}}),
+    )
+    .await;
     ask("four", json!("Four?")).await;
-    ask("read", json!({"config": {"agent": "default"}})).await;
+    ask("read", json!({"agent": "default"})).await;
     ask("five", json!("Five?")).await;
     let mut updates = turn_in(&host, "fresh", "default", json!("New?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -340,7 +344,7 @@ async fn a_path_keeps_its_configs_limits_until_it_reads_its_agent_again() {
     let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
     assert_eq!(max_tokens, [1000, 1000, 1000, 64_000, 2000, 2000]);
     assert_eq!(sent[3]["model"], "claude-sonnet-5");
-    assert_eq!(tools(&sent[3]), tools(&sent[0]));
+    assert_eq!(tools(&sent[3]), Vec::<&str>::new());
     assert_eq!(tools(&sent[4]), Vec::<&str>::new());
     assert_eq!(tools(&sent[5]), Vec::<&str>::new());
 }

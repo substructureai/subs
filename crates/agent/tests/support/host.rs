@@ -3,15 +3,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actor_host::{
-    Blobs, Caller, Executor, Executors, Host, Owner, Registry, SqliteBlobs, Update, Updates, router,
+    Blobs, Caller, Executor, Executors, Host, Owner, Registry, Run, SqliteBlobs, Update, Updates,
+    router,
 };
 use async_trait::async_trait;
 use axum::{Extension, Router};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Command, Event, Fork, NewCall, Outcome};
+use substructure::{Action, BRANCH, Command, Event, NewCall, Outcome};
 use substructure_agent::{
-    AgentExecutors, Catalog, MODEL, Message, Part, Toolbox, Worker, executors,
+    AgentExecutors, Catalog, Config, MCP, MODEL, Message, Part, Toolbox, Worker, executors, fold,
 };
 
 use super::provider::Answer;
@@ -64,12 +65,69 @@ struct Over(Executors, AgentExecutors);
 
 #[async_trait]
 impl Registry for Over {
+    /// An `mcp` executor over the usual one runs tool calls, not lists.
     async fn executor(&self, tenant: &str, kind: &str) -> Option<Arc<dyn Executor>> {
-        match self.0.get(kind) {
-            Some(executor) => Some(executor.clone()),
-            None => self.1.executor(tenant, kind).await,
+        let usual = self.1.executor(tenant, kind).await;
+        match (self.0.get(kind), usual) {
+            (Some(tools), Some(lists)) if kind == MCP => {
+                Some(Arc::new(Split(tools.clone(), lists)))
+            }
+            (Some(executor), _) => Some(executor.clone()),
+            (None, usual) => usual,
         }
     }
+
+    async fn enter(
+        &self,
+        tenant: &str,
+        empty: bool,
+        action: Action,
+    ) -> Result<Vec<Action>, String> {
+        self.1.enter(tenant, empty, action).await
+    }
+}
+
+/// Runs `mcp` tool calls on one executor, and requests on another.
+struct Split(Arc<dyn Executor>, Arc<dyn Executor>);
+
+#[async_trait]
+impl Executor for Split {
+    async fn run(&self, run: Run) -> Command {
+        match run.body.get("method") {
+            Some(_) => self.1.run(run).await,
+            None => self.0.run(run).await,
+        }
+    }
+}
+
+/// The config a session's path starts with when a request names preset
+/// `agent` of `catalog`, or why the request failed, or was refused.
+pub async fn started(catalog: Arc<dyn Catalog>, agent: &str) -> Result<Config, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), catalog);
+    host.own(SESSION, &owner()).await.unwrap();
+    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+    let start = Action::Send(NewCall {
+        id: "start".into(),
+        kind: BRANCH.into(),
+        branch: "main".into(),
+        body: json!({ "agent": agent }),
+        ..Default::default()
+    });
+    let entered = host.act(SESSION, &"main".into(), start).await;
+    entered.map_err(|refused| refused.to_string())?;
+    match closed(&mut updates, BRANCH).await {
+        (Outcome::Ok, _) => Ok(config_of(&host, SESSION).await),
+        (_, body) => Err(body.unwrap()["message"].as_str().unwrap().to_owned()),
+    }
+}
+
+/// The config of `main`'s path in `session`.
+pub async fn config_of(host: &Host, session: &str) -> Config {
+    let branch = host.branch(session, &"main".into()).await.unwrap();
+    let tip = branch.unwrap().tip.unwrap();
+    let path = host.path(session, &tip).await.unwrap();
+    fold(&path).unwrap().unwrap()
 }
 
 /// Puts `bytes` in the blobs in `dir`, as a file of type `mime` named
@@ -101,7 +159,7 @@ pub fn asking(text: &str, attached: Vec<Part>) -> Value {
     json!(message)
 }
 
-/// Starts `main` in `session` with `agent`, and sends it a turn.
+/// Starts `session` with a turn, `body`, of preset `agent`.
 pub async fn turn_in(host: &Arc<Host>, session: &str, agent: &str, body: Value) -> Updates {
     turn_as(host, &owner(), session, agent, body).await
 }
@@ -114,20 +172,45 @@ pub async fn turn_as(
     agent: &str,
     body: Value,
 ) -> Updates {
+    begin_as(host, owner, session, with_agent(agent, body)).await
+}
+
+/// Starts `session` with a turn, `body`, as it is.
+pub async fn begin(host: &Arc<Host>, session: &str, body: Value) -> Updates {
+    begin_as(host, &owner(), session, body).await
+}
+
+async fn begin_as(host: &Arc<Host>, owner: &Owner, session: &str, body: Value) -> Updates {
     host.own(session, owner).await.unwrap();
-    let fork = Action::Fork(Fork {
-        branch: "main".into(),
-        tip: None,
-        worker: agent.into(),
-    });
-    host.apply(session, &"main".into(), Command::Act(fork))
-        .await
-        .unwrap();
     let updates = host.subscribe(session, 0).await.unwrap();
     send(host, session, "turn", body).await;
     updates
 }
 
+/// `body`, a request, naming preset `agent`.
+pub fn with_agent(agent: &str, body: Value) -> Value {
+    let mut body = match body {
+        Value::String(text) => json!({ "text": text }),
+        body => body,
+    };
+    body["agent"] = json!(agent);
+    body
+}
+
+/// Why `body`, sent to `main` in `session` as a client does, is refused.
+pub async fn refused(host: &Arc<Host>, session: &str, body: Value) -> String {
+    let send = Action::Send(NewCall {
+        id: "refused".into(),
+        kind: BRANCH.into(),
+        branch: "main".into(),
+        body,
+        ..Default::default()
+    });
+    let refused = host.act(session, &"main".into(), send).await;
+    refused.unwrap_err().to_string()
+}
+
+/// Sends `body` to `main` as a client does.
 pub async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
     let send = Action::Send(NewCall {
         id: id.into(),
@@ -136,8 +219,7 @@ pub async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
         body,
         ..Default::default()
     });
-    let send = Command::Act(send);
-    host.apply(session, &"main".into(), send).await.unwrap();
+    host.act(session, &"main".into(), send).await.unwrap();
 }
 
 /// The messages on `main` in `session`, without its config nodes, and
@@ -179,7 +261,7 @@ pub async fn next(updates: &mut Updates) -> Update {
 }
 
 /// Waits for the next event `matches` picks something from.
-pub async fn until<T>(updates: &mut Updates, matches: impl Fn(Event) -> Option<T>) -> T {
+pub async fn until<T>(updates: &mut Updates, mut matches: impl FnMut(Event) -> Option<T>) -> T {
     loop {
         if let Update::Event { event, .. } = next(updates).await
             && let Some(found) = matches(*event)
@@ -189,15 +271,21 @@ pub async fn until<T>(updates: &mut Updates, matches: impl Fn(Event) -> Option<T
     }
 }
 
-/// Waits for the next call of `kind` to close.
+/// Waits for the next call of `kind` to close, passing over MCP requests,
+/// such as a server's list, which the default worker makes.
 pub async fn closed(updates: &mut Updates, kind: &str) -> (Outcome, Option<Value>) {
+    let mut requests = Vec::new();
     until(updates, |event| match event {
+        Event::CallOpened { call, body, .. } if body.get("method").is_some() => {
+            requests.push(call.id);
+            None
+        }
         Event::CallClosed {
             call,
             outcome,
             body,
             ..
-        } if call.kind == kind => Some((outcome, body)),
+        } if call.kind == kind && !requests.contains(&call.id) => Some((outcome, body)),
         _ => None,
     })
     .await

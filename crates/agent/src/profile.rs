@@ -7,38 +7,31 @@ use serde_json::Value;
 use crate::units::some_size;
 use crate::{Llm, Provider, Usage};
 
-/// What a model is, as far as it is known. It only describes it.
+/// What a model is, as far as it is known. It only describes it. Written,
+/// it names every field.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     /// Its context window, in tokens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub context: Option<u64>,
     /// The most tokens it writes in one answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub max_output: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub inputs: Option<Vec<Input>>,
     /// The largest image it takes, in bytes.
-    #[serde(
-        default,
-        deserialize_with = "some_size",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "some_size")]
     pub max_image: Option<u64>,
     /// The largest PDF it takes, in bytes.
-    #[serde(
-        default,
-        deserialize_with = "some_size",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "some_size")]
     pub max_pdf: Option<u64>,
     /// The cache TTLs it takes, such as `5m` and `1h`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub cache: Option<Vec<String>>,
     /// It takes `system` messages.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub system_messages: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub price: Option<Price>,
 }
 

@@ -7,8 +7,8 @@ use actor_host::{Host, Updates};
 use serde_json::{Value, json};
 use substructure::{BRANCH, Outcome};
 use substructure_agent::{
-    Agent, Config, Context, Error, Llm, McpServer, Message, ModelCall, Profile, Provider, Role,
-    Subagent, Target, render,
+    Agent, Config, Error, Llm, McpServer, Message, ModelCall, Profile, Provider, Role, Subagent,
+    Target, render,
 };
 use support::host::{
     SESSION, answer, ask, asking, attach, closed, host, model_closed, path, reply, send, text,
@@ -28,7 +28,7 @@ fn changing(url: &str, agents: Vec<(&str, Agent)>) -> Arc<Changing> {
 
 fn agent(system: &str) -> Agent {
     Agent {
-        system: system.into(),
+        system: Some(system.into()),
         effort: Some("high".into()),
         ..Agent::new("claude", OPUS)
     }
@@ -65,7 +65,7 @@ fn thoughts(request: &Value) -> Vec<&str> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_changed_in_the_catalog_reaches_a_path_that_asks_and_new_sessions() {
+async fn a_preset_changed_in_the_catalog_reaches_a_path_that_names_it_and_new_sessions() {
     let answers = ["One.", "Two.", "Three.", "New."].map(answer);
     let provider = serve(answers.into()).await;
     let catalog = changing(&provider.url, vec![("default", agent("First."))]);
@@ -73,7 +73,7 @@ async fn an_agent_changed_in_the_catalog_reaches_a_path_that_asks_and_new_sessio
     let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
     let edited = Agent {
-        model: "claude-sonnet-5".into(),
+        model: Some("claude-sonnet-5".into()),
         ..agent("Second.")
     };
     catalog
@@ -84,7 +84,7 @@ async fn an_agent_changed_in_the_catalog_reaches_a_path_that_asks_and_new_sessio
         .insert("default".into(), edited);
 
     ask(&host, &mut updates, "two", "Two?").await;
-    let read = json!({"config": {"agent": "default"}});
+    let read = json!({"agent": "default"});
     send(&host, SESSION, "read", read).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     ask(&host, &mut updates, "three", "Three?").await;
@@ -117,7 +117,7 @@ async fn a_config_change_replaces_only_the_fields_it_names() {
     let says = [says("T1", "One."), says("T2", "Two."), says("T3", "Three.")];
     let provider = serve(says.into()).await;
     let lead = Agent {
-        subagents: vec![forked("default")],
+        subagents: Some(vec![forked("default")]),
         ..agent("First.")
     };
     let catalog = changing(&provider.url, vec![("default", lead)]);
@@ -158,7 +158,7 @@ async fn configure(host: &Arc<Host>, updates: &mut Updates, id: &str, change: Va
 async fn a_change_of_deferred_tools_only_keeps_earlier_reasoning() {
     let provider = serve(vec![says("T1", "One."), says("T2", "Two.")]).await;
     let deferring = Agent {
-        defer: true,
+        defer: Some(true),
         ..agent("")
     };
     let catalog = changing(&provider.url, vec![("default", deferring)]);
@@ -194,7 +194,7 @@ async fn a_change_of_deferred_tools_only_keeps_earlier_reasoning() {
 async fn a_branch_keeps_its_rules_and_is_never_told_to_call_a_tool_it_is_not_offered() {
     let provider = serve(vec![answer("One."), answer("Two.")]).await;
     let agent = Agent {
-        system: "Hi.".into(),
+        system: Some("Hi.".into()),
         max_tokens: Some(1000),
         ..Agent::new("claude", "house-model")
     };
@@ -203,7 +203,7 @@ async fn a_branch_keeps_its_rules_and_is_never_told_to_call_a_tool_it_is_not_off
     let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
     let edited = Agent {
-        workers: [("default".to_owned(), json!({"max_inline": 10}))].into(),
+        max_inline: Some(10),
         ..agent
     };
     catalog
@@ -236,7 +236,7 @@ async fn a_branch_keeps_the_tools_an_mcp_server_had_and_a_gone_one_fails() {
     let before = mcp::serve_tools(vec!["keep".into(), "drop".into()]).await;
     let server = |url: String| McpServer::new(&url);
     let with_tools = Agent {
-        mcp: vec!["tools".into()],
+        mcp: Some(vec!["tools".into()]),
         ..agent("You use tools.")
     };
     let catalog = changing(&provider.url, vec![("default", with_tools)]);
@@ -260,25 +260,6 @@ async fn a_branch_keeps_the_tools_an_mcp_server_had_and_a_gone_one_fails() {
     assert!(result.error, "{result:?}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_of_another_agent_fails_the_agent_call() {
-    let provider = serve(vec![]).await;
-    let lead = Agent {
-        subagents: vec![forked("helper")],
-        ..agent("You lead.")
-    };
-    let agents = vec![("lead", lead), ("helper", agent("You help."))];
-    let dir = tempdir().unwrap();
-    let host = host(dir.path(), changing(&provider.url, agents));
-    let mut updates = turn_in(&host, SESSION, "lead", json!("One?")).await;
-
-    let (outcome, body) = closed(&mut updates, BRANCH).await;
-    assert_eq!(outcome, Outcome::Error);
-    let reason = body.unwrap()["message"].to_string();
-    assert!(reason.contains("lead forks helper"), "{reason}");
-    assert!(provider.sent().is_empty());
-}
-
 /// The catalog changes the agent's prompt and its model's limits between
 /// the caller's turns.
 #[tokio::test(flavor = "multi_thread")]
@@ -297,7 +278,7 @@ async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_config_and_reason
     let catalog = changing(&provider.url, vec![]);
     let set = |system: &str, max_output: u64| {
         let itself = Agent {
-            subagents: vec![forked("default")],
+            subagents: Some(vec![forked("default")]),
             ..agent(system)
         };
         let writing = Profile {
@@ -336,11 +317,13 @@ async fn delegate(host: &Arc<Host>, updates: &mut Updates) {
     }
 }
 
-fn forked(agent: &str) -> Subagent {
+/// Subagent `name`, a fork.
+fn forked(name: &str) -> Subagent {
     Subagent {
-        agent: agent.into(),
-        description: None,
-        context: Context::Fork,
+        name: name.into(),
+        description: "Works on a part.".into(),
+        agent: None,
+        config: None,
     }
 }
 

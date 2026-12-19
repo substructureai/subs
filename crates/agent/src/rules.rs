@@ -1,51 +1,10 @@
-use std::collections::BTreeMap;
-
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use substructure::{Action, Node, NodeId, Outcome};
 
-use crate::config;
-use crate::error::say;
-use crate::{Closed, Config, FILES, File, Input, Kind, Message, Part, Profile};
+use crate::{Closed, Config, FILES, File, Input, Kind, Message, Part};
 
 /// The most lines one `read_attachment` reads.
 const LINES: u64 = 2000;
-
-/// The default worker's settings: `[agent.NAME.default]`.
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorkerSettings {
-    max_inline: Option<u64>,
-    max_depth: Option<u64>,
-    compact_at: Option<f64>,
-}
-
-/// The default worker's `max_inline`, `max_depth` and `compact_at`, as
-/// `workers` sets them, on a model of `limits`. Text is sent whole up to
-/// `max_inline`, by default a tenth of the model's context at about 4
-/// bytes a token.
-pub fn rules(
-    workers: &BTreeMap<String, Value>,
-    limits: &Profile,
-) -> Result<(Option<u64>, u64, f64), String> {
-    let settings = workers.get("default").map(WorkerSettings::deserialize);
-    let settings = settings.transpose();
-    let WorkerSettings {
-        max_inline,
-        max_depth,
-        compact_at,
-    } = settings
-        .map_err(|e| format!("[default] {}", say(e)))?
-        .unwrap_or_default();
-    let compact_at = compact_at.unwrap_or(config::compact_at());
-    if !(compact_at > 0.0 && compact_at <= 1.0) {
-        let range = "a share of the context, above 0 and at most 1";
-        return Err(format!("[default] compact_at is {range}, not {compact_at}"));
-    }
-    let tenth = limits.context.map(|tokens| tokens / 10 * 4);
-    let max_depth = max_depth.unwrap_or(config::max_depth());
-    Ok((max_inline.or(tenth), max_depth, compact_at))
-}
 
 impl Config {
     /// Where the path `nodes` is compacted before the model is asked again,
@@ -53,8 +12,12 @@ impl Config {
     /// `compact_at` of the model's context and, if its first answer's are
     /// known and were too, at least a quarter of the context more than
     /// those; and after an `overflow`, at the last answer's parent, whose
-    /// request fit, if another answer comes before it.
+    /// request fit, if another answer comes before it. Never if
+    /// `compact_at` is 0.
     pub fn compacts(&self, nodes: &[Node], overflow: bool) -> Option<NodeId> {
+        if self.compact_at == 0.0 {
+            return None;
+        }
         let mut answers = nodes.iter().filter(|node| node.body["role"] == "assistant");
         let first = answers.next()?;
         let last = answers.next_back();
@@ -99,7 +62,7 @@ impl Config {
         };
         let fits = match Kind::of(file.mime) {
             _ if size == 0 => false,
-            Some(Kind::Text) => self.max_inline.is_none_or(|max| size <= max),
+            Some(Kind::Text) => self.inline_limit().is_none_or(|max| size <= max),
             Some(Kind::Image) => fits(Input::Image, self.limits.max_image),
             Some(Kind::Pdf) => fits(Input::Pdf, self.limits.max_pdf),
             None => false,

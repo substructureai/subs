@@ -1,20 +1,18 @@
 mod support;
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::json;
 
-use substructure_agent::{Agent, Catalog, Config, Manifest, McpExecutor, McpServer, Profile};
-use support::host::{MAX_TEXT_PART, blobs};
-use support::{manifest, mcp, read_agent};
-use tempfile::tempdir;
+use substructure_agent::{Agent, Config, Manifest, McpServer, Profile};
+use support::host::started;
+use support::{manifest, mcp};
 
 fn agent(mcp: &[&str]) -> Agent {
     Agent {
-        system: "You help.".into(),
-        mcp: mcp.iter().map(|name| name.to_string()).collect(),
+        system: Some("You help.".into()),
+        mcp: Some(mcp.iter().map(|name| name.to_string()).collect()),
         ..Agent::new("claude", "claude-opus-5-5")
     }
 }
@@ -37,14 +35,12 @@ fn opus() -> Manifest {
     manifest
 }
 
-/// The default worker's config of `agent`, with `manifest`'s blocks and
-/// servers.
-async fn config_of(manifest: &Manifest, agent: &Agent, dir: &Path) -> Result<Config, String> {
+/// The config a path of preset `agent` starts with, with `manifest`'s
+/// blocks and servers.
+async fn config_of(manifest: &Manifest, agent: &Agent) -> Result<Config, String> {
     let mut manifest = manifest.clone();
     manifest.agents.insert("default".into(), agent.clone());
-    let catalog: Arc<dyn Catalog> = Arc::new(manifest);
-    let mcp = McpExecutor::new(catalog.clone(), blobs(dir), MAX_TEXT_PART);
-    read_agent(catalog, Arc::new(mcp), "default").await
+    started(Arc::new(manifest), "default").await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -56,21 +52,20 @@ async fn an_agents_tools_are_kept_by_name_whatever_order_its_servers_are_in() {
         mcp: HashMap::from([("one".into(), server(one)), ("two".into(), server(two))]),
         ..claude()
     };
-    let dir = tempdir().unwrap();
 
     let (first, then) = (agent(&["one", "two"]), agent(&["two", "one"]));
-    let config = config_of(&manifest, &first, dir.path()).await.unwrap();
+    let config = config_of(&manifest, &first).await.unwrap();
     let names: Vec<&str> = config.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["a", "b", "c", "d"]);
-    let same = config_of(&manifest, &then, dir.path()).await.unwrap();
-    assert_eq!(json!(config).to_string(), json!(same).to_string());
+    let same = config_of(&manifest, &then).await.unwrap();
+    let sent = |config: &Config| json!([config.tools, config.servers]).to_string();
+    assert_eq!(sent(&config), sent(&same));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn max_tokens_is_the_models_most_unless_the_agent_says() {
-    let dir = tempdir().unwrap();
+async fn max_tokens_is_the_models_most_unless_the_preset_says() {
     let max_tokens = async |agent| {
-        let config = config_of(&opus(), &agent, dir.path()).await;
+        let config = config_of(&opus(), &agent).await;
         config.unwrap().max_tokens
     };
 
@@ -84,8 +79,7 @@ async fn max_tokens_is_the_models_most_unless_the_agent_says() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cache_ttl_the_model_does_not_take_is_refused() {
-    let dir = tempdir().unwrap();
-    let settings_of = async |agent: &Agent| config_of(&opus(), agent, dir.path()).await;
+    let settings_of = async |agent: &Agent| config_of(&opus(), agent).await;
     let caching = |ttl: &str| Agent {
         cache_ttl: Some(ttl.into()),
         ..agent(&[])

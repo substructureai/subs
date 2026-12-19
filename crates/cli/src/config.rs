@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use substructure_agent::{
-    Agent, BUILT_IN, Context, Llm, Manifest, McpServer, Provider, RemoteExecutor, RemoteWorker,
-    Secret, Subagent, size,
+    Agent, BUILT_IN, Config as AgentConfig, DEFAULT, Llm, Manifest, McpServer, Provider,
+    RemoteExecutor, RemoteWorker, Secret, size,
 };
 
 #[derive(Debug, Deserialize)]
@@ -43,13 +44,23 @@ fn max_blob() -> u64 {
     32 << 20
 }
 
-/// An agent, whose system text may be in a file. A table it has that is
-/// not one of its fields is a worker's settings.
-#[derive(Debug, Deserialize)]
+/// A preset, whose system text may be in a file.
+#[derive(Debug)]
 pub struct AgentBlock {
-    #[serde(flatten)]
     pub agent: Agent,
     pub system_file: Option<PathBuf>,
+}
+
+impl<'de> Deserialize<'de> for AgentBlock {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut table = toml::Table::deserialize(deserializer)?;
+        let system_file = table.remove("system_file").map(toml::Value::try_into);
+        let system_file = system_file.transpose().map_err(D::Error::custom)?;
+        let agent = toml::Value::Table(table)
+            .try_into()
+            .map_err(D::Error::custom)?;
+        Ok(Self { agent, system_file })
+    }
 }
 
 impl Config {
@@ -62,45 +73,63 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if it names an llm, mcp server, worker or subagent it does
-    /// not define, or gives an agent a forked subagent that is another
-    /// agent, or defines a remote executor of a built-in kind or a remote
-    /// worker named `default`, or gives an agent both `system` and
-    /// `system_file`, or a field that is not a table of a worker's settings.
+    /// Refused if a preset names an llm, mcp server, worker or agent it
+    /// does not define, or gives two subagents one name, or a subagent a
+    /// config with a field a config does not have, or has both `system`
+    /// and `system_file`; or it defines a remote executor of a built-in
+    /// kind or a remote worker named `default`.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
         for (name, AgentBlock { agent, system_file }) in &config.agent {
-            let mut workers = agent.workers.iter();
-            if let Some((field, _)) = workers.find(|(_, settings)| !settings.is_object()) {
-                bail!("agent {name} has an unknown field {field}");
+            if let Some(llm) = agent
+                .llm
+                .as_ref()
+                .filter(|llm| !config.llm.contains_key(*llm))
+            {
+                bail!("agent {name} uses llm {llm}, which is not defined");
             }
-            if !config.llm.contains_key(&agent.llm) {
-                bail!("agent {name} uses llm {}, which is not defined", agent.llm);
-            }
-            if let Some(mcp) = agent.mcp.iter().find(|mcp| !config.mcp.contains_key(*mcp)) {
+            let mut mcp = agent.mcp.iter().flatten();
+            if let Some(mcp) = mcp.find(|mcp| !config.mcp.contains_key(*mcp)) {
                 bail!("agent {name} uses mcp {mcp}, which is not defined");
             }
-            let mut subagents = agent.subagents.iter();
-            if let Some(subagent) = subagents.find(|sub| !config.agent.contains_key(&sub.agent)) {
-                bail!(
-                    "agent {name} uses subagent {}, which is not defined",
-                    subagent.agent
-                );
+            let subagents = agent.subagents.as_deref().unwrap_or_default();
+            for (at, subagent) in subagents.iter().enumerate() {
+                let sub = &subagent.name;
+                if subagents[..at].iter().any(|before| before.name == *sub) {
+                    bail!("agent {name} has two subagents named {sub}");
+                }
+                if let Some(agent) = &subagent.agent
+                    && !config.agent.contains_key(agent)
+                {
+                    bail!("agent {name} uses agent {agent}, which is not defined");
+                }
+                if let Some(patch) = &subagent.config {
+                    if !patch.is_object() {
+                        bail!("agent {name}'s subagent {sub} has a config that is not a table");
+                    }
+                    if let Some(field) = AgentConfig::unknown_field(patch) {
+                        bail!("agent {name}'s subagent {sub} has a config with no field {field}");
+                    }
+                }
             }
-            let forks = |sub: &&Subagent| sub.context == Context::Fork && sub.agent != *name;
-            if let Some(fork) = agent.subagents.iter().find(forks) {
-                bail!(
-                    "agent {name} forks {}: a fork keeps {name}'s config",
-                    fork.agent
-                );
+            if let Some(compaction) = &agent.compaction {
+                let compaction = serde_json::Value::Object(compaction.clone());
+                if let Some(field) = AgentConfig::unknown_field(&compaction) {
+                    bail!("agent {name}'s compaction has no field {field}");
+                }
+                if let Some(llm) = compaction["llm"].as_str()
+                    && !config.llm.contains_key(llm)
+                {
+                    bail!("agent {name}'s compaction uses llm {llm}, which is not defined");
+                }
             }
-            if agent.worker != "default" && !config.worker.contains_key(&agent.worker) {
-                bail!(
-                    "agent {name} uses worker {}, which is not defined",
-                    agent.worker
-                );
+            if let Some(worker) = &agent.worker
+                && worker != DEFAULT
+                && !config.worker.contains_key(worker)
+            {
+                bail!("agent {name} uses worker {worker}, which is not defined");
             }
-            if system_file.is_some() && !agent.system.is_empty() {
+            if system_file.is_some() && agent.system.is_some() {
                 bail!("agent {name} has both system and system_file");
             }
         }
@@ -111,7 +140,7 @@ impl Config {
         {
             bail!("executor {kind} is built in, so it can't be remote");
         }
-        if config.worker.contains_key("default") {
+        if config.worker.contains_key(DEFAULT) {
             bail!("worker default is built in, so it can't be remote");
         }
         Ok(config)
@@ -145,8 +174,9 @@ impl Config {
             let mut agent = agent.clone();
             if let Some(file) = system_file {
                 let path = self.dir.join(file);
-                agent.system = std::fs::read_to_string(&path)
+                let system = std::fs::read_to_string(&path)
                     .with_context(|| format!("could not read {}", path.display()))?;
+                agent.system = Some(system);
             }
             manifest.agents.insert(name.clone(), agent);
         }

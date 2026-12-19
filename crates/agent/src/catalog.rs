@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::profile;
 use crate::units::{duration, strict};
@@ -23,59 +23,53 @@ pub trait Catalog: Send + Sync {
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String>;
 }
 
-/// An agent: its model and what it may use. Any other field is one
-/// worker's settings, by the worker's name, which only that worker reads.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A preset, `[agent.NAME]`: defaults for a config, which a request names
+/// as its `agent`. Each field is a [`Config`](crate::Config)'s, and only
+/// those given are set.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Agent {
-    /// The model block it runs on.
-    pub llm: String,
-    pub model: String,
-    /// What other agents' models are told of it.
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    #[serde(default)]
-    pub system: String,
-    /// The most tokens it writes in one answer, if not the model's most.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
-    /// The cache TTL it asks for, one its model takes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<String>,
-    /// The MCP servers whose tools it has.
-    #[serde(default)]
-    pub mcp: Vec<String>,
-    /// Its MCP servers' tools are not sent until a search finds them.
-    #[serde(default)]
-    pub defer: bool,
-    /// The agents it may call.
-    #[serde(default, deserialize_with = "strict")]
-    pub subagents: Vec<Subagent>,
-    /// The worker that decides for it: `default`, or a remote worker.
-    #[serde(default = "default")]
-    pub worker: String,
-    /// Each worker's settings, by its name, such as `default`.
-    #[serde(flatten)]
-    pub workers: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_inline: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<Map<String, Value>>,
+    #[serde(
+        default,
+        deserialize_with = "strict",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub subagents: Option<Vec<Subagent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
 }
 
 impl Agent {
-    /// An agent on `model` of model block `llm`, with the usual settings.
+    /// A preset of `model` on model block `llm`.
     pub fn new(llm: &str, model: &str) -> Self {
         Self {
-            llm: llm.into(),
-            model: model.into(),
-            description: None,
-            effort: None,
-            system: String::new(),
-            max_tokens: None,
-            cache_ttl: None,
-            mcp: Vec::new(),
-            defer: false,
-            subagents: Vec::new(),
-            worker: default(),
-            workers: BTreeMap::new(),
+            llm: Some(llm.into()),
+            model: Some(model.into()),
+            ..Self::default()
         }
     }
 }
@@ -108,10 +102,6 @@ pub struct Llm {
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]
     pub key: Secret,
-}
-
-fn default() -> String {
-    "default".into()
 }
 
 fn retries() -> u32 {

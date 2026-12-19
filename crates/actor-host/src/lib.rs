@@ -21,7 +21,7 @@ mod timer;
 
 pub use blobs::{Blob, BlobError, Blobs, SqliteBlobs};
 pub use executor::{Executor, Executors, Registry, Run};
-pub use host::{Error, Host};
+pub use host::{ActError, Error, Host};
 pub use http::router;
 pub use owner::{Caller, Owner};
 pub use store::{Database, SessionStore, StoreError};

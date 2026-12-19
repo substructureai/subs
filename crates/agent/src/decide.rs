@@ -9,11 +9,11 @@ use tokio::time::Instant;
 
 use crate::error::say;
 use crate::remote::Client;
-use crate::{Catalog, command};
+use crate::{Catalog, DEFAULT, command, enter};
 
-/// Runs each decision on the worker its branch's agent names: `default`,
-/// or a remote worker as the catalog has it now. A branch whose agent the
-/// catalog has not is the default worker's to refuse.
+/// Runs each decision on the worker its branch names: `default`, or a
+/// remote worker as the catalog has it now. The actions decided enter as
+/// [`enter`] has them; refused, the decision fails.
 pub struct DecideExecutor {
     pub default: Arc<dyn Executor>,
     pub catalog: Arc<dyn Catalog>,
@@ -38,15 +38,11 @@ impl DecideExecutor {
         let decision: Decision = serde_json::from_value(run.body.clone()).map_err(say)?;
         let branch = run.host.branch(&run.session, &decision.branch).await;
         let branch = branch.map_err(say)?.ok_or("the branch is gone")?;
-        let tenant = &run.owner.tenant;
-        let Some(agent) = self.catalog.agent(tenant, &branch.worker).await? else {
-            return Ok(None);
-        };
-        if agent.worker == "default" {
+        let name = branch.worker;
+        if name == DEFAULT {
             return Ok(None);
         }
-        let name = agent.worker;
-        let remote = self.catalog.worker(tenant, &name).await?;
+        let remote = self.catalog.worker(&run.owner.tenant, &name).await?;
         let remote = remote.ok_or_else(|| format!("no worker is named {name}"))?;
         let deadline = Instant::now() + remote.timeout;
         let events = run.host.events(
@@ -93,9 +89,25 @@ impl DecideExecutor {
 #[async_trait]
 impl Executor for DecideExecutor {
     async fn run(&self, run: Run) -> Command {
-        match self.ask(&run).await {
+        let decided = match self.ask(&run).await {
             Ok(Some(decided)) => decided,
-            Ok(None) => self.default.run(run).await,
+            Ok(None) => self.default.run(run.clone()).await,
+            Err(reason) => return command(&run, Err(reason)),
+        };
+        let Command::Decide {
+            call,
+            actions,
+            state,
+        } = decided
+        else {
+            return decided;
+        };
+        match enter(&*self.catalog, &run.owner.tenant, actions).await {
+            Ok(actions) => Command::Decide {
+                call,
+                actions,
+                state,
+            },
             Err(reason) => command(&run, Err(reason)),
         }
     }

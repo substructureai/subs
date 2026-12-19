@@ -22,6 +22,16 @@ use crate::{Database, Owner, Registry, Run, StoreError, Update, Updates};
 
 pub type Error = substructure::Error<StoreError>;
 
+/// Why an action from outside wrote nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum ActError {
+    /// The registry did not let it enter.
+    #[error("{0}")]
+    Entry(String),
+    #[error(transparent)]
+    Apply(#[from] Error),
+}
+
 /// Runs every session in one database, until its tokio runtime shuts down.
 pub struct Host {
     path: PathBuf,
@@ -68,6 +78,15 @@ impl Host {
         branch: &BranchName,
         command: Command,
     ) -> Result<Vec<Event>, Error> {
+        self.apply_all(session, branch, vec![command]).await
+    }
+
+    async fn apply_all(
+        self: &Arc<Self>,
+        session: &str,
+        branch: &BranchName,
+        commands: Vec<Command>,
+    ) -> Result<Vec<Event>, Error> {
         let db = self.db.clone().lock_owned().await;
         let host = self.clone();
         let session = session.to_owned();
@@ -78,7 +97,7 @@ impl Host {
             }
             let mut actor = Actor::open(db.session(&session)).map_err(Error::Store)?;
             let at = actor.head();
-            let events = actor.apply(Time::now(), &branch, command)?;
+            let events = actor.apply_all(Time::now(), &branch, commands)?;
             let mut subscribers = host.subscribers();
             for update in numbered(at, events.iter().cloned()) {
                 subscribers.publish(&session, update);
@@ -90,6 +109,26 @@ impl Host {
             Ok(events)
         };
         blocking(&self.runtime, apply).await.map_err(Error::Store)?
+    }
+
+    /// Applies `action`, from outside, to `session`, which must be
+    /// someone's, as the registry lets it enter: the actions it becomes,
+    /// in order, as one.
+    pub async fn act(
+        self: &Arc<Self>,
+        session: &str,
+        branch: &BranchName,
+        action: Action,
+    ) -> Result<Vec<Event>, ActError> {
+        let owner = self.owner(session).await.map_err(Error::Store)?;
+        let owner = owner.ok_or_else(|| Error::Store(StoreError::Unowned(session.to_owned())))?;
+        let empty = self.head(session).await.map_err(Error::Store)? == 0;
+        let entered = self.executors.enter(&owner.tenant, empty, action).await;
+        let commands = entered
+            .map_err(ActError::Entry)?
+            .into_iter()
+            .map(Command::Act);
+        Ok(self.apply_all(session, branch, commands.collect()).await?)
     }
 
     /// Makes `session` `owner`'s, unless it is someone's already.

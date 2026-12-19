@@ -1,156 +1,150 @@
 use actor_host::{Executor, Run};
 use async_trait::async_trait;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use substructure::Command;
+use serde_json::{Map, Value, json};
+use substructure::{Command, Outcome};
 
 use crate::error::say;
+use crate::mcp::mcp_tools;
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, CLIENT, Config, Message, ModelCall, Role, SUMMARISE, Tool, Toolbox, Turn, command,
-    compacted, fold, path, summarise, summarises, user,
+    Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Role, SUMMARISE, TOOLS_LIST, Tool,
+    Toolbox, Turn, call_tool, command, compacted, fold, path, read_attachment, subagent_tool,
+    tool_search, user,
 };
+
+/// Why a request on a path with no config fails.
+const NO_CONFIG: &str = "a path with no config starts with an agent or a config";
+
+/// The fields of a config its tools are made from. A request whose
+/// `config` names one lists its servers again.
+const TOOLED: [&str; 8] = [
+    "tools",
+    "deferred",
+    "mcp",
+    "defer",
+    "limits",
+    "max_inline",
+    "subagents",
+    "max_depth",
+];
 
 /// What the summary of a path cut short by an overflow says of the rest.
 const LEFT_OUT: &str = "It leaves out the last steps, which made the conversation too long \
     for the model.";
 
 /// The default worker. Each decision runs with the config of its branch's
-/// path. A path with none, a new session's or a fresh subagent's, starts
-/// with its branch's agent's, read with an `agent` call; a forked one has
-/// its caller's. Nothing else reads an agent but a `config` request that
-/// names one, or a model, so a catalog edit or an MCP server's new tools
-/// reach a path only when asked. It keeps no branch state: all it decides
-/// from is on the path.
+/// path. A request with a `config`, as its entry made it, appends it as a
+/// patch; if it names a field the tools are made from, first it lists the
+/// tools of each of the config's MCP servers with `mcp` calls, all at
+/// once, and then also appends an update of `tools`, `deferred` and
+/// `servers` from them. Then it is a turn if it has a message, and
+/// otherwise finishes with the patch. A request whose `depth` the path's
+/// config has not, a subagent's, appends it. Nothing else changes a path's
+/// config, so a catalog edit or an MCP server's new tools reach a path only
+/// when asked. It keeps no branch state: all it decides from is on the
+/// path.
 pub struct Worker(pub Toolbox);
 
 impl Worker {
-    /// A request with a `config` body changes the path's config, one with
-    /// a `compact` body asks for a summary, and any other is a turn.
+    /// A request runs with its config, as [`Worker::config`] has it, as a
+    /// turn, or if it has no message, finishes with its config. Refused if
+    /// the config is.
     pub async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
-        if turn.request.as_ref().is_some_and(summarises) {
-            return Ok(summarise(&turn));
-        }
         let mut actions = Actions::new(&turn);
-        if let Some(request) = &turn.request {
-            if let Some(change) = request.get("config") {
-                if let Err(reason) = self.change(&turn, &mut actions, change) {
-                    actions.fail(reason);
-                }
-            } else if let Some(config) = self.config(&turn, &mut actions)? {
+        let Some(request) = &turn.request else {
+            return Ok(actions);
+        };
+        let message = match user(request) {
+            Ok(message) => message,
+            Err(reason) => {
+                actions.fail(reason);
+                return Ok(actions);
+            }
+        };
+        match self.config(&turn, &mut actions)? {
+            Some(config) if message.is_some() => {
                 self.turn(run, &turn, &mut actions, &config).await?
             }
+            Some(_) => actions.finish(&request["config"])?,
+            None => {}
         }
         Ok(actions)
     }
 
-    /// The config of the turn's path; with none, its branch's agent's at
-    /// the request's `depth`, or 0, read with an `agent` call and appended
-    /// whole. A request whose `depth` the path's config does not have, a
-    /// forked subagent's, appends it as an update. None while it is read.
+    /// The config the turn's request runs with: the path's, or before its
+    /// model is first asked, the path's with the request's `config` and
+    /// `depth` over it, appended as a patch. A request whose `config` names
+    /// a field the tools are made from first lists each of its MCP
+    /// servers' tools, and is none until every list has closed; then it
+    /// appends the patch and the update the lists make, at once. A server whose list failed is left out.
+    ///
+    /// Refused, with nothing appended, if the path has no config and the
+    /// request gives none, or the patch makes no config, or a tool it
+    /// gives is not a client's, or it fails [`Config::check`], or two
+    /// tools have one name.
     pub fn config(&self, turn: &Turn, actions: &mut Actions) -> Result<Option<Config>, String> {
-        let depth = turn.request.as_ref().and_then(|r| r["depth"].as_u64());
-        if let Some(mut config) = fold(&turn.nodes)? {
-            if let Some(depth) = depth.filter(|depth| *depth != config.depth) {
-                actions.config(json!({ "depth": depth }), false)?;
-                config.depth = depth;
-            }
-            return Ok(Some(config));
-        }
-        let read = json!({"agent": turn.branch.worker, "depth": depth.unwrap_or(0)});
-        let Some(config) = self.0.read_agent(turn, actions, read)? else {
-            return Ok(None);
-        };
-        actions.config(&config, true)?;
-        Ok(Some(config))
-    }
-
-    /// Proposes what the `config` request `change` asks, and finishes it.
-    /// An agent it names is read at the path's depth with an `agent` call, and
-    /// appended whole, as is the branch's agent's on a path with no config;
-    /// the rest is an update of the path's config. An `llm` or `model` is
-    /// read for the path's agent, and the update takes the `limits` and
-    /// `max_tokens` read with them, unless it asks `max_tokens`. Its `tools`
-    /// and `deferred` are a client's, and replace the client's in each.
-    /// Refused, with nothing appended, if it is not an object, asks
-    /// `limits`, or a tool that is not a client's, or merged is not a
-    /// config, or asks more `max_tokens` than the model writes.
-    pub fn change(&self, turn: &Turn, actions: &mut Actions, change: &Value) -> Result<(), String> {
-        let mut update = change.as_object().cloned().ok_or("a config is an object")?;
-        let named = match update.remove("agent") {
-            Some(Value::String(name)) => Some(name),
-            Some(_) => return Err("agent is an agent's name".into()),
-            None => None,
-        };
-        if update.contains_key("limits") {
-            return Err("limits are the model's, read with it".into());
-        }
         let path = fold(&turn.nodes)?;
-        let depth = path.as_ref().map_or(0, |path| path.depth);
-        let name = named.as_deref().unwrap_or(&turn.branch.worker);
-        let mut read = json!({"agent": name, "depth": depth});
-        for key in ["llm", "model"] {
-            match update.get(key) {
-                Some(Value::String(asked)) => read[key] = json!(asked),
-                Some(_) => return Err(format!("{key} is a name")),
-                None => {}
-            }
-        }
-        let asked = |key: &str| match update.get(key) {
-            Some(tools) => Vec::<Tool>::deserialize(tools).map(Some).map_err(say),
-            None => Ok(None),
+        let Some(request) = turn.request.as_ref() else {
+            return Ok(path);
         };
-        let (tools, deferred) = (asked("tools")?, asked("deferred")?);
-        let theirs = |tool: &&Tool| tool.kind == CLIENT && tool.server.is_none();
-        if let Some(tool) = tools.iter().chain(&deferred).flatten().find(|t| !theirs(t)) {
-            return Err(format!("tool {} is not a client's", tool.name));
+        if turn.model_asked() || turn.compacted() {
+            return path.ok_or(NO_CONFIG.into()).map(Some);
         }
-        let switch = update.contains_key("llm") || update.contains_key("model");
-        let (full, base) = match path {
-            Some(path) if named.is_none() && !switch => (false, path),
-            path => {
-                let Some(config) = self.0.read_agent(turn, actions, read)? else {
-                    return Ok(());
-                };
-                match path {
-                    Some(path) if named.is_none() => {
-                        let read = serde_json::to_value(&config).map_err(say)?;
-                        for key in ["llm", "model", "limits", "max_tokens"] {
-                            if key != "max_tokens" || !update.contains_key(key) {
-                                update.insert(key.into(), read[key].clone());
-                            }
-                        }
-                        (false, path)
-                    }
-                    _ => {
-                        update.remove("llm");
-                        update.remove("model");
-                        (true, config)
-                    }
-                }
-            }
+        let mut patch = match request.get("config") {
+            Some(Value::Object(patch)) => patch.clone(),
+            Some(_) => return Err("a config is an object".into()),
+            None => Map::new(),
         };
-        let offered = clients(base.clone(), tools, deferred)?;
-        for (key, offered) in [("tools", offered.tools), ("deferred", offered.deferred)] {
-            if update.contains_key(key) {
-                update.insert(key.into(), serde_json::to_value(offered).map_err(say)?);
+        let theirs = |tool: &Tool| tool.kind == CLIENT && tool.server.is_none();
+        for key in ["tools", "deferred"] {
+            let tools = patch.get(key).map(Vec::<Tool>::deserialize).transpose();
+            if let Some(tool) = tools.map_err(say)?.iter().flatten().find(|t| !theirs(t)) {
+                return Err(format!("tool {} is not a client's", tool.name));
             }
         }
-        let changed = base.merge(&update)?;
-        if let (Some(asked), Some(most)) = (changed.max_tokens, changed.limits.max_output)
-            && asked > most
-        {
-            let model = &changed.model;
-            return Err(format!("{model} writes at most {most} tokens, not {asked}"));
+        let patched = |patch: &Map<String, Value>| match &path {
+            Some(path) => path.patch(&Value::Object(patch.clone())),
+            None if patch.is_empty() => Err(NO_CONFIG.into()),
+            None => Config::from_patch(&Value::Object(patch.clone())),
+        };
+        let mut config = patched(&patch)?;
+        let depth = request["depth"].as_u64();
+        if let Some(depth) = depth.filter(|depth| *depth != config.depth) {
+            patch.insert("depth".into(), json!(depth));
+            config = patched(&patch)?;
         }
-        if full {
-            actions.config(&base, true)?;
+        config.check()?;
+        let given = request.get("config").and_then(Value::as_object);
+        let listing = given.is_some_and(|given| TOOLED.iter().any(|key| given.contains_key(*key)));
+        let calls = turn.calls().iter();
+        let made = calls.filter(|(call, body)| lists_tools(&call.kind, body));
+        let made = made.count();
+        let listed = turn.finished.iter();
+        let listed = listed.filter(|closed| lists_tools(&closed.call.kind, &closed.body));
+        let listed: Vec<&Closed> = listed.collect();
+        let mut servers = config.mcp.clone();
+        servers.sort();
+        servers.dedup();
+        if listing && made == 0 && !servers.is_empty() {
+            for server in servers {
+                actions.call(MCP, json!({"server": server, "method": TOOLS_LIST}));
+            }
+            return Ok(None);
         }
-        if !update.is_empty() {
-            actions.config(&update, false)?;
+        if listed.len() < made {
+            return Ok(None);
         }
-        actions.finish(update)
+        let update = listing.then(|| update(&config, &listed)).transpose()?;
+        if !patch.is_empty() {
+            actions.config(&patch)?;
+        }
+        if let Some((update, updated)) = update {
+            actions.config(&update)?;
+            config = updated;
+        }
+        Ok(Some(config))
     }
 
     /// Appends the request and asks the model; appends each tool result
@@ -191,18 +185,18 @@ impl Worker {
                 actions.append(&Message::failed(id, ended))?;
             }
             match user(request) {
-                Ok(message) => actions.append(&attach(message).await?)?,
+                Ok(Some(message)) => actions.append(&attach(message).await?)?,
+                Ok(None) => {}
                 Err(reason) => actions.fail(reason),
             }
         }
-        let agent = &turn.branch.worker;
         for closed in &turn.closed {
             match (closed.answer(), closed.summary(), tool_result(closed)) {
                 (Some(Ok(answer)), ..) => self.0.follow(tenant, actions, &answer, config).await?,
                 (Some(Err(reason)), ..) if closed.overflowed() => {
                     let nodes = actions.nodes(run, turn).await?;
                     match config.compacts(&nodes, true) {
-                        Some(at) => actions.compact(agent, call, SUMMARISE, Some(at))?,
+                        Some(at) => actions.compact(SUMMARISE, at, config),
                         None => actions.fail(reason),
                     }
                 }
@@ -218,7 +212,7 @@ impl Worker {
                         .0
                         .attach(tenant, summary, |file| Some(config.name(file)));
                     actions.reset(None);
-                    actions.config(config, true)?;
+                    actions.config(config)?;
                     actions.append(&summary.await?)?;
                     if let Some(last) = last {
                         actions.append(&last)?;
@@ -241,7 +235,7 @@ impl Worker {
             match (answer, config.compacts(&nodes, false)) {
                 (Some(_), _) if actions.waits() => {}
                 (Some(answer), _) if answer.tool_calls().is_empty() => actions.finish(answer)?,
-                (_, Some(at)) => actions.compact(agent, call, SUMMARISE, Some(at))?,
+                (_, Some(at)) => actions.compact(SUMMARISE, at, config),
                 _ => actions.ask_model(call)?,
             }
         }
@@ -250,27 +244,72 @@ impl Worker {
     }
 }
 
-/// `config` with its client tools replaced by `tools`, if given, and its
-/// deferred ones by `deferred`. Refused if two tools have one name.
-fn clients(
-    mut config: Config,
-    tools: Option<Vec<Tool>>,
-    deferred: Option<Vec<Tool>>,
-) -> Result<Config, String> {
-    let theirs = |tool: &Tool| tool.kind == CLIENT;
-    if tools.is_some() {
-        config.tools.retain(|tool| !theirs(tool));
-    }
-    if deferred.is_some() {
-        config.deferred.retain(|tool| !theirs(tool));
-    }
-    for (asked, defer) in [(tools, false), (deferred, true)] {
-        for tool in asked.into_iter().flatten() {
-            config.offer(tool, defer)?;
+/// The update of `config`'s `tools`, `deferred` and `servers` that
+/// `listed`, its servers' closed `tools/list` calls, make, and `config`
+/// with it. It keeps a client's tools, adds each listed server's,
+/// deferred if `config` defers, and the section saying what each server
+/// is for, and offers `read_attachment` if text has a limit, below
+/// `max_depth` the `subagent` tool, and with any deferred, `tool_search`
+/// and `call_tool`, all kept by name. Refused if two tools have one name.
+fn update(config: &Config, listed: &[&Closed]) -> Result<(Value, Config), String> {
+    let theirs = |tools: &[Tool]| {
+        let tools = tools.iter().filter(|tool| tool.kind == CLIENT);
+        tools.cloned().collect()
+    };
+    let mut offered = Config {
+        tools: theirs(&config.tools),
+        deferred: theirs(&config.deferred),
+        ..config.clone()
+    };
+    let mut listed = listed.to_vec();
+    listed.sort_by_key(|closed| closed.body["server"].as_str().map(str::to_owned));
+    let mut about = Vec::new();
+    for closed in listed
+        .into_iter()
+        .filter(|closed| closed.outcome == Outcome::Ok)
+    {
+        let server = closed.body["server"].as_str().unwrap_or_default();
+        let tools = match mcp_tools(server, &closed.result) {
+            Ok(tools) => tools,
+            Err(error) => {
+                tracing::warn!(%error, server, "left out a server whose list is not MCP's");
+                continue;
+            }
+        };
+        for tool in tools {
+            offered.offer(tool, config.defer)?;
         }
+        let said = |key: &str| closed.result[key].as_str().map(str::to_owned);
+        let said = said("description").or(said("instructions"));
+        about.extend(said.map(|said| format!("- {server}: {}", said.trim())));
     }
-    config.sort_tools();
-    Ok(config)
+    if offered.inline_limit().is_some() {
+        offered.offer(read_attachment(), false)?;
+    }
+    if let Some(tool) = subagent_tool(&config.subagents).filter(|_| config.depth < config.max_depth)
+    {
+        offered.offer(tool, false)?;
+    }
+    if !offered.deferred.is_empty() {
+        offered.offer(tool_search(), false)?;
+        offered.offer(call_tool(), false)?;
+    }
+    offered.sort_tools();
+    offered.servers = match about.is_empty() {
+        true => String::new(),
+        false => format!("MCP servers:\n{}", about.join("\n")),
+    };
+    let update = json!({
+        "tools": offered.tools,
+        "deferred": offered.deferred,
+        "servers": offered.servers,
+    });
+    Ok((update, offered))
+}
+
+/// A call of `kind` with `body` lists an MCP server's tools.
+fn lists_tools(kind: &str, body: &Value) -> bool {
+    kind == MCP && body["method"] == TOOLS_LIST
 }
 
 #[async_trait]

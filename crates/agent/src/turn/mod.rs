@@ -13,7 +13,7 @@ use crate::{CONTEXT_OVERFLOW, MODEL, Message, Part, Role, Usage};
 /// What a decision is about: its branch, its request, and the calls under
 /// the request that closed in the decision's range.
 pub struct Turn {
-    /// The branch as it is now. Its `worker` names the agent.
+    /// The branch as it is now.
     pub branch: Branch,
     /// The request's body, once it has opened.
     pub request: Option<Value>,
@@ -24,6 +24,9 @@ pub struct Turn {
     /// if it was made after the branch was last reset.
     /// Each is new to this decision.
     pub closed: Vec<Closed>,
+    /// Every call under the request that has closed, in order, but
+    /// background subagents'.
+    pub finished: Vec<Closed>,
     /// The background subagent calls under the request that closed, whose
     /// answers no node appended under it names: see [`background`].
     pub pending: Vec<Closed>,
@@ -40,6 +43,7 @@ pub struct Turn {
 }
 
 /// A call under the request that closed.
+#[derive(Clone)]
 pub struct Closed {
     pub call: Call,
     /// What it was made with.
@@ -96,6 +100,7 @@ impl Turn {
             branch,
             request: None,
             closed: Vec::new(),
+            finished: Vec::new(),
             pending: Vec::new(),
             unanswered: Vec::new(),
             nodes: Vec::new(),
@@ -133,18 +138,21 @@ impl Turn {
                     let made = turn.made.iter().find(|(made, _)| made.id == call.id);
                     let made = made.map_or(Value::Null, |(_, body)| body.clone());
                     let own = by.as_ref().is_some_and(|by| turn.decisions.contains(by));
-                    let into = match background(&call.kind, &made) {
-                        true => &mut turn.pending,
-                        false if is_new && !own => &mut turn.closed,
-                        false => continue,
-                    };
-                    into.push(Closed {
+                    let closed = Closed {
                         call: call.clone(),
                         body: made,
                         outcome: *outcome,
                         result: body.clone().unwrap_or_else(|| outcome.as_str().into()),
                         attributes: attributes.clone(),
-                    });
+                    };
+                    if background(&call.kind, &closed.body) {
+                        turn.pending.push(closed);
+                        continue;
+                    }
+                    if is_new && !own {
+                        turn.closed.push(closed.clone());
+                    }
+                    turn.finished.push(closed);
                 }
                 Event::NodeAppended { node, branch, .. } if branch == &turn.branch.name => {
                     heard.extend(node.body["call_id"].as_str().map(str::to_owned))
@@ -175,6 +183,11 @@ impl Turn {
         self.made.iter().any(|(call, _)| call.kind == kind)
     }
 
+    /// The calls made under the request, with their bodies, in order.
+    pub fn calls(&self) -> &[(Call, Value)] {
+        &self.made
+    }
+
     /// The model has been asked for this request.
     pub fn model_asked(&self) -> bool {
         self.made(MODEL)
@@ -182,7 +195,7 @@ impl Turn {
 
     /// A summary has been asked for, to compact the branch.
     pub fn compacted(&self) -> bool {
-        self.made.iter().any(|(_, body)| summarises(body))
+        self.made.iter().any(|(call, body)| summarises(call, body))
     }
 
     /// How many calls under the request are open: those it waits for,
@@ -249,15 +262,21 @@ impl Closed {
         self.call.kind == MODEL && self.result["code"] == CONTEXT_OVERFLOW
     }
 
-    /// A summary's text, or why there is none. None for any other call.
+    /// A summary's text, as [`Actions::compact`] asks for one, or why
+    /// there is none: the request failed, or its answer has no text. None
+    /// for any other call.
     pub fn summary(&self) -> Option<Result<String, String>> {
-        if !summarises(&self.body) {
+        if !summarises(&self.call, &self.body) {
             return None;
         }
         if self.outcome != Outcome::Ok {
             return Some(Err(self.reason()));
         }
-        Some(Ok(said(&self.result)))
+        let summary = said(&self.result);
+        if summary.trim().is_empty() {
+            return Some(Err("the summary has no text".into()));
+        }
+        Some(Ok(summary))
     }
 
     /// A tool call's result, answering the `tool_call_id` it was made
@@ -285,9 +304,11 @@ impl Closed {
     }
 }
 
-/// A request body that asks for a summary.
-pub fn summarises(body: &Value) -> bool {
-    body["compact"] == true
+/// A call under a request asks for a summary: a `branch` call that
+/// answers no tool call and is not a background subagent's, which only
+/// [`Actions::compact`] makes.
+fn summarises(call: &Call, body: &Value) -> bool {
+    call.kind == BRANCH && body.get("tool_call_id").is_none() && !background(&call.kind, body)
 }
 
 /// A call of `kind` with `body` is a background subagent's: a `branch`
@@ -331,17 +352,24 @@ pub async fn nodes(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Node>, String>
     }
 }
 
-/// A request as a user message: its text, a subagent call's `task`, or a
-/// user message of text and files.
-pub fn user(request: &Value) -> Result<Message, String> {
-    if let Value::String(text) = request {
-        return Ok(Message::user(text));
+/// A request's user message: the request itself if it is text; its
+/// `text`, or a subagent call's `task`; or, if it has `content`, the user
+/// message of text and files it is. None for a request with none of
+/// these, such as one that only changes the config.
+pub fn user(request: &Value) -> Result<Option<Message>, String> {
+    match request {
+        Value::String(text) => return Ok(Some(Message::user(text))),
+        Value::Object(_) => {}
+        _ => return Err("a request is text, or an object".into()),
     }
-    if let Some(task) = request.get("task") {
-        return task
-            .as_str()
-            .map(Message::user)
-            .ok_or("a task is text".into());
+    for key in ["text", "task"] {
+        if let Some(text) = request.get(key) {
+            let text = text.as_str().ok_or(format!("a request's {key} is text"))?;
+            return Ok(Some(Message::user(text)));
+        }
+    }
+    if request.get("content").is_none() {
+        return Ok(None);
     }
     match serde_json::from_value::<Message>(request.clone()) {
         Ok(message)
@@ -351,9 +379,9 @@ pub fn user(request: &Value) -> Result<Message, String> {
                 && !message.error
                 && message.content.iter().all(text_or_file) =>
         {
-            Ok(message)
+            Ok(Some(message))
         }
-        _ => Err("a request is text, or a user message of text and files".into()),
+        _ => Err("a request's content is a user message of text and files".into()),
     }
 }
 

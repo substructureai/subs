@@ -1,14 +1,11 @@
 use std::sync::Arc;
 
 use actor_host::Blobs;
-use serde::Deserialize;
 use serde_json::Value;
-use substructure::{BRANCH, Outcome};
+use substructure::BRANCH;
 
 use crate::attachment::{File, file, output};
-use crate::{
-    AGENT, Actions, CALL_TOOL, Config, Message, Part, Role, TOOL_SEARCH, Tool, Turn, search,
-};
+use crate::{Actions, CALL_TOOL, Config, Message, Part, Role, TOOL_SEARCH, Tool, search};
 
 /// What workers are built from: the blobs, and parts that read and write
 /// them.
@@ -20,29 +17,6 @@ pub struct Toolbox {
 impl Toolbox {
     pub fn new(blobs: Arc<dyn Blobs>) -> Self {
         Self { blobs }
-    }
-
-    /// The config an `agent` call with `body` under the turn's request
-    /// closed with: none while it runs, after making it if it is not made.
-    /// Refused if it failed.
-    pub fn read_agent(
-        &self,
-        turn: &Turn,
-        actions: &mut Actions,
-        body: Value,
-    ) -> Result<Option<Config>, String> {
-        let read = turn.closed.iter().find(|closed| closed.call.kind == AGENT);
-        match read {
-            Some(read) if read.outcome == Outcome::Ok => Config::deserialize(&read.result)
-                .map(Some)
-                .map_err(|error| format!("the agent's config: {error}")),
-            Some(read) => Err(read.reason()),
-            None if turn.made(AGENT) => Ok(None),
-            None => {
-                actions.call(AGENT, body);
-                Ok(None)
-            }
-        }
     }
 
     /// Appends the model's `answer`, then runs each tool call with the tool

@@ -1,28 +1,27 @@
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use substructure::BRANCH;
 
 use crate::Tool;
 
-/// An agent another may call, as the caller's settings name it.
+/// A subagent a config's `subagent` tool may start: what its model is
+/// told of it, and the request that starts it, a preset's name and a
+/// patch over it. With neither, it is a fork: its branch starts at the
+/// caller's answer and shares its path, and so its config.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Subagent {
-    pub agent: String,
-    /// What the caller's model is told of it, if not the agent's own.
+    pub name: String,
+    pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub context: Context,
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
 }
 
-/// Where a subagent's branch starts: an empty root, or the caller's path
-/// up to its model's answer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Context {
-    #[default]
-    Fresh,
-    Fork,
+impl Subagent {
+    pub fn forks(&self) -> bool {
+        self.agent.is_none() && self.config.is_none()
+    }
 }
 
 /// The `subagent` tool, `{agent, task, background?}`, whose description
@@ -33,12 +32,10 @@ pub fn subagent_tool(subagents: &[Subagent]) -> Option<Tool> {
     }
     let mut description = "Give a task to another agent. The agents:".to_owned();
     for subagent in subagents {
-        description.push_str(&format!("\n- {}", subagent.agent));
-        if let Some(said) = &subagent.description {
-            description.push_str(&format!(": {said}"));
-        }
+        let (name, said) = (&subagent.name, &subagent.description);
+        description.push_str(&format!("\n- {name}: {said}"));
     }
-    let names: Vec<&str> = subagents.iter().map(|s| s.agent.as_str()).collect();
+    let names: Vec<&str> = subagents.iter().map(|s| s.name.as_str()).collect();
     let later = "Keep working, and hear its answer later.";
     let schema = json!({
         "type": "object",

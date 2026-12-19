@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use substructure::{Call, Command};
+use substructure::{Action, Call, Command};
 
 use crate::{Host, Owner};
 
@@ -19,6 +19,19 @@ pub trait Executor: Send + Sync {
 #[async_trait]
 pub trait Registry: Send + Sync {
     async fn executor(&self, tenant: &str, kind: &str) -> Option<Arc<dyn Executor>>;
+
+    /// The actions an action from outside on a session of `tenant` is
+    /// applied as, in order: by default, itself. `empty`: the session has
+    /// no events. Refused, with why, it applies nothing.
+    async fn enter(
+        &self,
+        tenant: &str,
+        empty: bool,
+        action: Action,
+    ) -> Result<Vec<Action>, String> {
+        let _ = (tenant, empty);
+        Ok(vec![action])
+    }
 }
 
 pub type Executors = HashMap<String, Arc<dyn Executor>>;

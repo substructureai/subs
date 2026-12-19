@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use substructure::{BRANCH, Command, Outcome};
 use substructure_agent::{
     Actions, Agent, CALL_TOOL, McpServer, Message, ModelCall, Part, Provider, Role, TOOL_SEARCH,
-    Tool, Toolbox, Turn, command, fold, user,
+    Tool, Toolbox, Turn, Worker, command, user,
 };
 use support::host::{
     SESSION, answer, asks, closed, gpt_answer, gpt_asks, host, host_with, path, send, tool_use,
@@ -26,8 +26,8 @@ async fn catalog(url: &str, provider: Provider, model: &str, names: &[&str]) -> 
         Provider::Openai => "gpt",
     };
     let agent = Agent {
-        mcp: vec!["tools".into()],
-        defer: true,
+        mcp: Some(vec!["tools".into()]),
+        defer: Some(true),
         ..Agent::new(block, model)
     };
     let names = names.iter().map(|name| name.to_string()).collect();
@@ -100,23 +100,19 @@ impl OwnSearch {
         let Some(request) = &turn.request else {
             return Ok(actions);
         };
-        let config = match fold(&turn.nodes)? {
-            Some(config) => config,
-            None => {
-                let read = json!({"agent": turn.branch.worker});
-                let Some(mut config) = self.0.read_agent(&turn, &mut actions, read)? else {
-                    return Ok(actions);
-                };
-                config.tools.retain(|tool| tool.kind != TOOL_SEARCH);
-                let find = Tool::new("find_tools", "Finds tools.", json!({}), "find_tools");
-                config.offer(find, false)?;
-                actions.config(&config, true)?;
-                config
-            }
+        let appended = actions.list.len();
+        let Some(mut config) = Worker(self.0.clone()).config(&turn, &mut actions)? else {
+            return Ok(actions);
         };
+        if actions.list.len() > appended {
+            config.tools.retain(|tool| tool.kind != TOOL_SEARCH);
+            let find = Tool::new("find_tools", "Finds tools.", json!({}), "find_tools");
+            config.offer(find, false)?;
+            actions.config(json!({ "tools": config.tools }))?;
+        }
         let call = ModelCall::default();
         if !turn.model_asked() {
-            actions.append(&user(request)?)?;
+            actions.append(&user(request)?.ok_or("a request has a message")?)?;
         }
         for closed in &turn.closed {
             if let Some(result) = closed.tool_result() {
@@ -206,7 +202,6 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
     ])
     .await;
     let catalog = catalog(&provider.url, Provider::Openai, "gpt-5.1", &["alpha"]).await;
-    let small = [("default".into(), json!({"max_inline": 20}))].into();
     catalog
         .manifest
         .lock()
@@ -214,7 +209,7 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
         .agents
         .get_mut("default")
         .unwrap()
-        .workers = small;
+        .max_inline = Some(20);
     let dir = tempdir().unwrap();
     let host = host(dir.path(), catalog);
 
@@ -230,7 +225,7 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_read_again_defers_nothing_once_it_stops_deferring() {
+async fn a_preset_named_again_defers_nothing_once_it_stops_deferring() {
     let provider = serve(vec![answer("One."), answer("Two.")]).await;
     let opus = "claude-opus-5-5";
     let catalog = catalog(&provider.url, Provider::Anthropic, opus, &["alpha"]).await;
@@ -240,7 +235,7 @@ async fn an_agent_read_again_defers_nothing_once_it_stops_deferring() {
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
     let plain = Agent {
-        mcp: vec!["tools".into()],
+        mcp: Some(vec!["tools".into()]),
         ..Agent::new("claude", "claude-sonnet-5")
     };
     catalog
@@ -249,7 +244,7 @@ async fn an_agent_read_again_defers_nothing_once_it_stops_deferring() {
         .unwrap()
         .agents
         .insert("default".into(), plain);
-    let read = json!({"config": {"agent": "default"}});
+    let read = json!({"agent": "default"});
     send(&host, SESSION, "read", read).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     send(&host, SESSION, "two", json!("Two?")).await;

@@ -1,6 +1,6 @@
 mod support;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,8 +13,8 @@ use axum::response::Redirect;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, Config, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part,
-    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Worker,
+    Agent, Catalog, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Profile,
+    Provider, RemoteExecutor, RemoteWorker, Role, Worker,
 };
 use support::host::*;
 use support::llm;
@@ -63,9 +63,9 @@ fn agent(llm: &str, model: &str, mcp: &[&str]) -> Agent {
     let settings = config(Provider::Anthropic);
     Agent {
         effort: settings.effort,
-        system: settings.system,
+        system: Some(settings.system),
         max_tokens: settings.max_tokens,
-        mcp: mcp.iter().map(|name| name.to_string()).collect(),
+        mcp: Some(mcp.iter().map(|name| name.to_string()).collect()),
         ..Agent::new(llm, model)
     }
 }
@@ -426,26 +426,25 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
         closed(&mut updates, BRANCH).await
     };
 
-    let sonnet = json!({"config": {"model": "claude-sonnet-5"}});
+    let sonnet = json!({"config": {"llm": "claude", "model": "claude-sonnet-5"}});
     let changed = request("sonnet", sonnet).await;
     request("next", json!("Hi again.")).await;
     let low = request("low", json!({"config": {"effort": "low"}})).await;
     request("last", json!("Bye.")).await;
-    let back = json!({"config": {"model": "claude-opus-5-5"}});
+    let back = json!({"config": {"llm": "claude", "model": "claude-opus-5-5"}});
     let back = request("back", back).await;
     request("again", json!("Back?")).await;
-    let gone = request("gone", json!({"config": {"model": null}})).await;
+    let gone = refused(&host, SESSION, json!({"config": {"model": null}})).await;
 
     let changed = changed.1.unwrap();
     assert_eq!(changed["model"], "claude-sonnet-5");
     assert_eq!(changed["limits"]["system_messages"], false);
     assert_eq!(low, (Outcome::Ok, Some(json!({"effort": "low"}))));
     assert_eq!(back.0, Outcome::Ok);
-    let message = "model is a name";
-    assert_eq!(gone, (Outcome::Error, Some(json!({ "message": message }))));
+    assert_eq!(gone, "a config that names llm or model names both");
     let configs = configs(&host, SESSION).await;
-    let full = configs.iter().map(|config| config["full"] == true);
-    assert_eq!(full.collect::<Vec<_>>(), [true, false, false, false]);
+    let whole: Vec<bool> = configs.iter().map(whole).collect();
+    assert_eq!(whole, [true, false, false, false, false, false, false]);
     assert_eq!(
         asked_for(&provider),
         [
@@ -586,40 +585,33 @@ async fn two_servers_of_one_agent_may_not_offer_one_tool() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_path_whose_agents_server_is_down_starts_with_no_config() {
-    let manifest = on_mcp("", "http://127.0.0.1:1/mcp", &["files"]);
+async fn a_server_whose_list_fails_is_left_out_of_the_request() {
+    let provider = serve(vec![answer("Hi.")]).await;
+    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
+    manifest
+        .mcp
+        .insert("down".into(), McpServer::new("http://127.0.0.1:1/mcp"));
+    let agent = manifest.agents.get_mut("default").unwrap();
+    agent.mcp.as_mut().unwrap().push("down".into());
     let dir = tempdir().unwrap();
     let host = host(dir.path(), Arc::new(manifest), None);
 
     let mut updates = turn(&host, "Hi.").await;
-    let (outcome, body) = closed(&mut updates, BRANCH).await;
-    send(&host, SESSION, "low", json!({"config": {"effort": "low"}})).await;
 
-    assert_eq!(outcome, Outcome::Error);
-    let reason = body.unwrap();
-    assert!(
-        reason["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("server files: "),
-        "{reason}"
-    );
-    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Error);
-    assert!(configs(&host, SESSION).await.is_empty());
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    assert_eq!(tools(&provider.sent()[0]), ["ls", "read"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_to_an_unknown_agent_fails_saying_so() {
+async fn a_request_naming_an_unknown_agent_is_refused_and_nothing_enters() {
     let dir = tempdir().unwrap();
     let host = start(dir.path(), "", Files).await;
+    host.own(SESSION, &owner()).await.unwrap();
 
-    let mut updates = turn_in(&host, SESSION, "asistant", json!("Hi.")).await;
+    let refused = refused(&host, SESSION, with_agent("asistant", json!("Hi."))).await;
 
-    let reason = json!({"message": "no agent is named asistant"});
-    assert_eq!(
-        closed(&mut updates, BRANCH).await,
-        (Outcome::Error, Some(reason))
-    );
+    assert_eq!(refused, "no agent is named asistant");
+    assert_eq!(host.head(SESSION).await.unwrap(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -738,7 +730,7 @@ async fn a_big_text_attachment_is_named_and_read_with_read_attachment() {
     ]);
     let provider = serve(vec![asks, answer("Two and three.")]).await;
     let mut manifest = manifest(&provider.url);
-    manifest.agents.get_mut("default").unwrap().workers = max_inline(10);
+    manifest.agents.get_mut("default").unwrap().max_inline = Some(10);
     let host = host(dir.path(), Arc::new(manifest), Some(Arc::new(Files)));
 
     let asked = asking("What do my notes say?", vec![notes, image]);
@@ -782,7 +774,9 @@ async fn refused_then_answered(body: Value) -> (Outcome, Option<Value>) {
     let provider = serve(vec![answer("hi")]).await;
     let dir = tempdir().unwrap();
     let host = start(dir.path(), &provider.url, Files).await;
-    let mut updates = turn_in(&host, SESSION, "default", body).await;
+    let mut updates = turn_in(&host, SESSION, "default", json!({})).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    send(&host, SESSION, "refused", body).await;
     let refused = closed(&mut updates, BRANCH).await;
 
     send(&host, SESSION, "next", json!("Hi.")).await;
@@ -813,20 +807,24 @@ async fn a_request_naming_an_unstored_blob_fails_and_the_branch_goes_on() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_is_not_text_and_files_fails_and_the_branch_goes_on() {
-    let reason = json!({"message": "a request is text, or a user message of text and files"});
+    let content = "a request's content is a user message of text and files";
     let tool_call = asking("Call it.", vec![call("c1", "x")]);
     let assistant = json!(Message::assistant("Hi."));
-    for body in [tool_call, assistant, json!(7)] {
+    let number = "a request is text, or an object";
+    for (body, reason) in [
+        (tool_call, content),
+        (assistant, content),
+        (json!(7), number),
+    ] {
         let refused = refused_then_answered(body).await;
-        assert_eq!(refused, (Outcome::Error, Some(reason.clone())));
+        assert_eq!(
+            refused,
+            (Outcome::Error, Some(json!({ "message": reason })))
+        );
     }
 }
 
 /// The default worker's settings with `max_inline`.
-fn max_inline(bytes: u64) -> BTreeMap<String, Value> {
-    BTreeMap::from([("default".into(), json!({ "max_inline": bytes }))])
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment() {
     let big = mcp::big();
@@ -841,7 +839,7 @@ async fn a_big_tool_result_is_kept_in_a_blob_named_and_read_with_read_attachment
     ]);
     let provider = serve(vec![asks_to_read("big"), read, answer("Done.")]).await;
     let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
-    manifest.agents.get_mut("default").unwrap().workers = max_inline(4096);
+    manifest.agents.get_mut("default").unwrap().max_inline = Some(4096);
     let dir = tempdir().unwrap();
     let host = host(dir.path(), Arc::new(manifest), None);
 
@@ -892,8 +890,8 @@ async fn model_calls_render_their_paths_config_and_share_the_cache() {
     let many = McpServer::new(&mcp::serve_tools(names).await);
     manifest.mcp.insert("many".into(), many);
     let agent = manifest.agents.get_mut("default").unwrap();
-    agent.mcp.push("many".into());
-    agent.system = "You help. ".repeat(2000);
+    agent.mcp.as_mut().unwrap().push("many".into());
+    agent.system = Some("You help. ".repeat(2000));
     let dir = tempdir().unwrap();
     let host = host(dir.path(), Arc::new(manifest), None);
 
@@ -910,8 +908,7 @@ async fn model_calls_render_their_paths_config_and_share_the_cache() {
     assert_eq!(bodies[0], bodies[1]);
     assert!(bodies[0].to_string().len() < 1024, "{}", bodies[0]);
     assert_eq!(bodies[0]["cache_key"], SESSION);
-    let config = configs(&host, SESSION).await[0]["config"].clone();
-    let config: Config = serde_json::from_value(config).unwrap();
+    let config = config_of(&host, SESSION).await;
     assert_eq!((config.system.len(), config.tools.len()), (20_000, 52));
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);

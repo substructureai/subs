@@ -1,7 +1,8 @@
 use std::time::Duration;
 
+use serde_json::json;
 use subs_v2::Config;
-use substructure_agent::{Catalog, Context, Input, Price, Profile, Provider, Subagent};
+use substructure_agent::{Catalog, Input, Price, Profile, Provider, Subagent};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
@@ -27,14 +28,14 @@ max_tokens = 16000
 cache_ttl = "1h"
 system_file = "prompt.md"
 mcp = ["files"]
-subagents = [{agent = "researcher"}, {agent = "default", description = "Works on a part.", context = "fork"}]
-
-[agent.default.default]
 max_inline = 4096
 max_depth = 3
+subagents = [
+  {name = "researcher", description = "Finds sources.", agent = "researcher", config = {effort = "low"}},
+  {name = "part", description = "Works on a part."},
+]
 
 [agent.researcher]
-description = "Finds and summarises sources."
 llm = "claude"
 model = "claude-opus-5-5"
 worker = "files"
@@ -106,29 +107,24 @@ fn the_example_parses() {
     assert_eq!(claude.max_retry_wait, Duration::from_secs(120));
     assert_eq!(claude.stream_timeout, Duration::from_secs(90));
     let agent = &config.agent["default"].agent;
-    assert_eq!(agent.llm, "claude");
-    assert_eq!(agent.mcp, ["files"]);
+    assert_eq!(agent.llm.as_deref(), Some("claude"));
+    assert_eq!(agent.mcp.as_deref(), Some(&["files".to_owned()][..]));
     assert_eq!(agent.effort.as_deref(), Some("medium"));
     assert_eq!(agent.max_tokens, Some(16000));
     assert_eq!(agent.cache_ttl.as_deref(), Some("1h"));
-    assert_eq!(
-        agent.workers["default"],
-        serde_json::json!({"max_inline": 4096, "max_depth": 3})
-    );
-    assert_eq!(agent.worker, "default");
-    let fork = Subagent {
-        agent: "default".into(),
-        description: Some("Works on a part.".into()),
-        context: Context::Fork,
+    assert_eq!((agent.max_inline, agent.max_depth), (Some(4096), Some(3)));
+    assert_eq!(agent.worker, None);
+    let subagents = agent.subagents.as_deref().unwrap();
+    let researcher = Subagent {
+        name: "researcher".into(),
+        description: "Finds sources.".into(),
+        agent: Some("researcher".into()),
+        config: Some(json!({"effort": "low"})),
     };
-    assert_eq!(agent.subagents[1], fork);
-    assert_eq!(agent.subagents[0].context, Context::Fresh);
+    assert_eq!(subagents[0], researcher);
+    assert!(subagents[1].forks());
     let researcher = &config.agent["researcher"].agent;
-    assert_eq!(researcher.worker, "files");
-    assert_eq!(
-        researcher.description.as_deref(),
-        Some("Finds and summarises sources.")
-    );
+    assert_eq!(researcher.worker.as_deref(), Some("files"));
     let worker = &config.worker["files"];
     assert_eq!(worker.url, "https://my-app.example/worker");
     assert_eq!(worker.headers.0["authorization"], "Bearer worker");
@@ -186,11 +182,7 @@ fn unwritten_settings_are_the_usual_ones() {
     assert_eq!((gpt.retries, gpt.max_retry_wait, gpt.stream_timeout), usual);
     assert_eq!(plain.mcp["files"].timeout, Duration::from_secs(10));
     let agent = &plain.agent["default"].agent;
-    assert_eq!(
-        (agent.worker.as_str(), agent.description.as_ref()),
-        ("default", None)
-    );
-    assert!(agent.subagents.is_empty());
+    assert_eq!((&agent.worker, &agent.subagents), (&None, &None));
     let files = &plain.worker["files"];
     assert_eq!(files.timeout, Duration::from_secs(60));
 }
@@ -214,12 +206,15 @@ fn a_size_or_duration_must_say_its_unit() {
     let base = refused("timeout = \"20s\"", "base = \"default\"");
     assert!(base.contains("unknown field `base`"), "{base}");
     let mode = refused(
-        "{agent = \"researcher\"}",
-        "{agent = \"researcher\", mode = \"any\"}",
+        "description = \"Works on a part.\"}",
+        "description = \"Works on a part.\", mode = \"any\"}",
     );
     assert!(mode.contains("unknown field `mode`"), "{mode}");
-    let context = refused("\"fork\"", "\"copy\"");
-    assert!(context.contains("unknown variant `copy`"), "{context}");
+    let preset = refused("effort", "efort");
+    assert!(preset.contains("unknown field `efort`"), "{preset}");
+    let table = EXAMPLE.to_owned() + "\n[agent.default.default]\nmax_lines = 100\n";
+    let table = Config::parse(&table).err().unwrap().to_string();
+    assert!(table.contains("unknown field `default`"), "{table}");
 }
 
 #[test]
@@ -237,29 +232,43 @@ fn a_name_that_is_not_defined_is_refused() {
         "agent researcher uses worker web, which is not defined"
     );
     assert_eq!(
-        refused("{agent = \"researcher\"", "{agent = \"critic\""),
-        "agent default uses subagent critic, which is not defined"
+        refused("agent = \"researcher\"", "agent = \"critic\""),
+        "agent default uses agent critic, which is not defined"
     );
     assert_eq!(
-        refused(
-            "{agent = \"default\", description",
-            "{agent = \"researcher\", description"
-        ),
-        "agent default forks researcher: a fork keeps default's config"
+        refused("{effort = \"low\"}", "{efort = \"low\"}"),
+        "agent default's subagent researcher has a config with no field efort"
     );
     assert_eq!(
-        refused("effort", "system = \"You help.\"\neffort"),
+        refused("name = \"part\"", "name = \"researcher\""),
+        "agent default has two subagents named researcher"
+    );
+    assert_eq!(
+        refused("effort = \"medium\"", "system = \"You help.\""),
         "agent default has both system and system_file"
     );
+}
+
+#[test]
+fn a_presets_compaction_is_a_config_patch_on_a_defined_llm() {
+    let compaction = |table: &str| {
+        let text = format!("{MINIMAL}compaction = {table}\n");
+        Config::parse(&text).map(|config| config.agent["default"].agent.compaction.clone())
+    };
+    let small = compaction("{ llm = \"gpt\", model = \"gpt-5.1-mini\", effort = \"low\" }");
+    let small = serde_json::to_value(small.unwrap()).unwrap();
+    let wanted = serde_json::json!({"llm": "gpt", "model": "gpt-5.1-mini", "effort": "low"});
+    assert_eq!(small, wanted);
     assert_eq!(
-        refused("effort", "efort"),
-        "agent default has an unknown field efort"
+        compaction("{ efort = \"low\" }").unwrap_err().to_string(),
+        "agent default's compaction has no field efort"
     );
-    let custom = EXAMPLE.to_owned() + "\n[agent.default.files]\nmax_lines = 100\n";
-    let custom = Config::parse(&custom).unwrap();
-    let workers = &custom.agent["default"].agent.workers;
-    assert_eq!(workers["files"], serde_json::json!({"max_lines": 100}));
-    assert!(!workers.contains_key("system_file"));
+    assert_eq!(
+        compaction("{ llm = \"opus\", model = \"x\" }")
+            .unwrap_err()
+            .to_string(),
+        "agent default's compaction uses llm opus, which is not defined"
+    );
 }
 
 #[tokio::test]
@@ -269,7 +278,10 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
         .manifest(|name| (name == "CLAUDE_KEY").then(|| "key".to_owned()))
         .unwrap();
 
-    assert_eq!(manifest.agents["default"].system, "You help.");
+    assert_eq!(
+        manifest.agents["default"].system.as_deref(),
+        Some("You help.")
+    );
     let files = manifest.worker("local", "files").await.unwrap().unwrap();
     assert_eq!(files.url, "https://my-app.example/worker");
     let read_file = manifest
@@ -302,9 +314,7 @@ fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refu
         Config::parse(&text).err().unwrap().to_string()
     };
 
-    for kind in [
-        "model", "mcp", "agent", "files", "decide", "timer", "branch",
-    ] {
+    for kind in ["model", "mcp", "files", "decide", "timer", "branch"] {
         let built_in = format!("executor {kind} is built in, so it can't be remote");
         assert_eq!(remote(&format!("executor.{kind}")), built_in);
     }

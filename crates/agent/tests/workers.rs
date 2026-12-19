@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome, Position, Reset};
 use substructure_agent::{
     Actions, Agent, Config, FILES, File, Kind, MCP, Manifest, McpServer, Message, ModelCall,
-    Provider, Role, Tool, Toolbox, Turn, Worker, command, fold, user,
+    Provider, Role, Tool, Toolbox, Turn, Worker, command, user,
 };
 use support::host::*;
 use support::provider::{Answer, serve};
@@ -45,7 +45,7 @@ impl ShowAll {
         };
         let call = ModelCall::default();
         if !turn.model_asked() {
-            actions.append(&user(request)?)?;
+            actions.append(&user(request)?.ok_or("a request has a message")?)?;
             actions.ask_model(&call)?;
         }
         for closed in &turn.closed {
@@ -67,23 +67,23 @@ impl ShowAll {
     }
 }
 
-/// The config of the turn's path, or with none, its agent's, read with an
-/// `agent` call, as `edit` changes it, appended. None while it is read.
+/// The config the default worker gives the turn's request, with the tools
+/// `edit` makes of a config it starts, appended. None while its servers
+/// are listed.
 fn start(
     toolbox: &Toolbox,
     turn: &Turn,
     actions: &mut Actions,
     edit: impl FnOnce(&mut Config) -> Result<(), String>,
 ) -> Result<Option<Config>, String> {
-    if let Some(config) = fold(&turn.nodes)? {
-        return Ok(Some(config));
-    }
-    let read = json!({"agent": turn.branch.worker});
-    let Some(mut config) = toolbox.read_agent(turn, actions, read)? else {
+    let appended = actions.list.len();
+    let Some(mut config) = Worker(toolbox.clone()).config(turn, actions)? else {
         return Ok(None);
     };
-    edit(&mut config)?;
-    actions.config(&config, true)?;
+    if actions.list.len() > appended {
+        edit(&mut config)?;
+        actions.config(json!({"tools": config.tools, "deferred": config.deferred}))?;
+    }
     Ok(Some(config))
 }
 
@@ -115,7 +115,11 @@ impl SearchBig {
         };
         let call = ModelCall::default();
         if !turn.model_asked() {
-            let attached = self.toolbox.attach(&run.owner.tenant, user(request)?, big);
+            let attached = self.toolbox.attach(
+                &run.owner.tenant,
+                user(request)?.ok_or("a request has a message")?,
+                big,
+            );
             actions.append(&attached.await?)?;
             actions.ask_model(&call)?;
         }
@@ -206,7 +210,7 @@ impl AskFirst {
             ..config.clone()
         };
         if !turn.model_asked() {
-            actions.append(&user(request)?)?;
+            actions.append(&user(request)?.ok_or("a request has a message")?)?;
             actions.ask_model(&call)?;
         }
         for closed in &turn.closed {
@@ -244,10 +248,10 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
     let settings = config(Provider::Anthropic);
     let agent = Agent {
         effort: settings.effort,
-        system: settings.system,
+        system: Some(settings.system),
         max_tokens: settings.max_tokens,
-        mcp: mcp.iter().map(|_| "files".to_owned()).collect(),
-        workers: [("default".into(), json!({"max_inline": 10}))].into(),
+        mcp: Some(mcp.iter().map(|_| "files".to_owned()).collect()),
+        max_inline: Some(10),
         ..Agent::new("claude", model(Provider::Anthropic))
     };
     let mcp = mcp.map(|url| ("files", McpServer::new(&url)));
@@ -376,7 +380,10 @@ async fn a_worker_asks_before_each_tool_and_runs_only_those_allowed() {
         Message::user("contents of a").content[0]
     );
     let events = host.events(SESSION, 0, Position::MAX, None).await.unwrap();
-    let made = |event: &&Event| matches!(event, Event::CallOpened { call, .. } if call.kind == MCP);
+    let made = |event: &&Event| {
+        matches!(event, Event::CallOpened { call, body, .. }
+            if call.kind == MCP && body.get("method").is_none())
+    };
     assert_eq!(events.iter().filter(made).count(), 1);
 }
 

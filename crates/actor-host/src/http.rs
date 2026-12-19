@@ -10,9 +10,9 @@ use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use substructure::{Action, Branch, BranchName, CallId, Command, Event, Node, NodeId, Position};
+use substructure::{Action, Branch, BranchName, CallId, Event, Node, NodeId, Position};
 
-use crate::{Blob, BlobError, Blobs, Caller, Error, Host, Update};
+use crate::{ActError, Blob, BlobError, Blobs, Caller, Error, Host, Update};
 
 /// The sessions and blobs over HTTP, taking uploads of at most `max_blob`
 /// bytes. It has no auth: whoever mounts it puts a [`Caller`] in each
@@ -80,10 +80,13 @@ async fn act(
     }
     let reached = reach(&host, &caller, &session).await;
     reached.map_err(|status| (status, String::new()))?;
-    match host.apply(&session, &branch, Command::Act(action)).await {
+    match host.act(&session, &branch, action).await {
         Ok(events) => Ok(Json(events)),
-        Err(Error::Refused(refused)) => Err((StatusCode::BAD_REQUEST, refused.to_string())),
-        Err(Error::Store(error)) => Err((failed(error), String::new())),
+        Err(ActError::Entry(refused)) => Err((StatusCode::BAD_REQUEST, refused)),
+        Err(ActError::Apply(Error::Refused(refused))) => {
+            Err((StatusCode::BAD_REQUEST, refused.to_string()))
+        }
+        Err(ActError::Apply(Error::Store(error))) => Err((failed(error), String::new())),
     }
 }
 

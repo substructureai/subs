@@ -14,12 +14,22 @@ use async_trait::async_trait;
 use axum::Router;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Agent, AgentExecutor, Catalog, Config, Contents, Delta, Error, Llm, MCP, Manifest, McpExecutor,
-    McpServer, Message, ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker,
-    Reply, Role, Secret, Target, Tool, render,
+    Agent, Catalog, Config, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message,
+    ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
+    Target, Tool, render,
 };
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
+
+/// A config node's patch names every field a config has: it is a whole
+/// config.
+pub fn whole(node: &Value) -> bool {
+    let fields = |config: &Value| {
+        let fields = config.as_object().map(|config| config.keys().cloned());
+        fields.map(|fields| fields.collect::<std::collections::BTreeSet<_>>())
+    };
+    fields(&node["config"]) == fields(&json!(config(Provider::Anthropic)))
+}
 
 pub const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::Openai];
 
@@ -128,18 +138,6 @@ pub fn agent(model: &str) -> Agent {
     }
 }
 
-/// Agent `name` of `catalog`, as an `agent` call reads it through `mcp`.
-pub async fn read_agent(
-    catalog: Arc<dyn Catalog>,
-    mcp: Arc<McpExecutor>,
-    name: &str,
-) -> Result<Config, String> {
-    let reader = AgentExecutor { catalog, mcp };
-    reader
-        .read(&host::owner().tenant, &json!({ "agent": name }))
-        .await
-}
-
 /// Serves `app` on a local port, and returns its URL.
 pub async fn listen(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -204,7 +202,11 @@ pub fn config(provider: Provider) -> Config {
         depth: 0,
         max_depth: 2,
         compact_at: 0.8,
+        compaction: Default::default(),
         subagents: Vec::new(),
+        mcp: Vec::new(),
+        defer: false,
+        worker: None,
     }
 }
 
