@@ -472,9 +472,9 @@ fn on_mcp(provider: &str, url: &str, names: &[&str]) -> Manifest {
     }
 }
 
-/// A turn that reads `path` with the MCP server's `read`, the path it
-/// leaves, and the second request.
-async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
+/// A turn that reads `path` with the MCP server's `read`, how the read
+/// closed, the path it leaves, and the second request.
+async fn read_over_mcp(path: &str) -> ((Outcome, Option<Value>), Vec<Message>, Value) {
     let provider = serve(vec![asks_to_read(path), answer("Done.")]).await;
     let manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
     let dir = tempdir().unwrap();
@@ -482,7 +482,7 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
 
     let mut updates = turn(&host, "Read it.").await;
 
-    let (outcome, _) = closed(&mut updates, MCP).await;
+    let read = closed(&mut updates, MCP).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let mut sent = provider.sent();
     let tools = &sent[0]["tools"];
@@ -493,7 +493,7 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
         "string"
     );
     (
-        outcome,
+        read,
         support::host::path(&host, SESSION).await,
         sent.remove(1),
     )
@@ -501,7 +501,7 @@ async fn read_over_mcp(path: &str) -> (Outcome, Vec<Message>, Value) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_uses_a_tool_from_an_mcp_server_and_sees_its_image() {
-    let (outcome, path, second) = read_over_mcp("a").await;
+    let ((outcome, _), path, second) = read_over_mcp("a").await;
 
     assert_eq!(outcome, Outcome::Ok);
     assert_eq!(path.len(), 4);
@@ -517,7 +517,7 @@ async fn a_turn_uses_a_tool_from_an_mcp_server_and_sees_its_image() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_result_is_kept_whole_and_the_worker_names_what_it_does_not_show() {
-    let (outcome, path, second) = read_over_mcp("all").await;
+    let ((outcome, _), path, second) = read_over_mcp("all").await;
 
     assert_eq!(outcome, Outcome::Ok);
     let blob = |part: &Part| match part {
@@ -559,7 +559,7 @@ async fn an_mcp_result_is_kept_whole_and_the_worker_names_what_it_does_not_show(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_tool_error_fails_its_call() {
-    let (outcome, path, _) = read_over_mcp("missing").await;
+    let ((outcome, _), path, _) = read_over_mcp("missing").await;
 
     assert_eq!(outcome, Outcome::Error);
     let failed = Message {
@@ -567,6 +567,34 @@ async fn an_mcp_tool_error_fails_its_call() {
         ..Message::tool("t1", "no such file")
     };
     assert_eq!(path[2], failed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_error_keeps_its_code_and_data_and_the_model_sees_only_its_message() {
+    let ((outcome, body), path, _) = read_over_mcp("locked").await;
+
+    assert_eq!(outcome, Outcome::Error);
+    let body = body.unwrap();
+    assert_eq!(body["mcp"], json!({"code": -32042, "data": mcp::sign_in()}));
+    let message = body["message"].as_str().unwrap();
+    assert!(
+        message.contains("This request requires more information."),
+        "{message}"
+    );
+    let failed = Message {
+        error: true,
+        ..Message::tool("t1", message)
+    };
+    assert_eq!(path[2], failed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subs_takes_url_elicitation_and_cancels_one_asked_during_a_call() {
+    let ((outcome, _), path, _) = read_over_mcp("elsewhere").await;
+
+    assert_eq!(outcome, Outcome::Ok);
+    let said = "url elicitation: true, answer: \"cancel\"";
+    assert_eq!(path[2], Message::tool("t1", said));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -7,17 +7,20 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
-use rmcp::ServiceError;
 use rmcp::model::{
-    AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock, ImageContent,
-    ProtocolVersion, ResourceContents, SubscriptionFilter,
+    AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock,
+    ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability, ImageContent,
+    ProtocolVersion, ResourceContents, SubscriptionFilter, UrlElicitationCapability,
 };
-use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService};
+use rmcp::service::{
+    ClientLifecycleMode, ClientServiceExt, RequestContext, RoleClient, RunningService,
+};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{ClientHandler, ErrorData, ServiceError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use substructure::{Action, Close, Command, Outcome};
+use substructure::{Action, CallId, Close, Command, Outcome};
 use tokio::time::timeout;
 
 use crate::error::say;
@@ -42,7 +45,11 @@ const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 /// settings in the catalog change. It lists through the connection's
 /// cache, which keeps a list for the `ttlMs` the server sent with it, none
 /// without, and drops it on `tools/list_changed`. A list past its TTL that
-/// can't be listed again is used as it was, with a warning.
+/// can't be listed again is used as it was, with a warning. An MCP error
+/// closes the call with `{message, mcp: {code, data}}`, as the server sent
+/// them. It says it takes URL elicitation, so a server can fail a call
+/// with a URL a person must visit, but cancels each one asked during a
+/// call: no one is there to be shown it.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
@@ -55,7 +62,67 @@ struct Server {
     session: Mutex<Arc<Session>>,
 }
 
-type Session = RunningService<RoleClient, ClientInfo>;
+type Session = RunningService<RoleClient, Client>;
+
+/// Why a call to a server failed: what to say, and an MCP error's
+/// `{code, data}`, as the server sent them.
+struct Failed {
+    message: String,
+    mcp: Option<Value>,
+}
+
+impl Failed {
+    fn close(self, id: CallId) -> Close {
+        let mut close = Close::failed(id, self.message, None);
+        if let (Some(mcp), Some(body)) = (self.mcp, close.body.as_mut()) {
+            body["mcp"] = mcp;
+        }
+        close
+    }
+}
+
+impl From<String> for Failed {
+    fn from(message: String) -> Self {
+        Self { message, mcp: None }
+    }
+}
+
+impl From<ServiceError> for Failed {
+    fn from(error: ServiceError) -> Self {
+        let mcp = match &error {
+            ServiceError::McpError(ErrorData { code, data, .. }) => {
+                let mut mcp = json!({ "code": code.0 });
+                if let Some(data) = data {
+                    mcp["data"] = data.clone();
+                }
+                Some(mcp)
+            }
+            _ => None,
+        };
+        Self {
+            message: say(error),
+            mcp,
+        }
+    }
+}
+
+/// Subs as an MCP client.
+#[derive(Clone)]
+struct Client(ClientInfo);
+
+impl ClientHandler for Client {
+    fn get_info(&self) -> ClientInfo {
+        self.0.clone()
+    }
+
+    async fn create_elicitation(
+        &self,
+        _: ElicitRequestParams,
+        _: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        Ok(ElicitResult::new(ElicitationAction::Cancel))
+    }
+}
 
 impl McpExecutor {
     pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, max_text_part: u64) -> Self {
@@ -69,7 +136,7 @@ impl McpExecutor {
 
     /// `tenant`'s server `name`'s tools, with what it and its settings say
     /// of it.
-    async fn list(&self, tenant: &str, name: &str) -> Result<Value, String> {
+    async fn list(&self, tenant: &str, name: &str) -> Result<Value, Failed> {
         let server = self.server(tenant, name).await?;
         let wait = server.settings.timeout;
         let listed = server.ask(|session| async move {
@@ -80,9 +147,10 @@ impl McpExecutor {
                 .and_then(|info| info.instructions.clone());
             Ok((tools, said))
         });
-        let (tools, instructions) = listed
-            .await
-            .map_err(|reason| format!("server {name}: {reason}"))?;
+        let (tools, instructions) = listed.await.map_err(|Failed { message, mcp }| Failed {
+            message: format!("server {name}: {message}"),
+            mcp,
+        })?;
         let mut listed = json!({ "tools": tools });
         if let Some(instructions) = instructions {
             listed["instructions"] = json!(instructions);
@@ -119,10 +187,10 @@ impl McpExecutor {
     }
 
     /// The call's outcome and parts.
-    async fn call_tool(&self, tenant: &str, body: &Value) -> Result<(Outcome, Vec<Part>), String> {
+    async fn call_tool(&self, tenant: &str, body: &Value) -> Result<(Outcome, Vec<Part>), Failed> {
         let name = body["name"].as_str().unwrap_or_default();
         let Some(server) = body["server"].as_str() else {
-            return Err(format!("no server offers {name}"));
+            return Err(format!("no server offers {name}").into());
         };
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = body["arguments"].as_object().cloned();
@@ -211,14 +279,14 @@ impl Executor for McpExecutor {
                     body: Some(listed),
                     ..Close::new(id, Outcome::Ok)
                 },
-                Err(reason) => Close::failed(id, reason, None),
+                Err(failed) => failed.close(id),
             },
             Some(_) => Close::failed(id, format!("an mcp call's method is {TOOLS_LIST}"), None),
             None => match self.call_tool(tenant, body).await {
                 Ok((outcome, parts)) => {
                     close_with_parts(blobs, tenant, max, id, outcome, parts).await
                 }
-                Err(reason) => Close::failed(id, reason, None),
+                Err(failed) => failed.close(id),
             },
         };
         Command::Act(Action::Close(close))
@@ -233,7 +301,7 @@ impl Server {
 
     /// `ask` of the session, or of a new one once the connection drops: a
     /// dropped session still serves a stale list.
-    async fn ask<T, F>(&self, ask: impl Fn(Arc<Session>) -> F) -> Result<T, String>
+    async fn ask<T, F>(&self, ask: impl Fn(Arc<Session>) -> F) -> Result<T, Failed>
     where
         F: Future<Output = Result<T, ServiceError>>,
     {
@@ -245,9 +313,9 @@ impl Server {
         }
         match ask(session).await {
             Err(ServiceError::TransportClosed | ServiceError::TransportSend(_)) => {
-                ask(self.reopen().await?).await.map_err(say)
+                Ok(ask(self.reopen().await?).await?)
             }
-            result => result.map_err(say),
+            result => Ok(result?),
         }
     }
 
@@ -280,7 +348,11 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
         preferred_versions: vec![PREFERRED, LEGACY],
         legacy_version: Some(LEGACY),
     };
-    let session = ClientInfo::default().serve_with_lifecycle(transport, lifecycle);
+    let mut info = ClientInfo::default();
+    let mut elicitation = ElicitationCapability::new();
+    elicitation.url = Some(UrlElicitationCapability::new());
+    info.capabilities.elicitation = Some(elicitation);
+    let session = Client(info).serve_with_lifecycle(transport, lifecycle);
     let session = timeout(settings.timeout, session).await.map_err(say)?;
     let session = session.map_err(say)?;
     let info = session.peer_info();

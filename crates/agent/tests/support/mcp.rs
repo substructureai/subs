@@ -4,10 +4,12 @@ use std::time::Duration;
 
 use axum::Router;
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
+use rmcp::handler::server::tool::InputResponses;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams, Resource,
-    ServerCapabilities, ServerInfo, SubscriptionFilter, Tool,
+    CallToolResponse, CallToolResult, ContentBlock, ElicitRequest, ElicitRequestParams, ErrorCode,
+    InputRequest, InputRequests, InputRequiredResult, ListToolsResult, PaginatedRequestParams,
+    Resource, ServerCapabilities, ServerInfo, SubscriptionFilter, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer, SubscriptionContext, SubscriptionSink};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -29,9 +31,21 @@ pub fn big() -> String {
     (1..=2048).map(line).collect()
 }
 
+/// A sign-in a person must finish before `read` of `locked` goes ahead.
+pub fn sign_in() -> serde_json::Value {
+    serde_json::json!({"elicitations": [{
+        "mode": "url",
+        "elicitationId": "e1",
+        "url": "https://example.com/connect",
+        "message": "Connect your account.",
+    }]})
+}
+
 /// `ls` and `read`; reading `missing` is an error, reading `all` gives one
-/// block of each kind and a resource whose URI ends in `/`, and reading
-/// `big` gives `big()`.
+/// block of each kind and a resource whose URI ends in `/`, reading `big`
+/// gives `big()`, reading `locked` fails `-32042` with `sign_in()`, and
+/// reading `elsewhere` asks the client to visit a URL, and once answered,
+/// gives whether it takes URL elicitation and its answer.
 #[derive(Clone)]
 struct Files {
     tool_router: ToolRouter<Self>,
@@ -45,19 +59,48 @@ impl Files {
     }
 
     #[tool(description = "Read a file")]
-    fn read(&self, Parameters(Path { path }): Parameters<Path>) -> CallToolResult {
+    async fn read(
+        &self,
+        Parameters(Path { path }): Parameters<Path>,
+        InputResponses(answers): InputResponses,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
         if path == "missing" {
-            return CallToolResult::error(vec![ContentBlock::text("no such file")]);
+            let missing = vec![ContentBlock::text("no such file")];
+            return Ok(CallToolResult::error(missing).into());
         }
         if path == "big" {
-            return CallToolResult::success(vec![ContentBlock::text(big())]);
+            return Ok(CallToolResult::success(vec![ContentBlock::text(big())]).into());
+        }
+        if path == "locked" {
+            let needed = "This request requires more information.";
+            return Err(ErrorData::new(ErrorCode(-32042), needed, Some(sign_in())));
+        }
+        if path == "elsewhere" {
+            let Some(answers) = answers else {
+                let visit = ElicitRequest::new(ElicitRequestParams::UrlElicitationParams {
+                    meta: None,
+                    message: "Connect your account.".into(),
+                    url: "https://example.com/connect".into(),
+                    elicitation_id: "e2".into(),
+                });
+                let asks =
+                    InputRequests::from([("visit".into(), InputRequest::Elicitation(visit))]);
+                return Ok(InputRequiredResult::from_input_requests(asks).into());
+            };
+            let capabilities = context.client_capabilities();
+            let elicitation = capabilities.and_then(|taken| taken.elicitation);
+            let url = elicitation.is_some_and(|elicitation| elicitation.url.is_some());
+            let answer = &answers["visit"]["action"];
+            let said = format!("url elicitation: {url}, answer: {answer}");
+            return Ok(CallToolResult::success(vec![ContentBlock::text(said)]).into());
         }
         let text = ContentBlock::text(format!("contents of {path}"));
         let png = ContentBlock::image("iVBORw0KGgo=", "image/png");
         if path != "all" {
-            return CallToolResult::success(vec![text, png]);
+            return Ok(CallToolResult::success(vec![text, png]).into());
         }
-        CallToolResult::success(vec![
+        Ok(CallToolResult::success(vec![
             text,
             png,
             ContentBlock::audio("SUQz", "audio/mpeg"),
@@ -65,6 +108,7 @@ impl Files {
             ContentBlock::resource_link(Resource::new("file:///big.log", "big.log")),
             ContentBlock::embedded_text("file:///notes/", "three\n"),
         ])
+        .into())
     }
 }
 

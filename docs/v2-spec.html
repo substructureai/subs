@@ -866,7 +866,7 @@ A worker may keep its own view instead, folding only the nodes appended since it
 <p>They run what they are asked, and nothing else.</p>
 <ul>
   <li><code>model</code>: a provider call, exactly as its body and settings say, cache key included. It tries again, up to the block's <code>retries</code>, when the provider is busy, unreachable or cut off, waiting at most <code>max_retry_wait</code>, and gives up on a provider silent for <code>stream_timeout</code>. It streams tokens as progress and closes with the message, stored as parsed, so thinking and caching hold. Its attributes are <code>{input, output, cache_read, cache_write, stop, cost?, input_transformations?}</code>. <code>stop</code> is one string: <code>end</code>, <code>tool_use</code>, <code>max_tokens</code>, or the provider's own reason as it gave it, such as <code>refusal</code>. It marks each reasoning part of the answer with the settings' binding. <code>input_transformations</code> is what the provider says it changed of the request before the model read it, such as Anthropic's dropped reasoning, there only if it is not empty, and logged as a warning. A call that fails closes <code>error</code> with <code>{message, code?}</code>: <code>message</code> is the status and the provider's own text, and <code>code</code> is there only for a failure a worker may act on. So far there is one, <code>context_overflow</code>, for a request too long for the model's context: Anthropic's 400 whose message says <code>prompt is too long</code> or, before 4.5, that input length and <code>max_tokens</code> <code>exceed context limit</code>, OpenAI's <code>context_length_exceeded</code>, and OpenRouter's 400 whose message says the endpoint's <code>maximum context length</code>, or whose <code>metadata.raw</code> passes on the provider's own of these. <code>input</code> counts only tokens neither read from nor written to the cache, for OpenAI <code>prompt_tokens</code> less cache reads and writes, so each token is priced once. <code>cost</code> is in dollars, at the price of the model's profile when the call runs, and is there only if that price covers every count that is not zero; a price of zero is a price. It is stored with the call, so a later price change does not move it.</li>
-  <li><code>mcp</code>: a tool call on the MCP server the call names. It closes with everything the server sent, as parts: text, and images, audio and resources as blobs with their types, in full. A block that is neither is its JSON, as the server sent it. A call with <code>method: "tools/list"</code> lists the server's tools instead; see <a href="#config">A path's config</a>. Any other method fails.</li>
+  <li><code>mcp</code>: a tool call on the MCP server the call names. It closes with everything the server sent, as parts: text, and images, audio and resources as blobs with their types, in full. A block that is neither is its JSON, as the server sent it. A call with <code>method: "tools/list"</code> lists the server's tools instead; see <a href="#config">A path's config</a>. Any other method fails. An MCP error closes the call <code>error</code> with <code>{message, mcp: {code, data}}</code>, as the server sent them, so a worker can act on one, such as <code>-32042</code>, a URL a person must visit before the call can go ahead; the default worker gives the model only the <code>message</code>. Subs tells each server it takes URL elicitation, and cancels each one the server asks for during a call, by <code>elicitation/create</code> or <code>input_required</code>: no one is there to be shown the URL.</li>
   <li><code>files</code>: file tools, on a file the call's path holds. <code>read_attachment</code> closes with exactly the lines it is asked for, as a text part, and which they are as attributes: <code>{from, to, total}</code>. A name it does not know closes <code>error</code>.</li>
   <li><code>script</code>: code in the sandbox, with process limits.</li>
   <li>Any other kind: the remote executor the catalog names for it, if any. See <a href="#worker">Workers</a>.</li>
@@ -1137,7 +1137,7 @@ compaction = { llm = "claude", model = "claude-haiku-5-5" }</code></pre>
 
 <h2 id="planned">Planned: keys and connections</h2>
 <div class="layer">
-<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, and listing as a call are built, and described above.</p>
+<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, listing as a call, MCP errors' code and data, and URL elicitation are built, and described above.</p>
 
 <h3>The file</h3>
 <pre><code>[llm.claude]
@@ -1178,9 +1178,7 @@ mcp = ["docs"]</code></pre>
 <h3>MCP calls</h3>
 <ul>
   <li>A call of kind <code>mcp</code> with a <code>method</code> other than <code>tools/list</code> is an MCP request, <code>{server, method, params?}</code>, sent as it is, and closes with the method's result.</li>
-  <li>An MCP error closes the call with <code>{message, mcp: {code, data}}</code>, as the server sent them.</li>
   <li>A server is reached with the file's <code>api_key</code>, the owner's login or nothing. A server used with logins has a connection for each owner; any other, one for each tenant.</li>
-  <li>Subs says it takes URL elicitation, and passes its data through.</li>
 </ul>
 
 <h3>The default worker</h3>
@@ -1228,7 +1226,6 @@ DELETE /connections/{server}          signs out</code></pre>
 
 <h3>Order</h3>
 <ol>
-  <li>MCP errors keep <code>code</code> and <code>data</code>; URL elicitation.</li>
   <li><code>api_key</code> from env or file; <code>[access] key</code> and <code>Subs-Owner</code>.</li>
   <li><code>owner.connections</code>, from resource metadata and Server Cards.</li>
   <li>The token store, sign-in, refresh, links, the callback and client metadata.</li>
