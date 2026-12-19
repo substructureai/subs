@@ -358,6 +358,11 @@ pub fn delegates(agent: &str, task: &str) -> Answer {
     asks(&[tool_use(0, "t1", "subagent", task)])
 }
 
+/// The model handing `task` to a copy of itself.
+pub fn copies(task: &str) -> Answer {
+    asks(&[tool_use(0, "t1", "subagent", json!({"task": task}))])
+}
+
 /// The model saying `text`, as the `index`th block.
 pub fn text(index: usize, text: &str) -> Vec<Value> {
     vec![

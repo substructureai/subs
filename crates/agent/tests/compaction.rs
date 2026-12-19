@@ -299,11 +299,11 @@ async fn an_overflow_with_fewer_than_two_answers_on_the_path_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_compacts_from_its_inherited_path() {
+async fn a_copy_of_the_caller_compacts_from_its_inherited_path() {
     let provider = serve(vec![
         answer("Hello."),
         answer("Fine."),
-        delegates("lead", "Check it."),
+        copies("Check it."),
         overflow(TOO_LONG),
         answer("They said hi."),
         answer("Checked."),
@@ -314,7 +314,7 @@ async fn a_forked_subagent_compacts_from_its_inherited_path() {
         subagents: Some(vec![Subagent {
             name: "lead".into(),
             description: "Works on a part.".into(),
-            agent: None,
+            agent: Some("lead".into()),
             config: None,
         }]),
         ..agent(LEAD)

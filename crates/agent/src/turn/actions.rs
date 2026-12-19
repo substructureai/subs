@@ -183,16 +183,17 @@ impl Actions {
     }
 
     /// Starts the subagent of `config` that `arguments.agent` names, for
-    /// the model's tool call `id`, on a new branch. A fork starts at node
-    /// `at`, with this branch's worker, and is called with `{task, depth}`;
-    /// any other starts as an empty root of the default worker, and its
-    /// call also carries its `agent` and `config`, which the call's entry
-    /// makes its config, and whose `worker` its branch gets. Its depth is one below `config`'s.
-    /// A blocking one's call carries the `tool_call_id`, and its close is
-    /// the result. A `background` one's carries `background: true` and is
-    /// made from no node, so a compaction keeps it, and a result naming
-    /// its handle, the branch's name, is appended at once. At `config`'s
-    /// `max_depth` none starts, and the result says so.
+    /// the model's tool call `id`, on a new branch, as an empty root of the
+    /// default worker; its call carries its `agent` and `config`, which the
+    /// call's entry makes its config, and whose `worker` its branch gets.
+    /// With no `agent`, a copy of the caller starts instead, at node `at`,
+    /// with this branch's worker. Either is called with `{task, depth}`,
+    /// its depth one below `config`'s. A blocking one's call carries the
+    /// `tool_call_id`, and its close is the result. A `background` one's
+    /// carries `background: true` and is made from no node, so a
+    /// compaction keeps it, and a result naming its handle, the branch's
+    /// name, is appended at once. At `config`'s `max_depth` none starts,
+    /// and the result says so.
     pub fn run_subagent(
         &mut self,
         id: &str,
@@ -200,31 +201,37 @@ impl Actions {
         at: Option<NodeId>,
         config: &Config,
     ) -> Result<(), String> {
-        let name = arguments["agent"].as_str().unwrap_or_default();
-        let Some(subagent) = config.subagents.iter().find(|sub| sub.name == name) else {
-            return self.append(&Message::failed(id, format!("no subagent is named {name}")));
+        let subagent = match arguments.get("agent").and_then(Value::as_str) {
+            Some(name) => match config.subagents.iter().find(|sub| sub.name == name) {
+                Some(subagent) => Some(subagent),
+                None => {
+                    let unknown = format!("no subagent is named {name}");
+                    return self.append(&Message::failed(id, unknown));
+                }
+            },
+            None => None,
         };
+        let name = subagent.map_or("A copy of you", |subagent| &subagent.name);
         let max_depth = config.max_depth;
         if config.depth >= max_depth {
             let refused = format!("{name} can't start: the depth limit, {max_depth}, is reached");
             return self.append(&Message::failed(id, refused));
         }
         let handle = BranchName(Uuid::new_v4().to_string());
-        let forks = subagent.forks();
-        let worker = match forks {
-            true => self.worker.clone(),
-            false => DEFAULT.into(),
+        let (tip, worker) = match subagent {
+            Some(_) => (None, DEFAULT.into()),
+            None => (at, self.worker.clone()),
         };
         self.list.push(Action::Fork(Fork {
             branch: handle.clone(),
-            tip: at.filter(|_| forks),
+            tip,
             worker,
         }));
         let mut body = json!({"task": arguments["task"], "depth": config.depth + 1});
-        if let Some(agent) = &subagent.agent {
+        if let Some(agent) = subagent.and_then(|subagent| subagent.agent.as_ref()) {
             body["agent"] = json!(agent);
         }
-        if let Some(patch) = &subagent.config {
+        if let Some(patch) = subagent.and_then(|subagent| subagent.config.as_ref()) {
             body["config"] = patch.clone();
         }
         if arguments["background"] == true {

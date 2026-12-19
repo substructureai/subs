@@ -117,7 +117,7 @@ async fn a_config_change_replaces_only_the_fields_it_names() {
     let says = [says("T1", "One."), says("T2", "Two."), says("T3", "Three.")];
     let provider = serve(says.into()).await;
     let lead = Agent {
-        subagents: Some(vec![forked("default")]),
+        subagents: Some(vec![listed("default")]),
         ..agent("First.")
     };
     let catalog = changing(&provider.url, vec![("default", lead)]);
@@ -263,14 +263,10 @@ async fn a_branch_keeps_the_tools_an_mcp_server_had_and_a_gone_one_fails() {
 /// The catalog changes the agent's prompt and its model's limits between
 /// the caller's turns.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_config_and_reasoning() {
+async fn a_copy_of_the_caller_keeps_its_config_and_reasoning() {
     let provider = serve(vec![
         says("T1", "One."),
-        calls(
-            "T2",
-            "subagent",
-            json!({"agent": "default", "task": "Look."}),
-        ),
+        calls("T2", "subagent", json!({"task": "Look."})),
         says("C1", "Looked."),
         says("T3", "Done."),
     ])
@@ -278,7 +274,7 @@ async fn a_forked_subagent_of_the_same_agent_keeps_its_callers_config_and_reason
     let catalog = changing(&provider.url, vec![]);
     let set = |system: &str, max_output: u64| {
         let itself = Agent {
-            subagents: Some(vec![forked("default")]),
+            subagents: Some(vec![listed("default")]),
             ..agent(system)
         };
         let writing = Profile {
@@ -317,12 +313,12 @@ async fn delegate(host: &Arc<Host>, updates: &mut Updates) {
     }
 }
 
-/// Subagent `name`, a fork.
-fn forked(name: &str) -> Subagent {
+/// Subagent `name`, which starts as preset `name`.
+fn listed(name: &str) -> Subagent {
     Subagent {
         name: name.into(),
         description: "Works on a part.".into(),
-        agent: None,
+        agent: Some(name.into()),
         config: None,
     }
 }

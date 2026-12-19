@@ -15,7 +15,7 @@ use support::{LEAD, RESEARCHER, assert_extends, manifest, sse, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
-/// Subagent `name`, which starts as preset `agent`, or forks with none.
+/// Subagent `name`, which starts as preset `agent`.
 fn subagent(name: &str, agent: Option<&str>) -> Subagent {
     let description = match name {
         "researcher" => "Finds and summarises sources.",
@@ -71,8 +71,9 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
     let sent = provider.sent();
     assert_eq!(tools(&sent[0]), ["subagent"]);
     let description = &sent[0]["tools"][0]["description"];
-    let listed =
-        "Give a task to another agent. The agents:\n- researcher: Finds and summarises sources.";
+    let listed = "Give a task to another agent, which sees only the task. The agents:\n\
+        - researcher: Finds and summarises sources.\n\
+        Or leave agent out, and a copy of you that knows this conversation does it.";
     assert_eq!(description, listed);
     assert_eq!(sent[1]["model"], RESEARCHER);
     assert_eq!(sent[1]["system"][0]["text"], "You research.");
@@ -84,15 +85,15 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_extends_its_callers_request() {
+async fn a_copy_of_the_caller_extends_its_request() {
     let provider = serve(vec![
-        delegates("lead", "Check part A."),
+        copies("Check part A."),
         answer("A is fine."),
         answer("All is fine."),
     ])
     .await;
     let dir = tempdir().unwrap();
-    let lead = agent(LEAD, "You lead.", vec![subagent("lead", None)]);
+    let lead = agent(LEAD, "You lead.", vec![subagent("lead", Some("lead"))]);
     let host = host(dir.path(), &provider.url, vec![("lead", lead)]);
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Review the plan.")).await;
@@ -199,13 +200,13 @@ async fn a_failed_subagent_gives_an_error_result_and_the_turn_goes_on() {
     assert_eq!(result["is_error"], true);
 }
 
-/// A forked child keeps its caller's tools at `max_depth`, so it shares
-/// its caller's prefix, but can't start a subagent.
+/// A copy of the caller keeps its tools at `max_depth`, so it shares its
+/// caller's prefix, but can't start a subagent.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
+async fn a_copy_at_max_depth_keeps_its_callers_tools() {
     let provider = serve(vec![
-        delegates("lead", "Check part A."),
-        delegates("lead", "Check it again."),
+        copies("Check part A."),
+        copies("Check it again."),
         answer("A is fine."),
         answer("All is fine."),
     ])
@@ -213,7 +214,7 @@ async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
     let dir = tempdir().unwrap();
     let lead = Agent {
         max_depth: Some(1),
-        ..agent(LEAD, "You lead.", vec![subagent("lead", None)])
+        ..agent(LEAD, "You lead.", vec![subagent("lead", Some("lead"))])
     };
     let host = host(dir.path(), &provider.url, vec![("lead", lead)]);
 
@@ -225,7 +226,7 @@ async fn a_forked_subagent_at_max_depth_keeps_its_callers_tools() {
     let sent = provider.sent();
     let result = &sent[2]["messages"][2]["content"][0];
     assert_eq!(result["is_error"], true);
-    let refused = "lead can't start: the depth limit, 1, is reached";
+    let refused = "A copy of you can't start: the depth limit, 1, is reached";
     assert_eq!(result["content"][0]["text"], refused);
     let updates: Vec<Value> = host
         .events(SESSION, 0, substructure::Position::MAX, None)

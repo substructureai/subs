@@ -74,8 +74,9 @@ impl Config {
     }
 
     /// Refused if a preset names an llm, mcp server, worker or agent it
-    /// does not define, or gives two subagents one name, or a subagent a
-    /// config with a field a config does not have, or has both `system`
+    /// does not define, or gives two subagents one name, or a subagent
+    /// neither an agent nor a config, or a config with a field a config
+    /// does not have, or has both `system`
     /// and `system_file`; or it defines a remote executor of a built-in
     /// kind or a remote worker named `default`.
     pub fn parse(text: &str) -> Result<Self> {
@@ -97,6 +98,9 @@ impl Config {
                 let sub = &subagent.name;
                 if subagents[..at].iter().any(|before| before.name == *sub) {
                     bail!("agent {name} has two subagents named {sub}");
+                }
+                if subagent.agent.is_none() && subagent.config.is_none() {
+                    bail!("agent {name}'s subagent {sub} names no agent and no config");
                 }
                 if let Some(agent) = &subagent.agent
                     && !config.agent.contains_key(agent)

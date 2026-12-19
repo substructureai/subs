@@ -183,8 +183,16 @@ impl Config {
     }
 
     /// Refused if `compact_at` is not 0, or above 0 and at most 1, or the model
-    /// writes less than `max_tokens`, or takes no `cache_ttl` of this one.
+    /// writes less than `max_tokens`, or takes no `cache_ttl` of this one, or
+    /// a subagent names neither an agent nor a config.
     pub fn check(&self) -> Result<(), String> {
+        let mut subagents = self.subagents.iter();
+        if let Some(sub) = subagents.find(|sub| sub.agent.is_none() && sub.config.is_none()) {
+            return Err(format!(
+                "subagent {} names no agent and no config",
+                sub.name
+            ));
+        }
         let compact_at = self.compact_at;
         if !(0.0..=1.0).contains(&compact_at) {
             let range = "a share of the context, at most 1, or 0, never";

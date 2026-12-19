@@ -20,7 +20,7 @@ use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, mani
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
-/// Subagent `name`, which starts as preset `agent`, or forks with none.
+/// Subagent `name`, which starts as preset `agent`.
 fn subagent(name: &str, agent: Option<&str>) -> Subagent {
     Subagent {
         name: name.into(),
@@ -262,16 +262,13 @@ async fn a_forked_child_neither_sees_nor_waits_for_its_callers_background_subage
         LEAD,
         asks(&[in_background(0, "t1", "researcher", "Find sources.")]),
     );
-    let check = json!({"agent": "lead", "task": "Check."});
+    let check = json!({"task": "Check."});
     live.push(LEAD, asks(&[tool_use(0, "t2", "subagent", check)]));
     live.push(LEAD, answer("Checked."));
     live.push(LEAD, answer("Done."));
     live.push(LEAD, answer("All done."));
     let dir = tempdir().unwrap();
-    let subagents = vec![
-        subagent("researcher", Some("researcher")),
-        subagent("lead", None),
-    ];
+    let subagents = vec![subagent("researcher", Some("researcher"))];
     let host = host(dir.path(), &live, subagents, json!({}));
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;

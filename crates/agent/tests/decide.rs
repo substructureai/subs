@@ -72,15 +72,14 @@ fn chained<'a>(events: impl Iterator<Item = &'a Event>) -> Vec<Event> {
     events.cloned().map(chain).collect()
 }
 
-/// The path's config, with a subagent `helper` forked from the caller's
-/// path.
+/// The path's config, with a subagent `helper`.
 fn offered() -> Config {
     let mut config = config(Provider::Anthropic);
     config.offer(read_attachment(), false).unwrap();
     let helper = Subagent {
         name: "helper".into(),
         description: "Helps.".into(),
-        agent: None,
+        agent: Some("helper".into()),
         config: None,
     };
     let tool = subagent_tool(std::slice::from_ref(&helper)).unwrap();

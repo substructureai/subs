@@ -565,6 +565,7 @@ async fn a_failed_config_request_appends_nothing_and_a_refused_one_never_enters(
         with_agent("default", failed),
         json!({"config": {"llm": "claude", "model": "small", "max_tokens": 9_000}}),
         json!({"config": {"subagents": [{"agent": "default", "mode": "any"}]}}),
+        json!({"config": {"subagents": [{"name": "helper", "description": "Helps."}]}}),
     ];
     for (n, request) in fail.into_iter().enumerate() {
         let id = format!("bad{n}");

@@ -32,7 +32,7 @@ max_inline = 4096
 max_depth = 3
 subagents = [
   {name = "researcher", description = "Finds sources.", agent = "researcher", config = {effort = "low"}},
-  {name = "part", description = "Works on a part."},
+  {name = "part", description = "Works on a part.", agent = "default"},
 ]
 
 [agent.researcher]
@@ -122,7 +122,7 @@ fn the_example_parses() {
         config: Some(json!({"effort": "low"})),
     };
     assert_eq!(subagents[0], researcher);
-    assert!(subagents[1].forks());
+    assert_eq!(subagents[1].agent.as_deref(), Some("default"));
     let researcher = &config.agent["researcher"].agent;
     assert_eq!(researcher.worker.as_deref(), Some("files"));
     let worker = &config.worker["files"];
@@ -206,8 +206,8 @@ fn a_size_or_duration_must_say_its_unit() {
     let base = refused("timeout = \"20s\"", "base = \"default\"");
     assert!(base.contains("unknown field `base`"), "{base}");
     let mode = refused(
-        "description = \"Works on a part.\"}",
-        "description = \"Works on a part.\", mode = \"any\"}",
+        "agent = \"default\"}",
+        "agent = \"default\", mode = \"any\"}",
     );
     assert!(mode.contains("unknown field `mode`"), "{mode}");
     let preset = refused("effort", "efort");
@@ -242,6 +242,10 @@ fn a_name_that_is_not_defined_is_refused() {
     assert_eq!(
         refused("name = \"part\"", "name = \"researcher\""),
         "agent default has two subagents named researcher"
+    );
+    assert_eq!(
+        refused(", agent = \"default\"}", "}"),
+        "agent default's subagent part names no agent and no config"
     );
     assert_eq!(
         refused("effort = \"medium\"", "system = \"You help.\""),
