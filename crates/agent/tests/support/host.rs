@@ -153,10 +153,19 @@ pub fn hash(file: &Part) -> String {
     hash.clone()
 }
 
+/// A request whose content is `text`, then `attached`.
 pub fn asking(text: &str, attached: Vec<Part>) -> Value {
-    let mut message = Message::user(text);
-    message.content.extend(attached);
-    json!(message)
+    let mut content = Message::user(text).content;
+    content.extend(attached);
+    json!({ "content": content })
+}
+
+/// `body`, a request, or as text, the request whose content it is.
+pub fn request(body: Value) -> Value {
+    match body {
+        Value::String(text) => json!({ "content": text }),
+        body => body,
+    }
 }
 
 /// Starts `session` with a turn, `body`, of preset `agent`.
@@ -189,10 +198,7 @@ async fn begin_as(host: &Arc<Host>, owner: &Owner, session: &str, body: Value) -
 
 /// `body`, a request, naming preset `agent`.
 pub fn with_agent(agent: &str, body: Value) -> Value {
-    let mut body = match body {
-        Value::String(text) => json!({ "text": text }),
-        body => body,
-    };
+    let mut body = request(body);
     body["agent"] = json!(agent);
     body
 }
@@ -210,13 +216,13 @@ pub async fn refused(host: &Arc<Host>, session: &str, body: Value) -> String {
     refused.unwrap_err().to_string()
 }
 
-/// Sends `body` to `main` as a client does.
+/// Sends `body`, as [`request`] has it, to `main` as a client does.
 pub async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
     let send = Action::Send(NewCall {
         id: id.into(),
         kind: BRANCH.into(),
         branch: "main".into(),
-        body,
+        body: request(body),
         ..Default::default()
     });
     host.act(session, &"main".into(), send).await.unwrap();

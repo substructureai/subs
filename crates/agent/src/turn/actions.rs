@@ -134,7 +134,7 @@ impl Actions {
         }));
         let mut patch = config.compaction.clone();
         patch.insert("compact_at".into(), json!(0));
-        let body = json!({"text": task, "config": patch});
+        let body = json!({"content": task, "config": patch});
         self.call_on(branch, BRANCH, body, Some(at));
     }
 
@@ -187,7 +187,7 @@ impl Actions {
     /// default worker; its call carries its `agent` and `config`, which the
     /// call's entry makes its config, and whose `worker` its branch gets.
     /// With no `agent`, a copy of the caller starts instead, at node `at`,
-    /// with this branch's worker. Either is called with `{task, depth}`,
+    /// with this branch's worker. Either is called with `{content, depth}`, the task,
     /// its depth one below `config`'s. A blocking one's call carries the
     /// `tool_call_id`, and its close is the result. A `background` one's
     /// carries `background: true` and is made from no node, so a
@@ -227,7 +227,7 @@ impl Actions {
             tip,
             worker,
         }));
-        let mut body = json!({"task": arguments["task"], "depth": config.depth + 1});
+        let mut body = json!({"content": arguments["task"], "depth": config.depth + 1});
         if let Some(agent) = subagent.and_then(|subagent| subagent.agent.as_ref()) {
             body["agent"] = json!(agent);
         }

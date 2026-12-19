@@ -214,7 +214,7 @@ async fn delegating_worker(State(remote): State<Remote>, Json(asked): Json<Value
     for event in events {
         match event {
             Event::CallOpened { call, body, .. } if call.id == decision.current => {
-                let task = body["text"].as_str().unwrap();
+                let task = body["content"].as_str().unwrap();
                 actions.extend([
                     Action::Append {
                         node: "asked".into(),
@@ -229,7 +229,7 @@ async fn delegating_worker(State(remote): State<Remote>, Json(asked): Json<Value
                         id: "task".into(),
                         kind: BRANCH.into(),
                         branch: "helper".into(),
-                        body: json!({"agent": "helper", "task": task, "depth": 1, "background": true}),
+                        body: json!({"agent": "helper", "content": task, "depth": 1, "background": true}),
                         ..Default::default()
                     }),
                 ]);

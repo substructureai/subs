@@ -153,7 +153,10 @@ fn read(id: &str, path: &str) -> Value {
 fn asked() -> Vec<Event> {
     let answer = assistant(vec![support::call("t1", "a"), support::call("t2", "b")]);
     vec![
-        opened(call("turn", BRANCH, None), json!("Read a and b.")),
+        opened(
+            call("turn", BRANCH, None),
+            json!({"content": "Read a and b."}),
+        ),
         appended("question", &Message::user("Read a and b.")),
         opened(
             call("m1", MODEL, Some("question")),
@@ -241,7 +244,7 @@ async fn after_a_reset_the_model_is_asked_from_the_tip_once_nothing_is_in_flight
 async fn a_request_that_waited_starts_when_its_turn_comes() {
     let waited = [
         appended("before", &Message::assistant("Before.")),
-        opened(call("turn", BRANCH, None), json!("And then?")),
+        opened(call("turn", BRANCH, None), json!({"content": "And then?"})),
     ];
     let actions = decide(&waited, &[], "before").await;
     assert_eq!(appends(&actions), [Message::user("And then?")]);
@@ -252,7 +255,7 @@ async fn a_request_that_waited_starts_when_its_turn_comes() {
 async fn a_call_of_a_kind_it_does_not_know_is_in_flight_and_once_it_closes_the_model_is_asked() {
     let question = call("i1", "interrupt", Some("asked"));
     let mut context = asked();
-    context.push(opened(question.clone(), json!({"text": "Go on?"})));
+    context.push(opened(question.clone(), json!({"content": "Go on?"})));
     let results = [
         closed(call("c1", MCP, Some("asked")), Outcome::Ok, json!("a")),
         closed(call("c2", MCP, Some("asked")), Outcome::Ok, json!("b")),
@@ -295,7 +298,7 @@ async fn a_tool_the_model_was_not_offered_fails_and_the_model_is_asked_again() {
     }]);
     let question = call("m1", MODEL, Some("question"));
     let context = [
-        opened(call("turn", BRANCH, None), json!("Clean up.")),
+        opened(call("turn", BRANCH, None), json!({"content": "Clean up."})),
         appended("question", &Message::user("Clean up.")),
         opened(question.clone(), json!(ModelCall::default())),
     ];
@@ -317,7 +320,7 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     }]);
     let read = json!({"name": "read_attachment", "arguments": {"blob": "h"}, "tool_call_id": "t1"});
     let context = [
-        opened(call("turn", BRANCH, None), json!("Read it.")),
+        opened(call("turn", BRANCH, None), json!({"content": "Read it."})),
         appended("question", &Message::user("Read it.")),
         opened(
             call("m1", MODEL, Some("question")),
@@ -390,7 +393,10 @@ fn started() -> Vec<Event> {
         arguments: task.to_string(),
     }]);
     vec![
-        opened(call("turn", BRANCH, None), json!("Look into it.")),
+        opened(
+            call("turn", BRANCH, None),
+            json!({"content": "Look into it."}),
+        ),
         appended("question", &Message::user("Look into it.")),
         opened(
             call("m1", MODEL, Some("question")),

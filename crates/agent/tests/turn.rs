@@ -629,8 +629,8 @@ async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
     assert_eq!(image["type"], "image");
     let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="});
     assert_eq!(image["source"], source);
-    let first = json!(path(&host, SESSION).await[0]);
-    assert_eq!(first, asked);
+    let first = json!(path(&host, SESSION).await[0].content);
+    assert_eq!(first, asked["content"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -807,14 +807,13 @@ async fn a_request_naming_an_unstored_blob_fails_and_the_branch_goes_on() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_is_not_text_and_files_fails_and_the_branch_goes_on() {
-    let content = "a request's content is a user message of text and files";
+    let content = "a request's content is text, or a list of text and file parts";
     let tool_call = asking("Call it.", vec![call("c1", "x")]);
-    let assistant = json!(Message::assistant("Hi."));
-    let number = "a request is text, or an object";
     for (body, reason) in [
         (tool_call, content),
-        (assistant, content),
-        (json!(7), number),
+        (json!({"content": []}), content),
+        (json!({"content": 7}), content),
+        (json!(7), "a request is an object"),
     ] {
         let refused = refused_then_answered(body).await;
         assert_eq!(

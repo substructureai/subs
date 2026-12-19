@@ -403,7 +403,7 @@ async fn a_branchs_depth_is_fixed_by_its_first_request() {
         id: "again".into(),
         kind: BRANCH.into(),
         branch: child.as_str().into(),
-        body: json!("Once more."),
+        body: json!({"content": "Once more."}),
         ..Default::default()
     });
     host.apply(SESSION, &child.as_str().into(), Command::Act(again))
@@ -419,12 +419,12 @@ async fn a_branchs_depth_is_fixed_by_its_first_request() {
 fn a_branch_call_is_a_background_subagents_only_if_it_says_so() {
     assert!(background(
         BRANCH,
-        &json!({"task": "x", "depth": 1, "background": true})
+        &json!({"content": "x", "depth": 1, "background": true})
     ));
-    assert!(!background(BRANCH, &json!({"task": "x", "depth": 1})));
+    assert!(!background(BRANCH, &json!({"content": "x", "depth": 1})));
     assert!(!background(
         BRANCH,
-        &json!({"task": "x", "tool_call_id": "t"})
+        &json!({"content": "x", "tool_call_id": "t"})
     ));
     assert!(!background(BRANCH, &json!({"review": true})));
     assert!(!background(MODEL, &json!({"background": true})));

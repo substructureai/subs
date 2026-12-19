@@ -255,7 +255,7 @@ async fn a_path_whose_compact_at_is_0_never_compacts() {
     .await;
     let dir = tempdir().unwrap();
     let host = host(dir.path(), &provider.url);
-    let never = json!({"agent": "lead", "config": {"compact_at": 0}, "text": "Hi."});
+    let never = json!({"agent": "lead", "config": {"compact_at": 0}, "content": "Hi."});
     let mut updates = begin(&host, SESSION, never).await;
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     send(&host, SESSION, "next", json!("Next.")).await;

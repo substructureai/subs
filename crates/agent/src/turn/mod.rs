@@ -352,36 +352,24 @@ pub async fn nodes(run: &Run, tip: Option<&NodeId>) -> Result<Vec<Node>, String>
     }
 }
 
-/// A request's user message: the request itself if it is text; its
-/// `text`, or a subagent call's `task`; or, if it has `content`, the user
-/// message of text and files it is. None for a request with none of
-/// these, such as one that only changes the config.
+/// A request's user message, its `content`: text, or a list of text and
+/// file parts. None for a request with no `content`, such as one that
+/// only changes the config.
 pub fn user(request: &Value) -> Result<Option<Message>, String> {
-    match request {
-        Value::String(text) => return Ok(Some(Message::user(text))),
-        Value::Object(_) => {}
-        _ => return Err("a request is text, or an object".into()),
+    if !request.is_object() {
+        return Err("a request is an object".into());
     }
-    for key in ["text", "task"] {
-        if let Some(text) = request.get(key) {
-            let text = text.as_str().ok_or(format!("a request's {key} is text"))?;
-            return Ok(Some(Message::user(text)));
-        }
-    }
-    if request.get("content").is_none() {
-        return Ok(None);
-    }
-    match serde_json::from_value::<Message>(request.clone()) {
-        Ok(message)
-            if message.role == Role::User
-                && message.tool_call_id.is_none()
-                && message.call_id.is_none()
-                && !message.error
-                && message.content.iter().all(text_or_file) =>
-        {
-            Ok(Some(message))
-        }
-        _ => Err("a request's content is a user message of text and files".into()),
+    let parts = match request.get("content") {
+        None => return Ok(None),
+        Some(Value::String(text)) => return Ok(Some(Message::user(text))),
+        Some(parts) => Vec::<Part>::deserialize(parts),
+    };
+    match parts {
+        Ok(parts) if !parts.is_empty() && parts.iter().all(text_or_file) => Ok(Some(Message {
+            content: parts,
+            ..Message::user("")
+        })),
+        _ => Err("a request's content is text, or a list of text and file parts".into()),
     }
 }
 
