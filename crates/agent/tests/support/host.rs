@@ -114,7 +114,7 @@ pub async fn started(catalog: Arc<dyn Catalog>, agent: &str) -> Result<Config, S
         body: json!({ "agent": agent }),
         ..Default::default()
     });
-    let entered = host.act(SESSION, &"main".into(), start).await;
+    let entered = host.act(SESSION, start).await;
     entered.map_err(|refused| refused.to_string())?;
     match closed(&mut updates, BRANCH).await {
         (Outcome::Ok, _) => Ok(config_of(&host, SESSION).await),
@@ -212,7 +212,7 @@ pub async fn refused(host: &Arc<Host>, session: &str, body: Value) -> String {
         body,
         ..Default::default()
     });
-    let refused = host.act(session, &"main".into(), send).await;
+    let refused = host.act(session, send).await;
     refused.unwrap_err().to_string()
 }
 
@@ -225,7 +225,7 @@ pub async fn send(host: &Arc<Host>, session: &str, id: &str, body: Value) {
         body: request(body),
         ..Default::default()
     });
-    host.act(session, &"main".into(), send).await.unwrap();
+    host.act(session, send).await.unwrap();
 }
 
 /// The messages on `main` in `session`, without its config nodes, and

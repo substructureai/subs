@@ -13,7 +13,13 @@ use substructure_agent::{
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub database: PathBuf,
-    pub listen: String,
+    /// The address it serves on, `127.0.0.1` unless given.
+    #[serde(default = "host")]
+    pub host: String,
+    pub port: u16,
+    /// Every request is the tenant's: with a key, only one with
+    /// `Authorization: Bearer KEY`, and any other is refused.
+    pub api_key: Option<SecretSource>,
     /// The largest text part a tool's result keeps in the log, in bytes. A
     /// larger one is kept as a blob.
     #[serde(default = "max_text_part", deserialize_with = "size")]
@@ -34,6 +40,10 @@ pub struct Config {
     /// Where `system_file`s are read from: beside the config file.
     #[serde(skip)]
     pub dir: PathBuf,
+}
+
+fn host() -> String {
+    "127.0.0.1".into()
 }
 
 fn max_text_part() -> u64 {
@@ -153,6 +163,9 @@ impl Config {
             let block = format!("llm {name}");
             (block, &llm.bearer_token, &llm.http_headers)
         });
+        if let Some(key) = &config.api_key {
+            secrets("the config", Some(("api_key", key)), &BTreeMap::new(), &[])?;
+        }
         let mcp = config.mcp.iter().map(|(name, mcp)| {
             let block = format!("mcp {name}");
             (block, &mcp.bearer_token, &mcp.http_headers)
@@ -264,6 +277,16 @@ impl Config {
             manifest.agents.insert(name.clone(), agent);
         }
         Ok(manifest)
+    }
+
+    /// `api_key`, read from `env` or its file; refused if it can't be.
+    pub fn api_key(&self, env: impl Fn(&str) -> Option<String>) -> Result<Option<Secret>> {
+        let Some(source) = &self.api_key else {
+            return Ok(None);
+        };
+        let key = self.secret(source, env);
+        let key = key.map_err(|why| anyhow::anyhow!("the api_key {why}"))?;
+        Ok(Some(Secret(key)))
     }
 
     /// `http_headers` as sent, each secret read, and with a

@@ -148,7 +148,7 @@ async fn read_file_executor(State(remote): State<Remote>, Json(asked): Json<Valu
     let from = asked["call"]["from"].as_str().unwrap();
     let arguments = &asked["body"]["arguments"];
     let file = arguments["file"].as_str().unwrap();
-    let path = format!("/sessions/{session}/nodes/{from}/path");
+    let path = format!("/sessions/{session}/nodes?node={from}");
     let path: Vec<Node> = remote.get(&path).await.json().await.unwrap();
     let holds = |node: Node| {
         let Ok(message) = serde_json::from_value::<Message>(node.body) else {
@@ -280,15 +280,23 @@ async fn copying_worker(State(copier): State<Copier>, Json(asked): Json<Value>) 
     let decision: Decision = serde_json::from_value(asked["decision"].clone()).unwrap();
     let events: Vec<Event> = serde_json::from_value(asked["events"].clone()).unwrap();
     let tip: Option<NodeId> = serde_json::from_value(asked["branch"]["tip"].clone()).unwrap();
-    let branch = format!("/sessions/{SESSION}/branches/{}", decision.branch);
-    let branch: Value = copier.remote.get(&branch).await.json().await.unwrap();
+    let read: Value = copier
+        .remote
+        .get(&format!("/sessions/{SESSION}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let branches = read["branches"].as_array().unwrap();
+    let named = |branch: &&Value| branch["name"] == decision.branch.0.as_str();
+    let branch = branches.iter().find(named).unwrap().clone();
     let copy = copier.kept.lock().unwrap().copies.remove(&decision.branch);
     let copy = match (copy.and_then(|copy| extended(copy, events)), &tip) {
         (Some(copy), tip) if copy.last().map(|node| &node.id) == tip.as_ref() => copy,
         (_, None) => Vec::new(),
         (_, Some(tip)) => {
             copier.kept.lock().unwrap().reads += 1;
-            let path = format!("/sessions/{SESSION}/nodes/{tip}/path");
+            let path = format!("/sessions/{SESSION}/nodes?node={tip}");
             copier.remote.get(&path).await.json().await.unwrap()
         }
     };
@@ -386,9 +394,14 @@ async fn stateless_worker(State(remote): State<Remote>, Json(asked): Json<Value>
 async fn counter(State(remote): State<Remote>, Json(asked): Json<Value>) -> Json<Value> {
     let (session, call) = (&asked["session"], &asked["call"]["id"]);
     let (session, call) = (session.as_str().unwrap(), call.as_str().unwrap());
-    let progress = format!("{}/sessions/{session}/calls/{call}/progress", remote.host);
-    let sent = remote.http.post(progress).json(&json!({"step": 1}));
-    assert_eq!(sent.send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    let progress = json!({"type": "progress", "call": call, "body": {"step": 1}});
+    let sent = remote
+        .http
+        .post(format!("{}/sessions/{session}", remote.host));
+    assert_eq!(
+        sent.json(&progress).send().await.unwrap().status(),
+        StatusCode::OK
+    );
     Json(json!({"outcome": "ok", "body": "counted", "attributes": {"lines": 3}}))
 }
 
@@ -567,8 +580,7 @@ async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
     send(&host, SESSION, "less", change).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
-    let main = host.branch(SESSION, &"main".into()).await.unwrap().unwrap();
-    let path = format!("/sessions/{SESSION}/nodes/{}/path", main.tip.unwrap().0);
+    let path = format!("/sessions/{SESSION}/nodes?branch=main");
     let path: Vec<Node> = Remote::new(&host_url)
         .get(&path)
         .await

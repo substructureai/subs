@@ -10,7 +10,7 @@ use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
 use substructure::{
     Action, Actor, BRANCH, Branch, BranchName, Call, CallId, Close, Command, Event, Node, NodeId,
-    Outcome, Position, Store, Time,
+    Outcome, Position, Refused, Store, Time,
 };
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
@@ -113,13 +113,24 @@ impl Host {
 
     /// Applies `action`, from outside, to `session`, which must be
     /// someone's, as the registry lets it enter: the actions it becomes,
-    /// in order, as one.
+    /// in order, as one, on the branch it names, or for a close, its
+    /// call's. A close of a call the session never opened does nothing.
     pub async fn act(
         self: &Arc<Self>,
         session: &str,
-        branch: &BranchName,
         action: Action,
     ) -> Result<Vec<Event>, ActError> {
+        let branch = match &action {
+            Action::Send(new) | Action::Call(new) => new.branch.clone(),
+            Action::Fork(fork) => fork.branch.clone(),
+            Action::Reset(reset) => reset.branch.clone(),
+            Action::Append { .. } => return Err(Error::Refused(Refused::DecisionOnly).into()),
+            Action::Close(close) => match self.opened(session, &close.call).await {
+                Ok(Some((_, Event::CallOpened { call, .. }))) => call.branch,
+                Ok(_) => return Ok(Vec::new()),
+                Err(error) => return Err(Error::Store(error).into()),
+            },
+        };
         let owner = self.owner(session).await.map_err(Error::Store)?;
         let owner = owner.ok_or_else(|| Error::Store(StoreError::Unowned(session.to_owned())))?;
         let empty = self.head(session).await.map_err(Error::Store)? == 0;
@@ -128,7 +139,7 @@ impl Host {
             .map_err(ActError::Entry)?
             .into_iter()
             .map(Command::Act);
-        Ok(self.apply_all(session, branch, commands.collect()).await?)
+        Ok(self.apply_all(session, &branch, commands.collect()).await?)
     }
 
     /// Makes `session` `owner`'s, unless it is someone's already.
@@ -147,6 +158,12 @@ impl Host {
     pub async fn head(&self, session: &str) -> Result<Position, StoreError> {
         let session = session.to_owned();
         self.read(move |db| db.session(&session).head()).await
+    }
+
+    /// Its branches, by name.
+    pub async fn branches(&self, session: &str) -> Result<Vec<Branch>, StoreError> {
+        let session = session.to_owned();
+        self.read(move |db| db.session(&session).branches()).await
     }
 
     pub async fn branch(

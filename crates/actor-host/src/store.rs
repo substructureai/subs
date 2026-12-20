@@ -174,6 +174,14 @@ impl SessionStore<'_> {
         Ok(open.optional()?.unwrap_or(false))
     }
 
+    /// Its branches, by name.
+    pub fn branches(&self) -> Result<Vec<Branch>, StoreError> {
+        self.read(
+            "SELECT branch FROM branches WHERE session = ?1 ORDER BY name",
+            params![self.id],
+        )
+    }
+
     /// The event that opened `call`, and its position.
     pub fn opened(&self, call: &CallId) -> Result<Option<(Position, Event)>, StoreError> {
         let found = self.db.query_row(

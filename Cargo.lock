@@ -3535,9 +3535,11 @@ dependencies = [
  "serde",
  "serde_json",
  "substructure-agent",
+ "subtle",
  "tempfile",
  "tokio",
  "toml",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]

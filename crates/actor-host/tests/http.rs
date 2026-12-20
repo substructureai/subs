@@ -10,8 +10,8 @@ use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
-use serde_json::json;
-use substructure::{Action, BRANCH, Branch, DECIDE, Event};
+use serde_json::{Value, json};
+use substructure::{Action, BRANCH, Branch, Close, DECIDE, Event, NewCall, Outcome};
 use support::*;
 use tempfile::tempdir;
 use tower::ServiceExt;
@@ -23,10 +23,23 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
     (status, body.to_vec())
 }
 
-async fn post(app: &Router, path: &str, action: &Action) -> (StatusCode, Vec<u8>) {
-    let request = Request::post(path)
+/// Posts `action`, with `fields` beside its own.
+async fn post_with(app: &Router, action: &Action, fields: Value) -> (StatusCode, Vec<u8>) {
+    let mut posted = serde_json::to_value(action).unwrap();
+    for (field, value) in fields.as_object().unwrap() {
+        posted[field] = value.clone();
+    }
+    post_json(app, posted).await
+}
+
+async fn post(app: &Router, action: &Action) -> (StatusCode, Vec<u8>) {
+    post_with(app, action, json!({})).await
+}
+
+async fn post_json(app: &Router, posted: Value) -> (StatusCode, Vec<u8>) {
+    let request = Request::post("/sessions/session")
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(action).unwrap()));
+        .body(Body::from(serde_json::to_vec(&posted).unwrap()));
     send(app, request.unwrap()).await
 }
 
@@ -53,23 +66,90 @@ async fn read<T: DeserializeOwned>(app: &Router, path: &str) -> T {
 async fn a_session_starts_takes_a_send_and_reads_back_over_http() {
     let dir = tempdir().unwrap();
     let app = app(dir.path(), start(dir.path(), Executors::new()));
-    let main = "/sessions/session/branches/main";
 
-    let (forked, _) = post(&app, main, &fork("main")).await;
-    let (sent, body) = post(&app, main, &Action::Send(call(BRANCH))).await;
-    let (refused, reason) = post(&app, main, &fork("main")).await;
+    let (forked, _) = post(&app, &fork("main")).await;
+    let (sent, body) = post(&app, &Action::Send(call(BRANCH))).await;
+    let (refused, reason) = post(&app, &fork("main")).await;
+    let (forked_b, _) = post(&app, &fork("b")).await;
 
-    assert_eq!((forked, sent), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(
+        (forked, sent, forked_b),
+        (StatusCode::OK, StatusCode::OK, StatusCode::OK)
+    );
     let sent: Vec<Event> = serde_json::from_slice(&body).unwrap();
     let events: Vec<Event> = read(&app, "/sessions/session/events?since=1&branch=main").await;
     assert_eq!(events, sent);
     let all: Vec<Event> = read(&app, "/sessions/session/events").await;
-    let head: usize = read(&app, "/sessions/session/head").await;
-    assert_eq!(head, all.len());
-    let branch: Branch = read(&app, main).await;
-    assert_eq!(branch.current.map(|call| call.id), Some(BRANCH.into()));
+    let session: Value = read(&app, "/sessions/session").await;
+    assert_eq!(session["owner"], "alex");
+    assert_eq!(session["head"], all.len());
+    let branches: Vec<Branch> = serde_json::from_value(session["branches"].clone()).unwrap();
+    let names: Vec<_> = branches
+        .iter()
+        .map(|branch| branch.name.0.as_str())
+        .collect();
+    assert_eq!(names, ["b", "main"]);
+    assert_eq!(
+        branches[1].current.as_ref().map(|call| &call.id),
+        Some(&BRANCH.into())
+    );
     assert_eq!(refused, StatusCode::BAD_REQUEST);
     assert_eq!(reason, b"the branch main exists already");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_finds_its_calls_branch_and_one_of_a_call_never_opened_does_nothing() {
+    let dir = tempdir().unwrap();
+    let app = app(dir.path(), start(dir.path(), Executors::new()));
+    post(&app, &fork("b")).await;
+    let on_b = NewCall {
+        branch: "b".into(),
+        ..call(BRANCH)
+    };
+    let (sent, _) = post(&app, &Action::Send(on_b)).await;
+    assert_eq!(sent, StatusCode::OK);
+    let cancel = |id: &str| Action::Close(Close::new(id.into(), Outcome::Cancelled));
+
+    let (status, body) = post(&app, &cancel(BRANCH)).await;
+    let (never, nothing) = post(&app, &cancel("never")).await;
+
+    assert_eq!((status, never), (StatusCode::OK, StatusCode::OK));
+    let closed: Vec<Event> = serde_json::from_slice(&body).unwrap();
+    let closed = closed
+        .iter()
+        .any(|event| matches!(event, Event::CallClosed { call, .. } if call.id == BRANCH.into()));
+    assert!(closed);
+    assert_eq!(nothing, b"[]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodes_are_the_path_to_a_node_or_a_branchs_tip() {
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), Executors::new());
+    act(&host, "main", fork("main")).await;
+    let app = app(dir.path(), host);
+    let nodes = |query: &str| {
+        Request::get(format!("/sessions/session/nodes?{query}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let empty: Vec<Value> = read(&app, "/sessions/session/nodes?branch=main").await;
+    let (unknown, _) = send(&app, nodes("branch=other")).await;
+    let (no_node, _) = send(&app, nodes("node=n9")).await;
+    let (neither, reason) = send(&app, nodes("")).await;
+    let (both, _) = send(&app, nodes("node=n9&branch=main")).await;
+
+    assert!(empty.is_empty());
+    assert_eq!(
+        (unknown, no_node),
+        (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)
+    );
+    assert_eq!(
+        (neither, both),
+        (StatusCode::BAD_REQUEST, StatusCode::BAD_REQUEST)
+    );
+    assert_eq!(reason, b"nodes takes a node or a branch");
 }
 
 fn ids(text: &str) -> impl Iterator<Item = &str> {
@@ -99,15 +179,21 @@ async fn the_stream_ids_events_by_position_and_resumes_after_the_last_event_id()
         act(&host, branch, fork(branch)).await;
     }
     let app = app(dir.path(), host.clone());
-    let stream = "/sessions/session/stream";
+    let stream = |query: &str| {
+        let request = Request::get(format!("/sessions/session/events{query}"));
+        request.header(header::ACCEPT, "text/event-stream")
+    };
 
-    let first = stream_ids(&app, Request::get(stream).body(Body::empty()).unwrap(), 3).await;
+    let first = stream_ids(&app, stream("").body(Body::empty()).unwrap(), 3).await;
     act(&host, "d", fork("d")).await;
-    let resume = Request::get(format!("{stream}?since=0")).header("last-event-id", "1");
+    let resume = stream("?since=0").header("last-event-id", "1");
     let resumed = stream_ids(&app, resume.body(Body::empty()).unwrap(), 2).await;
+    let (filtered, reason) = send(&app, stream("?branch=a").body(Body::empty()).unwrap()).await;
 
     assert_eq!(first, ["0", "1", "2"]);
     assert_eq!(resumed, ["2", "3"]);
+    assert_eq!(filtered, StatusCode::BAD_REQUEST);
+    assert_eq!(reason, b"a stream of events takes only since");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -151,11 +237,7 @@ async fn progress_posted_for_an_open_call_reaches_subscribers_and_not_once_it_cl
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
     act(&host, "main", Action::Send(call(BRANCH))).await;
     let app = app(dir.path(), host.clone());
-    let progress = |call: &str| {
-        let path = format!("/sessions/session/calls/{call}/progress");
-        let request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
-        request.body(Body::from(r#"{"done":0.5}"#)).unwrap()
-    };
+    let progress = |call: &str| json!({"type": "progress", "call": call, "body": {"done": 0.5}});
     while host
         .opened(SESSION, &"tool".into())
         .await
@@ -165,12 +247,12 @@ async fn progress_posted_for_an_open_call_reaches_subscribers_and_not_once_it_cl
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    let (open, _) = send(&app, progress("tool")).await;
-    let (unknown, _) = send(&app, progress("nothing")).await;
+    let (open, shown) = post_json(&app, progress("tool")).await;
+    let (unknown, _) = post_json(&app, progress("nothing")).await;
     act(&host, "main", close("tool", json!(1))).await;
-    let (closed, _) = send(&app, progress("tool")).await;
+    let (closed, _) = post_json(&app, progress("tool")).await;
 
-    assert_eq!(open, StatusCode::NO_CONTENT);
+    assert_eq!((open, shown.as_slice()), (StatusCode::OK, &b"[]"[..]));
     assert_eq!(
         (unknown, closed),
         (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)
@@ -187,19 +269,20 @@ async fn a_session_is_reached_only_by_its_owner_and_its_tenant() {
     let sam = by(Caller::Owner(owner("sam")));
     let tenant = by(Caller::Tenant("tenant".into()));
     let elsewhere = by(Caller::Tenant("elsewhere".into()));
-    let main = "/sessions/session/branches/main";
+    let send_main = Action::Send(call(BRANCH));
 
-    let (unstarted, _) = post(&tenant, main, &fork("main")).await;
-    let (started, _) = post(&alex, main, &fork("main")).await;
-    let (taken, _) = post(&sam, main, &Action::Send(call(BRANCH))).await;
-    let (sent, _) = post(&tenant, main, &Action::Send(call(BRANCH))).await;
+    let (claimed, _) = post_with(&alex, &fork("main"), json!({"owner": "sam"})).await;
+    let (started, _) = post(&alex, &fork("main")).await;
+    let (taken, _) = post(&sam, &send_main).await;
+    let (misnamed, _) = post_with(&tenant, &send_main, json!({"owner": "sam"})).await;
+    let (sent, _) = post_with(&tenant, &send_main, json!({"owner": "alex"})).await;
 
     let (found, missing) = (StatusCode::OK, StatusCode::NOT_FOUND);
     assert_eq!(
-        [unstarted, started, taken, sent],
-        [missing, found, missing, found]
+        [claimed, started, taken, misnamed, sent],
+        [missing, found, missing, missing, found]
     );
-    let head = |session: &str| Request::get(format!("/sessions/{session}/head"));
+    let read = |session: &str| Request::get(format!("/sessions/{session}"));
     let reads = [
         (&alex, "session", StatusCode::OK),
         (&tenant, "session", StatusCode::OK),
@@ -209,7 +292,40 @@ async fn a_session_is_reached_only_by_its_owner_and_its_tenant() {
         (&routes, "session", StatusCode::INTERNAL_SERVER_ERROR),
     ];
     for (app, session, status) in reads {
-        let (read, _) = send(app, head(session).body(Body::empty()).unwrap()).await;
+        let (read, _) = send(app, read(session).body(Body::empty()).unwrap()).await;
         assert_eq!(read, status, "{session}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tenant_starts_a_session_for_the_owner_it_names_and_none_without_one() {
+    let dir = tempdir().unwrap();
+    let routes = routes(dir.path(), start(dir.path(), Executors::new()));
+    let tenant = routes
+        .clone()
+        .layer(Extension(Caller::Tenant("tenant".into())));
+    let ana = routes.layer(Extension(Caller::Owner(actor_host::Owner {
+        tenant: "tenant".into(),
+        id: "ana".into(),
+    })));
+
+    let (unnamed, reason) = post(&tenant, &fork("main")).await;
+    let (bad, why) = post_with(&tenant, &fork("main"), json!({"owner": 7})).await;
+    let (started, _) = post_with(&tenant, &fork("main"), json!({"owner": "ana"})).await;
+    let (later, _) = post(&tenant, &Action::Send(call(BRANCH))).await;
+
+    assert_eq!(
+        (unnamed, reason.as_slice()),
+        (
+            StatusCode::BAD_REQUEST,
+            &b"a session starts with an owner"[..]
+        )
+    );
+    assert_eq!(
+        (bad, why.as_slice()),
+        (StatusCode::BAD_REQUEST, &b"an owner is a string"[..])
+    );
+    assert_eq!((started, later), (StatusCode::OK, StatusCode::OK));
+    let session: Value = read(&ana, "/sessions/session").await;
+    assert_eq!(session["owner"], "ana");
 }

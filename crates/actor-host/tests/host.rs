@@ -56,19 +56,13 @@ async fn an_action_enters_as_the_registry_makes_it_all_at_once_or_not_at_all() {
     let mut updates = host.subscribe(SESSION, 0).await.unwrap();
     let send = |kind: &str, body: Value| Action::Send(NewCall { body, ..call(kind) });
 
-    let refused = host
-        .act(SESSION, &"main".into(), send(BRANCH, Value::Null))
-        .await;
+    let refused = host.act(SESSION, send(BRANCH, Value::Null)).await;
     assert!(matches!(refused, Err(ActError::Entry(why)) if why == "a send has a body"));
-    let refused = host
-        .act(SESSION, &"main".into(), send(DECIDE, json!("Hi.")))
-        .await;
+    let refused = host.act(SESSION, send(DECIDE, json!("Hi."))).await;
     let opens = Refused::OpensDecision;
     assert!(matches!(refused, Err(ActError::Apply(Error::Refused(why))) if why == opens));
     assert_eq!(host.head(SESSION).await.unwrap(), 0);
-    let events = host
-        .act(SESSION, &"main".into(), send(BRANCH, json!("Hi.")))
-        .await;
+    let events = host.act(SESSION, send(BRANCH, json!("Hi."))).await;
 
     let events = events.unwrap();
     assert!(matches!(&events[0], Event::BranchForked { branch, .. } if branch.0 == "main"));

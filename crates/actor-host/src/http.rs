@@ -5,14 +5,16 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::sse::{self, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use substructure::{Action, Branch, BranchName, CallId, Event, Node, NodeId, Position};
+use substructure::{Action, BranchName, CallId, Event, Node, NodeId, Position};
 
-use crate::{ActError, Blob, BlobError, Blobs, Caller, Error, Host, Update};
+use crate::{ActError, Blob, BlobError, Blobs, Caller, Error, Host, Owner, Update};
 
 /// The sessions and blobs over HTTP, taking uploads of at most `max_blob`
 /// bytes. It has no auth: whoever mounts it puts a [`Caller`] in each
@@ -25,15 +27,9 @@ pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>, max_blob: u64) -> Router {
         .route("/blobs/{hash}", get(download))
         .with_state(blobs);
     Router::new()
-        .route(
-            "/sessions/{session}/branches/{branch}",
-            get(branch).post(act),
-        )
-        .route("/sessions/{session}/head", get(head))
-        .route("/sessions/{session}/nodes/{node}/path", get(path))
+        .route("/sessions/{session}", get(session).post(act))
         .route("/sessions/{session}/events", get(events))
-        .route("/sessions/{session}/stream", get(stream))
-        .route("/sessions/{session}/calls/{call}/progress", post(progress))
+        .route("/sessions/{session}/nodes", get(nodes))
         .with_state(host)
         .merge(blobs)
 }
@@ -67,20 +63,60 @@ async fn download(
     Ok((headers, bytes.ok_or(StatusCode::NOT_FOUND)?))
 }
 
-/// An owner's first action makes the session theirs.
+/// An action, or `{"type": "progress", "call", "body"}`, which shows
+/// `body` to the session's subscribers while the call is open. `owner`,
+/// if given, is the session's: an action naming one makes a session that
+/// is no one's theirs, as an owner's first action makes it the owner's.
 async fn act(
     State(host): State<Arc<Host>>,
     Extension(caller): Extension<Caller>,
-    Path((session, branch)): Path<(String, BranchName)>,
-    Json(action): Json<Action>,
+    Path(session): Path<String>,
+    Json(posted): Json<Value>,
 ) -> Result<Json<Vec<Event>>, (StatusCode, String)> {
-    if let Caller::Owner(owner) = &caller {
-        let owned = host.own(&session, owner).await;
+    let named = match posted.get("owner") {
+        None => None,
+        Some(Value::String(owner)) => Some(owner.as_str()),
+        Some(_) => return Err((StatusCode::BAD_REQUEST, "an owner is a string".into())),
+    };
+    if posted["type"] == "progress" {
+        let Progress { call, body } = parse(posted.clone())?;
+        let reached = reach(&host, &caller, &session, named).await;
+        reached.map_err(|status| (status, String::new()))?;
+        return match host.progress_if_open(&session, &call, body).await {
+            Ok(true) => Ok(Json(Vec::new())),
+            Ok(false) => Err((StatusCode::NOT_FOUND, String::new())),
+            Err(error) => Err((failed(error), String::new())),
+        };
+    }
+    let action: Action = parse(posted.clone())?;
+    let owner = match (&caller, named) {
+        (Caller::Owner(owner), Some(id)) if id != owner.id => None,
+        (Caller::Owner(owner), _) => Some(owner.clone()),
+        (Caller::Tenant(tenant), Some(id)) => Some(Owner {
+            tenant: tenant.clone(),
+            id: id.to_owned(),
+        }),
+        (Caller::Tenant(_), None) => None,
+    };
+    if let Some(owner) = owner {
+        let owned = host.own(&session, &owner).await;
         owned.map_err(|error| (failed(error), String::new()))?;
     }
-    let reached = reach(&host, &caller, &session).await;
-    reached.map_err(|status| (status, String::new()))?;
-    match host.act(&session, &branch, action).await {
+    let reached = reach(&host, &caller, &session, named).await;
+    let unowned = || async {
+        host.owner(&session)
+            .await
+            .is_ok_and(|owner| owner.is_none())
+    };
+    match reached {
+        Ok(_) => {}
+        Err(StatusCode::NOT_FOUND) if named.is_none() && unowned().await => {
+            let starts = "a session starts with an owner".into();
+            return Err((StatusCode::BAD_REQUEST, starts));
+        }
+        Err(status) => return Err((status, String::new())),
+    }
+    match host.act(&session, action).await {
         Ok(events) => Ok(Json(events)),
         Err(ActError::Entry(refused)) => Err((StatusCode::BAD_REQUEST, refused)),
         Err(ActError::Apply(Error::Refused(refused))) => {
@@ -90,99 +126,116 @@ async fn act(
     }
 }
 
-async fn branch(
-    State(host): State<Arc<Host>>,
-    Extension(caller): Extension<Caller>,
-    Path((session, branch)): Path<(String, BranchName)>,
-) -> Result<Json<Branch>, StatusCode> {
-    reach(&host, &caller, &session).await?;
-    let branch = host.branch(&session, &branch).await.map_err(failed)?;
-    branch.map(Json).ok_or(StatusCode::NOT_FOUND)
+#[derive(Deserialize)]
+struct Progress {
+    call: CallId,
+    body: Value,
 }
 
-async fn head(
+fn parse<T: DeserializeOwned>(posted: Value) -> Result<T, (StatusCode, String)> {
+    serde_json::from_value(posted).map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))
+}
+
+/// Whose it is, where its next event will go, and its branches.
+async fn session(
     State(host): State<Arc<Host>>,
     Extension(caller): Extension<Caller>,
     Path(session): Path<String>,
-) -> Result<Json<Position>, StatusCode> {
-    reach(&host, &caller, &session).await?;
-    host.head(&session).await.map(Json).map_err(failed)
+) -> Result<Json<Value>, StatusCode> {
+    let owner = reach(&host, &caller, &session, None).await?;
+    let head = host.head(&session).await.map_err(failed)?;
+    let branches = host.branches(&session).await.map_err(failed)?;
+    let read = json!({"owner": owner.id, "head": head, "branches": branches});
+    Ok(Json(read))
 }
 
-async fn path(
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodesQuery {
+    node: Option<NodeId>,
+    branch: Option<BranchName>,
+}
+
+/// The path to `node`, or to `branch`'s tip, empty if it has none.
+async fn nodes(
     State(host): State<Arc<Host>>,
     Extension(caller): Extension<Caller>,
-    Path((session, node)): Path<(String, NodeId)>,
-) -> Result<Json<Vec<Node>>, StatusCode> {
-    reach(&host, &caller, &session).await?;
-    let path = host.path(&session, &node).await.map_err(failed)?;
+    Path(session): Path<String>,
+    Query(query): Query<NodesQuery>,
+) -> Result<Json<Vec<Node>>, (StatusCode, String)> {
+    let reached = reach(&host, &caller, &session, None).await;
+    reached.map_err(|status| (status, String::new()))?;
+    let failed = |error| (failed(error), String::new());
+    let tip = match (query.node, query.branch) {
+        (Some(node), None) => node,
+        (None, Some(branch)) => {
+            let branch = host.branch(&session, &branch).await.map_err(failed)?;
+            let branch = branch.ok_or((StatusCode::NOT_FOUND, String::new()))?;
+            match branch.tip {
+                Some(tip) => tip,
+                None => return Ok(Json(Vec::new())),
+            }
+        }
+        _ => {
+            let one = "nodes takes a node or a branch".into();
+            return Err((StatusCode::BAD_REQUEST, one));
+        }
+    };
+    let path = host.path(&session, &tip).await.map_err(failed)?;
     if path.is_empty() {
-        return Err(StatusCode::NOT_FOUND);
+        return Err((StatusCode::NOT_FOUND, String::new()));
     }
     Ok(Json(path))
 }
 
-/// Shows the body to the session's subscribers, if the call is open.
-async fn progress(
-    State(host): State<Arc<Host>>,
-    Extension(caller): Extension<Caller>,
-    Path((session, call)): Path<(String, CallId)>,
-    Json(body): Json<Value>,
-) -> StatusCode {
-    if let Err(status) = reach(&host, &caller, &session).await {
-        return status;
-    }
-    match host.progress_if_open(&session, &call, body).await {
-        Ok(true) => StatusCode::NO_CONTENT,
-        Ok(false) => StatusCode::NOT_FOUND,
-        Err(error) => failed(error),
-    }
-}
-
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EventsQuery {
     since: Option<Position>,
     until: Option<Position>,
     branch: Option<BranchName>,
 }
 
+/// Its events from `since` up to `until` that concern `branch`; or with
+/// `Accept: text/event-stream`, every event from `since`, then events and
+/// progress as they happen, where `Last-Event-ID`, the last position read,
+/// wins over `since`.
 async fn events(
     State(host): State<Arc<Host>>,
     Extension(caller): Extension<Caller>,
     Path(session): Path<String>,
     Query(query): Query<EventsQuery>,
-) -> Result<Json<Vec<Event>>, StatusCode> {
-    reach(&host, &caller, &session).await?;
-    let since = query.since.unwrap_or(0);
-    let until = query.until.unwrap_or(Position::MAX);
-    let events = host.events(&session, since, until, query.branch.as_ref());
-    events.await.map(Json).map_err(failed)
-}
-
-#[derive(Deserialize)]
-struct StreamQuery {
-    since: Option<Position>,
-}
-
-/// `Last-Event-ID` is the last position read, and wins over `since`.
-async fn stream(
-    State(host): State<Arc<Host>>,
-    Extension(caller): Extension<Caller>,
-    Path(session): Path<String>,
-    Query(query): Query<StreamQuery>,
     headers: HeaderMap,
-) -> Result<Sse<impl Stream<Item = Result<sse::Event, axum::Error>>>, StatusCode> {
-    reach(&host, &caller, &session).await?;
+) -> Result<Response, (StatusCode, String)> {
+    let reached = reach(&host, &caller, &session, None).await;
+    reached.map_err(|status| (status, String::new()))?;
+    let since = query.since.unwrap_or(0);
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|accept| accept.to_str().ok());
+    if !accept.is_some_and(|accept| accept.contains("text/event-stream")) {
+        let until = query.until.unwrap_or(Position::MAX);
+        let events = host.events(&session, since, until, query.branch.as_ref());
+        let events = events
+            .await
+            .map_err(|error| (failed(error), String::new()))?;
+        return Ok(Json(events).into_response());
+    }
+    if query.until.is_some() || query.branch.is_some() {
+        let only = "a stream of events takes only since".into();
+        return Err((StatusCode::BAD_REQUEST, only));
+    }
     let since = match headers.get("last-event-id") {
         Some(last) => {
             let last = last.to_str().ok().and_then(|last| last.parse().ok());
-            let last: Position = last.ok_or(StatusCode::BAD_REQUEST)?;
+            let last: Position = last.ok_or((StatusCode::BAD_REQUEST, String::new()))?;
             last.saturating_add(1)
         }
-        None => query.since.unwrap_or(0),
+        None => since,
     };
     let updates = host.subscribe(&session, since).await;
-    Ok(Sse::new(updates.map_err(failed)?.map(server_sent)))
+    let updates = updates.map_err(|error| (failed(error), String::new()))?;
+    Ok(Sse::new(updates.map(server_sent)).into_response())
 }
 
 fn server_sent(update: Update) -> Result<sse::Event, axum::Error> {
@@ -195,14 +248,18 @@ fn server_sent(update: Update) -> Result<sse::Event, axum::Error> {
     }
 }
 
-/// A session `caller` cannot reach is not found, as is one that is no
-/// one's.
-async fn reach(host: &Host, caller: &Caller, session: &str) -> Result<(), StatusCode> {
+/// The session's owner. One `caller` cannot reach, or that is not
+/// `named`, if given, is not found, as is one that is no one's.
+async fn reach(
+    host: &Host,
+    caller: &Caller,
+    session: &str,
+    named: Option<&str>,
+) -> Result<Owner, StatusCode> {
     let owner = host.owner(session).await.map_err(failed)?;
-    match owner.is_some_and(|owner| caller.reaches(&owner)) {
-        true => Ok(()),
-        false => Err(StatusCode::NOT_FOUND),
-    }
+    let named = |owner: &Owner| named.is_none_or(|id| id == owner.id);
+    let owner = owner.filter(|owner| caller.reaches(owner) && named(owner));
+    owner.ok_or(StatusCode::NOT_FOUND)
 }
 
 fn failed(error: impl Display) -> StatusCode {

@@ -656,20 +656,23 @@ apply(t5, main, decide { call: @8, actions: [
 </ul>
 
 <h3>HTTP</h3>
-<pre><code>POST /sessions/{session}/branches/{branch}      one action; returns the new events
-GET  /sessions/{session}/branches/{branch}
-GET  /sessions/{session}/nodes/{node}/path
+<pre><code>POST /sessions/{session}                         one action, or progress; returns the new events
+GET  /sessions/{session}                         {owner, head, branches}
 GET  /sessions/{session}/events?since&amp;until&amp;branch
-GET  /sessions/{session}/stream?since              server-sent events; the id is the position
-POST /sessions/{session}/calls/{call}/progress      JSON progress, shown to subscribers while the call is open
+     with Accept: text/event-stream               server-sent events from since; the id is the position
+GET  /sessions/{session}/nodes?node=N | ?branch=B  the path to a node, or to a branch's tip
 POST /blobs                                        the raw body; returns {hash, size}
 GET  /blobs/{hash}                                 the bytes, as a download</code></pre>
 <ul>
   <li>Forking <code>main</code> starts a session. An action posted is applied as the registry's <code>enter</code> makes it, all its actions as one: if one is refused, none is. A refusal is a 400 with the reason.</li>
+  <li><b>Commands, not resources.</b> The path names a session or a blob; everything else is in the body or the query. Each action names its branch, and a close finds its branch from its call. A close of a call the session never opened does nothing, as one of a closed call does.</li>
+  <li><b>Progress</b> is <code>{"type": "progress", "call": "c1", "body": …}</code>, shown to subscribers while the call is open, and stored nowhere. It returns <code>[]</code>, or a 404 once the call is not open.</li>
+  <li><b>An owner</b> is a field beside an action: <code>{"type": "send", …, "owner": "ana"}</code>. It says whose the session is. A tenant's first action on a session must name one, and the session is that owner's from then on; without one it is refused, <code>a session starts with an owner</code>. On a later action it is optional, and one that is not the session's is a 404.</li>
+  <li><code>GET /sessions/{s}</code> is the session: its owner's id, <code>head</code>, where its next event will go, and its branches, each as it is now. <code>nodes</code> takes a node or a branch, not both. The stream takes only <code>since</code>.</li>
   <li>Who sent a request is a <code>Caller</code>, which whoever mounts the router puts in each request's extensions, after its own auth. A request without one fails.
     <ul>
-      <li><code>Caller::Owner(owner)</code> reaches only that owner's sessions. Its first action on a session that is no one's makes the session its own.</li>
-      <li><code>Caller::Tenant(tenant)</code> reaches every session of its tenant, and starts none. A backend that acts for its users is one, or names each user as an owner.</li>
+      <li><code>Caller::Owner(owner)</code> reaches only that owner's sessions. Its first action on a session that is no one's makes the session its own. An <code>owner</code> it names must be itself.</li>
+      <li><code>Caller::Tenant(tenant)</code> reaches every session of its tenant, and starts one for the owner its first action names. A backend that acts for its users is one.</li>
       <li>A session the caller can't reach is a 404, the same as one that doesn't exist.</li>
     </ul>
   </li>
@@ -770,7 +773,7 @@ defer = true</code></pre>
 <pre><code>// A client that offers one tool, sees its call on the stream, and closes it.
 const host = "http://localhost:4000", session = "s1";
 const act = (action: object) =&gt;
-  fetch(`${host}/sessions/${session}/branches/main`, {
+  fetch(`${host}/sessions/${session}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(action),
@@ -785,7 +788,9 @@ await send("tools", { config: { tools: [{
 }] } });
 await send("turn-1", "What am I looking at?");
 
-const stream = await fetch(`${host}/sessions/${session}/stream`);
+const stream = await fetch(`${host}/sessions/${session}/events`, {
+  headers: { accept: "text/event-stream" },
+});
 const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
 let buffer = "";
 for (;;) {
@@ -914,7 +919,10 @@ price = { input = 0, output = 0 }</code></pre>
 </ul>
 
 <h3>Settings</h3>
-<pre><code>max_blob, max_text_part   server-wide: the largest blob, and the largest text part a tool result keeps in the log
+<pre><code>database, host, port      where sessions are kept, and where it serves, on 127.0.0.1 unless host is given
+api_key                   a secret. Every request is the tenant's: with a key, only one with Authorization: Bearer KEY,
+                          and any other is a 401 with WWW-Authenticate: Bearer; without one, unchecked, for localhost
+max_blob, max_text_part   server-wide: the largest blob, and the largest text part a tool result keeps in the log
 [llm.NAME]                provider, base_url, bearer_token, http_headers, retries, max_retry_wait, stream_timeout
 [llm.NAME.model."ID"]     a model's profile on that block, over what is built in
 [mcp.NAME]                url, bearer_token, http_headers, timeout, description
@@ -981,7 +989,7 @@ bearer_token = { env = "FILES_TOKEN" }</code></pre>
   Nothing else. <code>owner</code> is the session's. <code>proposal</code> is what the default worker would do; if it can't decide, as on a path with a config it can't read, it is <code>null</code> and <code>proposal_error</code> says why. <code>branch</code> is the branch's <code>tip</code>, <code>worker</code> and <code>state</code>, read when it posts. <code>current_since</code> is where the current request opened, or <code>null</code> if it can't be found. <code>events</code> are exactly what <code>GET /sessions/s1/events?since=48&amp;until=51&amp;branch=main</code> returns: what the worker has not seen. They are read from the log when it posts, and stored nowhere else; the decide call's body is unchanged. The default worker reads the same range in-process. Anything older, paths and blobs, the worker reads over the host's HTTP API. A config it wants, such as one with its own tools, it appends inline.</li>
   <li>The reply is <code>{"actions": [...], "state": …}</code>. <code>actions</code> is the full list to apply; there is no accept or replace. <code>state</code> replaces the branch's, and none keeps it. The default worker proposes no state, so the state sent is always the branch's, which is the remote's own. Its actions enter as a client's do: each <code>call</code> or <code>send</code> of kind <code>branch</code> is expanded, and a refusal fails the decision.</li>
   <li><b>The rule.</b> A worker decides from events. The branch is read when the worker is asked, so it can be ahead of <code>events</code>, and it is sent only for what is safe to read late: <code>tip</code>, which only decisions and an outside reset move, and appends land on the live tip anyway; <code>worker</code>, which never changes; and <code>state</code>, which only this branch's decisions change. Never <code>open</code>, <code>queue</code> or <code>current</code>: a close or a send can change them at any time, so a call missing from <code>open</code> may have closed after <code>until</code>, unseen. A worker never treats a call as finished because it is missing from <code>open</code>; it hears of the close in a later decision's events. The default worker works out what is in flight from events, not from the branch.</li>
-  <li><b>Keeping a copy of the path.</b> A worker can keep its own copy of a branch's path. It starts from <code>GET /sessions/{s}/nodes/{tip}/path</code>, and extends it from each decision's <code>events</code>: <code>node.appended</code> adds a node, and <code>branch.reset</code> and <code>branch.forked</code> move the tip, cutting the copy back to it. When the copy's last node isn't <code>branch.tip</code>, such as after a reset that landed after <code>until</code>, it reads the path again. Nodes never change, so a copy that ends at <code>tip</code> is right.</li>
+  <li><b>Keeping a copy of the path.</b> A worker can keep its own copy of a branch's path. It starts from <code>GET /sessions/{s}/nodes?node={tip}</code>, and extends it from each decision's <code>events</code>: <code>node.appended</code> adds a node, and <code>branch.reset</code> and <code>branch.forked</code> move the tip, cutting the copy back to it. When the copy's last node isn't <code>branch.tip</code>, such as after a reset that landed after <code>until</code>, it reads the path again. Nodes never change, so a copy that ends at <code>tip</code> is right.</li>
   <li><b>A stateless worker</b> reads the request's earlier events with <code>GET /sessions/{s}/events?since=CURRENT_SINCE&amp;until=SINCE&amp;branch=B</code>, then the <code>events</code> it was sent, exactly as the default worker does in-process. A worker that keeps its own view never needs it.</li>
   <li>A non-2xx status, a timeout or an unreadable reply closes the decision <code>error</code>, and with it the request, with <code>{message}</code>, a short reason such as <code>worker files answered 500 Internal Server Error</code>. No secrets, URLs or bodies go in the reason.</li>
   <li>Connection errors and 5xx are tried again 3 times, after 0.2, 0.4 and 0.8 s, inside one attempt. It is the same decision, so a repeat is harmless. <code>timeout</code> bounds the whole decision, retries included.</li>
@@ -996,7 +1004,7 @@ url = "https://my-app.example/read-file"</code></pre>
 <ul>
   <li>It posts to <code>url</code>, with its headers: <code>{"session": "s1", "owner": {…the session's owner…}, "call": {…the call…}, "body": {…its body…}, "attempt": 1}</code>.</li>
   <li>The reply is a close: <code>{"outcome": "ok", "body": …, "attributes": …}</code>. A body of text or parts closes as parts through <code>close_with_parts</code>, so text over <code>max_text_part</code> is kept in a blob, as a built-in's is.</li>
-  <li>It can send progress with <code>POST /sessions/{s}/calls/{c}/progress</code> while the call is open.</li>
+  <li>It can send progress with <code>POST /sessions/{s}</code>, <code>{"type": "progress", "call": "c1", "body": …}</code>, while the call is open.</li>
   <li>Failures, retries, the reply's size and redirects are as for remote workers, with the reason <code>executor KIND …</code>. <code>timeout</code>, or the call's deadline if sooner, bounds the whole run, retries included; past it, the call closes <code>timed_out</code>.</li>
   <li>If the catalog can't be read, the failure is logged and the call stays open, as for a kind with no executor, until a restart or its deadline.</li>
 </ul>
@@ -1014,7 +1022,7 @@ url = "https://my-app.example/read-file"</code></pre>
   <li>In each user <code>append</code> of the proposal, a text file over 50 KB keeps its blob part with <code>shown: false</code>, followed by <code>&lt;file id="HASH" name="NAME"/&gt; Too long to show. Use read_file.</code></li>
   <li>In each config node with <code>tools</code>, it swaps <code>read_attachment</code> for <code>read_file</code> (kind <code>read_file</code>).</li>
   <li>Nothing else: the default worker's proposal already runs the model's <code>read_file</code> calls as calls of that kind.</li>
-  <li>The executor checks the file is on the path from <code>call.from</code> (<code>GET /sessions/{s}/nodes/{from}/path</code>), reads it with <code>GET /blobs/{hash}</code>, and closes with the lines asked for.</li>
+  <li>The executor checks the file is on the path from <code>call.from</code> (<code>GET /sessions/{s}/nodes?node={from}</code>), reads it with <code>GET /blobs/{hash}</code>, and closes with the lines asked for.</li>
 </ul>
 
 <h3>The toolbox</h3>
@@ -1142,7 +1150,7 @@ compaction = { llm = "claude", model = "claude-haiku-5-5" }</code></pre>
 
 <h2 id="planned">Planned: keys and connections</h2>
 <div class="layer">
-<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, listing as a call, MCP errors' code and data, URL elicitation, and secrets in the file are built, and described above.</p>
+<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, listing as a call, MCP errors' code and data, URL elicitation, secrets in the file, <code>api_key</code> and owners named by the tenant are built, and described above.</p>
 
 <h3>The file</h3>
 <pre><code>[llm.claude]
@@ -1220,16 +1228,15 @@ mcp = ["docs"]</code></pre>
 <pre><code>GET    /connect/{server}?t=…          the link: starts a sign-in
 GET    /oauth/callback                where the sign-in server sends the person back
 GET    /oauth/client.json             subs' client metadata
-GET    /connections                   the owner's connections
-DELETE /connections/{server}          signs out</code></pre>
+GET    /connections?owner=ID          the owner's connections
+DELETE /connections/{server}?owner=ID signs out</code></pre>
 <ul>
-  <li>The CLI's <code>serve</code> takes <code>[access] key</code>, <code>public_url</code> and <code>return_to</code>. A request with the key and <code>Subs-Owner: ID</code> acts as that owner; with the key alone, as the tenant.</li>
+  <li>The CLI's <code>serve</code> takes <code>public_url</code> and <code>return_to</code>, beside <code>api_key</code>. An owner's caller names no <code>owner</code>; a tenant's names it.</li>
   <li><code>subs connect NAME</code> signs in through a callback on localhost.</li>
 </ul>
 
 <h3>Order</h3>
 <ol>
-  <li><code>[access] key</code> and <code>Subs-Owner</code>.</li>
   <li><code>owner.connections</code>, from resource metadata and Server Cards.</li>
   <li>The token store, sign-in, refresh, links, the callback and client metadata.</li>
   <li><code>/connections</code> and <code>subs connect</code>.</li>

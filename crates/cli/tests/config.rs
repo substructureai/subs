@@ -8,7 +8,7 @@ use substructure_agent::{
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
-listen = "127.0.0.1:7420"
+port = 7420
 max_text_part = "32KB"
 max_blob = "64MB"
 
@@ -75,7 +75,7 @@ price = { input = 0, output = 0 }
 "#;
 
 /// The least a config says.
-const MINIMAL: &str = "database = \"s.db\"\nlisten = \"127.0.0.1:0\"\n\
+const MINIMAL: &str = "database = \"s.db\"\nport = 0\n\
      [llm.gpt]\nprovider = \"openai\"\n\
      [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n";
 
@@ -127,7 +127,7 @@ fn the_example_parses() {
     let (_dir, config) = example();
 
     assert_eq!(config.database.to_str(), Some("sessions.db"));
-    assert_eq!(config.listen, "127.0.0.1:7420");
+    assert_eq!((config.host.as_str(), config.port), ("127.0.0.1", 7420));
     assert_eq!(
         (config.max_text_part, config.max_blob),
         (32 << 10, 64 << 20)
@@ -420,6 +420,28 @@ async fn a_model_block_sends_its_providers_usual_key_unless_its_headers_send_one
     let claude = manifest.llm("local", "claude").await.unwrap().unwrap();
     assert_eq!(claude.key, None);
     assert_eq!(claude.headers.0["authorization"], "Bearer key");
+}
+
+#[test]
+fn the_api_key_is_read_from_env_or_a_file_and_the_server_stops_without_it() {
+    let keyed = |source: &str| {
+        let line = format!("port = 7420\nhost = \"0.0.0.0\"\napi_key = {source}");
+        EXAMPLE.replacen("port = 7420", &line, 1)
+    };
+    let config = Config::parse(&keyed("{ env = \"SUBS_API_KEY\" }")).unwrap();
+    assert_eq!(config.host, "0.0.0.0");
+    let key = |value: Option<&str>| config.api_key(|_| value.map(str::to_owned));
+    assert_eq!(key(Some(" k1\n")).unwrap().unwrap().0, "k1");
+    let missing = key(None).err().unwrap().to_string();
+    assert_eq!(missing, "the api_key needs SUBS_API_KEY set");
+    let unkeyed = Config::parse(EXAMPLE).unwrap();
+    assert!(unkeyed.api_key(|_| None).unwrap().is_none());
+    let both = keyed("{ env = \"SUBS_API_KEY\", file = \"k\" }");
+    let both = Config::parse(&both).err().unwrap().to_string();
+    assert_eq!(
+        both,
+        "the config's api_key is {env = NAME} or {file = PATH}"
+    );
 }
 
 #[tokio::test]

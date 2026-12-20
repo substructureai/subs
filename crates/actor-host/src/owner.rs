@@ -13,7 +13,8 @@ pub struct Owner {
 pub enum Caller {
     /// Starts sessions as this owner, and reaches only its own.
     Owner(Owner),
-    /// Reaches every session of this tenant, and starts none.
+    /// Reaches every session of this tenant, and starts one for an owner
+    /// it names.
     Tenant(String),
 }
 

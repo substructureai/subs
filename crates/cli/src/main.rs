@@ -40,10 +40,12 @@ async fn run(cli: Cli) -> Result<()> {
             let logs = tracing_subscriber::fmt().with_env_filter(filter);
             logs.with_writer(std::io::stderr).init();
             let config = Config::read(&config)?;
-            let manifest = config.manifest(|name| std::env::var(name).ok())?;
-            let listener = TcpListener::bind(&config.listen).await?;
+            let env = |name: &str| std::env::var(name).ok();
+            let manifest = config.manifest(env)?;
+            let key = config.api_key(env)?;
+            let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
             tokio::select! {
-                served = serve(&config, Arc::new(manifest), listener) => served,
+                served = serve(&config, Arc::new(manifest), key, listener) => served,
                 _ = tokio::signal::ctrl_c() => Ok(()),
             }
         }

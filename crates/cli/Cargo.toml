@@ -16,6 +16,7 @@ axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+subtle = "2"
 substructure-agent = { path = "../agent" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 toml = "0.8"
@@ -24,3 +25,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
