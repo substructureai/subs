@@ -1150,7 +1150,7 @@ compaction = { llm = "claude", model = "claude-haiku-5-5" }</code></pre>
 
 <h2 id="planned">Planned: keys and connections</h2>
 <div class="layer">
-<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, listing as a call, MCP errors' code and data, URL elicitation, secrets in the file, <code>api_key</code>, owners named by the tenant, <code>servers(tenant)</code>, <code>owner.connections</code>, the default worker leaving out a server that needs a sign-in, and the token store, links, sign-in, the callback and client metadata are built, and described above.</p>
+<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, listing as a call, MCP errors' code and data, URL elicitation, secrets in the file, <code>api_key</code>, owners named by the tenant, <code>servers(tenant)</code>, <code>owner.connections</code>, the default worker leaving out a server that needs a sign-in, the token store, links, sign-in, the callback and client metadata, and refresh, an owner's token in MCP calls, listing a server once signed in to, <code>account</code> and <code>scopes_wanted</code> are built, and described above.</p>
 
 <h3>The file</h3>
 <pre><code>[llm.claude]
@@ -1194,14 +1194,14 @@ mcp = ["docs"]</code></pre>
 
 <h3>The default worker</h3>
 <ul>
-  <li>It lists only the config's usable servers. A server is usable if its <code>auth</code> is <code>config</code> or <code>none</code>, or <code>oauth</code> with a login. Any other is left out of the tools and the servers section, and the model is not told of it.</li>
-  <li>At the start of each request, it lists every server of the path that has a login now and no tools.</li>
+  <li>It lists only the config's usable servers. A server is usable if its <code>auth</code> is <code>config</code> or <code>none</code>, or <code>oauth</code> with a login that has no <code>error</code>. Any other is left out of the tools and the servers section, and the model is not told of it.</li>
+  <li>A request whose path has a usable <code>oauth</code> server that none of its tools come from lists, as a request that names a field the tools are made from does. So the request after a sign-in gives the model the server's tools.</li>
   <li>It never shows the model a link, or says a server is not connected.</li>
 </ul>
 
 <h3>Connections</h3>
 <ul>
-  <li><b>Learned from standards, not the file.</b> Whether a server uses OAuth, its issuer and scopes come from its OAuth Protected Resource Metadata (RFC 9728), which MCP's authorization spec requires: read from the well-known URI with the server's path, <code>/.well-known/oauth-protected-resource/mcp</code>, then at the root, and used only if its <code>resource</code> is the server's URL or a more general one on the same origin, and it names an authorization server, the first being <code>issuer</code>. What it is called comes from its Server Card (SEP-2127), at <code>&lt;url&gt;/server-card</code>: its <code>name</code>, <code>title</code>, <code>description</code>, <code>icons</code> and <code>websiteUrl</code>. Both are public, read within the server's <code>timeout</code>, and kept for its URL once read; a 4xx means there is none. One that can't be read, unreachable, busy or 5xx, counts as none and is read again next time. A server that publishes its metadata only through a 401's <code>WWW-Authenticate</code> is not found this way. The sign-in is OAuth 2.1 with PKCE and the <code>resource</code> parameter, through rmcp's <code>auth</code>, which also checks the callback's <code>iss</code> (RFC 9207). Subs signs in as the app in the server's settings; else, when the sign-in server takes Client ID Metadata Documents and <code>public_url</code> is HTTPS, as its document; else by registering (RFC 7591) as a public client: MCP's order. It asks for the scopes the resource metadata lists.</li>
+  <li><b>Learned from standards, not the file.</b> Whether a server uses OAuth, its issuer and scopes come from its OAuth Protected Resource Metadata (RFC 9728), which MCP's authorization spec requires: read from the well-known URI with the server's path, <code>/.well-known/oauth-protected-resource/mcp</code>, then at the root, and used only if its <code>resource</code> is the server's URL or a more general one on the same origin, and it names an authorization server, the first being <code>issuer</code>. What it is called comes from its Server Card (SEP-2127), at <code>&lt;url&gt;/server-card</code>: its <code>name</code>, <code>title</code>, <code>description</code>, <code>icons</code> and <code>websiteUrl</code>. Both are public, read within the server's <code>timeout</code>, and kept for its URL once read; a 4xx means there is none. One that can't be read, unreachable, busy or 5xx, counts as none and is read again next time. A server that publishes its metadata only through a 401's <code>WWW-Authenticate</code> is not found this way. The sign-in is OAuth 2.1 with PKCE and the <code>resource</code> parameter, through rmcp's <code>auth</code>, which also checks the callback's <code>iss</code> (RFC 9207). Subs signs in as the app in the server's settings; else, when the sign-in server takes Client ID Metadata Documents and <code>public_url</code> is HTTPS, as its document; else by registering (RFC 7591) as a public client: MCP's order. It asks for the scopes the resource metadata lists, those the login wants, and <code>openid</code> if the sign-in server takes it.</li>
   <li><b>Every server</b> is in <code>owner.connections</code>:
 <pre><code>"connections": {
   "jira":   {"url": "https://jira.acme.internal/mcp", "auth": "config"},
@@ -1210,14 +1210,15 @@ mcp = ["docs"]</code></pre>
              "card": {"name": "…", "title": "GitHub", "description": "…", "icons": […], "websiteUrl": "…"},
              "issuer": "https://github.com/login/oauth", "scopes_supported": ["repo", "read:org"],
              "connect": "https://subs.example/connect/github?t=…",
-             "connected_at": "…", "refreshed_at": "…", "expires_at": "…", "last_used_at": "…",
+             "connected_at": "…", "refreshed_at": "…", "expires_at": "…",
              "refreshable": true, "scopes": ["repo"], "scopes_wanted": ["repo", "workflow"],
              "account": {"id": "12345", "name": "Ana", "email": "ana@acme.dev"}},
   "gmail":  {"url": "…", "auth": "oauth", "connect": "…",
-             "connected_at": "…", "error": "invalid_grant", "error_at": "…", "error_description": "…"}
+             "connected_at": "…", "error": "refresh_rejected", "error_at": "…"}
 }</code></pre>
   </li>
-  <li><code>auth</code> is <code>config</code> when its settings give its <code>authorization</code>, <code>oauth</code> when the server has the metadata, and <code>none</code> otherwise. <code>card</code> is there when it has one. <code>connect</code> is there with <code>oauth</code> when subs can sign in. Times are milliseconds since the epoch. The login's fields are there once the owner signs in; the error's, when it can no longer be refreshed. <code>scopes_wanted</code> is there when the server asked for more than was granted.</li>
+  <li><code>auth</code> is <code>config</code> when its settings give its <code>authorization</code>, <code>oauth</code> when the server has the metadata, and <code>none</code> otherwise. <code>card</code> is there when it has one. <code>connect</code> is there with <code>oauth</code> when subs can sign in. Times are milliseconds since the epoch. The login's fields are there once the owner signs in, and <code>refreshed_at</code> once it is refreshed. <code>scopes_wanted</code> is there when the server asked for more than was granted.</li>
+  <li><b>A login that fails.</b> Before a server is used, its token is refreshed if it has expired or is about to. A login that can't be used again keeps <code>error</code> and <code>error_at</code> until the owner signs in again: <code>expired</code> when it has expired with no refresh token, <code>refresh_rejected</code> when the sign-in server refuses the refresh, and <code>token_rejected</code> when the server refuses the token, even after one refresh. A refresh that fails for another reason, such as a timeout, keeps nothing and is tried again next time. When the server answers <code>403</code> with <code>insufficient_scope</code>, the scope it names joins <code>scopes_wanted</code>, which the next sign-in asks for.</li>
   <li><code>account</code> is there only when the token response holds an OpenID ID token whose <code>iss</code>, <code>aud</code> and <code>exp</code> check out: its <code>sub</code>, <code>name</code> and <code>email</code>. Subs asks for <code>openid</code> only when the server's metadata lists it. The ID token comes straight from the token endpoint over TLS, so its signature is not checked, as OpenID allows.</li>
   <li><b>Whose account.</b> A key in the file is the deployment's, used by every session. A login is the owner's, used only by the owner's sessions. Nothing else picks an account. A channel's session is the channel's, so a person's login never reaches it.</li>
   <li><b>Tokens</b> are kept for each tenant, owner and server, behind a <code>Tokens</code> trait; the host's is a table in its SQLite file, sealed with XChaCha20-Poly1305 under <code>token_key</code>, each bound to its tenant, owner and server, so a row moved to another owner does not open. A token is never logged or returned by any API, and is sent only to its server's URL, which may not redirect. A connection never holds a token, a refresh token, an ID token or a client secret.</li>
@@ -1237,7 +1238,6 @@ DELETE /connections/{server}?owner=ID signs out</code></pre>
 
 <h3>Order</h3>
 <ol>
-  <li>Refresh, an owner's token in MCP calls, the worker listing a server once connected, <code>account</code>, and <code>scopes_wanted</code>.</li>
   <li><code>/connections</code> and <code>subs connect</code>.</li>
 </ol>
 </div>

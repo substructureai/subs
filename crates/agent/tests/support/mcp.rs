@@ -155,20 +155,26 @@ pub async fn serve_tools(names: Vec<String>) -> String {
 /// `instructions` on a local port, and returns its URL.
 pub async fn serve_saying(names: Vec<String>, instructions: Option<&str>) -> String {
     let instructions = instructions.map(str::to_owned);
-    on_a_port(move || {
-        let mut tool_router = ToolRouter::new();
-        for name in &names {
-            let schema = serde_json::json!({"type": "object"});
-            let schema = Arc::new(schema.as_object().unwrap().clone());
-            let tool = Tool::new(name.clone(), format!("Does {name}."), schema);
-            tool_router.add_route(ToolRoute::new(tool, String::new));
-        }
-        Named {
-            tool_router,
-            instructions: instructions.clone(),
-        }
-    })
-    .await
+    on_a_port(move || named(&names, instructions.clone())).await
+}
+
+/// Tools named `names`, served at `/mcp`.
+pub fn tools_app(names: Vec<String>) -> Router {
+    app(move || named(&names, None))
+}
+
+fn named(names: &[String], instructions: Option<String>) -> Named {
+    let mut tool_router = ToolRouter::new();
+    for name in names {
+        let schema = serde_json::json!({"type": "object"});
+        let schema = Arc::new(schema.as_object().unwrap().clone());
+        let tool = Tool::new(name.clone(), format!("Does {name}."), schema);
+        tool_router.add_route(ToolRoute::new(tool, String::new));
+    }
+    Named {
+        tool_router,
+        instructions,
+    }
 }
 
 async fn on_a_port<S: ServerHandler + Clone>(

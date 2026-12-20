@@ -53,6 +53,7 @@ pub fn executors(
         catalog.clone(),
         blobs.clone(),
         max_text_part,
+        sign_ins.clone(),
     ));
     let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);
     let client = Client::new(max_reply)?;

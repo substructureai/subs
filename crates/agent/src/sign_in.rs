@@ -14,9 +14,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac};
 use oauth2::TokenResponse;
 use reqwest::Url;
-use rmcp::transport::auth::{AuthError, AuthorizationMetadataSource};
+use rmcp::transport::auth::{AuthError, AuthorizationMetadataSource, OAuthClientConfig};
 use rmcp::transport::{
-    AuthorizationManager, AuthorizationRequest, AuthorizationSession, CredentialStore,
+    AuthClient, AuthorizationManager, AuthorizationRequest, AuthorizationSession, CredentialStore,
     StoredCredentials,
 };
 use serde::{Deserialize, Serialize};
@@ -25,8 +25,9 @@ use sha2::Sha256;
 use substructure::Time;
 use thiserror::Error;
 
-use crate::Catalog;
 use crate::error::say;
+use crate::mcp::http;
+use crate::{Catalog, McpServer};
 
 /// How long a link can be opened.
 const LINK: Duration = Duration::from_secs(24 * 60 * 60);
@@ -57,11 +58,23 @@ struct Started {
     at: Instant,
 }
 
-/// What a sign-in gave, as kept.
+/// What a sign-in gave, as kept: when it was made and last refreshed, the
+/// account its ID token names, the scopes the server has asked for since,
+/// and why it can no longer be used.
 #[derive(Serialize, Deserialize)]
 struct Login {
     credentials: StoredCredentials,
     connected_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refreshed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scopes_wanted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_at: Option<u64>,
 }
 
 /// Why a link or a callback is refused.
@@ -144,15 +157,11 @@ impl SignIns {
     }
 
     /// What `owner`'s connection to `server`, which uses OAuth, shows: the
-    /// link, and once it signs in, when, to what, and until when.
+    /// link, and once it signs in, what [`Login`] keeps but the tokens, the
+    /// scopes granted, whether it can be refreshed, and until when.
     pub async fn shown(&self, owner: &Owner, server: &str) -> Map<String, Value> {
         let mut shown = Map::from_iter([("connect".into(), json!(self.link(owner, server)))]);
-        let login = self.tokens.get(owner, server).await.map_err(say);
-        let login = login.and_then(|login| {
-            let login = login.map(serde_json::from_value::<Login>);
-            login.transpose().map_err(say)
-        });
-        match login {
+        match read(&*self.tokens, owner, server).await {
             Ok(Some(login)) => shown.extend(login.shown()),
             Ok(None) => {}
             Err(error) => {
@@ -161,6 +170,115 @@ impl SignIns {
             }
         }
         shown
+    }
+
+    /// When `owner` signed in to `server`, if it has. Refused if its
+    /// sign-in can no longer be used.
+    pub async fn connected(&self, owner: &Owner, server: &str) -> Result<Option<u64>, String> {
+        match read(&*self.tokens, owner, server).await? {
+            Some(login) if login.error.is_some() => Err(again(server)),
+            login => Ok(login.map(|login| login.connected_at)),
+        }
+    }
+
+    /// A client that sends the token of `owner`'s sign-in to `server`, as
+    /// the app it signed in as, refreshing it as it nears its expiry or
+    /// when the server refuses it.
+    pub async fn client(
+        &self,
+        owner: &Owner,
+        server: &str,
+        settings: &McpServer,
+    ) -> Result<AuthClient<reqwest::Client>, String> {
+        let login = read(&*self.tokens, owner, server).await?;
+        let login = login.ok_or_else(|| again(server))?;
+        let manager = AuthorizationManager::new(settings.url.as_str()).await;
+        let mut manager = manager.map_err(say)?;
+        let resolved = manager.resolve_metadata().await.map_err(say)?;
+        manager.set_metadata(resolved.metadata);
+        let client_id = login.credentials.client_id;
+        let callback = self.at(&["oauth", "callback"]);
+        let mut app = OAuthClientConfig::new(client_id.clone(), callback.as_str());
+        let configured = settings
+            .oauth
+            .as_ref()
+            .filter(|app| app.client_id == client_id);
+        if let Some(secret) = configured.and_then(|app| app.secret.as_ref()) {
+            app = app.with_client_secret(&secret.0);
+        }
+        manager.configure_client(app).map_err(say)?;
+        manager.set_credential_store(Kept {
+            tokens: self.tokens.clone(),
+            owner: owner.clone(),
+            server: server.into(),
+            refreshes: Some(login.connected_at),
+        });
+        Ok(AuthClient::new(http().map_err(say)?, manager))
+    }
+
+    /// Refused, and kept as the sign-in's `error`, if `client`'s token has
+    /// expired and can't be refreshed: `expired` if it has no refresh
+    /// token, and otherwise `refresh_rejected`.
+    pub async fn fresh(
+        &self,
+        owner: &Owner,
+        server: &str,
+        client: &AuthClient<reqwest::Client>,
+    ) -> Result<(), String> {
+        match client.get_access_token().await {
+            Ok(_) => return Ok(()),
+            Err(AuthError::AuthorizationRequired) => {}
+            Err(error) => return Err(format!("server {server}: {error}")),
+        }
+        let login = read(&*self.tokens, owner, server).await.ok().flatten();
+        let token = login.as_ref();
+        let token = token.and_then(|login| login.credentials.token_response.as_ref());
+        let error = match token.is_some_and(|token| token.refresh_token().is_some()) {
+            true => "refresh_rejected",
+            false => "expired",
+        };
+        self.failed(owner, server, error).await;
+        Err(again(server))
+    }
+
+    /// Keeps `error` as why `owner`'s sign-in to `server` can no longer be
+    /// used, until it signs in again.
+    pub async fn failed(&self, owner: &Owner, server: &str, error: &str) {
+        self.change(owner, server, |login| {
+            login.error = Some(error.into());
+            login.error_at = Some(Time::now().0);
+        })
+        .await;
+    }
+
+    /// Keeps that `server` asked `owner` for `scope` too, beyond what it
+    /// granted, so the next sign-in asks for it.
+    pub async fn want(&self, owner: &Owner, server: &str, scope: &str) {
+        self.change(owner, server, |login| {
+            let granted = &login.credentials.granted_scopes;
+            let asked = scope.split_whitespace().map(str::to_owned);
+            let wanted = granted.iter().chain(&login.scopes_wanted).cloned();
+            let wanted = union(wanted.chain(asked));
+            if wanted.iter().any(|scope| !granted.contains(scope)) {
+                login.scopes_wanted = wanted;
+            }
+        })
+        .await;
+    }
+
+    /// Changes `owner`'s sign-in to `server` with `change`, if it has one.
+    async fn change(&self, owner: &Owner, server: &str, change: impl FnOnce(&mut Login)) {
+        let changed = async {
+            let Some(mut login) = read(&*self.tokens, owner, server).await? else {
+                return Ok(());
+            };
+            change(&mut login);
+            write(&*self.tokens, owner, server, &login).await
+        };
+        if let Err(error) = changed.await {
+            let tenant = &owner.tenant;
+            tracing::warn!(%error, tenant, server, "could not keep a change to a login");
+        }
     }
 
     /// Whose sign-in to `server` `token` starts, if a link of this key
@@ -194,17 +312,28 @@ impl SignIns {
         if resolved.source != AuthorizationMetadataSource::ProtectedResourceMetadata {
             return Err(Refused::NoSignIn(server.into()));
         }
+        let supported = resolved.metadata.scopes_supported.iter().flatten();
+        let openid = supported.into_iter().any(|scope| scope == "openid");
         manager.set_metadata(resolved.metadata);
+        let before = read(&*self.tokens, &owner, server).await.ok().flatten();
+        let wanted = before.map(|login| login.scopes_wanted).unwrap_or_default();
+        let mut scopes = union(manager.select_scopes(None, &[]).into_iter().chain(wanted));
+        if openid && !scopes.is_empty() {
+            scopes = union(scopes.into_iter().chain(["openid".to_owned()]));
+        }
         manager.set_credential_store(Kept {
             tokens: self.tokens.clone(),
             owner: owner.clone(),
             server: server.into(),
-            connected_at: Time::now().0,
+            refreshes: None,
         });
         let callback = self.at(&["oauth", "callback"]);
         let mut request = AuthorizationRequest::new(callback.as_str())
             .with_client_name(NAME)
             .with_application_type(self.application_type());
+        if !scopes.is_empty() {
+            request = request.with_scopes(scopes);
+        }
         if self.public_url.scheme() == "https" {
             let client = self.at(&["oauth", "client.json"]);
             request = request.with_client_metadata_url(client.as_str());
@@ -306,12 +435,26 @@ impl SignIns {
 }
 
 impl Login {
+    /// A login made now from `credentials`.
+    fn new(credentials: StoredCredentials) -> Self {
+        Self {
+            account: account(&credentials),
+            credentials,
+            connected_at: Time::now().0,
+            refreshed_at: None,
+            scopes_wanted: Vec::new(),
+            error: None,
+            error_at: None,
+        }
+    }
+
     fn shown(&self) -> Map<String, Value> {
         let credentials = &self.credentials;
-        let mut shown = Map::from_iter([
-            ("connected_at".into(), json!(self.connected_at)),
-            ("scopes".into(), json!(credentials.granted_scopes)),
-        ]);
+        let Ok(Value::Object(mut shown)) = serde_json::to_value(self) else {
+            return Map::new();
+        };
+        shown.remove("credentials");
+        shown.insert("scopes".into(), json!(credentials.granted_scopes));
         if let Some(token) = &credentials.token_response {
             let refreshable = token.refresh_token().is_some();
             shown.insert("refreshable".into(), json!(refreshable));
@@ -326,33 +469,40 @@ impl Login {
     }
 }
 
-/// Where a sign-in's tokens are kept: `owner`'s, for `server`.
+/// Where a sign-in's tokens are kept: `owner`'s, for `server`. A refresh
+/// of the sign-in made at `refreshes` keeps the rest of it, unless the
+/// owner has signed in again since.
 struct Kept {
     tokens: Arc<dyn Tokens>,
     owner: Owner,
     server: String,
-    connected_at: u64,
+    refreshes: Option<u64>,
 }
 
 #[async_trait]
 impl CredentialStore for Kept {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let login = self.tokens.get(&self.owner, &self.server).await;
-        let login = login
-            .map_err(internal)?
-            .map(serde_json::from_value::<Login>);
-        let login = login.transpose().map_err(internal)?;
-        Ok(login.map(|login| login.credentials))
+        let login = read(&*self.tokens, &self.owner, &self.server).await;
+        Ok(login.map_err(internal)?.map(|login| login.credentials))
     }
 
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
-        let login = Login {
-            credentials,
-            connected_at: self.connected_at,
+        let (owner, server) = (&self.owner, &self.server);
+        let login = match self.refreshes {
+            None => Login::new(credentials),
+            Some(connected_at) => {
+                let login = read(&*self.tokens, owner, server).await.map_err(internal)?;
+                let Some(mut login) = login.filter(|login| login.connected_at == connected_at)
+                else {
+                    return Ok(());
+                };
+                login.credentials = credentials;
+                login.refreshed_at = Some(Time::now().0);
+                login
+            }
         };
-        let login = serde_json::to_value(login).map_err(internal)?;
-        let put = self.tokens.put(&self.owner, &self.server, &login).await;
-        put.map_err(internal)
+        let written = write(&*self.tokens, owner, server, &login).await;
+        written.map_err(internal)
     }
 
     async fn clear(&self) -> Result<(), AuthError> {
@@ -363,6 +513,66 @@ impl CredentialStore for Kept {
 
 fn internal(error: impl std::fmt::Display) -> AuthError {
     AuthError::InternalError(say(error))
+}
+
+async fn read(tokens: &dyn Tokens, owner: &Owner, server: &str) -> Result<Option<Login>, String> {
+    let login = tokens.get(owner, server).await.map_err(say)?;
+    let login = login.map(serde_json::from_value).transpose();
+    login.map_err(say)
+}
+
+async fn write(
+    tokens: &dyn Tokens,
+    owner: &Owner,
+    server: &str,
+    login: &Login,
+) -> Result<(), String> {
+    let login = serde_json::to_value(login).map_err(say)?;
+    tokens.put(owner, server, &login).await.map_err(say)
+}
+
+fn again(server: &str) -> String {
+    format!("server {server} needs its owner to sign in again")
+}
+
+/// `scopes`, each once, in their order.
+fn union(scopes: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut union = Vec::new();
+    for scope in scopes {
+        if !union.contains(&scope) {
+            union.push(scope);
+        }
+    }
+    union
+}
+
+/// The account `credentials`' OpenID ID token names, its `sub` as `id`,
+/// with its `name` and `email`, if it was issued by the sign-in server, to
+/// subs, and has not expired. It came straight from the token endpoint,
+/// so its signature is not checked, as OpenID allows.
+fn account(credentials: &StoredCredentials) -> Option<Value> {
+    let token = credentials.token_response.as_ref()?;
+    let id_token = token.extra_fields().0.get("id_token")?.as_str()?;
+    let claims = URL_SAFE_NO_PAD.decode(id_token.split('.').nth(1)?).ok()?;
+    let claims: Value = serde_json::from_slice(&claims).ok()?;
+    let subs = json!(credentials.client_id);
+    let audience = &claims["aud"];
+    let to_subs = *audience == subs || audience.as_array().is_some_and(|aud| aud.contains(&subs));
+    let issuer = credentials.issuer.as_ref();
+    let issued = issuer.is_some_and(|issuer| claims["iss"] == json!(issuer));
+    let live = claims["exp"]
+        .as_u64()
+        .is_some_and(|exp| exp * 1000 > Time::now().0);
+    let id = claims["sub"]
+        .as_str()
+        .filter(|_| to_subs && issued && live)?;
+    let mut account = json!({ "id": id });
+    for field in ["name", "email"] {
+        if let Some(value) = claims[field].as_str() {
+            account[field] = json!(value);
+        }
+    }
+    Some(account)
 }
 
 /// HMAC-SHA256 keyed with `key`, padded with zeros to a block as HMAC

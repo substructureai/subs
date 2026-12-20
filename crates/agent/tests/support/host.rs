@@ -12,7 +12,8 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, NewCall, Outcome};
 use substructure_agent::{
-    AgentExecutors, Catalog, Config, MCP, MODEL, Message, Part, Toolbox, Worker, executors, fold,
+    AgentExecutors, Catalog, Config, MCP, MODEL, Message, Part, SignIns, Toolbox, Worker,
+    executors, fold,
 };
 
 use super::provider::Answer;
@@ -44,6 +45,14 @@ pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
 /// A host in `dir` on `catalog`, whose decisions the default worker makes.
 pub fn host(dir: &Path, catalog: Arc<dyn Catalog>) -> Arc<Host> {
     host_with(dir, catalog, |t| Arc::new(Worker(t)), vec![])
+}
+
+/// A host in `dir` on `catalog`, whose owners sign in through `sign_ins`.
+pub fn host_signing(dir: &Path, catalog: Arc<dyn Catalog>, sign_ins: Arc<SignIns>) -> Arc<Host> {
+    let worker = |toolbox| Arc::new(Worker(toolbox)) as Arc<dyn Executor>;
+    let max = (MAX_TEXT_PART, MAX_BLOB);
+    let executors = executors(catalog, blobs(dir), max.0, max.1, Some(sign_ins), worker);
+    Host::start(dir.join("sessions.db"), executors.unwrap()).unwrap()
 }
 
 /// A host in `dir` on `catalog`, whose decisions `worker` makes, with the

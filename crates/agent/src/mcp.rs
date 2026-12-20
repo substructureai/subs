@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use actor_host::{Blobs, Executor, Run};
+use actor_host::{Blobs, Executor, Owner, Run};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -13,10 +13,13 @@ use rmcp::model::{
     ProtocolVersion, ResourceContents, SubscriptionFilter, UrlElicitationCapability,
 };
 use rmcp::service::{
-    ClientLifecycleMode, ClientServiceExt, RequestContext, RoleClient, RunningService,
+    ClientInitializeError, ClientLifecycleMode, ClientServiceExt, RequestContext, RoleClient,
+    RunningService,
 };
-use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError,
+};
+use rmcp::transport::{AuthClient, DynamicTransportError, StreamableHttpClientTransport};
 use rmcp::{ClientHandler, ErrorData, ServiceError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,7 +27,7 @@ use substructure::{Action, CallId, Close, Command, Outcome};
 use tokio::time::timeout;
 
 use crate::error::say;
-use crate::{Catalog, McpServer, Part, Tool, close_with_parts};
+use crate::{Catalog, McpServer, Part, SignIns, Tool, close_with_parts};
 
 /// Runs MCP tools, and lists them.
 pub const MCP: &str = "mcp";
@@ -50,25 +53,47 @@ const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 /// them. It says it takes URL elicitation, so a server can fail a call
 /// with a URL a person must visit, but cancels each one asked during a
 /// call: no one is there to be shown it.
+///
+/// A server whose settings give no `authorization` is reached with the
+/// token of the session owner's sign-in through `sign_ins`, if it has one,
+/// on a connection of the owner's own, and the sign-in is kept as failed
+/// if the token can't be refreshed or the server refuses it. When the
+/// server says it needs more scopes, the sign-in keeps them as wanted.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
     max_text_part: u64,
-    servers: Mutex<HashMap<(String, String), Arc<Server>>>,
+    sign_ins: Option<Arc<SignIns>>,
+    servers: Mutex<HashMap<Key, Arc<Server>>>,
 }
 
+/// Whose a connection is: a tenant, the owner whose sign-in it uses, if
+/// one, and the server's name.
+type Key = (String, Option<String>, String);
+
+/// A connection to a server: the tenant's, or with `auth`, the client of
+/// an owner's sign-in made at `connected_at`.
 struct Server {
     settings: McpServer,
+    connected_at: Option<u64>,
+    auth: Option<AuthClient<reqwest::Client>>,
     session: Mutex<Arc<Session>>,
 }
 
 type Session = RunningService<RoleClient, Client>;
 
-/// Why a call to a server failed: what to say, and an MCP error's
-/// `{code, data}`, as the server sent them.
+/// Why a call to a server failed: what to say, an MCP error's `{code,
+/// data}`, as the server sent them, and whether the server refused the
+/// token, or wanted more scopes.
 struct Failed {
     message: String,
     mcp: Option<Value>,
+    refused: Option<Refused>,
+}
+
+enum Refused {
+    Token,
+    Scope(String),
 }
 
 impl Failed {
@@ -83,7 +108,11 @@ impl Failed {
 
 impl From<String> for Failed {
     fn from(message: String) -> Self {
-        Self { message, mcp: None }
+        Self {
+            message,
+            mcp: None,
+            refused: None,
+        }
     }
 }
 
@@ -99,10 +128,39 @@ impl From<ServiceError> for Failed {
             }
             _ => None,
         };
+        let refused = match &error {
+            ServiceError::TransportSend(sent) => refused(sent),
+            _ => None,
+        };
         Self {
             message: say(error),
             mcp,
+            refused,
         }
+    }
+}
+
+impl From<ClientInitializeError> for Failed {
+    fn from(error: ClientInitializeError) -> Self {
+        let refused = match &error {
+            ClientInitializeError::TransportError { error, .. } => refused(error),
+            _ => None,
+        };
+        Self {
+            refused,
+            ..Failed::from(say(error))
+        }
+    }
+}
+
+/// What a server's refusal to take a message says of the sign-in.
+fn refused(sent: &DynamicTransportError) -> Option<Refused> {
+    match sent.error.downcast_ref() {
+        Some(StreamableHttpError::<reqwest::Error>::AuthRequired(_)) => Some(Refused::Token),
+        Some(StreamableHttpError::<reqwest::Error>::InsufficientScope(scope)) => {
+            scope.required_scope.clone().map(Refused::Scope)
+        }
+        _ => None,
     }
 }
 
@@ -125,19 +183,25 @@ impl ClientHandler for Client {
 }
 
 impl McpExecutor {
-    pub fn new(catalog: Arc<dyn Catalog>, blobs: Arc<dyn Blobs>, max_text_part: u64) -> Self {
+    pub fn new(
+        catalog: Arc<dyn Catalog>,
+        blobs: Arc<dyn Blobs>,
+        max_text_part: u64,
+        sign_ins: Option<Arc<SignIns>>,
+    ) -> Self {
         Self {
             catalog,
             blobs,
             max_text_part,
+            sign_ins,
             servers: Mutex::default(),
         }
     }
 
-    /// `tenant`'s server `name`'s tools, with what it and its settings say
+    /// `owner`'s server `name`'s tools, with what it and its settings say
     /// of it.
-    async fn list(&self, tenant: &str, name: &str) -> Result<Value, Failed> {
-        let server = self.server(tenant, name).await?;
+    async fn list(&self, owner: &Owner, name: &str) -> Result<Value, Failed> {
+        let server = self.server(owner, name).await?;
         let wait = server.settings.timeout;
         let listed = server.ask(|session| async move {
             let tools = timeout(wait, session.list_all_tools()).await;
@@ -147,9 +211,10 @@ impl McpExecutor {
                 .and_then(|info| info.instructions.clone());
             Ok((tools, said))
         });
-        let (tools, instructions) = listed.await.map_err(|Failed { message, mcp }| Failed {
-            message: format!("server {name}: {message}"),
-            mcp,
+        let listed = self.kept(owner, name, &server.auth, listed.await).await;
+        let (tools, instructions) = listed.map_err(|failed| Failed {
+            message: format!("server {name}: {}", failed.message),
+            ..failed
         })?;
         let mut listed = json!({ "tools": tools });
         if let Some(instructions) = instructions {
@@ -161,24 +226,55 @@ impl McpExecutor {
         Ok(listed)
     }
 
-    /// `tenant`'s server `name`, connected with its settings in the catalog.
-    async fn server(&self, tenant: &str, name: &str) -> Result<Arc<Server>, String> {
-        let settings = self.catalog.mcp(tenant, name).await?;
+    /// `owner`'s server `name`, connected with its settings in the
+    /// catalog, and the owner's sign-in if it has one; refused if that
+    /// can no longer be used.
+    async fn server(&self, owner: &Owner, name: &str) -> Result<Arc<Server>, Failed> {
+        let settings = self.catalog.mcp(&owner.tenant, name).await?;
         let settings = settings.ok_or_else(|| format!("no mcp server is named {name}"))?;
-        let key = (tenant.to_owned(), name.to_owned());
+        let sign_ins = self.sign_ins.as_ref().filter(|_| !settings.keyed());
+        let connected_at = match sign_ins {
+            Some(sign_ins) => sign_ins.connected(owner, name).await?,
+            None => None,
+        };
+        let whose = connected_at.map(|_| owner.id.clone());
+        let key = (owner.tenant.clone(), whose, name.to_owned());
         let kept = self
             .servers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
             .cloned();
-        if let Some(server) = kept.filter(|server| server.settings == settings) {
+        let kept = kept
+            .filter(|server| server.settings == settings && server.connected_at == connected_at);
+        let failed = |failed: Failed| Failed {
+            message: format!("server {name}: {}", failed.message),
+            ..failed
+        };
+        let auth = match (kept.as_ref(), sign_ins, connected_at) {
+            (Some(kept), ..) => kept.auth.clone(),
+            (None, Some(sign_ins), Some(_)) => {
+                let client = sign_ins.client(owner, name, &settings);
+                let client = timeout(settings.timeout, client).await.map_err(say)?;
+                Some(client.map_err(|reason| failed(reason.into()))?)
+            }
+            _ => None,
+        };
+        if let (Some(sign_ins), Some(auth)) = (sign_ins, &auth) {
+            sign_ins.fresh(owner, name, auth).await?;
+        }
+        if let Some(server) = kept {
             return Ok(server);
         }
-        let session = open(&settings).await;
-        let session = session.map_err(|reason| format!("server {name}: {reason}"))?;
+        let session = open(&settings, auth.clone()).await;
+        let session = self
+            .kept(owner, name, &auth, session)
+            .await
+            .map_err(failed)?;
         let server = Arc::new(Server {
             settings,
+            connected_at,
+            auth,
             session: Mutex::new(Arc::new(session)),
         });
         let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -187,24 +283,47 @@ impl McpExecutor {
     }
 
     /// The call's outcome and parts.
-    async fn call_tool(&self, tenant: &str, body: &Value) -> Result<(Outcome, Vec<Part>), Failed> {
+    async fn call_tool(&self, owner: &Owner, body: &Value) -> Result<(Outcome, Vec<Part>), Failed> {
         let name = body["name"].as_str().unwrap_or_default();
-        let Some(server) = body["server"].as_str() else {
+        let Some(server_name) = body["server"].as_str() else {
             return Err(format!("no server offers {name}").into());
         };
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = body["arguments"].as_object().cloned();
-        let server = self.server(tenant, server).await?;
+        let server = self.server(owner, server_name).await?;
         let call = |session: Arc<Session>| {
             let params = params.clone();
             async move { session.call_tool(params).await }
         };
-        let result = server.ask(call).await?;
+        let result = server.ask(call).await;
+        let result = self.kept(owner, server_name, &server.auth, result).await?;
         let outcome = match result.is_error {
             Some(true) => Outcome::Error,
             _ => Outcome::Ok,
         };
-        Ok((outcome, self.parts(tenant, result).await?))
+        Ok((outcome, self.parts(&owner.tenant, result).await?))
+    }
+
+    /// `result`, once what a refusal of a message sent with `auth`,
+    /// `owner`'s sign-in to server `name`, says of it is kept.
+    async fn kept<T>(
+        &self,
+        owner: &Owner,
+        name: &str,
+        auth: &Option<AuthClient<reqwest::Client>>,
+        result: Result<T, Failed>,
+    ) -> Result<T, Failed> {
+        let refused = result
+            .as_ref()
+            .err()
+            .and_then(|failed| failed.refused.as_ref());
+        if let (Some(sign_ins), Some(_), Some(refused)) = (&self.sign_ins, auth, refused) {
+            match refused {
+                Refused::Token => sign_ins.failed(owner, name, "token_rejected").await,
+                Refused::Scope(scope) => sign_ins.want(owner, name, scope).await,
+            }
+        }
+        result
     }
 
     /// Text, and files put in `tenant`'s blobs with their types. What is
@@ -270,11 +389,11 @@ impl McpExecutor {
 #[async_trait]
 impl Executor for McpExecutor {
     async fn run(&self, run: Run) -> Command {
-        let (blobs, tenant, max) = (&*self.blobs, &run.owner.tenant, self.max_text_part);
-        let (id, body) = (run.call.id, &run.body);
+        let (blobs, owner, max) = (&*self.blobs, &run.owner, self.max_text_part);
+        let (tenant, id, body) = (&owner.tenant, run.call.id, &run.body);
         let server = body["server"].as_str().unwrap_or_default();
         let close = match body.get("method").map(|method| method.as_str()) {
-            Some(Some(TOOLS_LIST)) => match self.list(tenant, server).await {
+            Some(Some(TOOLS_LIST)) => match self.list(owner, server).await {
                 Ok(listed) => Close {
                     body: Some(listed),
                     ..Close::new(id, Outcome::Ok)
@@ -282,7 +401,7 @@ impl Executor for McpExecutor {
                 Err(failed) => failed.close(id),
             },
             Some(_) => Close::failed(id, format!("an mcp call's method is {TOOLS_LIST}"), None),
-            None => match self.call_tool(tenant, body).await {
+            None => match self.call_tool(owner, body).await {
                 Ok((outcome, parts)) => {
                     close_with_parts(blobs, tenant, max, id, outcome, parts).await
                 }
@@ -319,31 +438,51 @@ impl Server {
         }
     }
 
-    async fn reopen(&self) -> Result<Arc<Session>, String> {
-        let session = Arc::new(open(&self.settings).await?);
+    async fn reopen(&self) -> Result<Arc<Session>, Failed> {
+        let session = Arc::new(open(&self.settings, self.auth.clone()).await?);
         *self.session.lock().unwrap_or_else(PoisonError::into_inner) = session.clone();
         Ok(session)
     }
 }
 
-async fn open(settings: &McpServer) -> Result<Session, String> {
+/// The client MCP servers are reached with. It follows no redirect, so a
+/// token goes only to its server's URL.
+pub fn http() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .redirect(Policy::none())
+        .build()
+}
+
+/// A session with the server of `settings`, through `auth` if given.
+async fn open(
+    settings: &McpServer,
+    auth: Option<AuthClient<reqwest::Client>>,
+) -> Result<Session, Failed> {
     let mut headers = HashMap::new();
     for (name, value) in &settings.headers.0 {
         let name = HeaderName::try_from(name);
         let value = HeaderValue::try_from(value);
         let (Ok(name), Ok(mut value)) = (name, value) else {
-            return Err("its headers are not valid".into());
+            return Err(Failed::from("its headers are not valid".to_owned()));
         };
         value.set_sensitive(true);
         headers.insert(name, value);
     }
     let config = StreamableHttpClientTransportConfig::with_uri(settings.url.as_str())
         .custom_headers(headers);
-    let http = reqwest::Client::builder()
-        .pool_max_idle_per_host(0)
-        .redirect(Policy::none())
-        .build();
-    let transport = StreamableHttpClientTransport::with_client(http.map_err(say)?, config);
+    match auth {
+        Some(auth) => serve(auth, config, settings).await,
+        None => serve(http().map_err(say)?, config, settings).await,
+    }
+}
+
+async fn serve<C: StreamableHttpClient + Send + Sync + 'static>(
+    client: C,
+    config: StreamableHttpClientTransportConfig,
+    settings: &McpServer,
+) -> Result<Session, Failed> {
+    let transport = StreamableHttpClientTransport::with_client(client, config);
     let lifecycle = ClientLifecycleMode::Auto {
         preferred_versions: vec![PREFERRED, LEGACY],
         legacy_version: Some(LEGACY),
@@ -354,7 +493,7 @@ async fn open(settings: &McpServer) -> Result<Session, String> {
     info.capabilities.elicitation = Some(elicitation);
     let session = Client(info).serve_with_lifecycle(transport, lifecycle);
     let session = timeout(settings.timeout, session).await.map_err(say)?;
-    let session = session.map_err(say)?;
+    let session = session?;
     let info = session.peer_info();
     if info.and_then(|info| info.capabilities.tools.as_ref()?.list_changed) == Some(true) {
         let changes = SubscriptionFilter::builder().tools_list_changed().build();

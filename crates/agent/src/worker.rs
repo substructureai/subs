@@ -76,11 +76,12 @@ impl Worker {
     /// The config the turn's request runs with: the path's, or before its
     /// model is first asked, the path's with the request's `config` and
     /// `depth` over it, appended as a patch. A request whose `config` names
-    /// a field the tools are made from first lists each of its MCP
-    /// servers' tools that the owner's connections say it can use, and is
-    /// none until every list has closed; then it appends the patch and the
-    /// update the lists make, at once. A server whose list failed is left
-    /// out, as is one that needs a sign-in.
+    /// a field the tools are made from, or that starts with a server the
+    /// owner has signed in to whose tools the path has not, first lists
+    /// each of its MCP servers' tools that the owner's connections say it
+    /// can use, and is none until every list has closed; then it appends
+    /// the patch and the update the lists make, at once. A server whose
+    /// list failed is left out, as is one that needs a sign-in.
     ///
     /// Refused, with nothing appended, if the path has no config and the
     /// request gives none, or the patch makes no config, or a tool it
@@ -124,7 +125,7 @@ impl Worker {
         }
         config.check()?;
         let given = request.get("config").and_then(Value::as_object);
-        let listing = given.is_some_and(|given| TOOLED.iter().any(|key| given.contains_key(*key)));
+        let tooled = given.is_some_and(|given| TOOLED.iter().any(|key| given.contains_key(*key)));
         let calls = turn.calls().iter();
         let made = calls.filter(|(call, body)| lists_tools(&call.kind, body));
         let made = made.count();
@@ -134,18 +135,28 @@ impl Worker {
         let mut servers = config.mcp.clone();
         servers.sort();
         servers.dedup();
-        if listing && made == 0 && !servers.is_empty() {
+        let mut listing = tooled || made > 0;
+        if made == 0 && !servers.is_empty() {
             let connections = self.0.connections(run).await?;
-            let usable = |server: &String| {
-                let connection = connections.get(server);
-                connection.is_some_and(|connection| connection["auth"] != "oauth")
+            servers.retain(|server| connections.get(server).is_some_and(usable));
+            let offers = |server: &String| {
+                let tools = config.tools.iter().chain(&config.deferred);
+                tools
+                    .into_iter()
+                    .any(|tool| tool.server.as_ref() == Some(server))
             };
-            servers.retain(usable);
-            for server in &servers {
-                actions.call(MCP, json!({"server": server, "method": TOOLS_LIST}));
-            }
-            if !servers.is_empty() {
-                return Ok(None);
+            let signed_in = |server: &&String| connections[*server]["auth"] == "oauth";
+            listing |= servers
+                .iter()
+                .filter(signed_in)
+                .any(|server| !offers(server));
+            if listing {
+                for server in &servers {
+                    actions.call(MCP, json!({"server": server, "method": TOOLS_LIST}));
+                }
+                if !servers.is_empty() {
+                    return Ok(None);
+                }
             }
         }
         if listed.len() < made {
@@ -320,6 +331,13 @@ fn update(config: &Config, listed: &[&Closed]) -> Result<(Value, Config), String
         "servers": offered.servers,
     });
     Ok((update, offered))
+}
+
+/// A server the owner can use: one that takes no sign-in, or that the owner
+/// has signed in to and can still use.
+fn usable(connection: &Value) -> bool {
+    let signed_in = connection.get("connected_at").is_some() && connection.get("error").is_none();
+    connection["auth"] != "oauth" || signed_in
 }
 
 /// A call of `kind` with `body` lists an MCP server's tools.
