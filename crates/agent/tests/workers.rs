@@ -39,7 +39,7 @@ impl ShowAll {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
         let mut actions = Actions::new(&turn);
-        let started = start(&self.0, &turn, &mut actions, |_| Ok(()))?;
+        let started = start(&self.0, run, &turn, &mut actions, |_| Ok(())).await?;
         let (Some(request), Some(config)) = (&turn.request, started) else {
             return Ok(actions);
         };
@@ -70,14 +70,15 @@ impl ShowAll {
 /// The config the default worker gives the turn's request, with the tools
 /// `edit` makes of a config it starts, appended. None while its servers
 /// are listed.
-fn start(
+async fn start(
     toolbox: &Toolbox,
+    run: &Run,
     turn: &Turn,
     actions: &mut Actions,
     edit: impl FnOnce(&mut Config) -> Result<(), String>,
 ) -> Result<Option<Config>, String> {
     let appended = actions.list.len();
-    let Some(mut config) = Worker(toolbox.clone()).config(turn, actions)? else {
+    let Some(mut config) = Worker(toolbox.clone()).config(run, turn, actions).await? else {
         return Ok(None);
     };
     if actions.list.len() > appended {
@@ -109,7 +110,7 @@ impl SearchBig {
             config.tools.retain(|tool| tool.name != "read_attachment");
             config.offer(search_file(self.kind), false)
         };
-        let started = start(&self.toolbox, &turn, &mut actions, own)?;
+        let started = start(&self.toolbox, run, &turn, &mut actions, own).await?;
         let (Some(request), Some(config)) = (&turn.request, started) else {
             return Ok(actions);
         };
@@ -196,7 +197,7 @@ impl AskFirst {
     async fn decide(&self, run: &Run) -> Result<Actions, String> {
         let turn = Turn::read(run).await?;
         let mut actions = Actions::new(&turn);
-        let started = start(&self.0, &turn, &mut actions, |_| Ok(()))?;
+        let started = start(&self.0, run, &turn, &mut actions, |_| Ok(())).await?;
         let (Some(request), Some(config)) = (&turn.request, started) else {
             return Ok(actions);
         };

@@ -250,7 +250,7 @@ impl Reuses {
             }
             return Ok(actions);
         };
-        if self.0.config(&turn, &mut actions)?.is_some() {
+        if self.0.config(run, &turn, &mut actions).await?.is_some() {
             actions.append(&user(request)?.unwrap())?;
             let call = ModelCall {
                 cache_key: Some(run.session.clone()),

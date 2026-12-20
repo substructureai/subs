@@ -4,6 +4,7 @@ use std::time::Duration;
 use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
 use futures_util::StreamExt;
+use reqwest::StatusCode;
 use reqwest::redirect::Policy;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -12,7 +13,7 @@ use substructure::{Action, Close, Command, Outcome, Time};
 use tokio::time::Instant;
 
 use crate::error::say;
-use crate::{Headers, Part, RemoteExecutor, close_with_parts};
+use crate::{Connections, Headers, Part, RemoteExecutor, close_with_parts};
 
 /// Tries after the first, for a remote that can't be reached or fails.
 const RETRIES: u32 = 3;
@@ -52,6 +53,31 @@ impl Client {
             Ok(reply) => reply.map_err(|reason| (Outcome::Error, reason)),
             Err(_) => Err((Outcome::TimedOut, format!("{what} timed out"))),
         }
+    }
+
+    /// Gets a public document, `what`, at `url` by `deadline`: none if it
+    /// answers 4xx or a redirect, or with what is not JSON; an error if it
+    /// can't be reached, is busy, answers 5xx or runs out of time.
+    pub async fn get(
+        &self,
+        what: &str,
+        url: &str,
+        deadline: Instant,
+    ) -> Result<Option<Value>, String> {
+        let get = async {
+            let response = self.http.get(url).send().await;
+            let response = response.map_err(|_| format!("could not reach {what}"))?;
+            let status = response.status();
+            if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(format!("{what} answered {status}"));
+            }
+            match status.is_success() {
+                true => Ok(self.read(what, response).await.ok()),
+                false => Ok(None),
+            }
+        };
+        let got = tokio::time::timeout_at(deadline, get).await;
+        got.map_err(|_| format!("{what} timed out"))?
     }
 
     async fn tries<T: DeserializeOwned>(
@@ -122,6 +148,7 @@ pub struct Remote {
     pub client: Client,
     pub blobs: Arc<dyn Blobs>,
     pub max_text_part: u64,
+    pub connections: Arc<Connections>,
 }
 
 #[derive(Deserialize)]
@@ -139,14 +166,16 @@ impl Executor for Remote {
         let what = format!("executor {}", self.kind);
         let (url, headers) = (&self.remote.url, &self.remote.headers);
         let deadline = by(run.call.deadline, self.remote.timeout);
-        let call = match serde_json::to_value(&run.call) {
-            Ok(call) => call,
-            Err(error) => {
-                return Command::Act(Action::Close(Close::failed(run.call.id, say(error), None)));
+        let call = serde_json::to_value(&run.call).map_err(say);
+        let owner = self.connections.owner(&run.owner).await;
+        let (call, owner) = match (call, owner) {
+            (Ok(call), Ok(owner)) => (call, owner),
+            (Err(error), _) | (_, Err(error)) => {
+                return Command::Act(Action::Close(Close::failed(run.call.id, error, None)));
             }
         };
         let asked = json!({
-            "session": run.session, "owner": run.owner, "call": call, "body": run.body,
+            "session": run.session, "owner": owner, "call": call, "body": run.body,
             "attempt": run.attempt,
         });
         let (id, tenant) = (run.call.id, &run.owner.tenant);

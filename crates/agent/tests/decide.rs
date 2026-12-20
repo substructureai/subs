@@ -10,8 +10,8 @@ use substructure::{
     Time,
 };
 use substructure_agent::{
-    Actions, Config, FILES, File, MCP, MODEL, Manifest, Message, ModelCall, Part, Provider,
-    Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tool,
+    Actions, Config, Connections, FILES, File, MCP, MODEL, Manifest, Message, ModelCall, Part,
+    Provider, Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tool,
 };
 use support::host::{SESSION, blobs, host, owner};
 use support::*;
@@ -23,7 +23,9 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// with `context` stored before the decision's range and `new` in it.
 async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
-    let worker = Worker(Toolbox::new(blobs(dir.path())));
+    let catalog = Arc::new(Manifest::default());
+    let connections = Arc::new(Connections::new(catalog, 1 << 20).unwrap());
+    let worker = Worker(Toolbox::new(blobs(dir.path()), connections));
     let host = host(dir.path(), Arc::new(Manifest::default()));
     blobs(dir.path())
         .put(&owner().tenant, PNG.to_vec())

@@ -63,7 +63,7 @@ impl Worker {
                 return Ok(actions);
             }
         };
-        match self.config(&turn, &mut actions)? {
+        match self.config(run, &turn, &mut actions).await? {
             Some(config) if message.is_some() => {
                 self.turn(run, &turn, &mut actions, &config).await?
             }
@@ -77,14 +77,21 @@ impl Worker {
     /// model is first asked, the path's with the request's `config` and
     /// `depth` over it, appended as a patch. A request whose `config` names
     /// a field the tools are made from first lists each of its MCP
-    /// servers' tools, and is none until every list has closed; then it
-    /// appends the patch and the update the lists make, at once. A server whose list failed is left out.
+    /// servers' tools that the owner's connections say it can use, and is
+    /// none until every list has closed; then it appends the patch and the
+    /// update the lists make, at once. A server whose list failed is left
+    /// out, as is one that needs a sign-in.
     ///
     /// Refused, with nothing appended, if the path has no config and the
     /// request gives none, or the patch makes no config, or a tool it
     /// gives is not a client's, or it fails [`Config::check`], or two
     /// tools have one name.
-    pub fn config(&self, turn: &Turn, actions: &mut Actions) -> Result<Option<Config>, String> {
+    pub async fn config(
+        &self,
+        run: &Run,
+        turn: &Turn,
+        actions: &mut Actions,
+    ) -> Result<Option<Config>, String> {
         let path = fold(&turn.nodes)?;
         let Some(request) = turn.request.as_ref() else {
             return Ok(path);
@@ -128,10 +135,18 @@ impl Worker {
         servers.sort();
         servers.dedup();
         if listing && made == 0 && !servers.is_empty() {
-            for server in servers {
+            let connections = self.0.connections(run).await?;
+            let usable = |server: &String| {
+                let connection = connections.get(server);
+                connection.is_some_and(|connection| connection["auth"] != "oauth")
+            };
+            servers.retain(usable);
+            for server in &servers {
                 actions.call(MCP, json!({"server": server, "method": TOOLS_LIST}));
             }
-            return Ok(None);
+            if !servers.is_empty() {
+                return Ok(None);
+            }
         }
         if listed.len() < made {
             return Ok(None);

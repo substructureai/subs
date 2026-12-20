@@ -561,7 +561,7 @@ impl Compacts {
         };
         let mut actions = Actions::new(&turn);
         let worker = Worker(self.0.clone());
-        let Some(config) = worker.config(&turn, &mut actions)? else {
+        let Some(config) = worker.config(run, &turn, &mut actions).await? else {
             return Ok(actions);
         };
         let call = ModelCall::default();

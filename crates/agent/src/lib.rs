@@ -41,6 +41,7 @@ mod call;
 mod catalog;
 mod compact;
 mod config;
+mod connections;
 mod decide;
 mod entry;
 mod error;
@@ -72,6 +73,7 @@ pub use catalog::{
 };
 pub use compact::{SUMMARISE, compacted};
 pub use config::{CLIENT, Config, fold};
+pub use connections::Connections;
 pub use entry::{DEFAULT, enter, expand};
 pub use error::Error;
 pub use executors::{AgentExecutors, BUILT_IN, TIMER, executors};

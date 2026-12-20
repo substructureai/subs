@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use crate::error::say;
 use crate::remote::Client;
-use crate::{Catalog, DEFAULT, command, enter};
+use crate::{Catalog, Connections, DEFAULT, command, enter};
 
 /// Runs each decision on the worker its branch names: `default`, or a
 /// remote worker as the catalog has it now. The actions decided enter as
@@ -18,6 +18,7 @@ pub struct DecideExecutor {
     pub default: Arc<dyn Executor>,
     pub catalog: Arc<dyn Catalog>,
     pub client: Client,
+    pub connections: Arc<Connections>,
 }
 
 #[derive(Deserialize)]
@@ -29,7 +30,7 @@ struct Reply {
 
 impl DecideExecutor {
     /// Asks the remote worker that decides for `run`, unless it is the
-    /// default. It is sent the session and its owner, the decision, the
+    /// default. It is sent the session and its owner, with its connections, the decision, the
     /// events in its range that concern its branch, where its request
     /// opened, the branch's tip, worker and state as they are when it is
     /// asked, and the default worker's proposal: null, with why, if it
@@ -52,8 +53,9 @@ impl DecideExecutor {
             Some(&decision.branch),
         );
         let events = serde_json::to_value(events.await.map_err(say)?).map_err(say)?;
+        let owner = self.connections.owner(&run.owner).await?;
         let mut asked = json!({
-            "session": run.session, "owner": run.owner, "decision": run.body, "events": events,
+            "session": run.session, "owner": owner, "decision": run.body, "events": events,
         });
         asked["proposal"] = match self.default.run(run.clone()).await {
             Command::Decide { actions, .. } => serde_json::to_value(actions).map_err(say)?,

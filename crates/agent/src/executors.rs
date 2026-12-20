@@ -8,7 +8,8 @@ use substructure::{Action, BRANCH, DECIDE, Fork};
 use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};
 use crate::{
-    Catalog, DEFAULT, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor, Toolbox, enter,
+    Catalog, Connections, DEFAULT, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor,
+    Toolbox, enter,
 };
 
 pub const TIMER: &str = "timer";
@@ -28,6 +29,7 @@ pub struct AgentExecutors {
     blobs: Arc<dyn Blobs>,
     max_text_part: u64,
     client: Client,
+    connections: Arc<Connections>,
 }
 
 /// The executors of timers; of model, MCP and file calls on `catalog` and
@@ -50,13 +52,15 @@ pub fn executors(
         blobs.clone(),
         max_text_part,
     ));
-    let toolbox = Toolbox::new(blobs.clone());
     let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);
     let client = Client::new(max_reply)?;
+    let connections = Arc::new(Connections::new(catalog.clone(), max_reply)?);
+    let toolbox = Toolbox::new(blobs.clone(), connections.clone());
     let decide = DecideExecutor {
         default: worker(toolbox),
         catalog: catalog.clone(),
         client: client.clone(),
+        connections: connections.clone(),
     };
     let files = FilesExecutor::new(blobs.clone(), max_text_part);
     let built_in = Executors::from([
@@ -72,6 +76,7 @@ pub fn executors(
         blobs,
         max_text_part,
         client,
+        connections,
     })
 }
 
@@ -92,6 +97,7 @@ impl Registry for AgentExecutors {
             client: self.client.clone(),
             blobs: self.blobs.clone(),
             max_text_part: self.max_text_part,
+            connections: self.connections.clone(),
         }))
     }
 

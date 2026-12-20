@@ -101,7 +101,10 @@ impl OwnSearch {
             return Ok(actions);
         };
         let appended = actions.list.len();
-        let Some(mut config) = Worker(self.0.clone()).config(&turn, &mut actions)? else {
+        let Some(mut config) = Worker(self.0.clone())
+            .config(run, &turn, &mut actions)
+            .await?
+        else {
             return Ok(actions);
         };
         if actions.list.len() > appended {

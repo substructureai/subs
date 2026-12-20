@@ -1,9 +1,13 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use actor_host::{Host, Updates};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
 use substructure_agent::{Agent, CALL_TOOL, CLIENT, Config, McpServer, Message, Role};
@@ -11,7 +15,7 @@ use support::host::{
     SESSION, answer, ask, asks, closed, host, path, send, started, tool_use, turn_in, until,
 };
 use support::provider::serve;
-use support::{Changing, assert_extends, manifest, mcp, tools};
+use support::{Changing, assert_extends, listen, manifest, mcp, tools};
 use tempfile::tempdir;
 
 /// Agent `default` on Anthropic block `claude` at `url`, with MCP servers
@@ -335,4 +339,39 @@ async fn a_system_change_keeps_the_servers_section() {
 
     assert_eq!(changed.tools, config.tools);
     assert_eq!(changed.system_text(), "New.\n\nMCP servers:\n- one: One.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_needs_a_sign_in_is_left_out_and_never_listed() {
+    let posted = Arc::new(AtomicUsize::new(0));
+    let posts = posted.clone();
+    let metadata = |headers: HeaderMap| async move {
+        let host = headers[header::HOST].to_str().unwrap().to_owned();
+        let resource = format!("http://{host}/mcp");
+        Json(json!({"resource": resource, "authorization_servers": ["https://auth.example"]}))
+    };
+    let locked = Router::new()
+        .route("/.well-known/oauth-protected-resource/mcp", get(metadata))
+        .route(
+            "/mcp",
+            post(move || async move {
+                posts.fetch_add(1, Ordering::SeqCst);
+                StatusCode::UNAUTHORIZED
+            }),
+        );
+    let locked = McpServer::new(&format!("{}/mcp", listen(locked).await));
+    let servers = vec![
+        ("one", server(&["a"], Some("One.")).await),
+        ("locked", locked),
+    ];
+    let catalog = catalog("http://127.0.0.1:1", agent("m", &[]), servers);
+
+    let config = config_of(&catalog, agent("m", &["locked", "one"]))
+        .await
+        .unwrap();
+
+    let names: Vec<&str> = config.tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["a"]);
+    assert_eq!(config.servers, "MCP servers:\n- one: One.");
+    assert_eq!(posted.load(Ordering::SeqCst), 0);
 }

@@ -535,7 +535,7 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
         assert_eq!(keys, sent);
     }
     let read = &reads.asked()[0];
-    let owner = json!({"tenant": "tenant", "id": "alex"});
+    let owner = json!({"tenant": "tenant", "id": "alex", "connections": {}});
     assert_eq!(
         (&read["session"], &read["owner"], &read["attempt"]),
         (&json!(SESSION), &owner, &json!(1))
@@ -838,7 +838,8 @@ async fn a_remote_worker_is_sent_its_decisions_events_and_runs_a_background_suba
                 "session"
             ]
         );
-        assert_eq!(asked["owner"], json!({"tenant": "tenant", "id": "alex"}));
+        let owner = json!({"tenant": "tenant", "id": "alex", "connections": {}});
+        assert_eq!(asked["owner"], owner);
     }
     let path = path(&host, SESSION).await;
     assert_eq!(path[1].call_id.as_deref(), Some("task"));

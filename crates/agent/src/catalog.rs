@@ -17,6 +17,8 @@ pub trait Catalog: Send + Sync {
     async fn agent(&self, tenant: &str, name: &str) -> Result<Option<Agent>, String>;
     async fn llm(&self, tenant: &str, name: &str) -> Result<Option<Llm>, String>;
     async fn mcp(&self, tenant: &str, name: &str) -> Result<Option<McpServer>, String>;
+    /// The names of its MCP servers.
+    async fn servers(&self, tenant: &str) -> Result<Vec<String>, String>;
     /// The profile of `model` on model block `llm`.
     async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String>;
     async fn worker(&self, tenant: &str, name: &str) -> Result<Option<RemoteWorker>, String>;
@@ -331,6 +333,12 @@ impl Catalog for Manifest {
             return Err(why.clone());
         }
         Ok(self.mcp.get(name).cloned())
+    }
+
+    async fn servers(&self, _: &str) -> Result<Vec<String>, String> {
+        let mut servers: Vec<String> = self.mcp.keys().cloned().collect();
+        servers.sort();
+        Ok(servers)
     }
 
     async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String> {

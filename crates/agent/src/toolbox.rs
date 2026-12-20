@@ -1,22 +1,30 @@
 use std::sync::Arc;
 
-use actor_host::Blobs;
-use serde_json::Value;
+use actor_host::{Blobs, Run};
+use serde_json::{Map, Value};
 use substructure::BRANCH;
 
 use crate::attachment::{File, file, output};
-use crate::{Actions, CALL_TOOL, Config, Message, Part, Role, TOOL_SEARCH, Tool, search};
+use crate::{
+    Actions, CALL_TOOL, Config, Connections, Message, Part, Role, TOOL_SEARCH, Tool, search,
+};
 
-/// What workers are built from: the blobs, and parts that read and write
-/// them.
+/// What workers are built from: the blobs, parts that read and write
+/// them, and the owner's connections.
 #[derive(Clone)]
 pub struct Toolbox {
     blobs: Arc<dyn Blobs>,
+    connections: Arc<Connections>,
 }
 
 impl Toolbox {
-    pub fn new(blobs: Arc<dyn Blobs>) -> Self {
-        Self { blobs }
+    pub fn new(blobs: Arc<dyn Blobs>, connections: Arc<Connections>) -> Self {
+        Self { blobs, connections }
+    }
+
+    /// `run`'s owner's connections, as [`Connections::of`] has them.
+    pub async fn connections(&self, run: &Run) -> Result<Map<String, Value>, String> {
+        self.connections.of(&run.owner).await
     }
 
     /// Appends the model's `answer`, then runs each tool call with the tool

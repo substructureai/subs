@@ -391,6 +391,10 @@ impl Catalog for Tenants {
         self.of(tenant)?.mcp(tenant, name).await
     }
 
+    async fn servers(&self, tenant: &str) -> Result<Vec<String>, String> {
+        self.of(tenant)?.servers(tenant).await
+    }
+
     async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String> {
         self.of(tenant)?.model(tenant, llm, model).await
     }
