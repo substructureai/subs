@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use actor_host::{Owner, Tokens};
+use actor_host::{Owner, StoreError, Tokens};
 use async_trait::async_trait;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use substructure::Time;
 use thiserror::Error;
+use tokio::time::timeout;
 
 use crate::error::say;
 use crate::mcp::http;
@@ -239,6 +240,78 @@ impl SignIns {
         };
         self.failed(owner, server, error).await;
         Err(again(server))
+    }
+
+    /// Forgets `owner`'s sign-in to `server`, then revokes its token where
+    /// the sign-in server names a `revocation_endpoint` (RFC 7009). A
+    /// revocation that fails is logged.
+    pub async fn sign_out(&self, owner: &Owner, server: &str) -> Result<(), StoreError> {
+        let login = read(&*self.tokens, owner, server).await.ok().flatten();
+        self.tokens.delete(owner, server).await?;
+        if let Some(login) = login
+            && let Err(error) = self.revoke(owner, server, login).await
+        {
+            tracing::warn!(%error, server, "could not revoke a token");
+        }
+        Ok(())
+    }
+
+    /// Revokes `login`'s refresh token, or else its access token, at the
+    /// revocation endpoint of the sign-in server that issued it, if it
+    /// names one, as the app it signed in as.
+    async fn revoke(&self, owner: &Owner, server: &str, login: Login) -> Result<(), String> {
+        let settings = self.catalog.mcp(&owner.tenant, server).await?;
+        let Some(settings) = settings else {
+            return Ok(());
+        };
+        let revoke = async {
+            let manager = AuthorizationManager::new(settings.url.as_str())
+                .await
+                .map_err(say)?;
+            let metadata = manager.resolve_metadata().await.map_err(say)?.metadata;
+            let endpoint = metadata.additional_fields.get("revocation_endpoint");
+            let (Some(endpoint), Some(token)) = (endpoint, &login.credentials.token_response)
+            else {
+                return Ok(());
+            };
+            if metadata.issuer.is_none() || metadata.issuer != login.credentials.issuer {
+                return Err(format!(
+                    "its sign-in server is no longer {:?}",
+                    login.credentials.issuer
+                ));
+            }
+            let endpoint = endpoint
+                .as_str()
+                .ok_or("its revocation_endpoint is not a URL")?;
+            let (token, hint) = match token.refresh_token() {
+                Some(refresh) => (refresh.secret(), "refresh_token"),
+                None => (token.access_token().secret(), "access_token"),
+            };
+            let client_id = &login.credentials.client_id;
+            let configured = settings
+                .oauth
+                .as_ref()
+                .filter(|app| app.client_id == *client_id);
+            let secret = configured.and_then(|app| app.secret.as_ref());
+            let mut form = vec![("token", token.as_str()), ("token_type_hint", hint)];
+            let request = http().map_err(say)?.post(endpoint);
+            let encode = |value: &str| form_urlencoded::byte_serialize(value.as_bytes()).collect();
+            let request = match secret {
+                Some(secret) => {
+                    request.basic_auth::<String, String>(encode(client_id), Some(encode(&secret.0)))
+                }
+                None => {
+                    form.push(("client_id", client_id));
+                    request
+                }
+            };
+            let response = request.form(&form).send().await.map_err(say)?;
+            match response.status().is_success() {
+                true => Ok(()),
+                false => Err(format!("it answered {}", response.status())),
+            }
+        };
+        timeout(settings.timeout, revoke).await.map_err(say)?
     }
 
     /// Keeps `error` as why `owner`'s sign-in to `server` can no longer be

@@ -4,14 +4,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use actor_host::{Host, Owner, SqliteTokens, Tokens};
+use actor_host::{Caller, Host, Owner, SqliteTokens, Tokens};
 use axum::body::{Body, to_bytes};
 use axum::extract::{Form, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::Url;
@@ -46,6 +46,10 @@ struct SignInServer {
     scoped: Arc<AtomicBool>,
     /// What a sign-in's token response also has.
     adds: Arc<Mutex<Value>>,
+    /// What its revocation endpoint was sent.
+    revoked: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    /// Its metadata names another issuer.
+    moved: Arc<AtomicBool>,
 }
 
 impl SignInServer {
@@ -63,9 +67,14 @@ impl SignInServer {
                         "scopes_supported": ["read"]}),
             )
         };
-        let metadata = move |headers: HeaderMap| async move {
+        let metadata = move |State(server): State<SignInServer>, headers: HeaderMap| async move {
             let host = host(&headers);
-            Json(json!({"issuer": format!("{host}/as"),
+            let issuer = match server.moved.load(Ordering::SeqCst) {
+                true => "https://elsewhere.example".into(),
+                false => format!("{host}/as"),
+            };
+            Json(json!({"issuer": issuer,
+                "revocation_endpoint": format!("{host}/as/revoke"),
                 "authorization_endpoint": format!("{host}/as/authorize"),
                 "token_endpoint": format!("{host}/as/token"),
                 "registration_endpoint": format!("{host}/as/register"),
@@ -84,6 +93,7 @@ impl SignInServer {
             .route("/.well-known/oauth-authorization-server/as", get(metadata))
             .route("/as/register", post(register))
             .route("/as/token", post(token))
+            .route("/as/revoke", post(revoke))
             .with_state(server.clone())
             .merge(tools);
         server.url = listen(app).await;
@@ -134,6 +144,10 @@ async fn token(
             .extend(adds.as_object().unwrap().clone());
     }
     Json(response).into_response()
+}
+
+async fn revoke(State(server): State<SignInServer>, Form(asked): Form<HashMap<String, String>>) {
+    server.revoked.lock().unwrap().push(asked);
 }
 
 /// The MCP server takes each message only with the token issued last,
@@ -597,4 +611,100 @@ async fn a_sign_in_whose_token_the_server_revokes_is_kept_as_failed_and_its_serv
         grants.collect::<Vec<_>>(),
         ["authorization_code", "refresh_token"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tenant_reads_an_owners_connections_and_signs_it_out_and_an_owner_reaches_only_its_own() {
+    let server = SignInServer::serve(false).await;
+    let subs = Subs::of(server.mcp(), None).await;
+    subs.sign_in().await;
+    let connections = Connections::new(subs.catalog.clone(), 1 << 20, Some(subs.sign_ins.clone()));
+    let routes = Arc::new(connections.unwrap()).router();
+    let as_caller = async |caller: Caller| listen(routes.clone().layer(Extension(caller))).await;
+    let tenant = as_caller(Caller::Tenant("tenant".into())).await;
+    let alex = as_caller(Caller::Owner(owner())).await;
+    let bo = as_caller(Caller::Owner(Owner {
+        id: "bo".into(),
+        ..owner()
+    }))
+    .await;
+    let client = reqwest::Client::new();
+    let get = async |url: String| {
+        let response = client.get(url).send().await.unwrap();
+        (response.status(), response.text().await.unwrap())
+    };
+    let github = |listed: &str| serde_json::from_str::<Value>(listed).unwrap()["github"].clone();
+
+    let (read, listed) = get(format!("{tenant}/connections?owner=alex")).await;
+    let (own, own_listed) = get(format!("{alex}/connections")).await;
+    let unnamed = get(format!("{tenant}/connections")).await;
+    let others = get(format!("{bo}/connections?owner=alex")).await.0;
+    let refused = client
+        .delete(format!("{bo}/connections/github?owner=alex"))
+        .send();
+    let refused = refused.await.unwrap().status();
+    let kept = subs.tokens.get(&owner(), "github").await.unwrap().is_some();
+    let out = client
+        .delete(format!("{tenant}/connections/github?owner=alex"))
+        .send();
+    let out = out.await.unwrap().status();
+    let (_, after) = get(format!("{tenant}/connections?owner=alex")).await;
+
+    assert_eq!((read, own), (StatusCode::OK, StatusCode::OK));
+    assert!(github(&listed)["connected_at"].is_u64());
+    assert_eq!(
+        github(&own_listed)["connected_at"],
+        github(&listed)["connected_at"]
+    );
+    let unnamed_why = "name the owner, with ?owner=ID".to_owned();
+    assert_eq!(unnamed, (StatusCode::BAD_REQUEST, unnamed_why));
+    assert_eq!(
+        (others, refused),
+        (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)
+    );
+    assert!(kept);
+    assert_eq!(out, StatusCode::NO_CONTENT);
+    assert_eq!(subs.tokens.get(&owner(), "github").await.unwrap(), None);
+    let revoked = HashMap::from([
+        ("token".to_owned(), "rt-1".to_owned()),
+        ("token_type_hint".into(), "refresh_token".into()),
+        ("client_id".into(), "registered".into()),
+    ]);
+    assert_eq!(*server.revoked.lock().unwrap(), [revoked]);
+    let after = github(&after);
+    assert_eq!(
+        (after.get("connected_at"), &after["auth"]),
+        (None, &json!("oauth"))
+    );
+    assert!(after["connect"].is_string());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn once_signed_out_a_server_is_left_out_of_the_next_request() {
+    let server = SignInServer::serve(false).await;
+    let (subs, host, provider) = signing_host(&server, vec![answer("One."), answer("Two.")]).await;
+    subs.sign_in().await;
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    subs.sign_ins.sign_out(&owner(), "github").await.unwrap();
+    let tried = server.sent().len();
+    ask(&host, &mut updates, "two", "Two?").await;
+
+    let sent = provider.sent();
+    assert_eq!((tools(&sent[0]), tools(&sent[1])), (vec!["search"], vec![]));
+    assert_eq!(server.sent().len(), tried);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_sends_the_token_to_no_sign_in_server_but_the_one_that_issued_it() {
+    let server = SignInServer::serve(false).await;
+    let subs = Subs::of(server.mcp(), None).await;
+    subs.sign_in().await;
+    server.moved.store(true, Ordering::SeqCst);
+
+    subs.sign_ins.sign_out(&owner(), "github").await.unwrap();
+
+    assert_eq!(subs.tokens.get(&owner(), "github").await.unwrap(), None);
+    assert!(server.revoked.lock().unwrap().is_empty());
 }

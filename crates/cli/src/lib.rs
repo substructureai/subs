@@ -11,7 +11,12 @@
 )]
 
 mod config;
+mod connect;
 mod serve;
 
 pub use config::{Config, Keys};
+pub use connect::connect;
 pub use serve::{guard, serve};
+
+/// The tenant every request is from.
+const LOCAL: &str = "local";

@@ -11,10 +11,7 @@ use substructure_agent::{Catalog, Secret, SignIns, Worker, executors};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 
-use crate::{Config, Keys};
-
-/// The tenant every request is from.
-const LOCAL: &str = "local";
+use crate::{Config, Keys, LOCAL};
 
 /// Runs the sessions in `config`'s database with the settings in
 /// `catalog`, and serves them on `listener`, to callers the api key lets
@@ -46,9 +43,11 @@ pub async fn serve(
         sign_ins.clone(),
         worker,
     )?;
+    let connections = executors.connections().router();
     let host = Host::start(&config.database, executors)?;
     tracing::info!(address = %listener.local_addr()?, "serving");
-    let mut app = guard(router(host, blobs, config.max_blob), keys.api_key);
+    let routes = router(host, blobs, config.max_blob).merge(connections);
+    let mut app = guard(routes, keys.api_key);
     if let Some(sign_ins) = sign_ins {
         app = app.merge(sign_ins.router());
     }

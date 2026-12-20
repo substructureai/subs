@@ -99,7 +99,7 @@ a { color: var(--accent); }
     <li><a href="#agent">3. Agent layer</a></li>
     <li><a href="#worker">4. Workers</a></li>
     <li><a href="#clients">5. Clients</a></li>
-    <li><a href="#planned">Planned: keys and connections</a></li>
+    <li><a href="#planned">Keys and connections</a></li>
     <li><a href="#dropped">What v2 drops</a></li>
     <li><a href="#build">How we build it</a></li>
     <li><a href="#open">Open questions</a></li>
@@ -1143,14 +1143,14 @@ compaction = { llm = "claude", model = "claude-haiku-5-5" }</code></pre>
   <li>The CLI and Slack read the event stream and <code>send</code> to <code>main</code>.</li>
   <li>They show main's turns by default.</li>
   <li>A trace view in the CLI is the same call tree.</li>
-  <li>So far the v2 CLI only serves: <code>subs-v2 serve</code>. Its chat command is gone.</li>
+  <li>So far the v2 CLI serves, <code>subs-v2 serve</code>, and signs owners in, <code>subs-v2 connect</code>. Its chat command is gone.</li>
 </ul>
 <p class="note">The cloud is out of scope for v2. It will be redesigned separately, billing included.</p>
 </div>
 
-<h2 id="planned">Planned: keys and connections</h2>
+<h2 id="planned">Keys and connections</h2>
 <div class="layer">
-<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, listing as a call, MCP errors' code and data, URL elicitation, secrets in the file, <code>api_key</code>, owners named by the tenant, <code>servers(tenant)</code>, <code>owner.connections</code>, the default worker leaving out a server that needs a sign-in, the token store, links, sign-in, the callback and client metadata, and refresh, an owner's token in MCP calls, listing a server once signed in to, <code>account</code> and <code>scopes_wanted</code> are built, and described above.</p>
+<p class="note">Built, as described here.</p>
 
 <h3>The file</h3>
 <pre><code>[llm.claude]
@@ -1195,7 +1195,7 @@ mcp = ["docs"]</code></pre>
 <h3>The default worker</h3>
 <ul>
   <li>It lists only the config's usable servers. A server is usable if its <code>auth</code> is <code>config</code> or <code>none</code>, or <code>oauth</code> with a login that has no <code>error</code>. Any other is left out of the tools and the servers section, and the model is not told of it.</li>
-  <li>A request whose path has a usable <code>oauth</code> server that none of its tools come from lists, as a request that names a field the tools are made from does. So the request after a sign-in gives the model the server's tools.</li>
+  <li>A request lists, as one that names a field the tools are made from does, when the path has an <code>oauth</code> server that is usable and none of its tools come from it, or that is not and some do. So the request after a sign-in gives the model the server's tools, and the request after a sign-out or a failed login takes them away.</li>
   <li>It never shows the model a link, or says a server is not connected.</li>
 </ul>
 
@@ -1233,13 +1233,10 @@ GET    /connections?owner=ID          the owner's connections
 DELETE /connections/{server}?owner=ID signs out</code></pre>
 <ul>
   <li>The config takes <code>public_url</code>, where browsers reach subs, and <code>token_key</code>, 32 bytes in base64 that seal the tokens and sign the links, together; and <code>return_to</code>, with them. The three sign-in routes take no <code>api_key</code>. Without them, no server has <code>connect</code>.</li>
-  <li><code>subs connect NAME</code> signs in through a callback on localhost.</li>
+  <li><code>/connections</code> takes the <code>api_key</code>, and is the tenant's: it names the owner with <code>owner</code>, and is refused, <code>400</code>, without one. It answers the owner's <code>connections</code>, as sessions see them. An app shows a person theirs, with a <code>connect</code> link that is new each time, and a way to sign out.</li>
+  <li><code>DELETE</code> forgets the owner's tokens for the server, and answers <code>204</code>, signed in or not. The next request takes the server's tools away. Then, if the sign-in server's metadata names a <code>revocation_endpoint</code>, subs revokes the refresh token, or else the access token, there (RFC 7009), as the app it signed in as, and only if that server is still the login's issuer. A revocation that fails is logged; the tokens are gone either way.</li>
+  <li><code>subs connect NAME --owner ID</code> signs the owner in from a terminal: it serves the sign-in on a free port on <code>127.0.0.1</code>, prints the link, opens the browser, and says who signed in once the person is back, as the ID token names them. It needs the config's <code>token_key</code>, and writes to its database, so it runs where subs does.</li>
 </ul>
-
-<h3>Order</h3>
-<ol>
-  <li><code>/connections</code> and <code>subs connect</code>.</li>
-</ol>
 </div>
 
 <h2 id="dropped">What v2 drops</h2>

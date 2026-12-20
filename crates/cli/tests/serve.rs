@@ -95,7 +95,7 @@ async fn with_no_api_key_every_request_is_the_tenants_unchecked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sign_ins_are_served_beside_the_api_and_take_no_api_key() {
+async fn sign_ins_are_served_beside_the_api_and_take_no_api_key_but_connections_do() {
     let dir = tempfile::tempdir().unwrap();
     let text = format!(
         "database = {:?}\nport = 0\npublic_url = \"https://subs.example\"\n\
@@ -117,6 +117,11 @@ async fn sign_ins_are_served_beside_the_api_and_take_no_api_key() {
     let client = get("/oauth/client.json").await;
     let session = get("/sessions/s1").await;
     let link = get("/connect/github?t=forged.link").await;
+    let connections = get("/connections?owner=ana").await;
+    let keyed = reqwest::Client::new().get(format!("{url}/connections?owner=ana"));
+    let keyed = keyed.bearer_auth("k1").send().await.unwrap();
+    let signed_out = reqwest::Client::new().delete(format!("{url}/connections/github?owner=ana"));
+    let signed_out = signed_out.send().await.unwrap();
 
     assert_eq!(client.status(), StatusCode::OK);
     let client: Value = client.json().await.unwrap();
@@ -126,4 +131,8 @@ async fn sign_ins_are_served_beside_the_api_and_take_no_api_key() {
     );
     assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(link.status(), StatusCode::FORBIDDEN);
+    assert_eq!(connections.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(signed_out.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(keyed.status(), StatusCode::OK);
+    assert_eq!(keyed.json::<Value>().await.unwrap(), json!({}));
 }

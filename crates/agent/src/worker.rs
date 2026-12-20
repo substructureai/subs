@@ -76,12 +76,13 @@ impl Worker {
     /// The config the turn's request runs with: the path's, or before its
     /// model is first asked, the path's with the request's `config` and
     /// `depth` over it, appended as a patch. A request whose `config` names
-    /// a field the tools are made from, or that starts with a server the
-    /// owner has signed in to whose tools the path has not, first lists
-    /// each of its MCP servers' tools that the owner's connections say it
-    /// can use, and is none until every list has closed; then it appends
-    /// the patch and the update the lists make, at once. A server whose
-    /// list failed is left out, as is one that needs a sign-in.
+    /// a field the tools are made from, or whose path has the tools of a
+    /// server that needs a sign-in exactly when the owner can't use it,
+    /// first lists each of its MCP servers' tools that the owner's
+    /// connections say it can use, and is none until every list has
+    /// closed; then it appends the patch and the update the lists make, at
+    /// once. A server whose list failed is left out, as is one that needs
+    /// a sign-in.
     ///
     /// Refused, with nothing appended, if the path has no config and the
     /// request gives none, or the patch makes no config, or a tool it
@@ -138,18 +139,19 @@ impl Worker {
         let mut listing = tooled || made > 0;
         if made == 0 && !servers.is_empty() {
             let connections = self.0.connections(run).await?;
-            servers.retain(|server| connections.get(server).is_some_and(usable));
             let offers = |server: &String| {
                 let tools = config.tools.iter().chain(&config.deferred);
                 tools
                     .into_iter()
                     .any(|tool| tool.server.as_ref() == Some(server))
             };
-            let signed_in = |server: &&String| connections[*server]["auth"] == "oauth";
-            listing |= servers
-                .iter()
-                .filter(signed_in)
-                .any(|server| !offers(server));
+            let changed = |server: &String| {
+                connections.get(server).is_some_and(|connection| {
+                    connection["auth"] == "oauth" && usable(connection) != offers(server)
+                })
+            };
+            listing |= servers.iter().any(changed);
+            servers.retain(|server| connections.get(server).is_some_and(usable));
             if listing {
                 for server in &servers {
                     actions.call(MCP, json!({"server": server, "method": TOOLS_LIST}));

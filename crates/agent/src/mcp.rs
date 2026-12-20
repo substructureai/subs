@@ -237,14 +237,14 @@ impl McpExecutor {
             Some(sign_ins) => sign_ins.connected(owner, name).await?,
             None => None,
         };
-        let whose = connected_at.map(|_| owner.id.clone());
-        let key = (owner.tenant.clone(), whose, name.to_owned());
-        let kept = self
-            .servers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .cloned();
+        let key = |whose: Option<&String>| (owner.tenant.clone(), whose.cloned(), name.to_owned());
+        let kept = {
+            let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
+            if connected_at.is_none() {
+                servers.remove(&key(Some(&owner.id)));
+            }
+            servers.get(&key(connected_at.map(|_| &owner.id))).cloned()
+        };
         let kept = kept
             .filter(|server| server.settings == settings && server.connected_at == connected_at);
         let failed = |failed: Failed| Failed {
@@ -278,7 +278,7 @@ impl McpExecutor {
             session: Mutex::new(Arc::new(session)),
         });
         let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
-        servers.insert(key, server.clone());
+        servers.insert(key(connected_at.map(|_| &owner.id)), server.clone());
         Ok(server)
     }
 

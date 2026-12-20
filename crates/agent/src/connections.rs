@@ -1,9 +1,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use actor_host::Owner;
+use actor_host::{Caller, Owner};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{delete, get};
+use axum::{Extension, Json, Router};
 use futures_util::future::join_all;
 use reqwest::Url;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
@@ -45,6 +50,16 @@ impl Connections {
             learned: Mutex::default(),
             sign_ins,
         })
+    }
+
+    /// `GET /connections?owner=ID`, the owner's connections, and `DELETE
+    /// /connections/{server}?owner=ID`, which signs it out of `server`. A
+    /// tenant names the owner; an owner may name only itself.
+    pub fn router(self: &Arc<Self>) -> Router {
+        Router::new()
+            .route("/connections", get(list))
+            .route("/connections/{server}", delete(sign_out))
+            .with_state(self.clone())
     }
 
     /// `owner` as it is sent: its tenant, its id and its connections.
@@ -203,4 +218,54 @@ fn covers(resource: &str, url: &Url) -> bool {
     let of = url.path().trim_end_matches('/');
     let under = of == path || of.starts_with(&format!("{path}/"));
     resource.origin() == url.origin() && resource.query().is_none() && under
+}
+
+#[derive(Deserialize)]
+struct Named {
+    owner: Option<String>,
+}
+
+type Refused = (StatusCode, String);
+
+/// The owner `caller` names, or is.
+fn named(caller: Caller, named: Named) -> Result<Owner, Refused> {
+    match (caller, named.owner) {
+        (Caller::Owner(owner), Some(id)) if id != owner.id => {
+            Err((StatusCode::NOT_FOUND, String::new()))
+        }
+        (Caller::Owner(owner), _) => Ok(owner),
+        (Caller::Tenant(tenant), Some(id)) => Ok(Owner { tenant, id }),
+        (Caller::Tenant(_), None) => {
+            let unnamed = "name the owner, with ?owner=ID".into();
+            Err((StatusCode::BAD_REQUEST, unnamed))
+        }
+    }
+}
+
+async fn list(
+    State(connections): State<Arc<Connections>>,
+    Extension(caller): Extension<Caller>,
+    Query(owner): Query<Named>,
+) -> Result<Json<Map<String, Value>>, Refused> {
+    let owner = named(caller, owner)?;
+    let of = connections.of(&owner).await;
+    Ok(Json(of.map_err(|error| {
+        (StatusCode::SERVICE_UNAVAILABLE, error)
+    })?))
+}
+
+async fn sign_out(
+    State(connections): State<Arc<Connections>>,
+    Extension(caller): Extension<Caller>,
+    Path(server): Path<String>,
+    Query(owner): Query<Named>,
+) -> Result<StatusCode, Refused> {
+    let owner = named(caller, owner)?;
+    if let Some(sign_ins) = &connections.sign_ins {
+        sign_ins.sign_out(&owner, &server).await.map_err(|error| {
+            tracing::error!(%error, "could not sign out");
+            (StatusCode::INTERNAL_SERVER_ERROR, String::new())
+        })?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

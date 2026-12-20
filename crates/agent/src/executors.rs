@@ -83,6 +83,13 @@ pub fn executors(
     })
 }
 
+impl AgentExecutors {
+    /// What each server takes, for each owner.
+    pub fn connections(&self) -> Arc<Connections> {
+        self.connections.clone()
+    }
+}
+
 #[async_trait]
 impl Registry for AgentExecutors {
     /// None, so the call waits, if the catalog can't be read.
