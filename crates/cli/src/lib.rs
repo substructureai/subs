@@ -13,5 +13,5 @@
 mod config;
 mod serve;
 
-pub use config::Config;
+pub use config::{Config, Keys};
 pub use serve::{guard, serve};

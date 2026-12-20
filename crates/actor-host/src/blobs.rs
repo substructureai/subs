@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::runtime::Handle;
 
-use crate::store::blocking;
+use crate::store::{blocking, lock};
 use crate::{Database, StoreError};
 
 /// Bytes by their hash, stored once for each tenant, which reads only its
@@ -78,8 +78,4 @@ impl Blobs for SqliteBlobs {
         let runtime = Handle::try_current().map_err(StoreError::from)?;
         Ok(blocking(&runtime, move || lock(&db).blob(&tenant, &hash)).await??)
     }
-}
-
-fn lock(db: &Mutex<Database>) -> MutexGuard<'_, Database> {
-    db.lock().unwrap_or_else(PoisonError::into_inner)
 }

@@ -24,7 +24,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
     let catalog = Arc::new(Manifest::default());
-    let connections = Arc::new(Connections::new(catalog, 1 << 20).unwrap());
+    let connections = Arc::new(Connections::new(catalog, 1 << 20, None).unwrap());
     let worker = Worker(Toolbox::new(blobs(dir.path()), connections));
     let host = host(dir.path(), Arc::new(Manifest::default()));
     blobs(dir.path())

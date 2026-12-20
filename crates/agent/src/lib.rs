@@ -58,6 +58,7 @@ mod render;
 mod reply;
 mod rules;
 mod search;
+mod sign_in;
 mod subagent;
 mod toolbox;
 mod turn;
@@ -68,8 +69,8 @@ pub use attachment::{File, read_attachment};
 pub use blob::{Contents, Kind};
 pub use call::{ModelCall, Provider, Tool};
 pub use catalog::{
-    Agent, Catalog, Headers, HttpHeader, Llm, Manifest, McpServer, RemoteExecutor, RemoteWorker,
-    Secret, SecretSource,
+    Agent, Catalog, Headers, HttpHeader, Llm, Manifest, McpServer, OAuthApp, RemoteExecutor,
+    RemoteWorker, Secret, SecretSource,
 };
 pub use compact::{SUMMARISE, compacted};
 pub use config::{CLIENT, Config, fold};
@@ -86,6 +87,7 @@ pub use profile::{Input, Price, Profile};
 pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use search::{CALL_TOOL, TOOL_SEARCH, call_tool, search, tool_search};
+pub use sign_in::SignIns;
 pub use subagent::{Subagent, subagent_tool};
 pub use toolbox::{Toolbox, check};
 pub use turn::{Actions, Closed, Turn, background, command, nodes, path, said, user};

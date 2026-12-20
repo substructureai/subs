@@ -1,37 +1,57 @@
 use std::sync::Arc;
 
-use actor_host::{Caller, Executor, Host, SqliteBlobs, router};
+use actor_host::{Caller, Executor, Host, SqliteBlobs, SqliteTokens, router};
 use anyhow::Result;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Router};
-use substructure_agent::{Catalog, Secret, Worker, executors};
+use substructure_agent::{Catalog, Secret, SignIns, Worker, executors};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 
-use crate::Config;
+use crate::{Config, Keys};
 
 /// The tenant every request is from.
 const LOCAL: &str = "local";
 
 /// Runs the sessions in `config`'s database with the settings in
-/// `catalog`, and serves them on `listener`, to callers `key` lets in, until
-/// it fails.
+/// `catalog`, and serves them on `listener`, to callers the api key lets
+/// in, until it fails. With a token key, owners sign in to servers that use
+/// OAuth, and their tokens are sealed with it.
 pub async fn serve(
     config: &Config,
     catalog: Arc<dyn Catalog>,
-    key: Option<Secret>,
+    keys: Keys,
     listener: TcpListener,
 ) -> Result<()> {
     let blobs = Arc::new(SqliteBlobs::open(&config.database, config.max_blob)?);
+    let sign_ins = match (keys.token_key, &config.public_url) {
+        (Some(key), Some(public_url)) => {
+            let tokens = Arc::new(SqliteTokens::open(&config.database, &key)?);
+            let (public_url, return_to) = (public_url.clone(), config.return_to.clone());
+            let sign_ins = SignIns::new(catalog.clone(), tokens, &key, public_url, return_to);
+            Some(Arc::new(sign_ins))
+        }
+        _ => None,
+    };
     let worker = |toolbox| Arc::new(Worker(toolbox)) as Arc<dyn Executor>;
     let (max_text_part, max_blob) = (config.max_text_part, config.max_blob);
-    let executors = executors(catalog, blobs.clone(), max_text_part, max_blob, worker)?;
+    let executors = executors(
+        catalog,
+        blobs.clone(),
+        max_text_part,
+        max_blob,
+        sign_ins.clone(),
+        worker,
+    )?;
     let host = Host::start(&config.database, executors)?;
     tracing::info!(address = %listener.local_addr()?, "serving");
-    let app = guard(router(host, blobs, config.max_blob), key);
+    let mut app = guard(router(host, blobs, config.max_blob), keys.api_key);
+    if let Some(sign_ins) = sign_ins {
+        app = app.merge(sign_ins.router());
+    }
     axum::serve(listener, app).await?;
     Ok(())
 }

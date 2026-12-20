@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use substructure_agent::{
     Agent, BUILT_IN, Config as AgentConfig, DEFAULT, Headers, HttpHeader, Llm, Manifest, McpServer,
     Provider, RemoteExecutor, RemoteWorker, Secret, SecretSource, size,
 };
+use url::Url;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +23,14 @@ pub struct Config {
     /// Every request is the tenant's: with a key, only one with
     /// `Authorization: Bearer KEY`, and any other is refused.
     pub api_key: Option<SecretSource>,
+    /// Where browsers reach it, for owners to sign in to servers that use
+    /// OAuth. Given with `token_key`.
+    pub public_url: Option<Url>,
+    /// Seals the tokens owners' sign-ins give: 32 bytes in base64.
+    pub token_key: Option<SecretSource>,
+    /// Where a person is sent once signed in, with `server`, and `error`
+    /// if it failed.
+    pub return_to: Option<Url>,
     /// The largest text part a tool's result keeps in the log, in bytes. A
     /// larger one is kept as a blob.
     #[serde(default = "max_text_part", deserialize_with = "size")]
@@ -52,6 +63,12 @@ fn max_text_part() -> u64 {
 
 fn max_blob() -> u64 {
     32 << 20
+}
+
+/// The keys `serve` takes, as read.
+pub struct Keys {
+    pub api_key: Option<Secret>,
+    pub token_key: Option<[u8; 32]>,
 }
 
 /// A preset, whose system text may be in a file.
@@ -90,7 +107,8 @@ impl Config {
     /// defines a remote executor of a built-in kind or a remote worker
     /// named `default`; or a secret names both or neither of `env` and
     /// `file`; or a block's `http_headers` set `authorization` and it has a
-    /// `bearer_token`.
+    /// `bearer_token`; or it has one of `public_url` and `token_key` and not
+    /// the other, or `return_to` without them, or a URL not on HTTP.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
         for (name, AgentBlock { agent, system_file }) in &config.agent {
@@ -163,8 +181,41 @@ impl Config {
             let block = format!("llm {name}");
             (block, &llm.bearer_token, &llm.http_headers)
         });
-        if let Some(key) = &config.api_key {
-            secrets("the config", Some(("api_key", key)), &BTreeMap::new(), &[])?;
+        let keys = [
+            ("api_key", &config.api_key),
+            ("token_key", &config.token_key),
+        ];
+        for (field, key) in keys {
+            if let Some(key) = key {
+                secrets("the config", Some((field, key)), &BTreeMap::new(), &[])?;
+            }
+        }
+        if config.public_url.is_some() != config.token_key.is_some() {
+            bail!("public_url and token_key go together");
+        }
+        if config.return_to.is_some() && config.public_url.is_none() {
+            bail!("return_to needs public_url and token_key");
+        }
+        let urls = [
+            ("public_url", &config.public_url),
+            ("return_to", &config.return_to),
+        ];
+        for (field, url) in urls {
+            if let Some(url) = url
+                && !["http", "https"].contains(&url.scheme())
+            {
+                bail!("the config's {field} is an http or https URL");
+            }
+        }
+        for (name, mcp) in &config.mcp {
+            let secret = mcp
+                .oauth
+                .as_ref()
+                .and_then(|app| app.client_secret.as_ref());
+            if let Some(secret) = secret {
+                let field = Some(("oauth client_secret", secret));
+                secrets(&format!("mcp {name}"), field, &BTreeMap::new(), &[])?;
+            }
         }
         let mcp = config.mcp.iter().map(|(name, mcp)| {
             let block = format!("mcp {name}");
@@ -232,12 +283,21 @@ impl Config {
             }
         }
         for (name, mcp) in &self.mcp {
-            match self.headers(&mcp.http_headers, mcp.bearer_token.as_ref(), &env) {
-                Ok(headers) => {
-                    let mcp = McpServer {
-                        headers,
-                        ..mcp.clone()
-                    };
+            let headers = self.headers(&mcp.http_headers, mcp.bearer_token.as_ref(), &env);
+            let read = headers.and_then(|headers| {
+                let mut mcp = McpServer {
+                    headers,
+                    ..mcp.clone()
+                };
+                if let Some(app) = &mut mcp.oauth
+                    && let Some(source) = &app.client_secret
+                {
+                    app.secret = Some(Secret(self.secret(source, &env)?));
+                }
+                Ok(mcp)
+            });
+            match read {
+                Ok(mcp) => {
                     manifest.mcp.insert(name.clone(), mcp);
                 }
                 Err(why) => {
@@ -279,14 +339,30 @@ impl Config {
         Ok(manifest)
     }
 
-    /// `api_key`, read from `env` or its file; refused if it can't be.
-    pub fn api_key(&self, env: impl Fn(&str) -> Option<String>) -> Result<Option<Secret>> {
-        let Some(source) = &self.api_key else {
-            return Ok(None);
+    /// `api_key` and `token_key`, read from `env` or their files; refused
+    /// if one can't be, or `token_key` is not 32 bytes in base64.
+    pub fn keys(&self, env: impl Fn(&str) -> Option<String>) -> Result<Keys> {
+        let read = |field: &str, source: &Option<SecretSource>| {
+            let key = source.as_ref().map(|source| self.secret(source, &env));
+            key.transpose().map_err(|why| anyhow!("the {field} {why}"))
         };
-        let key = self.secret(source, env);
-        let key = key.map_err(|why| anyhow::anyhow!("the api_key {why}"))?;
-        Ok(Some(Secret(key)))
+        let api_key = read("api_key", &self.api_key)?.map(Secret);
+        let token_key = read("token_key", &self.token_key)?;
+        let token_key = token_key.map(|key| {
+            let key = STANDARD
+                .decode(key)
+                .ok()
+                .and_then(|key| key.try_into().ok());
+            key.ok_or_else(|| {
+                anyhow!(
+                    "the token_key is 32 bytes in base64, such as `openssl rand -base64 32` makes"
+                )
+            })
+        });
+        Ok(Keys {
+            api_key,
+            token_key: token_key.transpose()?,
+        })
     }
 
     /// `http_headers` as sent, each secret read, and with a

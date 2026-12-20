@@ -9,7 +9,7 @@ use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};
 use crate::{
     Catalog, Connections, DEFAULT, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor,
-    Toolbox, enter,
+    SignIns, Toolbox, enter,
 };
 
 pub const TIMER: &str = "timer";
@@ -37,11 +37,13 @@ pub struct AgentExecutors {
 /// in `blobs`; of decisions, by the default worker, `worker` made from
 /// their toolbox, or a remote one; and of any other kind the catalog names
 /// a remote executor for. A remote's reply is at most `max_reply` bytes.
+/// Owners sign in to servers that use OAuth through `sign_ins`, if given.
 pub fn executors(
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
     max_text_part: u64,
     max_reply: u64,
+    sign_ins: Option<Arc<SignIns>>,
     worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
 ) -> Result<AgentExecutors, reqwest::Error> {
     let http = reqwest::Client::builder()
@@ -54,7 +56,7 @@ pub fn executors(
     ));
     let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);
     let client = Client::new(max_reply)?;
-    let connections = Arc::new(Connections::new(catalog.clone(), max_reply)?);
+    let connections = Arc::new(Connections::new(catalog.clone(), max_reply, sign_ins)?);
     let toolbox = Toolbox::new(blobs.clone(), connections.clone());
     let decide = DecideExecutor {
         default: worker(toolbox),

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 use subs_v2::Config;
 use substructure_agent::{
@@ -430,12 +432,12 @@ fn the_api_key_is_read_from_env_or_a_file_and_the_server_stops_without_it() {
     };
     let config = Config::parse(&keyed("{ env = \"SUBS_API_KEY\" }")).unwrap();
     assert_eq!(config.host, "0.0.0.0");
-    let key = |value: Option<&str>| config.api_key(|_| value.map(str::to_owned));
-    assert_eq!(key(Some(" k1\n")).unwrap().unwrap().0, "k1");
+    let key = |value: Option<&str>| config.keys(|_| value.map(str::to_owned));
+    assert_eq!(key(Some(" k1\n")).unwrap().api_key.unwrap().0, "k1");
     let missing = key(None).err().unwrap().to_string();
     assert_eq!(missing, "the api_key needs SUBS_API_KEY set");
     let unkeyed = Config::parse(EXAMPLE).unwrap();
-    assert!(unkeyed.api_key(|_| None).unwrap().is_none());
+    assert!(unkeyed.keys(|_| None).unwrap().api_key.is_none());
     let both = keyed("{ env = \"SUBS_API_KEY\", file = \"k\" }");
     let both = Config::parse(&both).err().unwrap().to_string();
     assert_eq!(
@@ -488,4 +490,54 @@ fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refu
     }
     let built_in = "worker default is built in, so it can't be remote";
     assert_eq!(remote("worker.default"), built_in);
+}
+
+#[test]
+fn signing_in_takes_a_public_url_and_a_token_key_of_32_bytes() {
+    let with = |lines: &str| EXAMPLE.replacen("port = 7420", &format!("port = 7420\n{lines}"), 1);
+    let signs_in = "public_url = \"https://subs.example\"\n\
+        token_key = { env = \"SUBS_TOKEN_KEY\" }\n\
+        return_to = \"https://app.example/done\"";
+    let config = Config::parse(&with(signs_in)).unwrap();
+    let key = |value: Vec<u8>| config.keys(|_| Some(STANDARD.encode(&value)));
+
+    assert_eq!(key(vec![7; 32]).unwrap().token_key, Some([7; 32]));
+    assert_eq!(
+        key(vec![7; 16]).err().unwrap().to_string(),
+        "the token_key is 32 bytes in base64, such as `openssl rand -base64 32` makes"
+    );
+    let refused = |lines: &str| Config::parse(&with(lines)).err().unwrap().to_string();
+    let alone = refused("public_url = \"https://subs.example\"");
+    assert_eq!(alone, "public_url and token_key go together");
+    let ftp = refused("public_url = \"ftp://subs.example\"\ntoken_key = { env = \"K\" }");
+    assert_eq!(ftp, "the config's public_url is an http or https URL");
+    let back = refused("return_to = \"https://app.example/done\"");
+    assert_eq!(back, "return_to needs public_url and token_key");
+}
+
+#[tokio::test]
+async fn a_server_signs_in_as_its_app_whose_secret_is_read_when_used() {
+    let (dir, _) = example();
+    let github = "[mcp.github]\nurl = \"https://api.githubcopilot.com/mcp/\"\n\
+        oauth = { client_id = \"Iv1.app\", client_secret = { env = \"GITHUB_SECRET\" } }\n";
+    let mut config = Config::parse(&format!("{EXAMPLE}\n{github}")).unwrap();
+    config.dir = dir.path().to_owned();
+    let secret = |name: &str| match name {
+        "GITHUB_SECRET" => Some("s1".into()),
+        _ => env(name),
+    };
+
+    let manifest = config.manifest(secret).unwrap();
+    let app = manifest
+        .mcp("local", "github")
+        .await
+        .unwrap()
+        .unwrap()
+        .oauth;
+    let app = app.unwrap();
+    assert_eq!(app.client_id, "Iv1.app");
+    assert_eq!(app.secret.unwrap().0, "s1");
+    let unread = config.manifest(env).unwrap();
+    let unread = unread.mcp("local", "github").await.err().unwrap();
+    assert_eq!(unread, "the mcp server github needs GITHUB_SECRET set");
 }

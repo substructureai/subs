@@ -42,10 +42,10 @@ async fn run(cli: Cli) -> Result<()> {
             let config = Config::read(&config)?;
             let env = |name: &str| std::env::var(name).ok();
             let manifest = config.manifest(env)?;
-            let key = config.api_key(env)?;
+            let keys = config.keys(env)?;
             let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
             tokio::select! {
-                served = serve(&config, Arc::new(manifest), key, listener) => served,
+                served = serve(&config, Arc::new(manifest), keys, listener) => served,
                 _ = tokio::signal::ctrl_c() => Ok(()),
             }
         }

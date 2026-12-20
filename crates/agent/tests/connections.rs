@@ -53,7 +53,7 @@ fn connections(servers: Vec<(&str, McpServer)>) -> Connections {
             .collect(),
         ..Manifest::default()
     };
-    Connections::new(Arc::new(manifest), 1 << 20).unwrap()
+    Connections::new(Arc::new(manifest), 1 << 20, None).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

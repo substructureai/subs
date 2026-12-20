@@ -4,9 +4,12 @@ use actor_host::{Executors, Host, SqliteBlobs, router};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use subs_v2::guard;
+use subs_v2::{Config, guard, serve};
 use substructure_agent::Secret;
+use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 /// The routes on a new database in `dir`, guarded by `key`.
@@ -89,4 +92,38 @@ async fn with_no_api_key_every_request_is_the_tenants_unchecked() {
     );
     assert_eq!((started, read), (StatusCode::OK, StatusCode::OK));
     assert_eq!(session["owner"], "ana");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_ins_are_served_beside_the_api_and_take_no_api_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = format!(
+        "database = {:?}\nport = 0\npublic_url = \"https://subs.example\"\n\
+         token_key = {{ env = \"TOKEN_KEY\" }}\napi_key = {{ env = \"API_KEY\" }}\n\
+         [llm.gpt]\nprovider = \"openai\"\n[agent.default]\nllm = \"gpt\"\nmodel = \"m\"\n",
+        dir.path().join("sessions.db")
+    );
+    let config = Config::parse(&text).unwrap();
+    let keys = config.keys(|name| match name {
+        "TOKEN_KEY" => Some(STANDARD.encode([5; 32])),
+        _ => Some("k1".into()),
+    });
+    let (keys, manifest) = (keys.unwrap(), config.manifest(|_| None).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { serve(&config, Arc::new(manifest), keys, listener).await });
+
+    let get = async |path: &str| reqwest::get(format!("{url}{path}")).await.unwrap();
+    let client = get("/oauth/client.json").await;
+    let session = get("/sessions/s1").await;
+    let link = get("/connect/github?t=forged.link").await;
+
+    assert_eq!(client.status(), StatusCode::OK);
+    let client: Value = client.json().await.unwrap();
+    assert_eq!(
+        client["client_id"],
+        "https://subs.example/oauth/client.json"
+    );
+    assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(link.status(), StatusCode::FORBIDDEN);
 }

@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use crate::error::say;
 use crate::remote::Client;
-use crate::{Catalog, McpServer};
+use crate::{Catalog, McpServer, SignIns};
 
 /// The fields of a Server Card (SEP-2127) a connection shows.
 const CARD: [&str; 5] = ["name", "title", "description", "icons", "websiteUrl"];
@@ -20,6 +20,7 @@ pub struct Connections {
     catalog: Arc<dyn Catalog>,
     client: Client,
     learned: Mutex<HashMap<String, Learned>>,
+    sign_ins: Option<Arc<SignIns>>,
 }
 
 /// What a server's public documents say of it.
@@ -31,12 +32,18 @@ struct Learned {
 
 impl Connections {
     /// Reads `catalog`'s servers, and their documents of at most
-    /// `max_reply` bytes.
-    pub fn new(catalog: Arc<dyn Catalog>, max_reply: u64) -> Result<Self, reqwest::Error> {
+    /// `max_reply` bytes. An owner signs in to one that uses OAuth through
+    /// `sign_ins`, if given.
+    pub fn new(
+        catalog: Arc<dyn Catalog>,
+        max_reply: u64,
+        sign_ins: Option<Arc<SignIns>>,
+    ) -> Result<Self, reqwest::Error> {
         Ok(Self {
             catalog,
             client: Client::new(max_reply)?,
             learned: Mutex::default(),
+            sign_ins,
         })
     }
 
@@ -51,13 +58,11 @@ impl Connections {
     /// its `url`; its `auth`, `config` if its settings give its
     /// `authorization`, else `oauth`, with the `issuer` and
     /// `scopes_supported` of its OAuth Protected Resource Metadata (RFC
-    /// 9728), or else `none`; and the `card` its Server Card makes, if it
-    /// has one.
+    /// 9728), and what [`SignIns::shown`] shows, or else `none`; and the
+    /// `card` its Server Card makes, if it has one.
     pub async fn of(&self, owner: &Owner) -> Result<Map<String, Value>, String> {
         let names = self.catalog.servers(&owner.tenant).await?;
-        let read = names
-            .iter()
-            .map(|name| self.connection(&owner.tenant, name));
+        let read = names.iter().map(|name| self.connection(owner, name));
         let read = join_all(read).await;
         let named = names.into_iter().zip(read);
         Ok(named
@@ -65,7 +70,8 @@ impl Connections {
             .collect())
     }
 
-    async fn connection(&self, tenant: &str, name: &str) -> Option<Value> {
+    async fn connection(&self, owner: &Owner, name: &str) -> Option<Value> {
+        let tenant = &owner.tenant;
         let server = match self.catalog.mcp(tenant, name).await {
             Ok(server) => server?,
             Err(error) => {
@@ -73,16 +79,15 @@ impl Connections {
                 return None;
             }
         };
-        let headers = server.headers.0.keys();
-        let configured = headers
-            .into_iter()
-            .any(|header| header.eq_ignore_ascii_case("authorization"));
         let learned = self.learned(name, &server).await;
         let mut connection = Map::from_iter([("url".into(), json!(server.url))]);
-        let auth = match (configured, learned.oauth) {
+        let auth = match (server.keyed(), learned.oauth) {
             (true, _) => "config",
             (false, Some(oauth)) => {
                 connection.extend(oauth);
+                if let Some(sign_ins) = &self.sign_ins {
+                    connection.extend(sign_ins.shown(owner, name).await);
+                }
                 "oauth"
             }
             (false, None) => "none",

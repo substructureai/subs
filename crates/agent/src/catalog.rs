@@ -181,6 +181,24 @@ pub struct McpServer {
     /// What a model is told it is for, if not what it says of itself.
     #[serde(default)]
     pub description: Option<String>,
+    /// The app subs signs in as, for a server whose sign-in server takes
+    /// no other.
+    #[serde(default)]
+    pub oauth: Option<OAuthApp>,
+}
+
+/// An app registered with a sign-in server.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthApp {
+    pub client_id: String,
+    /// Where its secret is read from, if it has one.
+    #[serde(default)]
+    pub client_secret: Option<SecretSource>,
+    /// `client_secret` as read. Never read with the settings; whoever
+    /// holds them sets it.
+    #[serde(skip)]
+    pub secret: Option<Secret>,
 }
 
 impl McpServer {
@@ -193,7 +211,16 @@ impl McpServer {
             headers: Headers::default(),
             timeout: mcp_timeout(),
             description: None,
+            oauth: None,
         }
+    }
+
+    /// Whether its settings give its `authorization`.
+    pub fn keyed(&self) -> bool {
+        let headers = self.headers.0.keys();
+        headers
+            .into_iter()
+            .any(|header| header.eq_ignore_ascii_case("authorization"))
     }
 }
 

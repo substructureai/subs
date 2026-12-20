@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{
@@ -31,6 +32,12 @@ pub enum StoreError {
     NoRuntime(#[from] TryCurrentError),
     #[error("session {0} is no one's")]
     Unowned(String),
+    #[error("tokens were sealed with another key, or are damaged")]
+    Sealed,
+}
+
+pub fn lock(db: &Mutex<Database>) -> MutexGuard<'_, Database> {
+    db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Runs `work` on `runtime`'s blocking pool. A task waiting for it stops
@@ -44,11 +51,12 @@ pub async fn blocking<T: Send + 'static>(
 
 /// The schema's versions, oldest first. `PRAGMA user_version` counts those
 /// applied.
-const VERSIONS: [&str; 4] = [
+const VERSIONS: [&str; 5] = [
     include_str!("schema.sql"),
     include_str!("blobs.sql"),
     include_str!("owners.sql"),
     include_str!("tenant_blobs.sql"),
+    include_str!("tokens.sql"),
 ];
 
 /// How long a connection waits for another's lock.
@@ -134,6 +142,40 @@ impl Database {
             |row| row.get(0),
         );
         Ok(found.optional()?)
+    }
+
+    pub fn sealed_tokens(
+        &self,
+        owner: &Owner,
+        server: &str,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        let found = self.0.query_row(
+            "SELECT sealed FROM tokens WHERE tenant = ?1 AND owner = ?2 AND server = ?3",
+            [&owner.tenant, &owner.id, server],
+            |row| row.get(0),
+        );
+        Ok(found.optional()?)
+    }
+
+    pub fn put_sealed_tokens(
+        &self,
+        owner: &Owner,
+        server: &str,
+        sealed: &[u8],
+    ) -> Result<(), StoreError> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO tokens (tenant, owner, server, sealed) VALUES (?1, ?2, ?3, ?4)",
+            params![owner.tenant, owner.id, server, sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_tokens(&self, owner: &Owner, server: &str) -> Result<(), StoreError> {
+        self.0.execute(
+            "DELETE FROM tokens WHERE tenant = ?1 AND owner = ?2 AND server = ?3",
+            [&owner.tenant, &owner.id, server],
+        )?;
+        Ok(())
     }
 
     fn calls(&self, which: &str, params: impl Params) -> Result<Vec<(String, Event)>, StoreError> {
