@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use actor_host::{Caller, Host, Owner, SqliteTokens, Tokens};
 use axum::body::{Body, to_bytes};
-use axum::extract::{Form, Request, State};
+use axum::extract::{Form, Path, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use reqwest::Url;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
@@ -27,11 +27,14 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 
 /// An MCP server at `{url}/mcp`, with a tool `search`, whose sign-in
-/// server is `{url}/as`; what it was sent; and how it behaves.
+/// server is `{url}/as`, or `{url}/as2` once `moved`; what it was sent;
+/// and how it behaves. Each refresh replaces the refresh token.
 #[derive(Clone, Default)]
 struct SignInServer {
     url: String,
     registered: Arc<Mutex<Vec<Value>>>,
+    /// How registration answers, and what it adds to the client.
+    registers: Arc<Mutex<(StatusCode, Value)>>,
     exchanged: Arc<Mutex<Vec<HashMap<String, String>>>>,
     /// The tokens the MCP server was sent its messages with.
     sent: Arc<Mutex<Vec<String>>>,
@@ -42,13 +45,17 @@ struct SignInServer {
     lasts: Arc<AtomicU64>,
     /// Refuses to refresh.
     refuses: Arc<AtomicBool>,
+    /// Refuses to give tokens, as it does not know the client.
+    refuses_client: Arc<AtomicBool>,
+    /// The refresh token it takes: the last one issued.
+    refresh: Arc<Mutex<String>>,
     /// Fails a tool call for want of scope `write`.
     scoped: Arc<AtomicBool>,
     /// What a sign-in's token response also has.
     adds: Arc<Mutex<Value>>,
     /// What its revocation endpoint was sent.
     revoked: Arc<Mutex<Vec<HashMap<String, String>>>>,
-    /// Its metadata names another issuer.
+    /// Its MCP server names the sign-in server at `{url}/as2`.
     moved: Arc<AtomicBool>,
 }
 
@@ -58,42 +65,51 @@ impl SignInServer {
         let mut server = Self {
             lasts: Arc::new(AtomicU64::new(3600)),
             adds: Arc::new(Mutex::new(json!({}))),
+            registers: Arc::new(Mutex::new((StatusCode::CREATED, json!({})))),
             ..Self::default()
         };
-        let resource = |headers: HeaderMap| async move {
+        let resource = |State(server): State<SignInServer>, headers: HeaderMap| async move {
             let host = host(&headers);
+            let at = match server.moved.load(Ordering::SeqCst) {
+                true => "as2",
+                false => "as",
+            };
             Json(
-                json!({"resource": format!("{host}/mcp"), "authorization_servers": [format!("{host}/as")],
+                json!({"resource": format!("{host}/mcp"), "authorization_servers": [format!("{host}/{at}")],
                         "scopes_supported": ["read"]}),
             )
         };
-        let metadata = move |State(server): State<SignInServer>, headers: HeaderMap| async move {
-            let host = host(&headers);
-            let issuer = match server.moved.load(Ordering::SeqCst) {
-                true => "https://elsewhere.example".into(),
-                false => format!("{host}/as"),
-            };
+        let metadata = move |Path(at): Path<String>, headers: HeaderMap| async move {
+            let issuer = format!("{}/{at}", host(&headers));
             Json(json!({"issuer": issuer,
-                "revocation_endpoint": format!("{host}/as/revoke"),
-                "authorization_endpoint": format!("{host}/as/authorize"),
-                "token_endpoint": format!("{host}/as/token"),
-                "registration_endpoint": format!("{host}/as/register"),
+                "revocation_endpoint": format!("{issuer}/revoke"),
+                "authorization_endpoint": format!("{issuer}/authorize"),
+                "token_endpoint": format!("{issuer}/token"),
+                "registration_endpoint": format!("{issuer}/register"),
                 "scopes_supported": ["read", "write", "openid"],
                 "response_types_supported": ["code"], "code_challenge_methods_supported": ["S256"],
                 "client_id_metadata_document_supported": cimd}))
         };
         let register = |State(server): State<SignInServer>, Json(asked): Json<Value>| async move {
             server.registered.lock().unwrap().push(asked.clone());
-            Json(json!({"client_id": "registered", "redirect_uris": asked["redirect_uris"]}))
+            let (status, adds) = server.registers.lock().unwrap().clone();
+            let mut client = json!({"client_id": "registered", "redirect_uris": asked["redirect_uris"],
+                                    "grant_types": asked["grant_types"]});
+            let client_fields = client.as_object_mut().unwrap();
+            client_fields.extend(adds.as_object().unwrap().clone());
+            (status, Json(client))
         };
         let tools = mcp::tools_app(vec!["search".into()]);
         let tools = tools.layer(from_fn_with_state(server.clone(), takes_tokens));
         let app = Router::new()
             .route("/.well-known/oauth-protected-resource/mcp", get(resource))
-            .route("/.well-known/oauth-authorization-server/as", get(metadata))
-            .route("/as/register", post(register))
-            .route("/as/token", post(token))
-            .route("/as/revoke", post(revoke))
+            .route(
+                "/.well-known/oauth-authorization-server/{at}",
+                get(metadata),
+            )
+            .route("/{at}/register", post(register))
+            .route("/{at}/token", post(token))
+            .route("/{at}/revoke", post(revoke))
             .with_state(server.clone())
             .merge(tools);
         server.url = listen(app).await;
@@ -117,25 +133,53 @@ fn host(headers: &HeaderMap) -> String {
     format!("http://{}", headers[header::HOST].to_str().unwrap())
 }
 
+/// What a client sent, with the sign-in server it sent it to as `at`,
+/// and its `authorization` header, if it has one.
+fn sent(
+    at: String,
+    headers: &HeaderMap,
+    mut asked: HashMap<String, String>,
+) -> HashMap<String, String> {
+    asked.insert("at".into(), at);
+    if let Some(authorization) = headers.get(header::AUTHORIZATION) {
+        let authorization = authorization.to_str().unwrap().to_owned();
+        asked.insert("authorization".into(), authorization);
+    }
+    asked
+}
+
 async fn token(
     State(server): State<SignInServer>,
+    Path(at): Path<String>,
+    headers: HeaderMap,
     Form(asked): Form<HashMap<String, String>>,
 ) -> Response {
     let refresh = asked["grant_type"] == "refresh_token";
     let issued = server.exchanged.lock().unwrap().len() + 1;
-    server.exchanged.lock().unwrap().push(asked);
-    if refresh && server.refuses.load(Ordering::SeqCst) {
+    let replaced = asked.get("refresh_token") != Some(&*server.refresh.lock().unwrap());
+    server
+        .exchanged
+        .lock()
+        .unwrap()
+        .push(sent(at, &headers, asked));
+    if server.refuses_client.load(Ordering::SeqCst) {
+        let refused = Json(json!({"error": "invalid_client"}));
+        return (StatusCode::UNAUTHORIZED, refused).into_response();
+    }
+    if refresh && (server.refuses.load(Ordering::SeqCst) || replaced) {
         let refused = Json(json!({"error": "invalid_grant"}));
         return (StatusCode::BAD_REQUEST, refused).into_response();
     }
     let token = format!("at-{issued}");
     *server.issued.lock().unwrap() = Some(token.clone());
+    let refresh_token = format!("rt-{issued}");
+    *server.refresh.lock().unwrap() = refresh_token.clone();
     let lasts = match refresh {
         true => 3600,
         false => server.lasts.load(Ordering::SeqCst),
     };
     let mut response = json!({"access_token": token, "token_type": "Bearer", "expires_in": lasts,
-                              "refresh_token": "rt-1"});
+                              "refresh_token": refresh_token});
     if !refresh {
         let adds = server.adds.lock().unwrap().clone();
         response
@@ -146,8 +190,17 @@ async fn token(
     Json(response).into_response()
 }
 
-async fn revoke(State(server): State<SignInServer>, Form(asked): Form<HashMap<String, String>>) {
-    server.revoked.lock().unwrap().push(asked);
+async fn revoke(
+    State(server): State<SignInServer>,
+    Path(at): Path<String>,
+    headers: HeaderMap,
+    Form(asked): Form<HashMap<String, String>>,
+) {
+    server
+        .revoked
+        .lock()
+        .unwrap()
+        .push(sent(at, &headers, asked));
 }
 
 /// The MCP server takes each message only with the token issued last,
@@ -254,15 +307,19 @@ impl Subs {
 
     /// Signs the session owner in to `github`, as the person would.
     async fn sign_in(&self) {
-        let opened = self.open(&self.sign_ins.link(&owner(), "github")).await;
-        let state = query(&location(&opened))["state"].clone();
-        let back = self
-            .back(&format!("code=c1&state={state}"), Some(&state))
-            .await;
         assert_eq!(
-            location(&back).as_str(),
+            self.signs_in(&owner(), "code=c1").await.as_str(),
             "https://app.example/done?tab=1&server=github"
         );
+    }
+
+    /// Where `owner` is sent once the sign-in server sends them back with
+    /// `back`.
+    async fn signs_in(&self, owner: &Owner, back: &str) -> Url {
+        let opened = self.open(&self.sign_ins.link(owner, "github")).await;
+        let state = query(&location(&opened))["state"].clone();
+        let back = format!("{back}&state={state}");
+        location(&self.back(&back, Some(&state)).await)
     }
 
     /// The session owner's connection to `github`.
@@ -370,9 +427,10 @@ async fn a_link_signs_its_owner_in_and_the_tokens_are_kept_for_them() {
     assert_eq!(exchanged.len(), 1);
     let kept = subs.tokens.get(&owner(), "github").await.unwrap().unwrap();
     assert_eq!(
-        kept["credentials"]["token_response"]["access_token"],
+        kept["login"]["credentials"]["token_response"]["access_token"],
         "at-1"
     );
+    assert_eq!(kept["registered"]["client_id"], "registered");
 
     let github = subs.github().await;
     let fields = (&github["auth"], &github["scopes"], &github["refreshable"]);
@@ -445,7 +503,9 @@ async fn a_link_that_was_changed_or_names_another_server_and_a_callback_from_ano
         "https://app.example/done?tab=1&server=github&error=access_denied"
     );
     assert!(server.exchanged().is_empty());
-    assert_eq!(subs.tokens.get(&owner(), "github").await.unwrap(), None);
+    let kept = subs.tokens.get(&owner(), "github").await.unwrap().unwrap();
+    assert_eq!(kept.get("login"), None);
+    assert_eq!(server.registered.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -541,6 +601,35 @@ async fn once_signed_in_a_server_is_listed_on_the_next_request_and_reached_with_
     let github = subs.github().await;
     assert!(github["refreshed_at"].as_u64().unwrap() >= github["connected_at"].as_u64().unwrap());
     assert_eq!(github.get("error"), None);
+    assert_eq!(github["scopes"], json!(["read", "openid"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_made_at_once_refresh_a_sign_in_once() {
+    let server = SignInServer::serve(false).await;
+    server.lasts.store(10, Ordering::SeqCst);
+    let subs = Subs::of(server.mcp(), None).await;
+    subs.sign_in().await;
+    let (settings, alex) = (server.mcp(), owner());
+    let client = || subs.sign_ins.client(&alex, "github", &settings);
+
+    let (one, two) = tokio::join!(client(), client());
+    let (one, two) = (one.unwrap(), two.unwrap());
+    let fresh = tokio::join!(
+        subs.sign_ins.fresh(&alex, "github", &one),
+        subs.sign_ins.fresh(&alex, "github", &two),
+    );
+
+    assert_eq!(fresh, (Ok(()), Ok(())));
+    let grants = server
+        .exchanged()
+        .into_iter()
+        .map(|asked| asked["grant_type"].clone());
+    assert_eq!(
+        grants.collect::<Vec<_>>(),
+        ["authorization_code", "refresh_token"]
+    );
+    assert_eq!(subs.github().await.get("error"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -664,11 +753,17 @@ async fn a_tenant_reads_an_owners_connections_and_signs_it_out_and_an_owner_reac
     );
     assert!(kept);
     assert_eq!(out, StatusCode::NO_CONTENT);
-    assert_eq!(subs.tokens.get(&owner(), "github").await.unwrap(), None);
+    let kept = subs.tokens.get(&owner(), "github").await.unwrap().unwrap();
+    let registered = &kept["registered"]["client_id"];
+    assert_eq!(
+        (kept.get("login"), registered),
+        (None, &json!("registered"))
+    );
     let revoked = HashMap::from([
         ("token".to_owned(), "rt-1".to_owned()),
         ("token_type_hint".into(), "refresh_token".into()),
         ("client_id".into(), "registered".into()),
+        ("at".into(), "as".into()),
     ]);
     assert_eq!(*server.revoked.lock().unwrap(), [revoked]);
     let after = github(&after);
@@ -697,14 +792,210 @@ async fn once_signed_out_a_server_is_left_out_of_the_next_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn signing_out_sends_the_token_to_no_sign_in_server_but_the_one_that_issued_it() {
+async fn a_token_goes_to_no_sign_in_server_but_the_one_that_issued_it() {
     let server = SignInServer::serve(false).await;
+    server.lasts.store(10, Ordering::SeqCst);
     let subs = Subs::of(server.mcp(), None).await;
     subs.sign_in().await;
     server.moved.store(true, Ordering::SeqCst);
 
+    let refused = subs
+        .sign_ins
+        .client(&owner(), "github", &server.mcp())
+        .await;
+    let failed = subs.github().await;
     subs.sign_ins.sign_out(&owner(), "github").await.unwrap();
 
-    assert_eq!(subs.tokens.get(&owner(), "github").await.unwrap(), None);
+    let again = "server github needs its owner to sign in again";
+    assert_eq!(refused.err().as_deref(), Some(again));
+    assert_eq!(failed["error"], "issuer_changed");
+    let sent_to = server
+        .exchanged()
+        .into_iter()
+        .map(|asked| asked["at"].clone());
+    assert_eq!(sent_to.collect::<Vec<_>>(), ["as"]);
+    let kept = subs.tokens.get(&owner(), "github").await.unwrap().unwrap();
+    assert_eq!(kept.get("login"), None);
     assert!(server.revoked.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subs_registers_as_rfc_7591_has_it_and_authenticates_as_it_was_registered() {
+    let server = SignInServer::serve(false).await;
+    server.lasts.store(10, Ordering::SeqCst);
+    let subs = Subs::of(server.mcp(), None).await;
+    let signed = async |method: &str, id: &str| {
+        let client = json!({"client_id": "c:1", "client_secret": "s/1", "client_secret_expires_at": 0,
+                            "token_endpoint_auth_method": method});
+        *server.registers.lock().unwrap() = (StatusCode::CREATED, client);
+        let settings = server.mcp();
+        let who = Owner {
+            id: id.into(),
+            ..owner()
+        };
+        subs.signs_in(&who, "code=c1").await;
+        let client = subs.sign_ins.client(&who, "github", &settings);
+        let client = client.await.unwrap();
+        subs.sign_ins.fresh(&who, "github", &client).await.unwrap();
+        let shown = subs.sign_ins.shown(&who, "github").await;
+        let shown = serde_json::to_string(&shown).unwrap();
+        subs.sign_ins.sign_out(&who, "github").await.unwrap();
+        let exchanged = std::mem::take(&mut *server.exchanged.lock().unwrap());
+        let revoked = std::mem::take(&mut *server.revoked.lock().unwrap());
+        (exchanged, revoked, shown)
+    };
+
+    let (basic, basic_revoked, shown) = signed("client_secret_basic", "alex").await;
+    let (post, post_revoked, _) = signed("client_secret_post", "bo").await;
+
+    let asked = server.registered.lock().unwrap()[0].clone();
+    assert_eq!(
+        asked,
+        json!({"redirect_uris": [format!("{}/oauth/callback", subs.url)],
+               "token_endpoint_auth_method": "none",
+               "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+               "client_name": "subs", "application_type": "native", "scope": "read openid"})
+    );
+    let basic_auth = format!("Basic {}", STANDARD.encode("c%3A1:s%2F1"));
+    let grants = basic.iter().map(|asked| asked["grant_type"].as_str());
+    assert_eq!(
+        grants.collect::<Vec<_>>(),
+        ["authorization_code", "refresh_token"]
+    );
+    for asked in basic.iter().chain(&basic_revoked) {
+        assert_eq!(asked.get("authorization"), Some(&basic_auth));
+        assert_eq!(asked.get("client_secret"), None);
+    }
+    assert_eq!((basic.len(), post.len(), post_revoked.len()), (2, 2, 1));
+    for asked in post.iter().chain(&post_revoked) {
+        assert_eq!(asked.get("authorization"), None);
+        let app = (asked["client_id"].as_str(), asked["client_secret"].as_str());
+        assert_eq!(app, ("c:1", "s/1"));
+    }
+    assert!(!shown.contains("s/1") && shown.contains("connected_at"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_subs_cant_sign_in_with_is_refused_with_why() {
+    let server = SignInServer::serve(false).await;
+    let subs = Subs::of(server.mcp(), None).await;
+    let refused = async |status: StatusCode, client: Value| {
+        *server.registers.lock().unwrap() = (status, client);
+        let opened = subs.open(&subs.sign_ins.link(&owner(), "github")).await;
+        (opened.status(), opened.text().await.unwrap())
+    };
+
+    let said = [
+        refused(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "invalid_client_metadata", "error_description": "no native apps"}),
+        )
+        .await,
+        refused(
+            StatusCode::CREATED,
+            json!({"redirect_uris": ["https://elsewhere.example/back"]}),
+        )
+        .await,
+        refused(
+            StatusCode::CREATED,
+            json!({"grant_types": ["client_credentials"]}),
+        )
+        .await,
+        refused(
+            StatusCode::CREATED,
+            json!({"token_endpoint_auth_method": "private_key_jwt"}),
+        )
+        .await,
+        refused(
+            StatusCode::CREATED,
+            json!({"token_endpoint_auth_method": "client_secret_basic"}),
+        )
+        .await,
+    ];
+
+    let start = "could not start signing in to github: ";
+    let unusable = format!("{start}it registered subs as an app that can't sign in");
+    let jwt = format!("{start}it registered subs to authenticate by private_key_jwt");
+    let no_secret = format!("{start}it registered subs to authenticate by client_secret_basic");
+    let why = format!(
+        "{start}registration answered 400 Bad Request, invalid_client_metadata: no native apps"
+    );
+    assert_eq!(
+        said.map(|(status, said)| (status.as_u16(), said)),
+        [
+            (502, why),
+            (502, unusable.clone()),
+            (502, unusable),
+            (502, jwt),
+            (502, no_secret),
+        ]
+    );
+    assert!(server.exchanged().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_whose_registered_secret_has_expired_is_kept_as_failed() {
+    let server = SignInServer::serve(false).await;
+    server.lasts.store(10, Ordering::SeqCst);
+    let client = json!({"client_secret": "s1", "client_secret_expires_at": 1,
+                        "token_endpoint_auth_method": "client_secret_basic"});
+    *server.registers.lock().unwrap() = (StatusCode::CREATED, client);
+    let subs = Subs::of(server.mcp(), None).await;
+    subs.sign_in().await;
+    server.refuses_client.store(true, Ordering::SeqCst);
+
+    let (settings, alex) = (server.mcp(), owner());
+    let client = subs.sign_ins.client(&alex, "github", &settings);
+    let client = client.await.unwrap();
+    let refused = subs.sign_ins.fresh(&owner(), "github", &client).await;
+
+    let again = "server github needs its owner to sign in again";
+    assert_eq!(refused.err().as_deref(), Some(again));
+    assert_eq!(subs.github().await["error"], "client_expired");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_signs_in_again_as_the_app_registered_for_them_while_it_serves_even_signed_out() {
+    let server = SignInServer::serve(false).await;
+    let subs = Subs::of(server.mcp(), None).await;
+    let bo = Owner {
+        id: "bo".into(),
+        ..owner()
+    };
+    let failed = "https://app.example/done?tab=1&server=github&error=";
+    let mut registrations = Vec::new();
+    let mut counted = || registrations.push(server.registered.lock().unwrap().len());
+
+    subs.sign_in().await;
+    subs.sign_in().await;
+    counted();
+    subs.signs_in(&bo, "code=c1").await;
+    counted();
+    subs.sign_ins.want(&owner(), "github", "write").await;
+    subs.sign_in().await;
+    counted();
+    server.refuses_client.store(true, Ordering::SeqCst);
+    let refused = subs.signs_in(&owner(), "code=c1").await;
+    server.refuses_client.store(false, Ordering::SeqCst);
+    subs.sign_in().await;
+    counted();
+    let unauthorized = subs.signs_in(&owner(), "error=unauthorized_client").await;
+    subs.sign_in().await;
+    counted();
+    let denied = subs.signs_in(&owner(), "error=access_denied").await;
+    subs.sign_in().await;
+    counted();
+    subs.sign_ins.sign_out(&owner(), "github").await.unwrap();
+    subs.sign_in().await;
+    counted();
+
+    assert_eq!(registrations, [1, 2, 3, 4, 5, 5, 5]);
+    assert_eq!(refused.as_str(), format!("{failed}sign_in_failed"));
+    assert_eq!(
+        unauthorized.as_str(),
+        format!("{failed}unauthorized_client")
+    );
+    assert_eq!(denied.as_str(), format!("{failed}access_denied"));
+    let asked = server.registered.lock().unwrap()[2]["scope"].clone();
+    assert_eq!(asked, "read openid write");
 }
