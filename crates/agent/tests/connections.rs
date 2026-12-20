@@ -3,7 +3,6 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use actor_host::Owner;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Request, State};
@@ -11,6 +10,7 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use substructure_agent::{Connections, Headers, Manifest, McpServer};
+use substructure_host::Owner;
 use support::listen;
 
 /// A host serving `documents`, each `(path, body)` with its `{host}` the

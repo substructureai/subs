@@ -3,124 +3,87 @@ title: Agents
 group: Building agents
 ---
 
-An agent is a model, a prompt, and a set of tools. You declare one with an
-`[agent.<id>]` section.
+An agent is a model, its instructions and its tools. In subs it is a **config**,
+kept on the session's path.
 
-```toml title="subs.toml"
-[llm.openrouter]
-type = "openrouter"
+## Presets
 
-[agent.oncall]
-llm = "openrouter"
-model = "anthropic/claude-sonnet-4-5"
-system = "You are the on-call assistant."
-```
-
-The ID is how everything else names the agent. Slack routes to it. A client
-submits to it. A parent agent calls it.
-
-## Agent keys
-
-| Key | Meaning |
-| --- | --- |
-| `llm` | Which `[llm.<id>]` block the model call runs on. |
-| `model` | The model to call. |
-| `system` | The system prompt. |
-| `effort` | How hard the model thinks. |
-| `description` | What this agent does, for a parent that calls it. |
-| `mcp` | Connections whose tools the model can call. See [Connectors](./40-connectors.md). |
-| `plugins` | Plugins whose skills and servers this agent gets. See [Plugins](./45-plugins.md). |
-| `subagents` | Other agents this one can call. See [Subagents](./80-subagents.md). |
-| `tools` | Tools the browser runs. See [Client-side tools](./150-client-tools.md). |
-| `worker` | Where decisions go. See [Workers](./50-workers.md). |
-| `retry` | Timeouts and attempts. See [Retries](./210-retries.md). |
-| `signing_secret_env` | The variable holding the signing secret, for an engine you run. |
-
-[Config](./220-config.md) has the full reference, including the defaults and the
-table forms of `mcp` and `plugins`.
-
-## Declare more than one agent
-
-A second agent is a second section. Each one names its own model.
-
-```toml title="subs.toml"
-[llm.claude]
-type = "anthropic"
-
-[llm.cheap]
-type = "openai"
-
-[agent.assistant]
-llm = "claude"
-model = "claude-sonnet-4-5"
-system = "Delegate research to the researcher, then answer."
-subagents = ["agent.researcher"]
-
-[agent.researcher]
-description = "Finds and reads sources."
-llm = "cheap"
-model = "gpt-5-mini"
-system = "Answer with citations. Be brief."
-```
-
-The model sees `researcher` as a tool. The child runs in its own session with
-its own transcript and cost.
-
-## Choose who decides
-
-`worker` sets who answers this agent's decisions.
-
-| `worker` | Result |
-| --- | --- |
-| Set | The engine POSTs every decision to that URL. |
-| Not set | The engine decides by accepting its own proposal. |
-
-Routing is per agent. An engine-hosted parent can call a worker-hosted child.
-
-```toml title="subs.toml"
-[agent.triage]
-llm = "claude"
-model = "claude-haiku-4-5"
-worker = "https://triage.internal/agent"
-```
-
-## Let a worker write the config
-
-A section does two things: it declares that the agent exists, and it can set the
-agent's config. An agent whose worker builds its own config needs only the
-first.
+A preset in `subs.toml` gives a config a name:
 
 ```toml title="subs.toml"
 [agent.support]
-worker = "http://localhost:4000/substructure/agent"
+llm = "claude"
+model = "claude-sonnet-5-5"
+system = "You answer questions about our product."
+mcp = ["docs", "linear"]
+effort = "medium"
 ```
 
-That section sets no config, so `session.start` carries no proposal and the
-worker declares the whole agent.
+A request names it with `agent`. The first request to a session must give a
+config, with `agent`, `config` or both:
 
-Two rules follow:
+```json
+{"agent": "support", "content": "How do I reset my password?"}
+```
 
-- An agent that sets no config needs a `worker`.
-- An agent that sets any config needs `llm` and `model`.
+| Field | What it is |
+| --- | --- |
+| `llm`, `model` | The `[llm.NAME]` block and the model on it. Give both or neither. |
+| `system` or `system_file` | The system text, or a file holding it, beside `subs.toml`. |
+| `mcp` | The [MCP servers](./40-mcp.md) whose tools it has. |
+| `defer` | `true` sends none of their tools, and offers [tool search](./65-deferred-tools.md). |
+| `effort` | The provider's reasoning effort, such as `low` or `high`, sent as written. |
+| `max_tokens` | The most the model writes in one answer. Unset, the model's most. |
+| `cache_ttl` | The prompt cache's lifetime, such as `5m` or `1h`. |
+| `subagents` | The agents it can hand work to. See [Subagents](./80-subagents.md). |
+| `worker` | The worker that decides for it. `default` unless given. See [Workers](./50-workers.md). |
+| `max_inline` | Text larger than this, in bytes, is kept as a file and named, not shown. See [Files](./90-files.md). |
+| `max_depth` | How deep subagents may nest. 2 unless given. |
+| `compact_at`, `compaction` | When and how to [compact](./85-compaction.md). |
 
-A partial config is a parse error.
+## The config is on the path
 
-## Where tools come from
+A request's config is expanded and appended to the branch as a node. Later
+model calls read it from the path, and nothing else:
 
-| Source | Runs on | Declared in |
-| --- | --- | --- |
-| A connector | The engine | `mcp` on the agent |
-| A plugin | The engine | `plugins` on the agent |
-| Your code | Your worker | The config the worker returns, or `tools` on the agent |
-| The browser | The client | `tools` on the agent, with `handler = "client"` |
+- A preset edited in `subs.toml` changes no running session until a request
+  names it again.
+- A restart changes nothing.
+- The same config gives the same request bytes, so the prompt cache holds.
 
-A tool that your worker runs can go in the file, but it does not have to. The
-worker has the last word on the config.
+## Changing a config
 
-## Next steps
+A request's `config` is a patch over the path's config (a JSON Merge Patch).
+With `agent` too, it is a patch over the preset.
 
-- [Connectors](./40-connectors.md): tools from Sentry, GitHub, and any MCP server.
-- [Plugins](./45-plugins.md): skills and servers from a plugin directory.
-- [Workers](./50-workers.md): decide with your own code.
-- [Subagents](./80-subagents.md): agents that call agents.
-- [Config](./220-config.md): every key in the file.
+```json
+{"config": {"effort": "low"}, "content": "Quick one: what's 2 + 2?"}
+```
+
+```json
+{"config": {"llm": "gpt", "model": "gpt-5.2"}, "content": "Try this on GPT."}
+```
+
+A request with no `content` only changes the config, and ends with the config as
+it now is.
+
+Changing `system` or the tools costs the prompt cache. On models that bind
+reasoning to the prompt, earlier reasoning is no longer sent. Changing `effort`
+keeps both.
+
+A request is checked before anything is appended. An unknown preset or field, a
+`max_tokens` over what the model writes, or a `cache_ttl` the model does not
+take, refuses it with why.
+
+## Message content
+
+`content` is text, or a list of parts:
+
+```json
+{"content": [
+  {"type": "text", "text": "What does this say?"},
+  {"type": "blob", "hash": "2cf24d…", "size": 52311, "mime": "image/png", "name": "screen.png"}
+]}
+```
+
+A file is uploaded first, with `POST /blobs`. See [Files](./90-files.md).

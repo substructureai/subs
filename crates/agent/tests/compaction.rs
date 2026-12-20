@@ -8,7 +8,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Executor, Host, Run, Update};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -17,6 +16,7 @@ use substructure_agent::{
     Actions, Agent, Config, MODEL, Manifest, Message, ModelCall, Part, Profile, Provider,
     SUMMARISE, Subagent, Toolbox, Turn, Worker, command, compacted, user,
 };
+use substructure_host::{Executor, Host, Run, Update};
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
 use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, llm, sse};

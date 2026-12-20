@@ -74,7 +74,7 @@ fi
 
 echo "Bumping $CURRENT -> $VERSION"
 
-BUMPED="packages/cli/package.json crates/host/Cargo.toml crates/session/Cargo.toml crates/subs/Cargo.toml Cargo.lock CHANGELOG.md schemas"
+BUMPED="packages/cli/package.json crates/*/Cargo.toml Cargo.lock CHANGELOG.md"
 # shellcheck disable=SC2064
 trap "echo >&2; echo 'Release aborted with a partial bump in the tree. Undo with:' >&2; echo '  git checkout -- $BUMPED' >&2" ERR
 
@@ -89,8 +89,6 @@ cargo set-version --workspace "$VERSION"
 # Fails (and aborts the release) if there are no unreleased entries.
 node scripts/promote-changelog.mjs "$VERSION" "$(date +%F)" "$CURRENT"
 
-echo "Regenerating committed schemas (a stale one fails this run and is rewritten)"
-cargo test --test protocol_schema || true
 echo "Running tests"
 cargo test --all
 

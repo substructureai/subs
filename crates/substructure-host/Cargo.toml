@@ -1,0 +1,26 @@
+[package]
+name = "substructure-host"
+version = "0.1.0"
+edition = "2024"
+description = "Runs substructure actors, stored in SQLite"
+license = "MIT"
+
+[dependencies]
+async-trait = "0.1.89"
+axum = "0.8"
+chacha20poly1305 = "0.10"
+futures-util = "0.3"
+rusqlite = { version = "0.40", features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+substructure = { path = "../substructure" }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio-stream = "0.1.18"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,23 @@
+database = "sessions.db"
+port = 4000
+
+# Where browsers reach subs, and the key that seals tokens and signs links.
+# Make the key with: openssl rand -base64 32 > token.key
+public_url = "http://127.0.0.1:4000"
+token_key = { file = "token.key" }
+
+[llm.claude]
+provider = "anthropic"
+
+# Each owner signs in to these with their own account.
+[mcp.sentry]
+url = "https://mcp.sentry.dev/mcp"
+
+[mcp.linear]
+url = "https://mcp.linear.app/mcp"
+
+[agent.default]
+llm = "claude"
+model = "claude-sonnet-5-5"
+system = "You help with issues and errors."
+mcp = ["sentry", "linear"]

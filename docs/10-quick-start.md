@@ -1,110 +1,81 @@
 ---
-title: Quick start (cloud)
+title: Quick start
 group: Getting started
 ---
 
-Put an agent in Slack, hosted on substructure.ai. You write one config file and
-run five commands. You do not run a server.
+Run an agent on your machine. You write one config file and run one command.
 
-To run the engine on your own machine, with no account and no deployment, start
-with the [local quick start](./15-quick-start-local.md).
-
-## Install the CLI
+## Install
 
 ```sh
 curl -fsSL https://subs.dev/cli.sh | bash
-subs login
 ```
 
-The script verifies the release checksum and installs to `~/.local/bin`. Set
-`SUBS_INSTALL_DIR` to install elsewhere and `SUBS_VERSION` to pin a release.
+`subs` is one binary. It is the server, and it keeps every session in one SQLite
+file.
 
-`subs login` authenticates in your browser and stores a token under
-`~/.config/subs`.
-
-## Write the config file
-
-Create `subs.toml` in your project root.
+## Write a config
 
 ```toml title="subs.toml"
-name = "oncall-bot"
+database = "sessions.db"
+port = 4000
 
-[llm.openrouter]
-type = "openrouter"
+[llm.claude]
+provider = "anthropic"
 
-[agent.oncall]
-llm = "openrouter"
-model = "anthropic/claude-sonnet-4-5"
-system = "You are the on-call assistant."
-
-[agent.oncall.slack]
-name = "On-call"
-
-[remote]
-url = "https://api.substructure.ai"
+[agent.default]
+llm = "claude"
+model = "claude-sonnet-5-5"
+system = "You are a helpful assistant."
 ```
 
-`[llm.openrouter]` sets which provider to call. `[agent.oncall]` sets who calls
-it. `[agent.oncall.slack]` gives that agent a Slack app. `[remote]` makes the
-file describe a deployment, so every command on this page acts on the cloud. The
-file holds no keys.
+`[llm.claude]` says where model calls go. `[agent.default]` is a preset: the
+model, the system text and the tools a session starts with.
 
-## Create the project
+## Serve it
 
 ```sh
-subs apply
+export ANTHROPIC_API_KEY=sk-ant-...
+subs serve
 ```
 
-Apply creates the project and writes its ID back into the file. Run it again
-after every change to the file.
+The file holds no keys. The `anthropic` provider reads `ANTHROPIC_API_KEY`.
 
-## Upload your LLM key
+## Talk to it
+
+Send a message. This starts session `s1`, owned by `me`:
 
 ```sh
-subs auth llm.openrouter
+curl localhost:4000/sessions/s1 -H 'content-type: application/json' -d '{
+  "type": "send", "id": "turn-1", "kind": "branch", "branch": "main",
+  "owner": "me", "body": {"agent": "default", "content": "Hello!"}
+}'
 ```
 
-The command reads the key from stdin. Model calls run on your key.
-
-## Set up the Slack app
+Watch it work. Each line is an event, and the model's text streams as
+`progress`:
 
 ```sh
-subs auth agent.oncall.slack
+curl -N 'localhost:4000/sessions/s1/events?since=0' -H 'accept: text/event-stream'
 ```
 
-The command prints an app manifest. Go to
-[api.slack.com/apps](https://api.slack.com/apps), choose Create New App, then
-From a manifest, and paste it in. Create the app and install it to your
-workspace.
+The turn ends with a `call.closed` event for `turn-1`. Its body is the answer.
 
-Slack then shows you two values. Paste them back when the command asks.
-
-- The Bot User OAuth Token, under OAuth & Permissions.
-- The Signing Secret, under Basic Information.
-
-## Talk to the agent
-
-Invite the bot to a channel and mention it, and it answers in the thread. Send
-it a DM and it answers every message.
-
-The thread is the session. Later mentions continue the conversation.
-
-## Check what is left to do
+Send the next message with a new id. It needs no `agent`: the session keeps its
+config.
 
 ```sh
-subs doctor
+curl localhost:4000/sessions/s1 -H 'content-type: application/json' -d '{
+  "type": "send", "id": "turn-2", "kind": "branch", "branch": "main",
+  "body": {"content": "What did I just say?"}
+}'
 ```
 
-Doctor lists every setup step that nobody has finished, and the command that
-finishes it.
+For a chat in the terminal, the repo's [`examples/chat.mjs`](https://github.com/substructureai/substructure/blob/main/examples/chat.mjs)
+does this for you: `node chat.mjs`.
 
-## Next steps
+## Next
 
-Add one thing at a time.
-
-- [Connectors](./40-connectors.md): give the agent the tools of Sentry, GitHub,
-  or any MCP server.
-- [Workers](./50-workers.md): run your own code at every step of the loop.
-- [Quick start (local)](./15-quick-start-local.md): run the same file on your
-  machine.
-- [How it works](./20-how-it-works.md): the terms the rest of the docs use.
+- [How it works](./20-how-it-works.md): sessions, branches, calls and workers.
+- [MCP servers](./40-mcp.md): give the agent tools.
+- [Self-hosting](./180-self-hosting.md): run it for real.

@@ -2,7 +2,7 @@ mod support;
 
 use std::sync::Arc;
 
-use actor_host::{Database, Run};
+use substructure_host::{Database, Run};
 
 use serde_json::{Value, json};
 use substructure::{

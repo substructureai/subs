@@ -6,7 +6,6 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Blobs, Executor, Run, Update};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -15,6 +14,7 @@ use substructure_agent::{
     Actions, Agent, Config, FILES, File, Kind, MCP, Manifest, McpServer, Message, ModelCall,
     Provider, Role, Tool, Toolbox, Turn, Worker, command, user,
 };
+use substructure_host::{Blobs, Executor, Run, Update};
 use support::host::*;
 use support::provider::{Answer, serve};
 use support::sse;

@@ -1,3 +1,0 @@
-node_modules
-# The engine's database, which holds what `subs auth` authorized.
-*.db*

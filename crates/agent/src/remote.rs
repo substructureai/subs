@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use actor_host::{Blobs, Executor, Run};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use reqwest::StatusCode;
@@ -10,6 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use substructure::{Action, Close, Command, Outcome, Time};
+use substructure_host::{Blobs, Executor, Run};
 use tokio::time::Instant;
 
 use crate::error::say;

@@ -18,13 +18,13 @@ The workflow publishes that section as the GitHub Release body. It falls back to
 
 ## Cutting a release
 
-The CLI package and the `subs`, `substructure-host` and `substructure-session` crates share a version.
+The CLI package and the workspace's crates share a version.
 
 ```sh
 pnpm run release 0.1.1   # or: patch | minor | major
 ```
 
-The script requires a clean tree on `main`. It bumps `packages/cli/package.json`, bumps the crate, promotes the changelog, regenerates schemas, runs the tests, then commits and tags.
+The script requires a clean tree on `main`. It bumps `packages/cli/package.json`, bumps the crates, promotes the changelog, runs the tests, then commits and tags.
 
 Push to trigger the workflow:
 
@@ -36,6 +36,7 @@ git push origin main && git push origin v0.1.1
 
 1. Builds the CLI binary for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu` (cross-compiled).
 2. Attaches `subs-<target>.tar.gz` and a `.sha256` to the GitHub Release.
+3. Builds a container image for `linux/amd64` and `linux/arm64` from the Linux binaries, and pushes it to `ghcr.io/substructureai/substructure` as `<version>` and `latest`.
 
 Linux builds use the `ubuntu-22.04` image. Its glibc 2.35 is the floor for anyone who installs the binary.
 

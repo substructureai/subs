@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actor_host::Blob;
 use async_trait::async_trait;
 use axum::Router;
 use serde_json::{Value, json};
@@ -18,6 +17,7 @@ use substructure_agent::{
     ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
     Target, Tool, render,
 };
+use substructure_host::Blob;
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 

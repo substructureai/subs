@@ -1,0 +1,19 @@
+database = "sessions.db"
+port = 4000
+
+[llm.claude]
+provider = "anthropic"
+
+[agent.default]
+llm = "claude"
+model = "claude-sonnet-5-5"
+system = "You are a helpful assistant."
+worker = "ask"
+
+[worker.ask]
+url = "http://127.0.0.1:3000/worker"
+bearer_token = { env = "WORKER_TOKEN" }
+
+[executor.get_time]
+url = "http://127.0.0.1:3000/get_time"
+bearer_token = { env = "WORKER_TOKEN" }

@@ -5,7 +5,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actor_host::{Blob, Executor, Host, Owner, Run, Update, Updates};
 use async_trait::async_trait;
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -16,6 +15,7 @@ use substructure_agent::{
     Agent, Catalog, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Profile,
     Provider, RemoteExecutor, RemoteWorker, Role, Secret, Worker,
 };
+use substructure_host::{Blob, Executor, Host, Owner, Run, Update, Updates};
 use support::host::*;
 use support::llm;
 use support::provider::{Answer, serve};

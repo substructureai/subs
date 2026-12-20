@@ -1,0 +1,20 @@
+database = "/data/sessions.db"
+host = "0.0.0.0"
+port = 8080
+api_key = { env = "SUBS_API_KEY" }
+
+# Owners sign in to MCP servers through this address.
+public_url = "https://agents.example.com"
+token_key = { file = "token.key" }
+
+[llm.claude]
+provider = "anthropic"
+
+[mcp.sentry]
+url = "https://mcp.sentry.dev/mcp"
+
+[agent.default]
+llm = "claude"
+model = "claude-sonnet-5-5"
+system = "You are a helpful assistant."
+mcp = ["sentry"]

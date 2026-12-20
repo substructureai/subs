@@ -14,8 +14,7 @@
     },
     "files": {
         "includes": [
-            "packages/**/*.{ts,tsx}",
-            "examples/**/*.{ts,tsx}"
+            "packages/**/*.{ts,tsx}"
         ]
     }
 }

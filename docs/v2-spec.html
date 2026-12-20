@@ -586,9 +586,9 @@ apply(t5, main, decide { call: @8, actions: [
 </table></div>
 </div>
 
-<h2 id="host">2. Host <span class="tag">actor-host</span></h2>
+<h2 id="host">2. Host <span class="tag">substructure-host</span></h2>
 <div class="layer">
-<p>The crate is <code>actor-host</code> until v1 is deleted, then <code>substructure-host</code>. It is a library: it gives a router and never opens a port.</p>
+<p>It is a library: it gives a router and never opens a port.</p>
 
 <h3>Storage</h3>
 <ul>
@@ -676,7 +676,7 @@ GET  /blobs/{hash}                                 the bytes, as a download</cod
       <li>A session the caller can't reach is a 404, the same as one that doesn't exist.</li>
     </ul>
   </li>
-  <li>The stream accepts <code>Last-Event-ID</code>.</li>
+  <li>The stream accepts <code>Last-Event-ID</code>. While it is idle it sends a comment every 15 s, so proxies keep it open.</li>
   <li>A refusal is a 400 with its message. A store failure is a 500 that shows nothing inside.</li>
   <li>The host has no auth of its own: no logins, keys or tokens. Remote workers and executors call back with credentials the embedder issues, as a caller.</li>
   <li>Session ids are chosen by clients and shared by all tenants, so they should be hard to guess. An id another owner holds is a 404.</li>
@@ -1143,7 +1143,9 @@ compaction = { llm = "claude", model = "claude-haiku-5-5" }</code></pre>
   <li>The CLI and Slack read the event stream and <code>send</code> to <code>main</code>.</li>
   <li>They show main's turns by default.</li>
   <li>A trace view in the CLI is the same call tree.</li>
-  <li>So far the v2 CLI serves, <code>subs-v2 serve</code>, and signs owners in, <code>subs-v2 connect</code>. Its chat command is gone.</li>
+  <li>So far the v2 CLI serves, <code>subs serve</code>, and signs owners in, <code>subs connect</code>. Its chat command is gone.</li>
+  <li><code>subs serve</code> answers <code>GET /health</code> with <code>200</code>, to anyone. On SIGTERM or Ctrl-C it takes no new requests, lets those in flight finish for up to 5 s, and exits; open calls run again on the next start.</li>
+  <li>Each release ships the binary for macOS and Linux, and an image, <code>ghcr.io/substructureai/substructure</code>, for linux/amd64 and linux/arm64, that runs <code>subs serve --config /etc/subs/subs.toml</code> as a user that is not root, with <code>/data</code> as its volume.</li>
 </ul>
 <p class="note">The cloud is out of scope for v2. It will be redesigned separately, billing included.</p>
 </div>
@@ -1284,7 +1286,7 @@ DELETE /connections/{server}?owner=ID signs out</code></pre>
   <li><strong>Adapt the CLI and Slack.</strong></li>
 </ol>
 <p class="note">v2 lives in this repo, on a new branch from <code>main</code>. feat/tree stays frozen as the reference. Each step ends with a simplification review.</p>
-<p class="note">Production code never panics. Outside tests and the store test kit, <code>substructure</code>, <code>actor-host</code>, <code>substructure-agent</code> and the CLI deny <code>unwrap</code>, <code>expect</code>, <code>panic!</code>, <code>unreachable!</code>, <code>todo!</code> and <code>unimplemented!</code> with clippy lints in each crate root, so the gate refuses one. A failure is an error: a command refused, or a call closed with its reason.</p>
+<p class="note">Production code never panics. Outside tests and the store test kit, <code>substructure</code>, <code>substructure-host</code>, <code>substructure-agent</code> and the CLI deny <code>unwrap</code>, <code>expect</code>, <code>panic!</code>, <code>unreachable!</code>, <code>todo!</code> and <code>unimplemented!</code> with clippy lints in each crate root, so the gate refuses one. A failure is an error: a command refused, or a call closed with its reason.</p>
 
 <h2 id="open">Open questions</h2>
 <ol>

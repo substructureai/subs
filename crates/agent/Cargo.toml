@@ -6,7 +6,7 @@ description = "Agent sessions on substructure: messages, providers and the defau
 license = "MIT"
 
 [dependencies]
-actor-host = { path = "../actor-host" }
+substructure-host = { path = "../substructure-host" }
 async-trait = "0.1.89"
 axum = "0.8"
 base64 = "0.22"

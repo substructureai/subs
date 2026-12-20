@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use actor_host::{Executor, Run, Update};
 use async_trait::async_trait;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -23,6 +22,7 @@ use substructure_agent::{
     Actions, Agent, Config, Headers, Manifest, Message, Part, Provider, RemoteExecutor,
     RemoteWorker, Role, Tool, Turn, command, said,
 };
+use substructure_host::{Executor, Run, Update};
 use support::host::*;
 use support::provider::serve;
 use support::{Changing, assert_extends, listen, model};

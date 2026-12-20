@@ -9,7 +9,7 @@
   "scripts": {
     "build": "pnpm -r build && cargo build --release -p subs",
     "dev": "pnpm -r --parallel dev",
-    "dev:server": "cargo run -p subs -- start",
+    "dev:server": "cargo run -p subs -- serve",
     "lint": "pnpm -r lint",
     "test": "pnpm -r test && cargo test",
     "format": "biome format --write .",

@@ -1,0 +1,29 @@
+# subs behind Caddy, which gets a TLS certificate for DOMAIN.
+#   DOMAIN=agents.example.com docker compose up -d
+services:
+  subs:
+    image: ghcr.io/substructureai/substructure:latest
+    restart: unless-stopped
+    environment:
+      - ANTHROPIC_API_KEY
+      - SUBS_API_KEY
+    volumes:
+      - ./subs.toml:/etc/subs/subs.toml:ro
+      - ./token.key:/etc/subs/token.key:ro
+      - data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      - DOMAIN
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  data:
+  caddy:

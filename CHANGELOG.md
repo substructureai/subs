@@ -4,15 +4,30 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The `@substructure.ai/cli` package and the `subs`, `substructure-host` and
-`substructure-session` crates release together at the same version.
+The `@substructure.ai/cli` package and the workspace's crates release together
+at the same version.
 
 ## [Unreleased]
 
 ### Added
 
 - Add the `substructure` crate, the v2 actor layer: history, branches, calls, decisions and the log, kept in a `Store` the host implements. `MemoryStore` and a store test kit ship with it.
-- Add the `actor-host` crate. It runs `substructure` actors and keeps them in one SQLite file.
+- Add the `substructure-host` crate. It runs `substructure` actors and keeps them in one SQLite file.
+- Add the `substructure-agent` crate. It runs AI agents as `substructure` actors: turns, tools, MCP servers, subagents, compaction and workers.
+- Owners can sign in to MCP servers that use OAuth. Add `subs connect` and the `/connections` API.
+- `subs serve` stops on SIGTERM. It lets requests finish for up to 5 seconds.
+- Add `GET /health`.
+- Add `subs --version`.
+- Add a Dockerfile, and a container image for each release.
+
+### Changed
+
+- `subs` is now built on `substructure-agent`. Its config file, HTTP API and worker protocol are new. Data from earlier versions does not migrate.
+
+### Removed
+
+- Remove the `substructure-host` and `substructure-session` crates.
+- Remove the generated `protocol.schema.json` and `worker.openapi.json`.
 
 ## [0.10.5] - 2026-11-06
 

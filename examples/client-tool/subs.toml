@@ -1,0 +1,10 @@
+database = "sessions.db"
+port = 4000
+
+[llm.claude]
+provider = "anthropic"          # sends ANTHROPIC_API_KEY
+
+[agent.default]
+llm = "claude"
+model = "claude-sonnet-5-5"
+system = "You are a helpful assistant. Answer in a few sentences."

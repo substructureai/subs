@@ -1,0 +1,543 @@
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::json;
+use subs::Config;
+use substructure_agent::{
+    Catalog, HttpHeader, Input, Price, Profile, Provider, SecretSource, Subagent,
+};
+
+const EXAMPLE: &str = r#"
+database = "sessions.db"
+port = 7420
+max_text_part = "32KB"
+max_blob = "64MB"
+
+[llm.claude]
+provider = "anthropic"
+http_headers = { "x-api-key" = { env = "CLAUDE_KEY" }, "HTTP-Referer" = "https://my-app.example" }
+retries = 5
+max_retry_wait = "2m"
+stream_timeout = "90s"
+
+[llm.gpt]
+provider = "openai"
+
+[agent.default]
+llm = "claude"
+model = "claude-opus-5-5"
+effort = "medium"
+max_tokens = 16000
+cache_ttl = "1h"
+system_file = "prompt.md"
+mcp = ["files"]
+max_inline = 4096
+max_depth = 3
+subagents = [
+  {name = "researcher", description = "Finds sources.", agent = "researcher", config = {effort = "low"}},
+  {name = "part", description = "Works on a part.", agent = "default"},
+]
+
+[agent.researcher]
+llm = "claude"
+model = "claude-opus-5-5"
+worker = "files"
+
+[worker.files]
+url = "https://my-app.example/worker"
+bearer_token = { env = "WORKER_KEY" }
+timeout = "20s"
+
+[executor.read_file]
+url = "https://my-app.example/read-file"
+http_headers = { "X-Region" = "west-7", "X-API-Key" = { file = "executor.key" } }
+
+[mcp.files]
+url = "http://localhost:8931/mcp"
+bearer_token = { file = "files.key" }
+http_headers = { "X-MCP-Readonly" = "true" }
+timeout = "30s"
+
+[llm.claude.model."claude-opus-5-5"]
+context = 200000
+inputs = ["text", "pdf"]
+max_image = "1MB"
+cache = ["5m"]
+price = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 }
+
+[llm.local]
+provider = "openai"
+base_url = "http://gpu-box:8000/v1"
+
+[llm.local.model."qwen3-coder"]
+context = 128000
+inputs = ["text"]
+price = { input = 0, output = 0 }
+"#;
+
+/// The least a config says.
+const MINIMAL: &str = "database = \"s.db\"\nport = 0\n\
+     [llm.gpt]\nprovider = \"openai\"\n\
+     [agent.default]\nllm = \"gpt\"\nmodel = \"gpt-5.1\"\n";
+
+/// Why the example, with its first `from` made `to`, is refused.
+fn refused(from: &str, to: &str) -> String {
+    let text = EXAMPLE.replacen(from, to, 1);
+    Config::parse(&text).err().unwrap().to_string()
+}
+
+/// The variables the example's secrets are read from.
+fn env(name: &str) -> Option<String> {
+    let value = match name {
+        "CLAUDE_KEY" => "key",
+        "WORKER_KEY" => "w1",
+        _ => return None,
+    };
+    Some(value.into())
+}
+
+/// A secret read from variable `name`.
+fn from_env(name: &str) -> SecretSource {
+    SecretSource {
+        env: Some(name.into()),
+        file: None,
+    }
+}
+
+/// A secret read from file `name`.
+fn from_file(name: &str) -> SecretSource {
+    SecretSource {
+        env: None,
+        file: Some(name.into()),
+    }
+}
+
+/// The example, in a directory with its prompt and key files.
+fn example() -> (tempfile::TempDir, Config) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("prompt.md"), "You help.").unwrap();
+    std::fs::write(dir.path().join("files.key"), "k1\n").unwrap();
+    std::fs::write(dir.path().join("executor.key"), "e1").unwrap();
+    std::fs::write(dir.path().join("subs.toml"), EXAMPLE).unwrap();
+    let config = Config::read(&dir.path().join("subs.toml")).unwrap();
+    (dir, config)
+}
+
+#[test]
+fn the_example_parses() {
+    let (_dir, config) = example();
+
+    assert_eq!(config.database.to_str(), Some("sessions.db"));
+    assert_eq!((config.host.as_str(), config.port), ("127.0.0.1", 7420));
+    assert_eq!(
+        (config.max_text_part, config.max_blob),
+        (32 << 10, 64 << 20)
+    );
+    let claude = &config.llm["claude"];
+    assert_eq!(claude.provider, Provider::Anthropic);
+    assert_eq!(claude.retries, 5);
+    assert_eq!(claude.max_retry_wait, Duration::from_secs(120));
+    assert_eq!(claude.stream_timeout, Duration::from_secs(90));
+    let agent = &config.agent["default"].agent;
+    assert_eq!(agent.llm.as_deref(), Some("claude"));
+    assert_eq!(agent.mcp.as_deref(), Some(&["files".to_owned()][..]));
+    assert_eq!(agent.effort.as_deref(), Some("medium"));
+    assert_eq!(agent.max_tokens, Some(16000));
+    assert_eq!(agent.cache_ttl.as_deref(), Some("1h"));
+    assert_eq!((agent.max_inline, agent.max_depth), (Some(4096), Some(3)));
+    assert_eq!(agent.worker, None);
+    let subagents = agent.subagents.as_deref().unwrap();
+    let researcher = Subagent {
+        name: "researcher".into(),
+        description: "Finds sources.".into(),
+        agent: Some("researcher".into()),
+        config: Some(json!({"effort": "low"})),
+    };
+    assert_eq!(subagents[0], researcher);
+    assert_eq!(subagents[1].agent.as_deref(), Some("default"));
+    let researcher = &config.agent["researcher"].agent;
+    assert_eq!(researcher.worker.as_deref(), Some("files"));
+    let worker = &config.worker["files"];
+    assert_eq!(worker.url, "https://my-app.example/worker");
+    assert_eq!(worker.bearer_token, Some(from_env("WORKER_KEY")));
+    assert_eq!(worker.timeout, Duration::from_secs(20));
+    let read_file = &config.executor["read_file"];
+    assert_eq!(read_file.url, "https://my-app.example/read-file");
+    let region = HttpHeader::Text("west-7".into());
+    assert_eq!(read_file.http_headers["X-Region"], region);
+    let key = HttpHeader::Secret(from_file("executor.key"));
+    assert_eq!(read_file.http_headers["X-API-Key"], key);
+    assert_eq!(read_file.timeout, Duration::from_secs(600));
+    let shown = format!("{read_file:?}");
+    assert!(!shown.contains("west-7"), "{shown}");
+    let files = &config.mcp["files"];
+    assert_eq!(files.url, "http://localhost:8931/mcp");
+    assert_eq!(files.bearer_token, Some(from_file("files.key")));
+    assert!(files.headers.0.is_empty());
+    assert_eq!(files.timeout, Duration::from_secs(30));
+    let opus = &claude.models["claude-opus-5-5"];
+    assert_eq!(
+        *opus,
+        Profile {
+            context: Some(200_000),
+            inputs: Some(vec![Input::Text, Input::Pdf]),
+            max_image: Some(1 << 20),
+            cache: Some(vec!["5m".into()]),
+            price: Some(Price {
+                input: Some(4.0),
+                output: Some(20.0),
+                cache_read: Some(0.4),
+                cache_write: Some(5.0),
+            }),
+            ..Profile::default()
+        }
+    );
+    let local = &config.llm["local"];
+    let free = Price {
+        input: Some(0.0),
+        output: Some(0.0),
+        ..Price::default()
+    };
+    assert_eq!(local.models["qwen3-coder"].price, Some(free));
+    assert_eq!(local.profile("qwen3-coder"), local.models["qwen3-coder"]);
+    let bytes = Config::parse(&EXAMPLE.replacen("\"1MB\"", "1048576", 1)).unwrap();
+    assert_eq!(bytes.llm["claude"].models["claude-opus-5-5"], *opus);
+}
+
+#[test]
+fn unwritten_settings_are_the_usual_ones() {
+    let plain = Config::parse(&format!(
+        "{MINIMAL}[mcp.files]\nurl = \"http://localhost:8931/mcp\"\n\
+         [worker.files]\nurl = \"http://localhost:8932/worker\"\n"
+    ))
+    .unwrap();
+
+    assert_eq!((plain.max_text_part, plain.max_blob), (16 << 10, 32 << 20));
+    let gpt = &plain.llm["gpt"];
+    let usual = (3, Duration::from_secs(60), Duration::from_secs(300));
+    assert_eq!((gpt.retries, gpt.max_retry_wait, gpt.stream_timeout), usual);
+    assert_eq!(plain.mcp["files"].timeout, Duration::from_secs(10));
+    let agent = &plain.agent["default"].agent;
+    assert_eq!((&agent.worker, &agent.subagents), (&None, &None));
+    let files = &plain.worker["files"];
+    assert_eq!(files.timeout, Duration::from_secs(60));
+}
+
+#[test]
+fn a_size_or_duration_must_say_its_unit() {
+    let size = refused("\"64MB\"", "\"64 MB\"");
+    assert!(
+        size.contains(r#""64 MB" is not a size, such as "32MB""#),
+        "{size}"
+    );
+    let duration = refused("\"90s\"", "\"90\"");
+    assert!(
+        duration.contains(r#""90" is not a duration, such as "30s""#),
+        "{duration}"
+    );
+    let field = refused("cache = ", "caches = ");
+    assert!(field.contains("unknown field `caches`"), "{field}");
+    let field = refused("retries", "retry");
+    assert!(field.contains("unknown field `retry`"), "{field}");
+    let headers = refused(
+        "bearer_token = { file = \"files.key\" }",
+        "headers = { authorization = \"Bearer k\" }",
+    );
+    assert!(headers.contains("unknown field `headers`"), "{headers}");
+    let base = refused("timeout = \"20s\"", "base = \"default\"");
+    assert!(base.contains("unknown field `base`"), "{base}");
+    let mode = refused(
+        "agent = \"default\"}",
+        "agent = \"default\", mode = \"any\"}",
+    );
+    assert!(mode.contains("unknown field `mode`"), "{mode}");
+    let preset = refused("effort", "efort");
+    assert!(preset.contains("unknown field `efort`"), "{preset}");
+    let table = EXAMPLE.to_owned() + "\n[agent.default.default]\nmax_lines = 100\n";
+    let table = Config::parse(&table).err().unwrap().to_string();
+    assert!(table.contains("unknown field `default`"), "{table}");
+}
+
+#[test]
+fn a_name_that_is_not_defined_is_refused() {
+    assert_eq!(
+        refused("llm = \"claude\"", "llm = \"opus\""),
+        "agent default uses llm opus, which is not defined"
+    );
+    assert_eq!(
+        refused("mcp = [\"files\"]", "mcp = [\"files\", \"web\"]"),
+        "agent default uses mcp web, which is not defined"
+    );
+    assert_eq!(
+        refused("worker = \"files\"", "worker = \"web\""),
+        "agent researcher uses worker web, which is not defined"
+    );
+    assert_eq!(
+        refused("agent = \"researcher\"", "agent = \"critic\""),
+        "agent default uses agent critic, which is not defined"
+    );
+    assert_eq!(
+        refused("{effort = \"low\"}", "{efort = \"low\"}"),
+        "agent default's subagent researcher has a config with no field efort"
+    );
+    assert_eq!(
+        refused("name = \"part\"", "name = \"researcher\""),
+        "agent default has two subagents named researcher"
+    );
+    assert_eq!(
+        refused(", agent = \"default\"}", "}"),
+        "agent default's subagent part names no agent and no config"
+    );
+    assert_eq!(
+        refused(
+            "{ env = \"CLAUDE_KEY\" }",
+            "{ env = \"CLAUDE_KEY\", file = \"key\" }"
+        ),
+        "llm claude's x-api-key header is {env = NAME} or {file = PATH}"
+    );
+    assert_eq!(
+        refused("{ file = \"files.key\" }", "{}"),
+        "mcp files's bearer_token is {env = NAME} or {file = PATH}"
+    );
+    assert_eq!(
+        refused(
+            "{ file = \"executor.key\" }",
+            "{ env = \"KEY\", file = \"executor.key\" }"
+        ),
+        "executor read_file's X-API-Key header is {env = NAME} or {file = PATH}"
+    );
+    assert_eq!(
+        refused("\"X-MCP-Readonly\"", "\"Authorization\""),
+        "mcp files's Authorization header is sent with its key"
+    );
+    assert_eq!(
+        refused("effort = \"medium\"", "system = \"You help.\""),
+        "agent default has both system and system_file"
+    );
+}
+
+#[test]
+fn a_presets_compaction_is_a_config_patch_on_a_defined_llm() {
+    let compaction = |table: &str| {
+        let text = format!("{MINIMAL}compaction = {table}\n");
+        Config::parse(&text).map(|config| config.agent["default"].agent.compaction.clone())
+    };
+    let small = compaction("{ llm = \"gpt\", model = \"gpt-5.1-mini\", effort = \"low\" }");
+    let small = serde_json::to_value(small.unwrap()).unwrap();
+    let wanted = serde_json::json!({"llm": "gpt", "model": "gpt-5.1-mini", "effort": "low"});
+    assert_eq!(small, wanted);
+    assert_eq!(
+        compaction("{ efort = \"low\" }").unwrap_err().to_string(),
+        "agent default's compaction has no field efort"
+    );
+    assert_eq!(
+        compaction("{ llm = \"opus\", model = \"x\" }")
+            .unwrap_err()
+            .to_string(),
+        "agent default's compaction uses llm opus, which is not defined"
+    );
+}
+
+#[tokio::test]
+async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs() {
+    let (_dir, config) = example();
+    let manifest = config.manifest(env).unwrap();
+
+    assert_eq!(
+        manifest.agents["default"].system.as_deref(),
+        Some("You help.")
+    );
+    let files = manifest.worker("local", "files").await.unwrap().unwrap();
+    assert_eq!(files.url, "https://my-app.example/worker");
+    let read_file = manifest
+        .executor("local", "read_file")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_file.url, "https://my-app.example/read-file");
+    assert_eq!(manifest.executor("local", "model").await.unwrap(), None);
+    let claude = manifest.llm("local", "claude").await.unwrap().unwrap();
+    assert_eq!((&claude.key, claude.base_url.as_deref()), (&None, None));
+    let opus = manifest
+        .model("local", "claude", "claude-opus-5-5")
+        .await
+        .unwrap();
+    assert_eq!(opus.context, Some(200_000));
+    assert_eq!(opus.max_output, Some(128_000));
+    let missing = manifest.llm("local", "gpt").await.err().unwrap();
+    assert_eq!(missing.to_string(), "the llm gpt needs OPENAI_API_KEY set");
+    let sent = |headers: &[(&str, &str)]| {
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        headers.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(
+        claude.headers.0,
+        sent(&[
+            ("HTTP-Referer", "https://my-app.example"),
+            ("x-api-key", "key")
+        ])
+    );
+    let worker = manifest.worker("local", "files").await.unwrap().unwrap();
+    assert_eq!(worker.headers.0, sent(&[("authorization", "Bearer w1")]));
+    assert_eq!(
+        read_file.headers.0,
+        sent(&[("X-API-Key", "e1"), ("X-Region", "west-7")])
+    );
+    let files = manifest.mcp("local", "files").await.unwrap().unwrap();
+    assert_eq!(
+        files.headers.0,
+        sent(&[("X-MCP-Readonly", "true"), ("authorization", "Bearer k1")])
+    );
+    let shown = format!("{claude:?} {worker:?} {read_file:?} {files:?}");
+    for secret in ["key", "w1", "e1", "k1"] {
+        assert!(!shown.contains(&format!("\"{secret}\"")), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_block_sends_its_providers_usual_key_unless_its_headers_send_one() {
+    let (dir, config) = example();
+    let usual = |name: &str| match name {
+        "OPENAI_API_KEY" => Some("o1".into()),
+        _ => env(name),
+    };
+    let manifest = config.manifest(usual).unwrap();
+    let gpt = manifest.llm("local", "gpt").await.unwrap().unwrap();
+    assert_eq!(gpt.key.as_ref().map(|key| key.0.as_str()), Some("o1"));
+    assert!(gpt.headers.0.is_empty());
+    assert!(format!("{gpt:?}").contains(r#"key: Some("***")"#));
+
+    let text = EXAMPLE.replacen("\"x-api-key\" = { env = \"CLAUDE_KEY\" }, ", "", 1);
+    let text = text.replacen(
+        "provider = \"anthropic\"",
+        "provider = \"anthropic\"\nbearer_token = { env = \"CLAUDE_KEY\" }",
+        1,
+    );
+    let mut config = Config::parse(&text).unwrap();
+    config.dir = dir.path().to_owned();
+    let manifest = config.manifest(env).unwrap();
+    let claude = manifest.llm("local", "claude").await.unwrap().unwrap();
+    assert_eq!(claude.key, None);
+    assert_eq!(claude.headers.0["authorization"], "Bearer key");
+}
+
+#[test]
+fn the_api_key_is_read_from_env_or_a_file_and_the_server_stops_without_it() {
+    let keyed = |source: &str| {
+        let line = format!("port = 7420\nhost = \"0.0.0.0\"\napi_key = {source}");
+        EXAMPLE.replacen("port = 7420", &line, 1)
+    };
+    let config = Config::parse(&keyed("{ env = \"SUBS_API_KEY\" }")).unwrap();
+    assert_eq!(config.host, "0.0.0.0");
+    let key = |value: Option<&str>| config.keys(|_| value.map(str::to_owned));
+    assert_eq!(key(Some(" k1\n")).unwrap().api_key.unwrap().0, "k1");
+    let missing = key(None).err().unwrap().to_string();
+    assert_eq!(missing, "the api_key needs SUBS_API_KEY set");
+    let unkeyed = Config::parse(EXAMPLE).unwrap();
+    assert!(unkeyed.keys(|_| None).unwrap().api_key.is_none());
+    let both = keyed("{ env = \"SUBS_API_KEY\", file = \"k\" }");
+    let both = Config::parse(&both).err().unwrap().to_string();
+    assert_eq!(
+        both,
+        "the config's api_key is {env = NAME} or {file = PATH}"
+    );
+}
+
+#[tokio::test]
+async fn a_secret_that_cant_be_read_makes_a_model_block_or_server_unusable_and_stops_a_worker() {
+    let (dir, config) = example();
+    let empty = |name: &str| match name {
+        "CLAUDE_KEY" => Some(" \n".into()),
+        _ => env(name),
+    };
+    let manifest = config.manifest(empty).unwrap();
+    let claude = manifest.llm("local", "claude").await.err().unwrap();
+    assert_eq!(claude, "the llm claude needs CLAUDE_KEY set");
+
+    std::fs::remove_file(dir.path().join("files.key")).unwrap();
+    let manifest = config.manifest(env).unwrap();
+    let files = manifest.mcp("local", "files").await.err().unwrap();
+    let path = dir.path().join("files.key");
+    let unread = format!("the mcp server files can't read {}: ", path.display());
+    assert!(files.starts_with(&unread), "{files}");
+
+    std::fs::write(dir.path().join("executor.key"), "\n").unwrap();
+    let stopped = config.manifest(env).err().unwrap().to_string();
+    let path = dir.path().join("executor.key");
+    let empty = format!(
+        "the executor read_file needs a secret in {}",
+        path.display()
+    );
+    assert_eq!(stopped, empty);
+
+    let stopped = config.manifest(|_| None).err().unwrap().to_string();
+    assert_eq!(stopped, "the worker files needs WORKER_KEY set");
+}
+
+#[test]
+fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refused() {
+    let remote = |table: &str| {
+        let text = format!("{MINIMAL}[{table}]\nurl = \"http://localhost:1\"\n");
+        Config::parse(&text).err().unwrap().to_string()
+    };
+
+    for kind in ["model", "mcp", "files", "decide", "timer", "branch"] {
+        let built_in = format!("executor {kind} is built in, so it can't be remote");
+        assert_eq!(remote(&format!("executor.{kind}")), built_in);
+    }
+    let built_in = "worker default is built in, so it can't be remote";
+    assert_eq!(remote("worker.default"), built_in);
+}
+
+#[test]
+fn signing_in_takes_a_public_url_and_a_token_key_of_32_bytes() {
+    let with = |lines: &str| EXAMPLE.replacen("port = 7420", &format!("port = 7420\n{lines}"), 1);
+    let signs_in = "public_url = \"https://subs.example\"\n\
+        token_key = { env = \"SUBS_TOKEN_KEY\" }\n\
+        return_to = \"https://app.example/done\"";
+    let config = Config::parse(&with(signs_in)).unwrap();
+    let key = |value: Vec<u8>| config.keys(|_| Some(STANDARD.encode(&value)));
+
+    assert_eq!(key(vec![7; 32]).unwrap().token_key, Some([7; 32]));
+    assert_eq!(
+        key(vec![7; 16]).err().unwrap().to_string(),
+        "the token_key is 32 bytes in base64, such as `openssl rand -base64 32` makes"
+    );
+    let refused = |lines: &str| Config::parse(&with(lines)).err().unwrap().to_string();
+    let alone = refused("public_url = \"https://subs.example\"");
+    assert_eq!(alone, "public_url and token_key go together");
+    let ftp = refused("public_url = \"ftp://subs.example\"\ntoken_key = { env = \"K\" }");
+    assert_eq!(ftp, "the config's public_url is an http or https URL");
+    let back = refused("return_to = \"https://app.example/done\"");
+    assert_eq!(back, "return_to needs public_url and token_key");
+}
+
+#[tokio::test]
+async fn a_server_signs_in_as_its_app_whose_secret_is_read_when_used() {
+    let (dir, _) = example();
+    let github = "[mcp.github]\nurl = \"https://api.githubcopilot.com/mcp/\"\n\
+        oauth = { client_id = \"Iv1.app\", client_secret = { env = \"GITHUB_SECRET\" } }\n";
+    let mut config = Config::parse(&format!("{EXAMPLE}\n{github}")).unwrap();
+    config.dir = dir.path().to_owned();
+    let secret = |name: &str| match name {
+        "GITHUB_SECRET" => Some("s1".into()),
+        _ => env(name),
+    };
+
+    let manifest = config.manifest(secret).unwrap();
+    let app = manifest
+        .mcp("local", "github")
+        .await
+        .unwrap()
+        .unwrap()
+        .oauth;
+    let app = app.unwrap();
+    assert_eq!(app.client_id, "Iv1.app");
+    assert_eq!(app.secret.unwrap().0, "s1");
+    let unread = config.manifest(env).unwrap();
+    let unread = unread.mcp("local", "github").await.err().unwrap();
+    assert_eq!(unread, "the mcp server github needs GITHUB_SECRET set");
+}

@@ -1,0 +1,28 @@
+database = "sessions.db"
+port = 4000
+
+public_url = "http://127.0.0.1:4000"
+token_key = { file = "token.key" }
+
+[llm.claude]
+provider = "anthropic"
+
+[mcp.deepwiki]
+url = "https://mcp.deepwiki.com/mcp"
+
+[mcp.sentry]
+url = "https://mcp.sentry.dev/mcp"
+
+[mcp.linear]
+url = "https://mcp.linear.app/mcp"
+
+[mcp.notion]
+url = "https://mcp.notion.com/mcp"
+
+# The model is sent none of the servers' tools. It finds them with
+# tool_search and runs them with call_tool.
+[agent.default]
+llm = "claude"
+model = "claude-sonnet-5-5"
+mcp = ["deepwiki", "sentry", "linear", "notion"]
+defer = true

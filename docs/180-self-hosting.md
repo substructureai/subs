@@ -3,163 +3,116 @@ title: Self-hosting
 group: Running it
 ---
 
-The engine's source is on GitHub. Run it yourself and you hold every credential.
+subs is one binary and one SQLite file. Run it anywhere you can run a
+container or a Linux process, and you hold every key.
 
-A self-hosted engine serves the same APIs as the cloud. The same `subs.toml`
-describes both.
+## What it needs
 
-## Run the server
+- One process. Sessions are in one SQLite file, so run one copy, not several.
+- A disk that keeps the database, and `token.key` if owners sign in.
+- HTTPS in front, from a proxy or your platform. subs serves plain HTTP.
+- The keys of your model providers, in its environment.
 
-```sh
-subs serve --host 0.0.0.0 --port 8080
-```
-
-Or put it in the file.
+## A config for production
 
 ```toml title="subs.toml"
-[serve]
+database = "/data/sessions.db"
 host = "0.0.0.0"
 port = 8080
-auth = true
-```
+api_key = { env = "SUBS_API_KEY" }
 
-At startup the engine logs each declared agent and whether the engine or a
-worker decides for it.
+public_url = "https://agents.example.com"
+token_key = { file = "token.key" }
 
-## Where each credential goes
+[llm.claude]
+provider = "anthropic"
 
-| Credential | Where it goes |
-| --- | --- |
-| Provider keys | The environment. `api_key_env` on each `[llm.<id>]` block names the variable. |
-| Signing secrets | The environment. `signing_secret_env` on each `[agent.<id>]` names the variable. |
-| Connector credentials | The `db` file, written by `subs auth`. |
-| Slack tokens | The environment. `$SLACK_APP_TOKEN_<AGENT>` and `$SLACK_BOT_TOKEN_<AGENT>`. |
-| Client token secret | `$CLIENT_TOKEN_HS256_SECRET`. |
-
-## Storage
-
-`db` names the SQLite file the engine writes to.
-
-```toml title="subs.toml"
-db = "/var/lib/substructure/engine.db"
-```
-
-The database holds the event log, the sessions, the connector credentials, and
-the attachment bytes. Back it up. See [Durability](./200-durability.md).
-
-## Authentication
-
-`auth = true` is the default. The engine then requires a client JWT on
-`/api/client` and an API key on `/api/machine`.
-
-Set `$CLIENT_TOKEN_HS256_SECRET` to the secret your backend signs client tokens
-with. See [Authentication](./190-auth.md).
-
-`--no-auth` turns both off. Use it only for a server nothing off the machine can
-reach.
-
-## Worker signing
-
-Name the variable holding each agent's signing secret.
-
-```toml title="subs.toml"
-[agent.triage]
+[agent.default]
 llm = "claude"
-model = "claude-sonnet-4-5"
-worker = "https://triage.internal/agent"
-signing_secret_env = "TRIAGE_SIGNING_SECRET"
+model = "claude-sonnet-5-5"
 ```
 
-An agent that names no variable gets unsigned requests. Set the same secret
-where the worker runs. See [Workers](./50-workers.md#verify-the-signature).
+- `host = "0.0.0.0"` listens beyond this machine. It is `127.0.0.1` unless set.
+- `api_key` makes every request carry `Authorization: Bearer KEY`. Without it,
+  anyone who reaches the port can use every session. See
+  [Authentication](./190-auth.md).
+- `public_url` and `token_key` turn on [sign-ins](./45-sign-ins.md).
+- `database` is relative to the working directory. Secret files are relative to
+  `subs.toml`.
 
-## Let people authorize MCP connections from a link
+## Docker
 
-Set `public_url` to the HTTPS address a browser reaches this engine at. The
-engine then mints authorize URLs and hosts the OAuth callback, so a prompt that
-asks someone to connect a service carries a link they can click.
-
-```toml title="subs.toml"
-[serve]
-host = "0.0.0.0"
-port = 8080
-public_url = "https://engine.example.com"
-```
-
-Without it, an operator has to run `subs auth <path>` on the machine where the
-engine runs. See [Connectors](./40-connectors.md).
-
-## Slack
-
-An engine you run talks to Slack over
-[Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), which
-is an outbound WebSocket. You need no public URL and no inbound firewall rule.
-
-Declare an app for each agent that should have one.
-
-```toml title="subs.toml"
-[agent.support.slack]
-name = "Support"
-```
-
-Then ask for the app.
+Each release publishes an image for `linux/amd64` and `linux/arm64`:
 
 ```sh
-subs auth agent.support.slack
+docker run -d --name subs \
+  -p 8080:8080 \
+  -v subs-data:/data \
+  -v $PWD/subs.toml:/etc/subs/subs.toml:ro \
+  -v $PWD/token.key:/etc/subs/token.key:ro \
+  -e ANTHROPIC_API_KEY -e SUBS_API_KEY \
+  ghcr.io/substructureai/substructure:latest
 ```
 
-It prints a manifest for that agent. Paste it into
-[api.slack.com/apps](https://api.slack.com/apps), under Create New App, From a
-manifest. The manifest matches what the agent declares, so an agent set to
-`answers = "dm"` asks Slack for less than one that also answers in channels.
+The image runs `subs serve --config /etc/subs/subs.toml`, as a user that is not
+root, with `/data` as its volume. Build it from source with
+`docker build -t subs .` in the repository.
 
-Install the app, then set the two variables the command names.
+The [docker example](https://github.com/substructureai/substructure/tree/main/examples/docker)
+runs it behind Caddy, which gets the TLS certificate.
+
+## A Linux service
 
 ```sh
-export SLACK_APP_TOKEN_SUPPORT=xapp-...
-export SLACK_BOT_TOKEN_SUPPORT=xoxb-...
-subs serve
+curl -fsSL https://subs.dev/cli.sh | bash
 ```
 
-The app token is under Basic Information, App-Level Tokens. Create one with the
-`connections:write` scope. The bot token is under OAuth & Permissions.
+```ini title="/etc/systemd/system/subs.service"
+[Unit]
+Description=subs
+After=network-online.target
 
-The variables are named after the agent. Uppercase the agent ID and replace
-anything that is not a letter or a digit with an underscore.
+[Service]
+ExecStart=/usr/local/bin/subs serve --config /etc/subs/subs.toml
+WorkingDirectory=/var/lib/subs
+EnvironmentFile=/etc/subs/env
+User=subs
+Restart=always
 
-`subs serve` opens one connection per declared app and names any variable it
-cannot find. `subs doctor` lists them without starting the server.
-
-Repeat for each agent. Two agents need two Slack apps and two pairs of
-variables.
-
-See [Slack](./130-slack.md) for where the bot answers and what it can do.
-
-## Administer a self-hosted deployment
-
-`[remote]` names any server that speaks `/api/v1`. Point it at your own.
-
-```toml title="subs.prod.toml"
-[remote]
-url = "https://engine.internal"
+[Install]
+WantedBy=multi-user.target
 ```
+
+## Health and stopping
+
+- `GET /health` answers `200 ok` with no API key. Point your load balancer or
+  orchestrator at it.
+- On `SIGTERM` or Ctrl-C, subs stops taking requests, lets those in flight
+  finish for up to 5 seconds, and exits. Calls still running, such as a model
+  call, run again when it starts. See [Durability](./200-durability.md).
+- Logs go to stderr. `RUST_LOG` sets the level, `info` unless set.
+
+## Proxies
+
+The event stream is server-sent events. subs sends a comment every 15 seconds
+while it is quiet, so proxies keep it open. Turn off response buffering for
+`/sessions/*/events` if your proxy buffers. Caddy and most platforms need
+nothing.
+
+## Backups
+
+Back up the database and `token.key` together. Without the key, sign-ins can't
+be read, and owners must sign in again.
+
+Copy a live database with SQLite's backup, not `cp`:
 
 ```sh
-subs login -c subs.prod.toml
-subs apply -c subs.prod.toml
+sqlite3 /data/sessions.db ".backup /backups/sessions-$(date +%F).db"
 ```
 
-The CLI stores credentials per server, so you can be logged in to your
-deployment and the hosted cloud at once.
+Or stream it continuously with [Litestream](https://litestream.io).
 
-## Embed the engine
+## Upgrading
 
-A Rust crate can embed the engine and drive it directly. A worker then becomes a
-callback instead of an HTTP endpoint. See the crate docs in the repository.
-
-## Next steps
-
-- [Config](./220-config.md): every key the file holds.
-- [Authentication](./190-auth.md): callers, tokens, and identity.
-- [Durability](./200-durability.md): what the store holds.
-- [REST API](./250-api.md): what the server exposes.
+Stop subs, replace the binary or image, and start it. The database's schema is
+versioned, and a newer subs updates it on start. Back it up first.

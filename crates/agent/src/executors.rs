@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use actor_host::{Blobs, Executor, Executors, Registry, Timer};
 use async_trait::async_trait;
 use reqwest::redirect::Policy;
 use substructure::{Action, BRANCH, DECIDE, Fork};
+use substructure_host::{Blobs, Executor, Executors, Registry, Timer};
 
 use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};

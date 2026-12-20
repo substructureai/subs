@@ -3,163 +3,61 @@ title: Authentication
 group: Running it
 ---
 
-Every request into the engine has a caller. Every caller belongs to a tenant.
+subs has one key, `api_key`. Whoever holds it acts for every owner. Your
+backend holds it. People and browsers never do.
 
-A session records one owner when it is created. The engine checks every later
-input against that owner. In the other direction, the engine signs each decision
-it sends your worker.
-
-## Callers
-
-| Caller | Who | Credential |
-| --- | --- | --- |
-| Frontend | An end-user client. | An HS256 bearer JWT. |
-| Admin | A person who logged in. | A user token. |
-| ApiKey | Your backend, or a worker. | An API key. |
-| System | The engine itself. | Internal. |
-
-System has the most privilege, then ApiKey and Admin, then Frontend.
-
-ApiKey and Admin differ in who holds the credential: a program holds a key, a
-person logs in. Only a worker answers a decision that the engine hands out, so
-only an ApiKey caller may. An admin administers a session and does not run the
-model for it.
-
-## Client tokens
-
-A client calls the client API with `Authorization: Bearer <jwt>`.
-
-The engine verifies the token as HS256 against the configured issuer and
-audience, using `CLIENT_TOKEN_HS256_SECRET`. The `sub` claim names the person,
-and the engine stamps the issuer here rather than reading it from the token.
-
-Your backend creates these tokens through the machine API, using its own API
-key.
-
-```http
-POST /api/machine/client-tokens
-Authorization: Bearer <SUBSTRUCTURE_API_KEY>
-
-{ "identity": { "id": "user_42", "visibility": "private" }, "ttl_seconds": 600 }
+```toml title="subs.toml"
+api_key = { env = "SUBS_API_KEY" }
 ```
 
-`identity.id` is required. It names the person the session runs for, under the
-`app` issuer, the one your application vouches for. You choose the ID and the
-engine signs it, so a browser holding the token cannot rename itself.
+```sh
+curl https://agents.example.com/sessions/s1 -H "authorization: Bearer $SUBS_API_KEY"
+```
 
-`identity.visibility` says whether anyone but that person can read the session.
-It also decides whether their own connector credentials may answer there. Only
-you know what surface the token is for: a chat window is `private`, an agent
-embedded in a shared team inbox is not.
+A request without the key, or with another, is a `401` with
+`WWW-Authenticate: Bearer`. Without `api_key`, nothing is checked. Leave it out
+only when subs listens on `127.0.0.1`.
 
-It defaults to `shared`, which reaches no personal credential. A mistake is then
-a refusal, not one user's mailbox answering in front of their colleagues.
+## Owners
 
-The response holds the token and its expiry in Unix seconds.
+Every session has an owner: whose it is. Your backend names it with the first
+action:
 
 ```json
-{ "token": "<jwt>", "expires_at": 1784000000 }
+{"type": "send", "id": "turn-1", "kind": "branch", "branch": "main", "owner": "u1", "body": {…}}
 ```
 
-No request carries a `tenant_id`. The API key sets the tenant. Your backend sets
-the identity. A client chooses neither.
+- The owner is set once, and never changes. A first action with no owner is
+  refused: `a session starts with an owner`.
+- A later action may name the owner. One that names another owner is a `404`.
+- The owner is whose [sign-ins](./45-sign-ins.md) the session uses. Pick it so
+  that whoever can read the session may use them: a person for a private chat,
+  a channel for a channel.
 
-Never send an API key to a browser.
+subs only compares owners. What an owner id means is yours: `u1`,
+`slack:C123`, `job:nightly`.
 
-## Session identity
+## Your users
 
-The engine fixes a session's owner when it creates the session. It checks every
-later input against that owner. The tenant must match, and a Frontend caller
-must own the session.
+subs does not know your users. Put your backend in front: it checks who the
+person is, picks the owner, and calls subs with the key. A browser that streams
+events goes through your backend too, which forwards the stream.
 
-The worker receives that owner as `DecisionRequest.identity`. It holds who the
-session is for and the metadata, not the tenant.
+## Session ids
 
-```typescript
-type Subject = {
-    /** Which source named this person: "slack", "app", "operator", "cli", … */
-    issuer: string
-    /** That source's own name for them. Never parsed. */
-    id: string
-}
-type WorkerIdentity = {
-    /** Absent when nobody is behind this session: a schedule, a key, the engine. */
-    subject?: Subject
-    /** Whether anyone else can read the conversation. */
-    visibility: "shared" | "private"
-    metadata?: Record<string, string>
-}
-```
+Session ids are chosen by clients and shared by all owners, so make them hard to
+guess, such as a UUID. A session another owner holds is a `404`, the same as
+one that doesn't exist.
 
-The engine sets this once and vouches for it. Read it without verifying it. It
-is who the session is for, not the caller of this request.
+## What takes no key
 
-Always read the issuer with the ID. An ID is only unique within the source that
-minted it, so your application's `bob` and a workspace's `bob` are two people.
+- `GET /health`.
+- The sign-in routes: `/connect/{server}`, `/oauth/callback` and
+  `/oauth/client.json`. A connect link is signed by subs, lasts 24 hours, and is
+  bound to its owner and server.
 
-## Patterns
+## Workers and executors
 
-### One session per user
-
-Authenticate the user in your own app. Create a token that carries their ID and
-give it to the browser. That user owns every session the browser opens.
-
-### Limit by identity
-
-Read `identity` on each decision to give an owner only their own data. Check the
-issuer as well as the ID: an operator is not the end user with that name.
-
-```javascript
-function decide({ trigger, proposed, identity }) {
-    if (trigger.type === "tool.execute" && trigger.name === "list_files") {
-        if (identity.subject?.issuer !== "app") {
-            return { actions: [{ type: "tool.error", error: "not an end user" }] };
-        }
-        const text = filesFor(identity.subject.id);
-        return { actions: [{ type: "tool.result", result: { content: [{ type: "text", text: text }] } }] };
-    }
-    return proposed;
-}
-```
-
-## Worker signing
-
-When an agent has a signing secret, the engine signs each decision it POSTs.
-
-```
-X-Substructure-Signature: sha256=<hex HMAC-SHA256 of the body>
-```
-
-Your worker computes the same HMAC and refuses a request that does not match.
-See [Workers](./50-workers.md#verify-the-signature).
-
-| Where the engine runs | Where the secret comes from |
-| --- | --- |
-| The cloud | The deployment creates one per agent. Read it with `subs agents secret <id>`. |
-| Your own machine | `signing_secret_env` on the agent names the variable. |
-
-An agent that names no variable on a local engine gets unsigned requests.
-
-The engine does not sign worker responses. It trusts the connection that it
-opened.
-
-## Rules
-
-- A Frontend caller acts only on a session it owns.
-- A Frontend caller ends only client-handled tool calls.
-- A worker decision needs an ApiKey or System caller. An Admin caller cannot
-  submit one, and cannot answer an `llm.execute`.
-- Canceling a session needs any caller but Frontend.
-- A session records the kind of owner as well as the name. An end user opens
-  only a session that an end user owns, so an admin and a user with the same
-  name are different owners.
-- A session that an operator starts belongs to that credential, and takes its
-  name from it.
-- To resume an interrupt, a caller needs at least the privilege of the caller
-  that raised it.
-
-## Next steps
-
-- [Cloud](./170-cloud.md): API keys and signing secrets for a hosted project.
-- [Self-hosting](./180-self-hosting.md): setting these up yourself.
-- [REST API](./250-api.md): the endpoints these tokens reach.
+subs sends a remote worker or executor its `bearer_token` and `http_headers`.
+Check them in your endpoint. A worker or executor that calls back into subs,
+such as to read a path, uses the API key like any caller.

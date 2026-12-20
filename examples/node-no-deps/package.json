@@ -1,8 +1,0 @@
-{
-  "name": "@substructure.ai/example-node-no-deps",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "start": "node server.mjs"
-  }
-}

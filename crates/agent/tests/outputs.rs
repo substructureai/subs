@@ -3,10 +3,10 @@ mod support;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use actor_host::{Blob, BlobError, Blobs};
 use async_trait::async_trait;
 use substructure::{CallId, Outcome};
 use substructure_agent::{Contents, Message, Part, Provider, close_with_parts};
+use substructure_host::{Blob, BlobError, Blobs};
 use support::*;
 
 /// One tenant's blobs, in memory.

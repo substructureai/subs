@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use actor_host::{Blobs, Executor, Owner, Run};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -24,6 +23,7 @@ use rmcp::{ClientHandler, ErrorData, ServiceError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use substructure::{Action, CallId, Close, Command, Outcome};
+use substructure_host::{Blobs, Executor, Owner, Run};
 use tokio::time::timeout;
 
 use crate::error::say;

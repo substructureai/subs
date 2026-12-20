@@ -3,158 +3,40 @@ title: Retries and timeouts
 group: Running it
 ---
 
-Every effect the engine runs has a retry policy. An effect is a model call, a
-tool call, a subagent start, a connector fetch, or a worker decision.
+Each kind of call retries in its own way. When retries run out, the call closes
+`error` with `{message}`, and the worker decides what happens next.
 
-When an effect fails and can be retried, the engine waits, then sends it again.
-It stops when the attempts run out or when a failure cannot be retried.
+| Call | Retried when | Tries | Bound |
+| --- | --- | --- | --- |
+| Model | The provider answers 408, 429 or 5xx, is unreachable, or cuts the stream off | `retries` more, 3 unless set | Waits at most `max_retry_wait`, 60 s, between tries. Fails after `stream_timeout`, 300 s, of silence. |
+| Remote worker | A connection error or 5xx | 3 more, after 0.2, 0.4 and 0.8 s | `timeout` for the whole decision, 60 s unless set |
+| Remote executor | A connection error or 5xx | 3 more, after 0.2, 0.4 and 0.8 s | `timeout`, 10 minutes unless set, or the call's deadline if sooner |
+| MCP | A dropped connection is opened again | | `timeout` for connecting and listing, 10 s unless set |
 
-## Defaults
+A model call waits as long as the provider asks, up to `max_retry_wait`, or else
+backs off from 0.5 s, doubling.
 
-| Effect | queue | run | total | attempts |
-|---|---|---|---|---|
-| Model call | 60s | 180s | 1800s | 5 |
-| Tool call (worker) | none | 120s | 600s | **1** |
-| Tool call (client) | none | none | none | 1 |
-| Tool call (connector) | 60s | 60s | 600s | 2 |
-| `run_code` | none | none | none | 1 |
-| `run_code` | none | none | none | 1 |
-| Subagent start | 30s | 10s | 3600s | 3 |
-| Connector fetch | 10s | 5s | 30s | 2 |
-| Worker decision | none | 20s | 300s | 10 |
-| System One call | 30s | 30s | 300s | 3 |
+A failed decision fails its request with the reason, such as `worker files
+answered 500 Internal Server Error`. No secrets, URLs or bodies go in a reason.
 
-A worker tool has timeouts, and the engine never repeats it. The engine cannot
-know whether your tool is safe to run twice. You decide when to retry.
+## Deadlines
 
-A client tool has no limit, because a call can wait for a person. See
-[Async tools](./110-async-tools.md).
+Any call can have a `deadline`, in milliseconds since the epoch. Once a second,
+calls past theirs close `timed_out`, with everything under them.
 
-The engine does retry a subagent start. A second attempt cannot create a second
-child.
-
-## The three timeouts
-
-```typescript
-type RetryPolicy = {
-    queue_timeout_secs: number | null  // the wait for an executor
-    run_timeout_secs: number | null    // the work itself. null runs forever
-    total_timeout_secs: number | null  // the whole effect. null has no limit
-    max_attempts: number               // attempts, not retries
-    backoff_base_secs: number
-    backoff_max_secs: number
-}
+```json
+{"type": "send", "id": "turn-9", "kind": "branch", "branch": "main", "deadline": 1797780000000, "body": {…}}
 ```
 
-An attempt waits for an executor, and then it runs. Those are separate spans and
-each has its own bound.
+## Restarts
 
-`queue_timeout_secs` limits the wait. Work the engine runs itself is queued per
-session, so the calls the model asked for in one response start together and
-share the executor. A call that waits longer than this is dropped rather than
-started, because it is stale by the time an executor reaches it.
+A call open when subs stops runs again when it starts. See
+[Durability](./200-durability.md).
 
-A queue bound of `none` means the kind has no engine queue, so there is no wait
-to bound. A worker or client tool is handed straight to its owner.
+## Errors the worker can act on
 
-`run_timeout_secs` limits the work, measured from the moment an executor starts
-it. When it lapses the work is cancelled. The engine sends it on the
-`tool.execute` and `llm.execute` triggers as `deadline`. It restarts with each
-attempt.
-
-`total_timeout_secs` limits the whole effect, from the first attempt. It covers
-every attempt and every wait between them. A retry does not restart this clock.
-
-Some work outlives its attempt. A subagent start finishes as soon as the child
-session exists, and the child can then run for much longer. Only the total
-timeout ends a parent whose child stopped answering.
-
-## Overrides
-
-Set an override per kind on the agent config. Write it in `subs.toml`, or in the
-`agent` your worker returns.
-
-```toml
-[agent.assistant.retry]
-tool = { max_attempts = 3 }
-```
-
-That worker tool now has three attempts. It keeps the 120s attempt timeout and
-the 600s total. An override names only the fields it changes.
-
-The keys are `default`, `llm`, `tool`, `subagent`, `connector`, and `system1`.
-They stack.
-`default` sets the base, and each kind changes it.
-
-```toml
-[agent.assistant.retry]
-default = { max_attempts = 3, backoff_max_secs = 30 }
-tool    = { max_attempts = 1 }
-connector = { run_timeout_secs = 10 }
-```
-
-`tool` covers every tool call: worker, client, and connector. `connector` covers
-the fetch that reads a connection's tool list, not the calls to those tools.
-
-One action can carry its own `retry`. The engine applies it last.
-
-```jsonc
-{
-    "type": "tool.call",
-    "name": "render_report",
-    "arguments": { "topic": "q3" },
-    "retry": { "run_timeout_secs": 30, "max_attempts": 3 }
-}
-```
-
-The layers, widest first:
-
-```
-engine default → agent default → agent per-kind → action retry
-```
-
-An override cannot remove a timeout. To wait almost forever, set a large number.
-
-An override cannot change a worker decision. That call produces the config, so
-the policy cannot come from it.
-
-## Backoff
-
-The wait before attempt `n` is `min(backoff_base_secs ^ n, backoff_max_secs)`
-seconds. So `backoff_base_secs: 2` gives 2s, 4s, and 8s, up to
-`backoff_max_secs`.
-
-## Which failures retry
-
-The engine does not retry a `tool.error` or an `llm.error` unless it sets
-`retryable: true`.
-
-```javascript
-return { actions: [{ type: "tool.error", error: "upstream 503", retryable: true, code: "provider_error" }] };
-```
-
-`max_attempts` counts attempts. `1` allows one try. `3` allows two retries.
-
-The call ends with a final error in three cases.
-
-- A failure that is not retryable.
-- A policy with no attempts left.
-- An expired `total_timeout_secs`.
-
-A queue or run timeout is retryable. The next attempt might work. A total
-timeout is not.
-
-`code` describes a failure. `retryable` decides whether the engine tries again.
-The engine sets `deadline_exceeded` on every timeout, and the message says which
-bound lapsed. `deadline exceeded while queued` never ran. `deadline exceeded
-while running` ran too long.
-
-```typescript
-type ErrorCode = "provider_error" | "rate_limited" | "refused" | "budget_exceeded" | "deadline_exceeded"
-```
-
-## Next steps
-
-- [Tool calls](./60-tools.md): the `tool.error` a retry acts on.
-- [Async tools](./110-async-tools.md): put a limit on a long wait.
-- [Durability](./200-durability.md): why a retry does not repeat finished work.
+A failed call's body is `{"message": …, "code"?: …}`. `code` is there only for a
+failure a worker may act on. So far there is one: `context_overflow`, a model
+request too long for the model, which the default worker answers by
+[compacting](./85-compaction.md). An MCP error also carries the server's own
+`mcp: {code, data}`.

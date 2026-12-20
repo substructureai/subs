@@ -1,10 +1,10 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use actor_host::Blobs;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
+use substructure_host::Blobs;
 
 use crate::error::say;
 use crate::{Error, Part, Provider};

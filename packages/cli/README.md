@@ -1,6 +1,6 @@
 # @substructure.ai/cli
 
-The CLI for [Substructure](https://substructure.ai), a durable runtime for AI agents. Runs the orchestration server.
+The CLI for [Substructure](https://substructure.ai), a durable runtime for AI agents. It serves agents as durable sessions.
 
 ## Install
 
@@ -15,16 +15,15 @@ Supported platforms: macOS (arm64, x64), Linux (arm64, x64).
 ## Usage
 
 ```sh
-subs serve --no-auth --provider openrouter --worker-url http://localhost:4444
+subs serve --config subs.toml
 ```
 
-Run `subs --help` for the full command list. Cloud management commands (`apps`, `keys`, `webhook`, `sessions`, …) are top-level subcommands.
+Run `subs --help` for every command. See the [docs](https://github.com/substructureai/substructure/tree/main/docs).
 
 ## Links
 
 - [substructure.ai](https://substructure.ai)
 - [Repository and documentation](https://github.com/substructureai/substructure)
-- [SDK (`@substructure.ai/sdk`)](https://www.npmjs.com/package/@substructure.ai/sdk)
 
 ## License
 

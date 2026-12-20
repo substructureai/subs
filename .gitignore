@@ -24,6 +24,8 @@ target/
 .nx
 
 subs.toml
+!examples/**/subs.toml
+token.key
 .pnpm-store
 
 .expert/

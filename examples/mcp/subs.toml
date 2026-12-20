@@ -1,0 +1,21 @@
+database = "sessions.db"
+port = 4000
+
+[llm.claude]
+provider = "anthropic"
+
+# A public MCP server that needs no key: it reads GitHub repos' docs.
+[mcp.deepwiki]
+url = "https://mcp.deepwiki.com/mcp"
+description = "Answers questions about public GitHub repositories."
+
+# A server with the deployment's own key, sent with every call.
+# [mcp.jira]
+# url = "https://jira.example.com/mcp"
+# bearer_token = { env = "JIRA_TOKEN" }
+
+[agent.default]
+llm = "claude"
+model = "claude-sonnet-5-5"
+system = "You answer questions about open source code."
+mcp = ["deepwiki"]

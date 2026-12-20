@@ -1,8 +1,9 @@
 ### Rust crates
 ```
-crates/session           → One session: rules, state, log, stores
-crates/host              → Runs sessions: server, providers, connectors, transports
-crates/subs              → The `subs` CLI
+crates/substructure      → Actors: history, branches, calls, decisions, the log
+crates/substructure-host → Runs actors on one SQLite file, and serves them over HTTP
+crates/agent             → AI agents as actors: turns, tools, MCP, workers, sign-ins
+crates/subs              → The `subs` CLI: serve and connect
 ```
 
 ### TypeScript packages

@@ -3,58 +3,38 @@ title: Durability
 group: Running it
 ---
 
-Every session is an event log. The engine records each trigger, decision, and
-effect before it acts.
+Every session is a log. subs writes each change to it before it acts, and a
+change it reports has reached the disk.
 
-If the engine or your worker stops, the run continues from the last saved step.
-If you submit the same work twice, it runs once.
+## What survives a restart
 
-## What is saved
+Everything in the log: every message, call, close and branch. When subs starts,
+it reads which calls were open, and runs each again:
 
-A session's events are the source of truth. They hold the messages, the tool and
-model calls with their results, the state and config updates, and the start and
-end of each turn.
+- A model call is made again, from the same path, and gives the same request
+  bytes, so the prompt cache holds.
+- A tool call is sent again with the same call id and a higher `attempt`. An
+  executor uses the id to avoid doing a side effect twice.
+- A decision is asked again.
+- A call no executor runs, such as an interrupt or a client tool, keeps
+  waiting.
 
-The engine commits each event before it makes any external call.
+## What does not
 
-## Recovery
+- Progress: the model's text as it streams. A client sees the answer when the
+  call closes.
+- Work a call had done but not reported.
 
-A call or decision that passes its deadline fails, and the engine retries it
-under its policy. A decision has ten attempts by default, so a worker deploy or
-a short outage does not fail the run.
+## Ids make retries safe
 
-When the engine restarts, it fails its own calls that were in flight and sends
-them again. It does not wait for their deadlines.
-
-A restarted engine or worker continues from where it stopped. It does not repeat
-finished work.
-
-## Idempotency
-
-| You submit | Result |
-| --- | --- |
-| A `turn_id` that is running or complete | The engine returns that turn. It does not run again. |
-| A `decision_id` that is answered | Nothing happens. |
-| A result for a call that is not open | The engine refuses it. |
-
-An `attempt` on a result blocks an old executor that a retry replaced.
-
-## Reconnects
-
-A client that lost its connection resumes the event stream from a cursor. It
-reads the events it missed, then goes live.
-
-If it sends its conversation view again, the engine matches the messages against
-the tree by ID. A reconnect records nothing new.
+Whoever makes a message or a call picks its id. A second action with an id that
+exists does nothing. So a client can resend a message it is unsure of, and a
+worker's decision applied twice changes nothing more.
 
 ## Storage
 
-The CLI saves to SQLite, in `~/.config/subs/subs.db` or wherever `db` says.
+One SQLite file holds every session, with write-ahead logging and full sync. A
+command is one transaction: all of it is written, or none.
 
-Stop the engine, come back later, and the session continues.
-
-## Next steps
-
-- [Retries](./210-retries.md): deadlines and redelivery.
-- [Events](./240-events.md): what the log holds.
-- [Interrupts](./100-interrupts.md): a paused branch, saved to disk.
+Decisions are logged. Replaying the log never asks a worker again, so a worker
+need not give the same answer twice.

@@ -3,129 +3,74 @@ title: How it works
 group: Getting started
 ---
 
-This page defines the terms the rest of the docs use.
+This page defines the words the rest of the docs use.
 
-## Engine, worker, and client
+## Sessions
 
-| Part | What it is |
-| --- | --- |
-| Engine | Runs the agent loop. It calls the model, runs tools, saves every step, and streams events. It is the hosted cloud, or the `subs` binary. |
-| Worker | Your code. It is an HTTP endpoint that answers a decision request. It is optional. |
-| Client | Anything that sends messages and reads events. Slack, a browser, your backend, or the CLI. |
+A session is one conversation, or one job. It has an id, an owner and a log.
 
-## Agents
+- The **id** is chosen by the client. Make it hard to guess, such as a UUID.
+- The **owner** is whose session it is, such as a user `u1` or a channel
+  `slack:C123`. It is set by the first message and never changes. The owner's
+  sign-ins are the ones the session uses.
+- The **log** is every event, in order. It is the truth: everything else is
+  built from it.
 
-You declare an agent in `subs.toml`.
+## History and branches
 
-```toml
-[agent.oncall]
-llm = "openrouter"
-model = "anthropic/claude-sonnet-4-5"
-system = "You are the on-call assistant."
+A session's history is a tree of **nodes**. A node is a message, or a change of
+config. Nodes never change.
+
+A **branch** is a line through the tree, with a name. `main` is the one clients
+talk to. A branch points at its **tip**, its last node. Its **path** is the
+nodes from the root to the tip: what the model sees.
+
+```text
+root ─ user ─ assistant ─ user ─ assistant      main
+                    └──── user ─ assistant      retry
 ```
 
-The section sets the agent's model, its prompt, its tools, and the other agents
-it can call. See [Agents](./30-agents.md).
+A **fork** starts a new branch at an existing node. A **reset** points a branch
+at another node. Nothing is deleted. So editing a message, retrying an answer
+and running a subagent are all branches of one session.
 
-The `worker` key sets who decides. Set it and the engine sends every decision
-for that agent to your code. Leave it off and the engine decides. One project
-can hold both kinds.
+## Calls
 
-## Sessions and turns
+All work is calls: a model call, a tool call, a subagent. A call has a **kind**,
+which says what runs it, and a body.
 
-A session is one conversation. It holds the messages, the tool calls, the state,
-and the config. The engine saves all of it.
+Calls nest. A call runs under the request its branch was working on, and closing
+a call cancels everything under it. So stopping a turn stops its model call, its
+tool calls and its subagents.
 
-A turn starts when a client sends input. It ends when the agent stops
-responding. A session runs one turn at a time.
+Every call closes exactly once, with an outcome: `ok`, `error`, `cancelled` or
+`timed_out`.
 
-## Decisions
+## Requests and turns
 
-At every step of a turn the engine asks what happens next. That question is a
-decision request.
+A **request** is a call to a branch: "work on this". A message you send to
+`main` is a request, and is also called a **turn**. A branch works on one
+request at a time. Others wait in its queue, oldest first.
 
-```jsonc
-{
-    "trigger": { "type": "tool.execute", "name": "get_time" },  // why the engine is asking
-    "proposed": { },   // what the engine plans to do
-    "state": { },      // your agent state
-    "agent": { },      // the current config
-    "messages": [ ]    // the conversation so far
-}
-```
+## Workers
 
-The answer is a decision response.
+A branch's **worker** decides what it does next. Each time something happens,
+such as a model answering or a tool closing, the branch makes a **decision**
+call, and its worker answers with actions: append a node, call the model, call a
+tool, finish the request.
 
-```jsonc
-{
-    "actions": [ ],    // what to do next
-    "messages": [ ],   // messages to record
-    "state": { },      // omit to keep the current state
-    "agent": { }       // omit to keep the current config
-}
-```
+The built-in worker, `default`, runs an agent: it calls the model, runs the
+tools the model asks for, and answers. You can write your own in any language,
+as an HTTP endpoint. See [Workers](./50-workers.md).
 
-For most triggers the engine already has a plan, and `proposed` holds it. Return
-`proposed` unchanged to accept it. That is a complete agent.
+## Executors
 
-An agent with no `worker` runs the same loop. The engine proposes, then accepts
-its own proposal.
+An **executor** runs calls of one kind. subs has executors for `model`, `mcp`
+and `files`. A tool of your own runs on an executor you serve. See
+[Tools](./60-tools.md).
 
-See [Workers](./50-workers.md) to write the code, and
-[Protocol](./230-protocol.md) for every field.
+## What the engine does not do
 
-## Triggers
-
-The trigger says why the engine is asking.
-
-| Trigger | Meaning |
-| --- | --- |
-| `session.start` | A session was created. |
-| `client.messages` | A client sent or edited messages. |
-| `client.action` | A client called a named action. |
-| `tool.execute` | The model called one of your tools. Run it. |
-| `tool.finished` | A tool call ended. |
-| `llm.execute` | Your worker makes this model call. |
-| `llm.finished` | A model call ended. |
-| `subagent.finished` | A child session completed. |
-| `system1.finished` | A `system1.call` ended. It carries the answers. |
-| `interrupt.resumed` | Someone resumed a paused branch. |
-| `turn.finished` | A turn completed. It carries the turn's cost and output. |
-
-## Actions
-
-The actions in a decision tell the engine what to do.
-
-| Action | Meaning |
-| --- | --- |
-| `llm.call` | Make a model call. |
-| `tool.call` | Start a tool call. |
-| `tool.result` / `tool.error` | End a tool call. |
-| `llm.result` / `llm.error` | End a model call the worker made. |
-| `subagent.spawn` | Start a child session. |
-| `system1.call` | Ask a System One model typed questions. |
-| `message.send` | Write a message into a session. |
-| `interrupt` | Pause the branch until someone resumes it. |
-| `interrupt.resolve` | Clear an open interrupt and resume. |
-| `connector.sync` | Fetch a connection's tools again. |
-| `done` | End the turn. Open tool calls end as cancelled. |
-
-## Where each call runs
-
-| Call | Default | Alternative |
-| --- | --- | --- |
-| Decisions | The engine | Your worker. Set `worker` on the agent. |
-| Tools | Your worker | The browser. See [Client-side tools](./150-client-tools.md). |
-| Model calls | The engine | Your worker. Set `type = "worker"` on the LLM block. See [LLMs](./70-llms.md). |
-
-## Durability
-
-The engine saves every trigger, decision, and call before it acts. If the engine
-or your worker stops, the run continues from the last saved step. See
-[Durability](./200-durability.md).
-
-## Next steps
-
-- [Agents](./30-agents.md): what you can declare.
-- [Workers](./50-workers.md): decide with your own code.
-- [Protocol](./230-protocol.md): every wire type.
+The engine stores and runs. The worker decides. The engine adds no text the
+model reads, and changes no message. The model sees exactly what is on the
+branch's path, with the branch's config.

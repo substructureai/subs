@@ -1,286 +1,85 @@
 ---
-title: Tool calls
+title: Tools
 group: Building agents
 ---
 
-A tool is a function the model can call. Your worker declares it and runs it.
+A tool is a name, a description and a JSON Schema for its arguments, and a
+**kind**: which executor runs it.
 
-When the model calls a tool, the engine sends your worker a `tool.execute`
-trigger. The worker answers with a `tool.result` or a `tool.error`. The engine
-records the result and prompts the model again.
-
-## Example
-
-A tool with an input schema. The engine validates the model's arguments.
-
-```javascript title="server.mjs"
-const forecasts = { "San Francisco": "foggy", Tokyo: "clear" };
-
-const tools = [
-    {
-        name: "get_weather",
-        description: "Get the weather for a city.",
-        input: {
-            type: "object",
-            properties: { city: { type: "string" } },
-            required: ["city"]
-        },
-        exec: ({ city }) => {
-            const sky = forecasts[city];
-            if (!sky) throw new Error(`No forecast for ${city}.`);
-            return `It's ${sky} in ${city}.`;
-        }
-    }
-];
-
-function decide({ trigger, proposed }) {
-    if (trigger.type === "session.start") {
-        return {
-            agent: {
-                model: "claude-haiku-4-5",
-                tools: tools.map(({ name, description, input }) =>
-                    ({ name, description, input }))
-            }
-        };
-    }
-
-    // The model called a tool. Run it, or say why it failed.
-    if (trigger.type === "tool.execute") {
-        const tool = tools.find((t) => t.name === trigger.name);
-        try {
-            const text = tool.exec(trigger.input.value);
-            return {
-                actions: [
-                    { type: "tool.result", result: { content: [{ type: "text", text }] } },
-                ],
-            };
-        } catch (err) {
-            return { actions: [{ type: "tool.error", error: err.message }] };
-        }
-    }
-
-    return proposed;
-}
+```json
+{"name": "get_time", "description": "The time now in a time zone.",
+ "input_schema": {"type": "object", "properties": {"timezone": {"type": "string"}}, "required": ["timezone"]},
+ "kind": "get_time"}
 ```
 
-## Declare a tool
+The model is sent the name, the description and the schema. The kind decides
+where a call goes:
 
-Tools go in the agent config. The model sees `name`, `description`, and `input`.
-
-```typescript
-type AgentTool = {
-    name: string
-    description?: string
-    input?: unknown             // JSON Schema for the arguments
-    output?: unknown            // JSON Schema the result must match
-    handler?: "worker" | "client"  // where it runs. default worker
-    defer?: boolean             // keep it out of the request. default: the agent's defer_tools
-}
-```
-
-## Keep a large tool set out of the request
-
-A model chooses worse as the tool list grows, and worst between tools that look
-alike. Each definition also sits at the front of the request, where the provider
-keeps its cache.
-
-Set `defer` on the tools an agent seldom needs. The request leaves them out, and
-the agent gets `tool_search` and `call_tool` in their place. The model searches
-for a tool and names it to `call_tool`. Your worker receives an ordinary
-`tool.execute`, under the tool's own name.
-
-See [Deferred tools](./65-deferred-tools.md).
-
-## Schemas
-
-The engine checks a tool's schemas in both directions. It only validates. It
-converts no types and adds no defaults, so the value your worker receives is
-the value that came in.
-
-The engine does not check a tool with no schema.
-
-### Input validation
-
-Before `tool.execute` reaches your worker, the engine checks the raw `arguments`
-against `input`. It reports the result in `trigger.input`.
-
-| `status` | Meaning |
+| Kind | Who runs it |
 | --- | --- |
-| `valid` | The arguments are an object and match the schema. `value` holds them. |
-| `invalid` | The arguments are an object. They do not match the schema. |
-| `malformed` | The arguments are not a JSON object. |
+| `mcp` | The MCP server the tool came from. See [MCP servers](./40-mcp.md). |
+| `files` | subs: `read_attachment`. See [Files](./90-files.md). |
+| `branch` | A subagent. See [Subagents](./80-subagents.md). |
+| `client` | The client, which closes the call. See [Client tools](./150-client-tools.md). |
+| Any other | The `[executor.KIND]` you serve. |
 
-Validation never stops a call. All three reach your worker, so you decide
-whether to run the tool, correct the arguments, or refuse.
+Before the default worker runs a call, it checks the arguments against the
+schema. If they don't match, nothing runs, and the model reads why.
 
-For `invalid` and `malformed`, the engine puts a `tool.error` in `proposed`. You
-can return it unchanged.
+## A tool of your own
 
-### Output validation
+Serve an executor, name it in `subs.toml`, and add the tool to the config with
+a [worker](./50-workers.md):
 
-When a call ends with a result, the engine checks the result against `output`. A
-result that does not match never reaches the model. The call ends with a
-`tool.error` that cannot be retried.
-
-The engine reads the result as JSON if it parses, and as a string if it does
-not.
-
-## Tool triggers
-
-Your worker answers `tool.execute`. It usually accepts the proposal for
-`tool.finished`.
-
-### `tool.execute`
-
-The model called a tool. Run it.
-
-For a valid call, `proposed` is empty. Answer with a `tool.result` or a
-`tool.error`. If validation failed, or the model named a tool you did not
-declare, `proposed` holds a `tool.error` you can return unchanged.
-
-```typescript
-{
-    type: "tool.execute"
-    id: string
-    name: string
-    arguments: string           // the raw argument string
-    input: ToolInput            // the engine's validation
-    attempt: number
-    deadline?: string
-}
+```toml title="subs.toml"
+[executor.get_time]
+url = "https://my-app.example.com/get_time"
+bearer_token = { env = "TOOLS_TOKEN" }
 ```
 
-### `tool.finished`
-
-A tool call ended, after its result and after any retries.
-
-`proposed` records the result as a tool message and prompts the model again. If
-other calls are still in flight, `proposed` waits. Return it to continue.
-
-```typescript
-{
-    type: "tool.finished"
-    id: string
-    ok: boolean
-    name: string
-    result?: StoredResult       // bytes are stored; blocks name them
-    error?: ErrorInfo
-}
-```
-
-## Tool actions
-
-### `tool.call`
-
-Start a tool call. The engine proposes one for each call the model makes. Your
-worker can also send one.
-
-The tool's name decides where the call runs. A tool declared with `handler:
-"client"` runs on the client. Everything else runs on your worker.
-
-### `tool.result`
-
-End a call with a result.
-
-```typescript
-{
-    type: "tool.result"
-    id?: string                 // id and attempt default to those of the
-    attempt?: number            // tool.execute you answer
-    result: ToolResult
-}
-```
-
-A result is blocks of content, in the shape that MCP defines. Text is the common
-case:
+subs POSTs each call:
 
 ```json
-{ "type": "tool.result", "result": { "content": [{ "type": "text", "text": "sunny" }] } }
+{"session": "s1", "owner": {"tenant": "local", "id": "u1", "connections": {…}},
+ "call": {"id": "call_01", "kind": "get_time", "branch": "main", "from": "n7", …},
+ "body": {"name": "get_time", "arguments": {"timezone": "Asia/Tokyo"}, "tool_call_id": "toolu_01"},
+ "attempt": 1}
 ```
 
-You can also put the blocks straight on the action as `content`, instead of
-inside `result`. Naming both is an error.
+The executor answers with how the call closes:
 
 ```json
-{ "type": "tool.result", "content": [{ "type": "text", "text": "sunny" }] }
+{"outcome": "ok", "body": "Sunday 20 December 2026, 23:26:22 JST"}
 ```
 
-A `result` that is not a `ToolResult` becomes one text block. A string becomes
-its own text, and any other JSON value is stringified.
-
-A tool that answers with an image or a file sends the bytes inline. The engine
-stores them and records a reference, so nothing large enters the log.
-
-```typescript
-type ToolResult = {
-    content: ToolContent[]
-    structuredContent?: unknown   // preferred where the tool declares an output
-    isError?: boolean             // the tool ran and reported failure
-}
-
-// The blocks MCP defines. Bytes ride inline; the engine stores them and
-// records a `blob` in their place.
-type ToolContent =
-    | { type: "text"; text: string }
-    | { type: "image"; data: string; mimeType: string }        // data is base64
-    | { type: "audio"; data: string; mimeType: string }        // data is base64
-    | { type: "resource"; resource: ResourceContents }
-    | { type: "resource_link"; uri: string; name?: string; mimeType?: string }
-
-type ResourceContents = {
-    uri: string
-    mimeType?: string
-    text?: string
-    blob?: string                 // base64
-}
-
-// What the engine recorded. Bytes are never here: `blob` names them.
-type StoredContent =
-    | { type: "text"; text: string }
-    | { type: "blob"; uri: string }
-    | { type: "link"; uri: string; name?: string; mimeType?: string }
-
-type StoredResult = {
-    content: StoredContent[]
-    structuredContent?: unknown
-    isError?: boolean
-}
+```json
+{"outcome": "error", "body": {"message": "Mars/Olympus is not a time zone."}}
 ```
 
-### `tool.error`
+The body is text, or a list of text and file parts. Text over `max_text_part`
+is kept as a file.
 
-End a call with a failure.
+- **Retries.** Connection errors and 5xx are tried again 3 times. `timeout`,
+  `10m` unless set, bounds it all; past it, the call closes `timed_out`.
+- **Restarts.** A call open when subs stopped runs again on start, with the
+  same `call.id` and a higher `attempt`. Use the id to avoid doing a side effect
+  twice.
+- **Progress.** A long call can show progress while it runs:
+  `POST /sessions/{s}` with `{"type": "progress", "call": "call_01", "body": …}`.
+  Progress is shown live and stored nowhere.
+- **The session.** An executor can read the session over the
+  [API](./250-api.md), such as the path its call was made from, `call.from`.
 
-```typescript
-{
-    type: "tool.error"
-    id?: string
-    attempt?: number
-    error: string
-    retryable?: boolean         // default false
-    code?: ErrorCode
-    detail?: unknown
-}
-```
+## Tools that take a while
 
-The engine does not retry by default. Set `retryable: true` to retry under the
-call's policy. See [Retries](./210-retries.md).
+A call can stay open as long as it needs. A tool whose kind has no executor is
+never sent anywhere: its call waits until something closes it with
+`{"type": "close", "call", "outcome", "body"}`. A job queue, a webhook or a
+person can close it later. The branch waits meanwhile, and stopping the turn
+cancels the call.
 
-The model reads `error` as the tool's result. Write it for the model to read.
+## Results
 
-## Where tools run
-
-| Source | Runs on | Declared in |
-| --- | --- | --- |
-| Your code | Your worker | The config the worker returns, or `tools` on the agent |
-| A connector | The engine | `mcp` on the agent |
-| The browser | The client | `tools`, with `handler = "client"` |
-
-## Next steps
-
-- [Deferred tools](./65-deferred-tools.md): keep a large tool set out of the request.
-- [Client-side tools](./150-client-tools.md): tools that run in the browser.
-- [Async tools](./110-async-tools.md): answer a call later.
-- [Connectors](./40-connectors.md): tools the engine runs on a service.
-- [Subagents](./80-subagents.md): a tool call that starts another agent.
-- [Retries](./210-retries.md): timeouts and backoff.
+A result from outside the worker holds text and files only. Any other part
+makes it a failed result that says why. An error close is a failed result. The
+model reads it and goes on.
