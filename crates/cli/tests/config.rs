@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use serde_json::json;
 use subs_v2::Config;
-use substructure_agent::{Catalog, Input, Price, Profile, Provider, Subagent};
+use substructure_agent::{
+    Catalog, HttpHeader, Input, Price, Profile, Provider, SecretSource, Subagent,
+};
 
 const EXAMPLE: &str = r#"
 database = "sessions.db"
@@ -12,7 +14,7 @@ max_blob = "64MB"
 
 [llm.claude]
 provider = "anthropic"
-api_key_env = "CLAUDE_KEY"
+http_headers = { "x-api-key" = { env = "CLAUDE_KEY" }, "HTTP-Referer" = "https://my-app.example" }
 retries = 5
 max_retry_wait = "2m"
 stream_timeout = "90s"
@@ -42,16 +44,17 @@ worker = "files"
 
 [worker.files]
 url = "https://my-app.example/worker"
-headers = { authorization = "Bearer worker" }
+bearer_token = { env = "WORKER_KEY" }
 timeout = "20s"
 
 [executor.read_file]
 url = "https://my-app.example/read-file"
-headers = { authorization = "Bearer executor" }
+http_headers = { "X-Region" = "west-7", "X-API-Key" = { file = "executor.key" } }
 
 [mcp.files]
 url = "http://localhost:8931/mcp"
-headers = { authorization = "Bearer token" }
+bearer_token = { file = "files.key" }
+http_headers = { "X-MCP-Readonly" = "true" }
 timeout = "30s"
 
 [llm.claude.model."claude-opus-5-5"]
@@ -82,10 +85,38 @@ fn refused(from: &str, to: &str) -> String {
     Config::parse(&text).err().unwrap().to_string()
 }
 
-/// The example, in a directory with its prompt.
+/// The variables the example's secrets are read from.
+fn env(name: &str) -> Option<String> {
+    let value = match name {
+        "CLAUDE_KEY" => "key",
+        "WORKER_KEY" => "w1",
+        _ => return None,
+    };
+    Some(value.into())
+}
+
+/// A secret read from variable `name`.
+fn from_env(name: &str) -> SecretSource {
+    SecretSource {
+        env: Some(name.into()),
+        file: None,
+    }
+}
+
+/// A secret read from file `name`.
+fn from_file(name: &str) -> SecretSource {
+    SecretSource {
+        env: None,
+        file: Some(name.into()),
+    }
+}
+
+/// The example, in a directory with its prompt and key files.
 fn example() -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("prompt.md"), "You help.").unwrap();
+    std::fs::write(dir.path().join("files.key"), "k1\n").unwrap();
+    std::fs::write(dir.path().join("executor.key"), "e1").unwrap();
     std::fs::write(dir.path().join("subs.toml"), EXAMPLE).unwrap();
     let config = Config::read(&dir.path().join("subs.toml")).unwrap();
     (dir, config)
@@ -127,17 +158,21 @@ fn the_example_parses() {
     assert_eq!(researcher.worker.as_deref(), Some("files"));
     let worker = &config.worker["files"];
     assert_eq!(worker.url, "https://my-app.example/worker");
-    assert_eq!(worker.headers.0["authorization"], "Bearer worker");
+    assert_eq!(worker.bearer_token, Some(from_env("WORKER_KEY")));
     assert_eq!(worker.timeout, Duration::from_secs(20));
     let read_file = &config.executor["read_file"];
     assert_eq!(read_file.url, "https://my-app.example/read-file");
-    assert_eq!(read_file.headers.0["authorization"], "Bearer executor");
+    let region = HttpHeader::Text("west-7".into());
+    assert_eq!(read_file.http_headers["X-Region"], region);
+    let key = HttpHeader::Secret(from_file("executor.key"));
+    assert_eq!(read_file.http_headers["X-API-Key"], key);
     assert_eq!(read_file.timeout, Duration::from_secs(600));
-    let shown = format!("{worker:?} {read_file:?}");
-    assert!(!shown.contains("Bearer"), "{shown}");
+    let shown = format!("{read_file:?}");
+    assert!(!shown.contains("west-7"), "{shown}");
     let files = &config.mcp["files"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
-    assert_eq!(files.headers.0["authorization"], "Bearer token");
+    assert_eq!(files.bearer_token, Some(from_file("files.key")));
+    assert!(files.headers.0.is_empty());
     assert_eq!(files.timeout, Duration::from_secs(30));
     let opus = &claude.models["claude-opus-5-5"];
     assert_eq!(
@@ -203,6 +238,11 @@ fn a_size_or_duration_must_say_its_unit() {
     assert!(field.contains("unknown field `caches`"), "{field}");
     let field = refused("retries", "retry");
     assert!(field.contains("unknown field `retry`"), "{field}");
+    let headers = refused(
+        "bearer_token = { file = \"files.key\" }",
+        "headers = { authorization = \"Bearer k\" }",
+    );
+    assert!(headers.contains("unknown field `headers`"), "{headers}");
     let base = refused("timeout = \"20s\"", "base = \"default\"");
     assert!(base.contains("unknown field `base`"), "{base}");
     let mode = refused(
@@ -248,6 +288,28 @@ fn a_name_that_is_not_defined_is_refused() {
         "agent default's subagent part names no agent and no config"
     );
     assert_eq!(
+        refused(
+            "{ env = \"CLAUDE_KEY\" }",
+            "{ env = \"CLAUDE_KEY\", file = \"key\" }"
+        ),
+        "llm claude's x-api-key header is {env = NAME} or {file = PATH}"
+    );
+    assert_eq!(
+        refused("{ file = \"files.key\" }", "{}"),
+        "mcp files's bearer_token is {env = NAME} or {file = PATH}"
+    );
+    assert_eq!(
+        refused(
+            "{ file = \"executor.key\" }",
+            "{ env = \"KEY\", file = \"executor.key\" }"
+        ),
+        "executor read_file's X-API-Key header is {env = NAME} or {file = PATH}"
+    );
+    assert_eq!(
+        refused("\"X-MCP-Readonly\"", "\"Authorization\""),
+        "mcp files's Authorization header is sent with its key"
+    );
+    assert_eq!(
         refused("effort = \"medium\"", "system = \"You help.\""),
         "agent default has both system and system_file"
     );
@@ -278,9 +340,7 @@ fn a_presets_compaction_is_a_config_patch_on_a_defined_llm() {
 #[tokio::test]
 async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs() {
     let (_dir, config) = example();
-    let manifest = config
-        .manifest(|name| (name == "CLAUDE_KEY").then(|| "key".to_owned()))
-        .unwrap();
+    let manifest = config.manifest(env).unwrap();
 
     assert_eq!(
         manifest.agents["default"].system.as_deref(),
@@ -296,11 +356,7 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
     assert_eq!(read_file.url, "https://my-app.example/read-file");
     assert_eq!(manifest.executor("local", "model").await.unwrap(), None);
     let claude = manifest.llm("local", "claude").await.unwrap().unwrap();
-    assert_eq!(
-        (claude.key.0.as_str(), claude.base_url.as_deref()),
-        ("key", None)
-    );
-    assert!(format!("{claude:?}").contains(r#"key: "***""#));
+    assert_eq!((&claude.key, claude.base_url.as_deref()), (&None, None));
     let opus = manifest
         .model("local", "claude", "claude-opus-5-5")
         .await
@@ -309,6 +365,92 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
     assert_eq!(opus.max_output, Some(128_000));
     let missing = manifest.llm("local", "gpt").await.err().unwrap();
     assert_eq!(missing.to_string(), "the llm gpt needs OPENAI_API_KEY set");
+    let sent = |headers: &[(&str, &str)]| {
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        headers.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(
+        claude.headers.0,
+        sent(&[
+            ("HTTP-Referer", "https://my-app.example"),
+            ("x-api-key", "key")
+        ])
+    );
+    let worker = manifest.worker("local", "files").await.unwrap().unwrap();
+    assert_eq!(worker.headers.0, sent(&[("authorization", "Bearer w1")]));
+    assert_eq!(
+        read_file.headers.0,
+        sent(&[("X-API-Key", "e1"), ("X-Region", "west-7")])
+    );
+    let files = manifest.mcp("local", "files").await.unwrap().unwrap();
+    assert_eq!(
+        files.headers.0,
+        sent(&[("X-MCP-Readonly", "true"), ("authorization", "Bearer k1")])
+    );
+    let shown = format!("{claude:?} {worker:?} {read_file:?} {files:?}");
+    for secret in ["key", "w1", "e1", "k1"] {
+        assert!(!shown.contains(&format!("\"{secret}\"")), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_block_sends_its_providers_usual_key_unless_its_headers_send_one() {
+    let (dir, config) = example();
+    let usual = |name: &str| match name {
+        "OPENAI_API_KEY" => Some("o1".into()),
+        _ => env(name),
+    };
+    let manifest = config.manifest(usual).unwrap();
+    let gpt = manifest.llm("local", "gpt").await.unwrap().unwrap();
+    assert_eq!(gpt.key.as_ref().map(|key| key.0.as_str()), Some("o1"));
+    assert!(gpt.headers.0.is_empty());
+    assert!(format!("{gpt:?}").contains(r#"key: Some("***")"#));
+
+    let text = EXAMPLE.replacen("\"x-api-key\" = { env = \"CLAUDE_KEY\" }, ", "", 1);
+    let text = text.replacen(
+        "provider = \"anthropic\"",
+        "provider = \"anthropic\"\nbearer_token = { env = \"CLAUDE_KEY\" }",
+        1,
+    );
+    let mut config = Config::parse(&text).unwrap();
+    config.dir = dir.path().to_owned();
+    let manifest = config.manifest(env).unwrap();
+    let claude = manifest.llm("local", "claude").await.unwrap().unwrap();
+    assert_eq!(claude.key, None);
+    assert_eq!(claude.headers.0["authorization"], "Bearer key");
+}
+
+#[tokio::test]
+async fn a_secret_that_cant_be_read_makes_a_model_block_or_server_unusable_and_stops_a_worker() {
+    let (dir, config) = example();
+    let empty = |name: &str| match name {
+        "CLAUDE_KEY" => Some(" \n".into()),
+        _ => env(name),
+    };
+    let manifest = config.manifest(empty).unwrap();
+    let claude = manifest.llm("local", "claude").await.err().unwrap();
+    assert_eq!(claude, "the llm claude needs CLAUDE_KEY set");
+
+    std::fs::remove_file(dir.path().join("files.key")).unwrap();
+    let manifest = config.manifest(env).unwrap();
+    let files = manifest.mcp("local", "files").await.err().unwrap();
+    let path = dir.path().join("files.key");
+    let unread = format!("the mcp server files can't read {}: ", path.display());
+    assert!(files.starts_with(&unread), "{files}");
+
+    std::fs::write(dir.path().join("executor.key"), "\n").unwrap();
+    let stopped = config.manifest(env).err().unwrap().to_string();
+    let path = dir.path().join("executor.key");
+    let empty = format!(
+        "the executor read_file needs a secret in {}",
+        path.display()
+    );
+    assert_eq!(stopped, empty);
+
+    let stopped = config.manifest(|_| None).err().unwrap().to_string();
+    assert_eq!(stopped, "the worker files needs WORKER_KEY set");
 }
 
 #[test]

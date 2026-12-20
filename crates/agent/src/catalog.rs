@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -93,15 +94,23 @@ pub struct Llm {
     /// How long a stream may go without a byte.
     #[serde(default = "stream_timeout", deserialize_with = "duration")]
     pub stream_timeout: Duration,
-    /// The variable that holds its key, if not the provider's usual one.
+    /// Where its token is read from, sent as `authorization: Bearer TOKEN`.
     #[serde(default)]
-    pub api_key_env: Option<String>,
+    pub bearer_token: Option<SecretSource>,
+    #[serde(default)]
+    pub http_headers: BTreeMap<String, HttpHeader>,
+    /// What goes with every request, as read from `bearer_token` and
+    /// `http_headers`. Never read with the settings;
+    /// whoever holds them sets it.
+    #[serde(skip)]
+    pub headers: Headers,
     /// Profiles of its models, by id, over what is built in.
     #[serde(default, rename = "model", deserialize_with = "strict")]
     pub models: BTreeMap<String, Profile>,
+    /// The provider's key, sent as it says, if the headers carry none.
     /// Never read with the settings; whoever holds the block sets it.
     #[serde(skip)]
-    pub key: Secret,
+    pub key: Option<Secret>,
 }
 
 fn retries() -> u32 {
@@ -125,9 +134,11 @@ impl Llm {
             retries: retries(),
             max_retry_wait: max_retry_wait(),
             stream_timeout: stream_timeout(),
-            api_key_env: None,
+            bearer_token: None,
+            http_headers: BTreeMap::new(),
+            headers: Headers::default(),
             models: BTreeMap::new(),
-            key: Secret::default(),
+            key: None,
         }
     }
 
@@ -147,13 +158,20 @@ impl Llm {
     }
 }
 
-/// An MCP server over streamable HTTP. `headers` go with every request,
-/// such as `authorization`.
+/// An MCP server over streamable HTTP.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpServer {
     pub url: String,
+    /// Where its token is read from, sent as `authorization: Bearer TOKEN`.
     #[serde(default)]
+    pub bearer_token: Option<SecretSource>,
+    #[serde(default)]
+    pub http_headers: BTreeMap<String, HttpHeader>,
+    /// What goes with every request, as read from `bearer_token` and
+    /// `http_headers`. Never read with the settings; whoever holds them
+    /// sets it.
+    #[serde(skip)]
     pub headers: Headers,
     /// The longest connecting, or listing tools, may take.
     #[serde(default = "mcp_timeout", deserialize_with = "duration")]
@@ -168,6 +186,8 @@ impl McpServer {
     pub fn new(url: &str) -> Self {
         Self {
             url: url.into(),
+            bearer_token: None,
+            http_headers: BTreeMap::new(),
             headers: Headers::default(),
             timeout: mcp_timeout(),
             description: None,
@@ -179,13 +199,20 @@ fn mcp_timeout() -> Duration {
     Duration::from_secs(10)
 }
 
-/// A worker in another service, asked over HTTP. `headers` go with every
-/// request.
+/// A worker in another service, asked over HTTP.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteWorker {
     pub url: String,
+    /// Where its token is read from, sent as `authorization: Bearer TOKEN`.
     #[serde(default)]
+    pub bearer_token: Option<SecretSource>,
+    #[serde(default)]
+    pub http_headers: BTreeMap<String, HttpHeader>,
+    /// What goes with every request, as read from `bearer_token` and
+    /// `http_headers`. Never read with the settings; whoever holds them
+    /// sets it.
+    #[serde(skip)]
     pub headers: Headers,
     /// The longest one decision may take, retries included.
     #[serde(default = "worker_timeout", deserialize_with = "duration")]
@@ -196,13 +223,20 @@ fn worker_timeout() -> Duration {
     Duration::from_secs(60)
 }
 
-/// An executor in another service, asked over HTTP. `headers` go with
-/// every request.
+/// An executor in another service, asked over HTTP.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteExecutor {
     pub url: String,
+    /// Where its token is read from, sent as `authorization: Bearer TOKEN`.
     #[serde(default)]
+    pub bearer_token: Option<SecretSource>,
+    #[serde(default)]
+    pub http_headers: BTreeMap<String, HttpHeader>,
+    /// What goes with every request, as read from `bearer_token` and
+    /// `http_headers`. Never read with the settings; whoever holds them
+    /// sets it.
+    #[serde(skip)]
     pub headers: Headers,
     /// The longest one call may take, retries included, unless its
     /// deadline is sooner.
@@ -212,6 +246,35 @@ pub struct RemoteExecutor {
 
 fn executor_timeout() -> Duration {
     Duration::from_secs(600)
+}
+
+/// Where a secret is read from, whole, by whoever holds the settings:
+/// `{env = "NAME"}`, a variable, or `{file = "PATH"}`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretSource {
+    #[serde(default)]
+    pub env: Option<String>,
+    #[serde(default)]
+    pub file: Option<PathBuf>,
+}
+
+/// An HTTP header's value: text, or a secret read from its source.
+/// `Debug` hides text, in case it is a secret.
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum HttpHeader {
+    Text(String),
+    Secret(SecretSource),
+}
+
+impl fmt::Debug for HttpHeader {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            HttpHeader::Text(_) => Secret::default().fmt(f),
+            HttpHeader::Secret(source) => source.fmt(f),
+        }
+    }
 }
 
 /// Text whose `Debug` hides it, such as a key.
@@ -245,8 +308,9 @@ pub struct Manifest {
     pub workers: HashMap<String, RemoteWorker>,
     /// Remote executors, by the kind of call they run.
     pub executors: HashMap<String, RemoteExecutor>,
-    /// Model blocks that have no key, and the variable that would hold it.
-    pub unkeyed: HashMap<String, String>,
+    /// Why each model block or MCP server whose secret can't be read can't
+    /// be used, by `llm.NAME` or `mcp.NAME`.
+    pub unusable: HashMap<String, String>,
 }
 
 #[async_trait]
@@ -256,13 +320,16 @@ impl Catalog for Manifest {
     }
 
     async fn llm(&self, _: &str, name: &str) -> Result<Option<Llm>, String> {
-        if let Some(variable) = self.unkeyed.get(name) {
-            return Err(format!("the llm {name} needs {variable} set"));
+        if let Some(why) = self.unusable.get(&format!("llm.{name}")) {
+            return Err(why.clone());
         }
         Ok(self.llms.get(name).cloned())
     }
 
     async fn mcp(&self, _: &str, name: &str) -> Result<Option<McpServer>, String> {
+        if let Some(why) = self.unusable.get(&format!("mcp.{name}")) {
+            return Err(why.clone());
+        }
         Ok(self.mcp.get(name).cloned())
     }
 

@@ -161,7 +161,7 @@ pub fn last_said(request: &Value) -> &str {
 pub fn llm(provider: Provider, url: &str) -> Llm {
     Llm {
         base_url: Some(url.into()),
-        key: Secret("key".into()),
+        key: Some(Secret("key".into())),
         ..Llm::new(provider)
     }
 }

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
     Agent, Catalog, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Profile,
-    Provider, RemoteExecutor, RemoteWorker, Role, Worker,
+    Provider, RemoteExecutor, RemoteWorker, Role, Secret, Worker,
 };
 use support::host::*;
 use support::llm;
@@ -178,6 +178,49 @@ async fn a_redirected_model_call_fails_and_its_key_goes_nowhere_else() {
 
     assert_eq!(closed(&mut updates, MODEL).await.0, Outcome::Error);
     assert!(keys.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_sends_the_blocks_headers_and_its_key_or_else_only_its_headers() {
+    let headers = Headers([("HTTP-Referer".into(), "https://my-app.example".into())].into());
+    let keyed = model_call_headers(Some("key"), headers.clone()).await;
+    assert_eq!(
+        keyed,
+        [Some("key"), None, Some("https://my-app.example")].map(|h| h.map(str::to_owned))
+    );
+
+    let mut headers = headers;
+    headers.0.insert("authorization".into(), "Bearer t1".into());
+    let tokened = model_call_headers(None, headers).await;
+    let sent = [None, Some("Bearer t1"), Some("https://my-app.example")];
+    assert_eq!(tokened, sent.map(|h| h.map(str::to_owned)));
+}
+
+/// The `x-api-key`, `authorization` and `http-referer` the provider hears
+/// when the model block has `key` and `headers`.
+async fn model_call_headers(key: Option<&str>, headers: Headers) -> [Option<String>; 3] {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let hearing = heard.clone();
+    let provider = listen(Router::new().fallback(move |sent: HeaderMap| async move {
+        let header = |name| {
+            sent.get(name)
+                .map(|value| value.to_str().unwrap().to_owned())
+        };
+        let sent = ["x-api-key", "authorization", "http-referer"].map(header);
+        hearing.lock().unwrap().push(sent);
+    }))
+    .await;
+    let mut manifest = manifest(&provider);
+    let claude = manifest.llms.get_mut("claude").unwrap();
+    claude.key = key.map(|key| Secret(key.into()));
+    claude.headers = headers;
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), Arc::new(manifest), None);
+
+    let mut updates = turn(&host, "Hi.").await;
+
+    closed(&mut updates, MODEL).await;
+    heard.lock().unwrap()[0].clone()
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -439,6 +439,8 @@ fn manifest(llm: &str, worker: &str) -> Manifest {
 fn worker(url: &str) -> RemoteWorker {
     RemoteWorker {
         url: url.into(),
+        bearer_token: None,
+        http_headers: Default::default(),
         headers: Headers([("authorization".into(), "Bearer worker".into())].into()),
         timeout: Duration::from_secs(10),
     }
@@ -447,6 +449,8 @@ fn worker(url: &str) -> RemoteWorker {
 fn executor(url: &str) -> RemoteExecutor {
     RemoteExecutor {
         url: url.into(),
+        bearer_token: None,
+        http_headers: Default::default(),
         headers: Default::default(),
         timeout: Duration::from_secs(10),
     }

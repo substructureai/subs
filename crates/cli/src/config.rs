@@ -5,8 +5,8 @@ use anyhow::{Context as _, Result, bail};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use substructure_agent::{
-    Agent, BUILT_IN, Config as AgentConfig, DEFAULT, Llm, Manifest, McpServer, Provider,
-    RemoteExecutor, RemoteWorker, Secret, size,
+    Agent, BUILT_IN, Config as AgentConfig, DEFAULT, Headers, HttpHeader, Llm, Manifest, McpServer,
+    Provider, RemoteExecutor, RemoteWorker, Secret, SecretSource, size,
 };
 
 #[derive(Debug, Deserialize)]
@@ -76,9 +76,11 @@ impl Config {
     /// Refused if a preset names an llm, mcp server, worker or agent it
     /// does not define, or gives two subagents one name, or a subagent
     /// neither an agent nor a config, or a config with a field a config
-    /// does not have, or has both `system`
-    /// and `system_file`; or it defines a remote executor of a built-in
-    /// kind or a remote worker named `default`.
+    /// does not have, or has both `system` and `system_file`; or it
+    /// defines a remote executor of a built-in kind or a remote worker
+    /// named `default`; or a secret names both or neither of `env` and
+    /// `file`; or a block's `http_headers` set `authorization` and it has a
+    /// `bearer_token`.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
         for (name, AgentBlock { agent, system_file }) in &config.agent {
@@ -147,32 +149,109 @@ impl Config {
         if config.worker.contains_key(DEFAULT) {
             bail!("worker default is built in, so it can't be remote");
         }
+        let llms = config.llm.iter().map(|(name, llm)| {
+            let block = format!("llm {name}");
+            (block, &llm.bearer_token, &llm.http_headers)
+        });
+        let mcp = config.mcp.iter().map(|(name, mcp)| {
+            let block = format!("mcp {name}");
+            (block, &mcp.bearer_token, &mcp.http_headers)
+        });
+        let workers = config.worker.iter().map(|(name, worker)| {
+            let block = format!("worker {name}");
+            (block, &worker.bearer_token, &worker.http_headers)
+        });
+        let executors = config.executor.iter().map(|(kind, executor)| {
+            let block = format!("executor {kind}");
+            (block, &executor.bearer_token, &executor.http_headers)
+        });
+        let blocks = llms.chain(mcp).chain(workers).chain(executors);
+        for (block, token, http_headers) in blocks {
+            let token = token.as_ref().map(|token| ("bearer_token", token));
+            let taken: Vec<&str> = token.map(|_| "authorization").into_iter().collect();
+            secrets(&block, token, http_headers, &taken)?;
+        }
         Ok(config)
     }
 
-    /// The settings, with system files read and each model block's key
-    /// from `env`. A block whose key is not set stays defined, unusable.
+    /// The settings, with system files read and each secret read from
+    /// `env` or its file, and a model block's usual key, from its
+    /// provider's variable, unless its headers send one. A model block or MCP server whose secret can't be
+    /// read stays defined, unusable, and says why; a remote worker or
+    /// executor is refused.
     pub fn manifest(&self, env: impl Fn(&str) -> Option<String>) -> Result<Manifest> {
-        let mut manifest = Manifest {
-            mcp: self.mcp.clone().into_iter().collect(),
-            workers: self.worker.clone().into_iter().collect(),
-            executors: self.executor.clone().into_iter().collect(),
-            ..Manifest::default()
-        };
+        let mut manifest = Manifest::default();
         for (name, llm) in &self.llm {
-            let variable = llm.api_key_env.as_deref().unwrap_or(match llm.provider {
+            let usual = match llm.provider {
                 Provider::Anthropic => "ANTHROPIC_API_KEY",
                 Provider::Openai => "OPENAI_API_KEY",
-            });
-            if let Some(key) = env(variable) {
-                let llm = Llm {
-                    key: Secret(key),
-                    ..llm.clone()
-                };
-                manifest.llms.insert(name.clone(), llm);
-            } else {
-                manifest.unkeyed.insert(name.clone(), variable.to_owned());
+            };
+            let usual = SecretSource {
+                env: Some(usual.into()),
+                file: None,
+            };
+            let token = llm.bearer_token.as_ref();
+            let read = self
+                .headers(&llm.http_headers, token, &env)
+                .and_then(|headers| {
+                    let keyed = |name: &String| {
+                        ["authorization", "x-api-key"].contains(&name.to_lowercase().as_str())
+                    };
+                    let key = match headers.0.keys().any(keyed) {
+                        true => None,
+                        false => Some(self.secret(&usual, &env)?),
+                    };
+                    Ok((key, headers))
+                });
+            match read {
+                Ok((key, headers)) => {
+                    let llm = Llm {
+                        key: key.map(Secret),
+                        headers,
+                        ..llm.clone()
+                    };
+                    manifest.llms.insert(name.clone(), llm);
+                }
+                Err(why) => {
+                    let why = format!("the llm {name} {why}");
+                    manifest.unusable.insert(format!("llm.{name}"), why);
+                }
             }
+        }
+        for (name, mcp) in &self.mcp {
+            match self.headers(&mcp.http_headers, mcp.bearer_token.as_ref(), &env) {
+                Ok(headers) => {
+                    let mcp = McpServer {
+                        headers,
+                        ..mcp.clone()
+                    };
+                    manifest.mcp.insert(name.clone(), mcp);
+                }
+                Err(why) => {
+                    let why = format!("the mcp server {name} {why}");
+                    manifest.unusable.insert(format!("mcp.{name}"), why);
+                }
+            }
+        }
+        for (name, worker) in &self.worker {
+            let token = worker.bearer_token.as_ref();
+            let headers = self.headers(&worker.http_headers, token, &env);
+            let headers = headers.map_err(|why| anyhow::anyhow!("the worker {name} {why}"))?;
+            let worker = RemoteWorker {
+                headers,
+                ..worker.clone()
+            };
+            manifest.workers.insert(name.clone(), worker);
+        }
+        for (kind, executor) in &self.executor {
+            let token = executor.bearer_token.as_ref();
+            let headers = self.headers(&executor.http_headers, token, &env);
+            let headers = headers.map_err(|why| anyhow::anyhow!("the executor {kind} {why}"))?;
+            let executor = RemoteExecutor {
+                headers,
+                ..executor.clone()
+            };
+            manifest.executors.insert(kind.clone(), executor);
         }
         for (name, AgentBlock { agent, system_file }) in &self.agent {
             let mut agent = agent.clone();
@@ -186,4 +265,80 @@ impl Config {
         }
         Ok(manifest)
     }
+
+    /// `http_headers` as sent, each secret read, and with a
+    /// `bearer_token`, `authorization: Bearer TOKEN`; or why not.
+    fn headers(
+        &self,
+        http_headers: &BTreeMap<String, HttpHeader>,
+        bearer_token: Option<&SecretSource>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Headers, String> {
+        let mut headers = BTreeMap::new();
+        for (name, value) in http_headers {
+            let value = match value {
+                HttpHeader::Text(text) => text.clone(),
+                HttpHeader::Secret(source) => self.secret(source, &env)?,
+            };
+            headers.insert(name.clone(), value);
+        }
+        if let Some(token) = bearer_token {
+            let token = self.secret(token, &env)?;
+            headers.insert("authorization".into(), format!("Bearer {token}"));
+        }
+        Ok(Headers(headers))
+    }
+
+    /// The secret `source` names, from `env` or its file, beside this one
+    /// unless absolute, with no whitespace around it; or why there is none.
+    fn secret(
+        &self,
+        source: &SecretSource,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<String, String> {
+        let (secret, from) = match (&source.env, &source.file) {
+            (Some(variable), _) => (env(variable).unwrap_or_default(), variable.clone()),
+            (None, Some(file)) => {
+                let path = self.dir.join(file);
+                let read = std::fs::read_to_string(&path);
+                let read =
+                    read.map_err(|error| format!("can't read {}: {error}", path.display()))?;
+                (read, path.display().to_string())
+            }
+            (None, None) => return Err("names no secret".into()),
+        };
+        match secret.trim() {
+            "" if source.env.is_some() => Err(format!("needs {from} set")),
+            "" => Err(format!("needs a secret in {from}")),
+            secret => Ok(secret.to_owned()),
+        }
+    }
+}
+
+/// Refused unless `auth`, a field and its secret, and each secret of
+/// `http_headers` name one of `env` and `file`, or if `http_headers` set
+/// one of `taken`, the headers `auth` sends; `block` is what to call it.
+fn secrets(
+    block: &str,
+    auth: Option<(&str, &SecretSource)>,
+    http_headers: &BTreeMap<String, HttpHeader>,
+    taken: &[&str],
+) -> Result<()> {
+    let headers = http_headers
+        .iter()
+        .filter_map(|(header, value)| match value {
+            HttpHeader::Secret(source) => Some((format!("{header} header"), source)),
+            HttpHeader::Text(_) => None,
+        });
+    let auth = auth.map(|(field, source)| (field.to_owned(), source));
+    for (what, source) in auth.into_iter().chain(headers) {
+        if source.env.is_some() == source.file.is_some() {
+            bail!("{block}'s {what} is {{env = NAME}} or {{file = PATH}}");
+        }
+    }
+    let taken = |header: &&String| taken.iter().any(|taken| header.eq_ignore_ascii_case(taken));
+    if let Some(header) = http_headers.keys().find(taken) {
+        bail!("{block}'s {header} header is sent with its key");
+    }
+    Ok(())
 }

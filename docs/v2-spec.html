@@ -915,17 +915,22 @@ price = { input = 0, output = 0 }</code></pre>
 
 <h3>Settings</h3>
 <pre><code>max_blob, max_text_part   server-wide: the largest blob, and the largest text part a tool result keeps in the log
-[llm.NAME]                provider, base_url, api_key_env, retries, max_retry_wait, stream_timeout
+[llm.NAME]                provider, base_url, bearer_token, http_headers, retries, max_retry_wait, stream_timeout
 [llm.NAME.model."ID"]     a model's profile on that block, over what is built in
-[mcp.NAME]                url, headers, timeout, description
+[mcp.NAME]                url, bearer_token, http_headers, timeout, description
 [agent.NAME]              a preset: llm, model, system or system_file, effort, max_tokens, cache_ttl, mcp, defer,
                           max_inline, max_depth, compact_at, compaction, subagents, worker
-[worker.NAME]             a remote worker: url, headers, timeout
-[executor.KIND]           a remote executor of calls of KIND: url, headers, timeout</code></pre>
+[worker.NAME]             a remote worker: url, bearer_token, http_headers, timeout
+[executor.KIND]           a remote executor of calls of KIND: url, bearer_token, http_headers, timeout</code></pre>
 <ul>
+  <li><b>Secrets</b> are <code>{env = "NAME"}</code> or <code>{file = "PATH"}</code>, a file beside the config unless the path is absolute, read whole when the server starts, with whitespace around it dropped. There is no <code>${VAR}</code> in strings: a value is text, or a secret, never both. The file holds no secret itself.</li>
+  <li>A model block sends its provider's usual key, <code>ANTHROPIC_API_KEY</code> or <code>OPENAI_API_KEY</code>, as the provider says, unless its headers send <code>authorization</code> or <code>x-api-key</code>. A key from elsewhere is a header: <code>http_headers = { "x-api-key" = { env = "CLAUDE_KEY" } }</code> for Anthropic, <code>bearer_token</code> for OpenAI or a gateway.</li>
+  <li><code>bearer_token</code>, a secret, is sent as <code>Authorization: Bearer TOKEN</code>. A block that wants another scheme gets it in <code>http_headers</code>.</li>
+  <li><code>http_headers</code> go with every request, each value text or a secret: <code>http_headers = { "X-MCP-Readonly" = "true", "X-API-Key" = { env = "SEARCH_KEY" } }</code>. With a <code>bearer_token</code>, <code>authorization</code> can't be set here too.</li>
+  <li>A model block or MCP server whose secret is not set, can't be read or is empty stays defined, and using it fails with why, such as <code>the llm gpt needs OPENAI_API_KEY set</code>. A remote worker's or executor's stops the server from starting.</li>
   <li>Sizes are written as <code>"200KB"</code> or <code>"32MB"</code>, a KB being 1,024 bytes, or in a profile as a plain number of bytes; durations as <code>"30s"</code> or <code>"10m"</code>.</li>
   <li>Unless given: <code>max_blob</code> 32 MB, <code>max_text_part</code> 16 KB; a model block tries 3 more times, waits at most 60 s between tries, and gives up on a stream silent for 300 s; an MCP server's <code>timeout</code>, for connecting and listing its tools, is 10 s; a config's <code>worker</code> is <code>default</code>; a remote worker has no <code>base</code>, and its <code>timeout</code>, for one decision, is 60 s; a remote executor's <code>timeout</code>, for one call, is 10 minutes. A remote executor of a built-in kind, or a remote worker named <code>default</code>, is refused. Everything else is fixed in code.</li>
-  <li>An edit to a preset or a model's profile reaches a path only through a request that names the preset or the model; an MCP server's new tools, through any request with a <code>config</code>. See <a href="#config">A path's config</a>.</li>
+  <li>An edit to a preset or a model's profile reaches a path only through a request that names the preset or the model; an MCP server's new tools, through a request whose <code>config</code> names a field the tools are made from. See <a href="#config">A path's config</a>.</li>
   <li>An MCP server's <code>description</code> is what a model is told it is for, over what it says of itself. A preset's <code>defer</code> is <code>true</code> or <code>false</code>. See <a href="#mcp">MCP servers</a> and <a href="#deferred">Deferred tools</a>.</li>
   <li>A preset is config defaults and nothing more, read only when a request names it. <code>system_file</code> is a file whose text is <code>system</code>. Its <code>subagents</code> are <code>{name, description, agent?, config?}</code>: <code>name</code> and <code>description</code> are what the model is told, and <code>agent</code>, a preset, and <code>config</code>, a patch over it, are the request that starts one. Two subagents with one name, a subagent with neither <code>agent</code> nor <code>config</code>, a preset the file does not define, a field a preset or a config does not have, or both <code>system</code> and <code>system_file</code>, is refused.</li>
   <li>The default worker's rules so far are <code>max_inline</code>, <code>max_depth</code> and <code>compact_at</code>, top-level config fields. Unset, <code>max_inline</code> is a tenth of the model's context, at about 4 bytes a token, <code>max_depth</code> is 2, and <code>compact_at</code>, the share of the context a model call may use before the branch is compacted, above 0 and at most 1, or 0, never, is 0.8. <code>compaction</code> is a patch over the path's config for the request that summarises it; see <a href="#compaction">Compaction</a>. They are the default worker's rules, not the engine's.</li>
@@ -962,10 +967,10 @@ worker = "files"
 
 [worker.files]
 url = "https://my-app.example/worker"
-headers = { authorization = "Bearer …" }</code></pre>
+bearer_token = { env = "FILES_TOKEN" }</code></pre>
 <ul>
   <li>The <code>decide</code> executor reads the branch's <code>worker</code>. <code>default</code> runs the default worker. Any other name must be in the catalog, or the decision fails.</li>
-  <li>It posts to <code>url</code>, with <code>headers</code>:
+  <li>It posts to <code>url</code>, with its headers:
 <pre><code>{"session": "s1",
  "owner": {"tenant": "acme", "id": "app:u1"},
  "decision": {"branch": "main", "current": "req-7", "since": 48, "until": 51},
@@ -989,7 +994,7 @@ headers = { authorization = "Bearer …" }</code></pre>
 <pre><code>[executor.read_file]
 url = "https://my-app.example/read-file"</code></pre>
 <ul>
-  <li>It posts to <code>url</code>, with <code>headers</code>: <code>{"session": "s1", "owner": {…the session's owner…}, "call": {…the call…}, "body": {…its body…}, "attempt": 1}</code>.</li>
+  <li>It posts to <code>url</code>, with its headers: <code>{"session": "s1", "owner": {…the session's owner…}, "call": {…the call…}, "body": {…its body…}, "attempt": 1}</code>.</li>
   <li>The reply is a close: <code>{"outcome": "ok", "body": …, "attributes": …}</code>. A body of text or parts closes as parts through <code>close_with_parts</code>, so text over <code>max_text_part</code> is kept in a blob, as a built-in's is.</li>
   <li>It can send progress with <code>POST /sessions/{s}/calls/{c}/progress</code> while the call is open.</li>
   <li>Failures, retries, the reply's size and redirects are as for remote workers, with the reason <code>executor KIND …</code>. <code>timeout</code>, or the call's deadline if sooner, bounds the whole run, retries included; past it, the call closes <code>timed_out</code>.</li>
@@ -1137,16 +1142,15 @@ compaction = { llm = "claude", model = "claude-haiku-5-5" }</code></pre>
 
 <h2 id="planned">Planned: keys and connections</h2>
 <div class="layer">
-<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, listing as a call, MCP errors' code and data, and URL elicitation are built, and described above.</p>
+<p class="note">Agreed, not built yet. Presets, requests expanded on entry, one call to start a session, listing as a call, MCP errors' code and data, URL elicitation, and secrets in the file are built, and described above.</p>
 
 <h3>The file</h3>
 <pre><code>[llm.claude]
 provider = "anthropic"
-api_key = { env = "ANTHROPIC_API_KEY" }
 
-[mcp.jira]                  # the deployment's key
+[mcp.jira]                  # the deployment's token
 url = "https://jira.acme.internal/mcp"
-api_key = { env = "JIRA_TOKEN" }
+bearer_token = { env = "JIRA_TOKEN" }
 
 [mcp.github]                # each owner signs in, if the server uses OAuth
 url = "https://api.githubcopilot.com/mcp/"
@@ -1165,8 +1169,7 @@ system = "You research. Be thorough."
 mcp = ["docs"]</code></pre>
 <ul>
   <li><b>Resources</b>, <code>[llm.X]</code>, <code>[mcp.X]</code>, <code>[worker.X]</code> and <code>[executor.K]</code>, are looked up by name when used, so keys never enter the log.</li>
-  <li><code>[mcp.X]</code> is <code>url</code>, an optional <code>api_key</code>, <code>timeout</code>, <code>description</code>, and an optional <code>oauth = {client_id, client_secret}</code>, only for a server that takes nothing but a registered app.</li>
-  <li><code>api_key</code> is <code>{env = "NAME"}</code> or <code>{file = "/path"}</code>, sent as <code>Authorization: Bearer KEY</code>. Its optional <code>scheme</code> replaces <code>Bearer</code>.</li>
+  <li><code>[mcp.X]</code> is <code>url</code>, an optional <code>bearer_token</code>, <code>http_headers</code>, <code>timeout</code>, <code>description</code>, and an optional <code>oauth = {client_id, client_secret}</code>, only for a server that takes nothing but a registered app.</li>
   <li>The catalog gains <code>servers(tenant)</code>, the names of a tenant's servers.</li>
 </ul>
 
@@ -1178,12 +1181,12 @@ mcp = ["docs"]</code></pre>
 <h3>MCP calls</h3>
 <ul>
   <li>A call of kind <code>mcp</code> with a <code>method</code> other than <code>tools/list</code> is an MCP request, <code>{server, method, params?}</code>, sent as it is, and closes with the method's result.</li>
-  <li>A server is reached with the file's <code>api_key</code>, the owner's login or nothing. A server used with logins has a connection for each owner; any other, one for each tenant.</li>
+  <li>A server is reached with the file's <code>bearer_token</code> or <code>authorization</code> header, the owner's login or nothing. A server used with logins has a connection for each owner; any other, one for each tenant.</li>
 </ul>
 
 <h3>The default worker</h3>
 <ul>
-  <li>It lists only the config's usable servers. A server is usable if its <code>auth</code> is <code>api_key</code> or <code>none</code>, or <code>oauth</code> with a login. Any other is left out of the tools and the servers section, and the model is not told of it.</li>
+  <li>It lists only the config's usable servers. A server is usable if its <code>auth</code> is <code>file</code> or <code>none</code>, or <code>oauth</code> with a login. Any other is left out of the tools and the servers section, and the model is not told of it.</li>
   <li>At the start of each request, it lists every server of the path that has a login now and no tools.</li>
   <li>It never shows the model a link, or says a server is not connected.</li>
 </ul>
@@ -1193,7 +1196,7 @@ mcp = ["docs"]</code></pre>
   <li><b>Learned from standards, not the file.</b> Whether a server uses OAuth, its issuer and scopes come from its OAuth Protected Resource Metadata (RFC 9728), which MCP's authorization spec requires; it is fetched once for each tenant and server, until the server's settings change. What it is called comes from its Server Card (SEP-2127). Subs names itself by a Client ID Metadata Document. The sign-in is OAuth 2.1 with PKCE and the <code>resource</code> parameter, through rmcp's <code>auth</code>.</li>
   <li><b>Every server</b> is in <code>owner.connections</code>:
 <pre><code>"connections": {
-  "jira":   {"url": "https://jira.acme.internal/mcp", "auth": "api_key"},
+  "jira":   {"url": "https://jira.acme.internal/mcp", "auth": "file"},
   "docs":   {"url": "https://docs.example.com/mcp", "auth": "none"},
   "github": {"url": "https://api.githubcopilot.com/mcp/", "auth": "oauth",
              "card": {"title": "GitHub", "description": "…", "icons": […], "websiteUrl": "…"},
@@ -1206,7 +1209,7 @@ mcp = ["docs"]</code></pre>
              "connected_at": "…", "error": "invalid_grant", "error_at": "…", "error_description": "…"}
 }</code></pre>
   </li>
-  <li><code>auth</code> is <code>api_key</code> when the file gives one, <code>oauth</code> when the server has the metadata, and <code>none</code> otherwise. <code>connect</code> is there exactly with <code>oauth</code>. The login's fields are there once the owner signs in; the error's, when it can no longer be refreshed. <code>scopes_wanted</code> is there when the server asked for more than was granted.</li>
+  <li><code>auth</code> is <code>file</code> when the file gives its <code>authorization</code>, <code>oauth</code> when the server has the metadata, and <code>none</code> otherwise. <code>connect</code> is there exactly with <code>oauth</code>. The login's fields are there once the owner signs in; the error's, when it can no longer be refreshed. <code>scopes_wanted</code> is there when the server asked for more than was granted.</li>
   <li><code>account</code> is there only when the token response holds an OpenID ID token whose <code>iss</code>, <code>aud</code> and <code>exp</code> check out: its <code>sub</code>, <code>name</code> and <code>email</code>. Subs asks for <code>openid</code> only when the server's metadata lists it. The ID token comes straight from the token endpoint over TLS, so its signature is not checked, as OpenID allows.</li>
   <li><b>Whose account.</b> A key in the file is the deployment's, used by every session. A login is the owner's, used only by the owner's sessions. Nothing else picks an account. A channel's session is the channel's, so a person's login never reaches it.</li>
   <li><b>Tokens</b> are kept for each tenant, owner and server, behind a <code>Tokens</code> trait; the host's is a table in its SQLite file, encrypted with a key from the environment. A token is never logged or returned by any API, and is sent only to its server's URL, which may not redirect. A connection never holds a token, a refresh token, an ID token or a client secret.</li>
@@ -1226,7 +1229,7 @@ DELETE /connections/{server}          signs out</code></pre>
 
 <h3>Order</h3>
 <ol>
-  <li><code>api_key</code> from env or file; <code>[access] key</code> and <code>Subs-Owner</code>.</li>
+  <li><code>[access] key</code> and <code>Subs-Owner</code>.</li>
   <li><code>owner.connections</code>, from resource metadata and Server Cards.</li>
   <li>The token store, sign-in, refresh, links, the callback and client metadata.</li>
   <li><code>/connections</code> and <code>subs connect</code>.</li>

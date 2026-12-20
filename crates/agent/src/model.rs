@@ -215,16 +215,22 @@ impl ModelExecutor {
             Provider::Openai => "/chat/completions",
         };
         let url = format!("{}{path}", llm.url());
-        let request = self
+        let mut request = self
             .http
             .post(url)
             .header("content-type", "application/json")
             .body(body.to_vec());
+        for (name, value) in &llm.headers.0 {
+            request = request.header(name, value);
+        }
         let request = match llm.provider {
-            Provider::Anthropic => request
-                .header("x-api-key", &llm.key.0)
-                .header("anthropic-version", VERSION),
-            Provider::Openai => request.bearer_auth(&llm.key.0),
+            Provider::Anthropic => request.header("anthropic-version", VERSION),
+            Provider::Openai => request,
+        };
+        let request = match (&llm.key, &llm.provider) {
+            (None, _) => request,
+            (Some(key), Provider::Anthropic) => request.header("x-api-key", &key.0),
+            (Some(key), Provider::Openai) => request.bearer_auth(&key.0),
         };
         let request = match target.drop_block {
             true => request.header("anthropic-beta", anthropic::BINDING_BETA),
