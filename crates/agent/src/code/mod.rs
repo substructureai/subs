@@ -17,7 +17,7 @@ use substructure::{BRANCH, CallId, NodeId};
 pub use run::{End, Ran, Script, run};
 
 use crate::units::{bytes, millis};
-use crate::{Actions, CALL_TOOL, Closed, Config, Message, TOOL_SEARCH, Tool, Turn, check};
+use crate::{Actions, CALL_TOOL, Closed, Config, Message, TOOL_SEARCH, Tool, Turn, check, prompts};
 use typescript::{Types, key};
 
 /// The tool that runs a script, and the only tool a model in code mode is
@@ -121,40 +121,15 @@ pub fn tool(config: &Config) -> Tool {
         .into_iter()
         .filter(|tool| config.tools.contains(tool));
     let (declared, rest) = declare(&sorted(sent.collect()), false);
-    let mut description = INTRO.to_owned();
-    description.push_str(&format!("\n\n```ts\n{declared}\n```"));
-    if !rest.is_empty() {
-        let named: Vec<String> = rest.iter().map(|tool| written(&path(tool))).collect();
-        let named = named.join(", ");
-        description.push_str(&format!("\n\nNot declared here, for room: {named}."));
-    }
+    let named: Vec<String> = rest.iter().map(|tool| written(&path(tool))).collect();
+    let description = prompts::run_code(&declared, &named);
     let schema = json!({
         "type": "object",
-        "properties": {"code": {"type": "string", "description": "JavaScript: the body of an async function."}},
+        "properties": {"code": {"type": "string", "description": prompts::RUN_CODE_CODE}},
         "required": ["code"],
     });
     Tool::new(RUN_CODE, description, schema, RUN_CODE)
 }
-
-const INTRO: &str = "Run JavaScript that calls tools: chain calls, run them at once, and pick \
-out what you need from large results before you read them.
-- `code` is the body of an async function. The tools are on the global `tools`: \
-`await tools.NAME(input)`, and an MCP server's `await tools.SERVER.NAME(input)`. Write \
-`tools[\"NAME\"]` for a name that is not an identifier. A call returns the tool's result, parsed \
-when it is JSON. A call that fails throws an `Error` with the tool's message.
-- One call: `const issue = await tools.get_issue({ id: 7 }); return issue.title;`
-- Calls at once: `const [a, b] = await Promise.all([tools.get_issue({ id: 1 }), \
-tools.get_issue({ id: 2 })]);`. Use `Promise.allSettled` so that one failure does not lose the \
-rest.
-- You see only what the script prints with `console.log` and returns: text as it is, anything \
-else as JSON.
-- A script runs again from its start each time a call finishes, and gets the results it has \
-without calling again. So it must make the same calls each time: `Date` and `Math.random` stay \
-the same for the whole script. Work before a call is done again on each run.
-- There is no network, file system, timer or module, and nothing is kept between scripts.
-- Find tools not declared here with `console.log(await tools.tool_search({ query: \"…\" }))`, \
-which answers with their declarations, to call in your next script. A query of exact names, as \
-`\"github.get_issue, local_time\"`, gives just those.";
 
 /// `tools` in the order they are declared: the agent's own, then each
 /// server's.
@@ -170,7 +145,7 @@ fn declare<'a>(tools: &[&'a Tool], whole: bool) -> (String, Vec<&'a Tool>) {
     let mut taken = HashSet::new();
     let mut types = Vec::new();
     let mut top = vec![
-        "// Finds tools by words in their names and descriptions, or by exact names.".to_owned(),
+        prompts::SCRIPT_SEARCH.to_owned(),
         format!("{TOOL_SEARCH}(input: {{ query: string }}): Promise<string>;"),
     ];
     let mut servers: Vec<(String, Vec<String>)> = Vec::new();
@@ -256,15 +231,11 @@ fn search(query: &str, tools: &[Tool]) -> String {
         false => crate::search::best(query, tools.iter(), FOUND),
     };
     if found.is_empty() {
-        return "No tool matches. Try other words.".into();
+        return prompts::NO_SCRIPT_MATCHES.into();
     }
     let (declared, rest) = declare(&sorted(found), true);
-    let mut answer = format!("```ts\n{declared}\n```");
-    if !rest.is_empty() {
-        let named: Vec<String> = rest.iter().map(|tool| dotted(tool)).collect();
-        answer.push_str(&format!("\nSearch for these by name: {}", named.join(", ")));
-    }
-    answer
+    let named: Vec<String> = rest.iter().map(|tool| dotted(tool)).collect();
+    prompts::script_search(&declared, &named)
 }
 
 /// The script of `run_code` call `id` under request `request`, with
@@ -286,12 +257,12 @@ pub fn script(
     let called = tools.clone();
     let check = move |at: &[String], input: &Value| {
         let Some(tool) = called.iter().find(|tool| path(tool) == at) else {
-            return Err(format!("There is no tool {}.", written(at)));
+            return Err(prompts::no_script_tool(&written(at)));
         };
         check(tool, input)?;
         if tool.kind == BRANCH {
             if input["background"] == true {
-                return Err("A script starts no background subagent.".into());
+                return Err(prompts::NO_BACKGROUND.into());
             }
             checked.subagent(input)?;
         }
@@ -369,11 +340,7 @@ pub fn act(
                 false => body["name"] == tool.name.as_str() && body["arguments"] == asked.input,
             };
             if made.kind != tool.kind || !same {
-                let n = asked.n;
-                end = End::Failed(format!(
-                    "Script failed.\nIts call {n} is not the call it made before. A script makes \
-                     the same calls each time it runs."
-                ));
+                end = End::Failed(prompts::changed_call(asked.n));
                 break;
             }
             continue;
@@ -400,10 +367,7 @@ pub fn act(
 /// What a model told to call `name` directly in code mode is answered.
 pub fn direct(name: &str, config: &Config) -> String {
     match callable(config).into_iter().find(|tool| tool.name == name) {
-        Some(tool) => {
-            let written = written(&path(tool));
-            format!("Call {name} from {RUN_CODE}: `await {written}(input)`.")
-        }
-        None => format!("no tool is named {name}"),
+        Some(tool) => prompts::call_from_script(name, &written(&path(tool))),
+        None => prompts::no_tool(name),
     }
 }

@@ -11,7 +11,7 @@ use crate::code;
 use crate::error::say;
 use crate::{
     Actions, CALL_TOOL, Closed, Config, Connections, Message, Part, RUN_CODE, Role, TOOL_SEARCH,
-    Tool, Turn, search, unanswered,
+    Tool, Turn, prompts, search, unanswered,
 };
 
 /// What workers are built from: the blobs, parts that read and write
@@ -64,7 +64,7 @@ impl Toolbox {
         }
         for (id, name, arguments) in tool_calls {
             let Some(tool) = config.tool(name) else {
-                actions.append(&Message::failed(id, format!("no tool is named {name}")))?;
+                actions.append(&Message::failed(id, prompts::no_tool(name)))?;
                 continue;
             };
             let named = config
@@ -122,8 +122,7 @@ impl Toolbox {
         let tenant = &run.owner.tenant;
         for (id, _, arguments) in scripts {
             let Some(code) = arguments["code"].as_str() else {
-                let missing = format!("{RUN_CODE} takes code, a string");
-                actions.append(&Message::failed(id, missing))?;
+                actions.append(&Message::failed(id, prompts::NO_CODE))?;
                 continue;
             };
             let asked = |closed: &&Closed| {
@@ -146,9 +145,7 @@ impl Toolbox {
             let ran = tokio::task::spawn_blocking(move || code::run(script)).await;
             let ran = ran.unwrap_or_else(|stopped| code::Ran {
                 asked: Vec::new(),
-                end: code::End::Failed(format!(
-                    "Script failed.\nThe interpreter stopped: {stopped}"
-                )),
+                end: code::End::Failed(prompts::stopped(&stopped.to_string())),
             });
             let nodes = (Some(node.id.clone()), node.parent.clone());
             if let Some(result) = code::act(actions, config, turn, id, nodes, &answered, ran)? {
@@ -235,10 +232,6 @@ pub fn check(tool: &Tool, arguments: &Value) -> Result<(), String> {
         .collect();
     match wrong.is_empty() {
         true => Ok(()),
-        false => Err(format!(
-            "{}'s arguments are wrong: {}",
-            tool.name,
-            wrong.join("; ")
-        )),
+        false => Err(prompts::wrong_arguments(&tool.name, &wrong)),
     }
 }

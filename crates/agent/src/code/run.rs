@@ -10,7 +10,8 @@ use psychoscript::{
 };
 use serde_json::Value;
 
-use super::{CodeMode, TOOL_SEARCH};
+use super::CodeMode;
+use crate::{TOOL_SEARCH, prompts};
 
 /// A script, and what it runs with.
 pub struct Script {
@@ -123,7 +124,10 @@ pub fn run(script: Script) -> Ran {
     }
     let end = match ended {
         Some(Ok(outcome)) => end(&outcome, limits.max_output),
-        Some(Err(interrupted)) => End::Failed(format!("Script failed.\n{interrupted:?}")),
+        Some(Err(interrupted)) => {
+            let interrupted = Err(format!("{interrupted:?}"));
+            End::Failed(prompts::script_ended(&[], interrupted, None))
+        }
         None => End::Waits,
     };
     let asked = std::mem::take(&mut lock(&state).asked);
@@ -165,8 +169,7 @@ fn tools(
         }
         if !paths.contains(&path) {
             let named = format!("tools.{}", path.join("."));
-            let missing = format!("There is no tool {named}. Find tools with tools.{TOOL_SEARCH}.");
-            return Failure::missing(missing).into();
+            return Failure::missing(prompts::no_script_tool(&named)).into();
         }
         let (state, check) = (state.clone(), check.clone());
         HostFunction::new_async(move |args, _| {
@@ -177,10 +180,7 @@ fn tools(
                 let mut shared = lock(&state);
                 let n = shared.asked.len() + 1;
                 if n as u64 > max {
-                    return Err(format!(
-                        "A script makes at most {max} tool calls. Make fewer, or split the work \
-                         over several scripts."
-                    ));
+                    return Err(prompts::too_many_calls(max));
                 }
                 let (path, input) = (path.clone(), input.clone());
                 shared.asked.push(Asked { n, path, input });
@@ -208,35 +208,22 @@ fn tools(
     Namespace::new(keys, resolve)
 }
 
-/// What a script that ended with `outcome` says: what it printed, then
-/// what it returned, or why it failed.
+/// What a script that ended with `outcome` says.
 fn end(outcome: &Outcome, max_output: u64) -> End {
-    let printed = outcome.log_lines().join("\n");
-    let printed = match printed.is_empty() {
-        true => String::new(),
-        false => format!("\nPrinted:\n{printed}"),
-    };
-    let cut = match outcome.truncated {
-        true => format!("\n[Cut at {max_output} bytes. Print and return less.]"),
-        false => String::new(),
-    };
+    let printed = outcome.log_lines();
+    let cut = outcome.truncated.then_some(max_output);
     match outcome.json() {
-        Ok(Value::Null) if printed.is_empty() => End::Finished(format!(
-            "Script finished. It printed and returned nothing.{cut}"
-        )),
-        Ok(Value::Null) => End::Finished(format!("Script finished.{printed}{cut}")),
         Ok(returned) => {
             let returned = match returned {
-                Value::String(text) => text,
-                value => value.to_string(),
+                Value::Null => None,
+                Value::String(text) => Some(text),
+                value => Some(value.to_string()),
             };
-            End::Finished(format!(
-                "Script finished.{printed}\nReturned:\n{returned}{cut}"
-            ))
+            End::Finished(prompts::script_ended(&printed, Ok(returned), cut))
         }
         Err(failed) => {
-            let message = failed.message_lossy();
-            End::Failed(format!("Script failed.\n{message}{printed}{cut}"))
+            let failed = Err(failed.message_lossy());
+            End::Failed(prompts::script_ended(&printed, failed, cut))
         }
     }
 }

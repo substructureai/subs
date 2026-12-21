@@ -82,6 +82,30 @@ async fn a_deferred_tool_is_found_and_called_the_same_way_on_openai() {
     assert_eq!(*results[2], Message::failed("t3", "no tool is named omega"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_for_a_servers_name_finds_its_tools() {
+    let search = tool_use(0, "t1", TOOL_SEARCH, json!({"query": "tools"}));
+    let provider = serve(vec![asks(&[search]), answer("Done.")]).await;
+    let opus = "claude-opus-5-5";
+    let names = ["alpha", "beta"];
+    let catalog = catalog(&provider.url, Provider::Anthropic, opus, &names).await;
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), catalog);
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let path = path(&host, SESSION).await;
+    let found = path.iter().find(|m| m.role == Role::Tool).unwrap();
+    let Part::Text { text, .. } = &found.content[0] else {
+        panic!("{found:?}");
+    };
+    assert!(
+        text.contains(r#""name":"alpha""#) && text.contains(r#""name":"beta""#),
+        "{text}"
+    );
+}
+
 /// Offers its own search, `find_tools`, of the tools its agent defers,
 /// which it answers itself, and runs what it finds with `call_tool`.
 struct OwnSearch(Toolbox);

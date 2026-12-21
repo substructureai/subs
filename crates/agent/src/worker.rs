@@ -9,8 +9,8 @@ use crate::mcp::mcp_tools;
 use crate::rules::{reads_attachment, tool_result};
 use crate::{
     Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Role, SUMMARISE, TOOLS_LIST, Tool,
-    Toolbox, Turn, call_tool, command, compacted, fold, path, read_attachment, subagent_tool,
-    tool_search, unanswered, user,
+    Toolbox, Turn, call_tool, command, compacted, fold, path, prompts, read_attachment,
+    subagent_tool, tool_search, unanswered, user,
 };
 
 /// Why a request on a path with no config fails.
@@ -28,10 +28,6 @@ const TOOLED: [&str; 8] = [
     "subagents",
     "max_depth",
 ];
-
-/// What the summary of a path cut short by an overflow says of the rest.
-const LEFT_OUT: &str = "It leaves out the last steps, which made the conversation too long \
-    for the model.";
 
 /// The default worker. Each decision runs with the config of its branch's
 /// path. A request with a `config`, as its entry made it, appends it as a
@@ -209,8 +205,7 @@ impl Worker {
         };
         if !turn.model_asked() && !turn.compacted() {
             for id in &turn.unanswered {
-                let ended = "The request ended before this call did.";
-                actions.append(&Message::failed(id, ended))?;
+                actions.append(&Message::failed(id, prompts::REQUEST_ENDED))?;
             }
             match user(request) {
                 Ok(Some(message)) => actions.append(&attach(message).await?)?,
@@ -230,10 +225,8 @@ impl Worker {
                 }
                 (Some(Err(reason)), ..) | (_, Some(Err(reason)), _) => actions.fail(reason),
                 (_, Some(Ok(summary)), _) => {
-                    let mut summary = format!("The conversation so far, in summary:\n\n{summary}");
-                    if closed.call.from != turn.branch.tip {
-                        summary = format!("{summary}\n\n{LEFT_OUT}");
-                    }
+                    let cut = closed.call.from != turn.branch.tip;
+                    let summary = prompts::summary(&summary, cut);
                     let path = path(&turn.nodes)?;
                     let (summary, last) = compacted(Message::user(summary), &path);
                     let summary = self
@@ -329,7 +322,7 @@ fn update(config: &Config, listed: &[&Closed]) -> Result<(Value, Config), String
     offered.sort_tools();
     offered.servers = match about.is_empty() {
         true => String::new(),
-        false => format!("MCP servers:\n{}", about.join("\n")),
+        false => prompts::servers(&about),
     };
     let update = json!({
         "tools": offered.tools,

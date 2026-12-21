@@ -3,22 +3,21 @@ use substructure_host::{Blob, Blobs};
 
 use crate::blob::{essence, stored};
 use crate::error::say;
-use crate::{FILES, Part, Tool};
+use crate::{FILES, Part, Tool, prompts};
 
 /// The tool that reads lines of a text file only named in a message, run
 /// by the `files` executor. It reads `start_line` to `end_line`, from 1.
 pub fn read_attachment() -> Tool {
-    let description = "Read lines of an attached text file that is named but not shown.";
     let schema = json!({
         "type": "object",
         "properties": {
-            "blob": {"type": "string", "description": "The file's blob hash."},
+            "blob": {"type": "string", "description": prompts::READ_ATTACHMENT_BLOB},
             "start_line": {"type": "integer", "minimum": 1},
             "end_line": {"type": "integer", "minimum": 1},
         },
         "required": ["blob"],
     });
-    Tool::new("read_attachment", description, schema, FILES)
+    Tool::new("read_attachment", prompts::READ_ATTACHMENT, schema, FILES)
 }
 
 /// A file in a message, and its bytes as stored.

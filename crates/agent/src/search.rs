@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::{Config, Message, Tool};
+use crate::{Config, Message, Tool, prompts};
 
 /// The tool that searches deferred tools, and its kind. The worker answers
 /// it itself.
@@ -16,28 +16,25 @@ const FOUND: usize = 5;
 
 /// The tool that finds deferred tools.
 pub fn tool_search() -> Tool {
-    let description = "Search for more tools by words in their names and descriptions. \
-        Call the tools found with call_tool.";
     let schema = json!({
         "type": "object",
-        "properties": {"query": {"type": "string", "description": "Words to look for."}},
+        "properties": {"query": {"type": "string", "description": prompts::TOOL_SEARCH_QUERY}},
         "required": ["query"],
     });
-    Tool::new(TOOL_SEARCH, description, schema, TOOL_SEARCH)
+    Tool::new(TOOL_SEARCH, prompts::TOOL_SEARCH, schema, TOOL_SEARCH)
 }
 
 /// The tool that calls another by name.
 pub fn call_tool() -> Tool {
-    let description = "Call a tool that a search found, which is not offered as a tool.";
     let schema = json!({
         "type": "object",
         "properties": {
-            "name": {"type": "string", "description": "The tool's name."},
-            "arguments": {"type": "object", "description": "Its input, as its schema says."},
+            "name": {"type": "string", "description": prompts::CALL_TOOL_NAME},
+            "arguments": {"type": "object", "description": prompts::CALL_TOOL_ARGUMENTS},
         },
         "required": ["name", "arguments"],
     });
-    Tool::new(CALL_TOOL, description, schema, CALL_TOOL)
+    Tool::new(CALL_TOOL, prompts::CALL_TOOL, schema, CALL_TOOL)
 }
 
 /// The result of `tool_search` call `id` with `arguments`: the best 5
@@ -48,18 +45,19 @@ pub fn search(id: &str, arguments: &Value, config: &Config) -> Message {
     let found = best(query, config.deferred.iter(), FOUND);
     let lines: Vec<String> = found.iter().map(|tool| tool.seen().to_string()).collect();
     if lines.is_empty() {
-        return Message::tool(id, "No tool matches.");
+        return Message::tool(id, prompts::NO_TOOL_MATCHES);
     }
-    Message::tool(id, format!("Found tools:\n{}", lines.join("\n")))
+    Message::tool(id, prompts::found_tools(&lines))
 }
 
-/// The `most` of `tools` with the most of `query`'s words in their name or
-/// description, ignoring case, and of those the first.
+/// The `most` of `tools` with the most of `query`'s words in their name,
+/// server's name or description, ignoring case, and of those the first.
 pub fn best<'a>(query: &str, tools: impl Iterator<Item = &'a Tool>, most: usize) -> Vec<&'a Tool> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut scored: Vec<(usize, &Tool)> = tools
         .filter_map(|tool| {
-            let text = format!("{} {}", tool.name, tool.description).to_lowercase();
+            let server = tool.server.as_deref().unwrap_or_default();
+            let text = format!("{} {server} {}", tool.name, tool.description).to_lowercase();
             let score = words.iter().filter(|word| text.contains(*word)).count();
             (score > 0).then_some((score, tool))
         })

@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::background;
 use crate::error::say;
-use crate::{CALL_TOOL, Config, DEFAULT, MODEL, Message, ModelCall, Subagent, Tool, Turn};
+use crate::{Config, DEFAULT, MODEL, Message, ModelCall, Subagent, Tool, Turn, prompts};
 
 /// A decision's actions for its request. Each call is made from the
 /// branch's tip, as the appends before it move it.
@@ -163,11 +163,9 @@ impl Actions {
                 self.run_tool(tool, id, input);
                 return Ok(());
             }
-            Some(_) => format!("{CALL_TOOL} takes {name}'s arguments as an object"),
-            None if config.tool(name).is_some() => {
-                format!("call {name} directly, not with {CALL_TOOL}")
-            }
-            None => format!("no tool is named {name}"),
+            Some(_) => prompts::not_an_object(name),
+            None if config.tool(name).is_some() => prompts::call_directly(name),
+            None => prompts::no_tool(name),
         };
         self.append(&Message::failed(id, failed))
     }
@@ -225,9 +223,8 @@ impl Actions {
         if arguments["background"] == true {
             body["background"] = json!(true);
             self.make(call, handle.clone(), BRANCH, body, None);
-            let name = subagent.map_or("A copy of you", |subagent| &subagent.name);
-            let working = format!("{name} is working as {handle}.");
-            return self.append(&Message::tool(id, working));
+            let name = subagent.map_or(prompts::A_COPY, |subagent| &subagent.name);
+            return self.append(&Message::tool(id, prompts::working_as(name, &handle.0)));
         }
         body["tool_call_id"] = json!(id);
         self.make(call, handle, BRANCH, body, self.tip.clone());

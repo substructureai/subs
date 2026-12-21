@@ -54,6 +54,7 @@ mod model;
 mod openai;
 mod output;
 mod profile;
+mod prompts;
 mod remote;
 mod render;
 mod reply;
@@ -74,7 +75,7 @@ pub use catalog::{
     RemoteWorker, Secret, SecretSource,
 };
 pub use code::{CodeMode, RUN_CODE};
-pub use compact::{SUMMARISE, compacted};
+pub use compact::compacted;
 pub use config::{CLIENT, Config, INTERRUPT, fold};
 pub use connections::Connections;
 pub use entry::{DEFAULT, enter, expand};
@@ -86,6 +87,7 @@ pub use message::{Message, Part, Role};
 pub use model::{CONTEXT_OVERFLOW, MODEL, ModelExecutor};
 pub use output::close_with_parts;
 pub use profile::{Input, Price, Profile};
+pub use prompts::SUMMARISE;
 pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use search::{CALL_TOOL, TOOL_SEARCH, best, call_tool, search, tool_search};

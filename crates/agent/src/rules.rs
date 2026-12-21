@@ -1,7 +1,7 @@
 use serde_json::json;
 use substructure::{Action, Node, NodeId, Outcome};
 
-use crate::{Closed, Config, FILES, File, Input, Kind, Message, Part};
+use crate::{Closed, Config, FILES, File, Input, Kind, Message, Part, prompts};
 
 /// The most lines one `read_attachment` reads.
 const LINES: u64 = 2000;
@@ -37,19 +37,10 @@ impl Config {
     /// The text that names `file`, not shown, and says how to read it if
     /// it is text and `read_attachment` is offered.
     pub fn name(&self, file: &File) -> String {
-        let size = file.bytes.len();
-        let name = file
-            .name
-            .map_or("A file".into(), |name| format!("File {name}"));
-        let (mime, hash) = (file.mime, file.hash);
-        let text = Kind::of(mime) == Some(Kind::Text) && self.tool("read_attachment").is_some();
-        match size {
-            0 => format!("{name} ({mime}) is empty."),
-            _ if text => format!(
-                "{name} ({mime}, {size} bytes) is not shown. Read it with read_attachment, blob {hash}."
-            ),
-            _ => format!("{name} ({mime}, {size} bytes) is not shown."),
-        }
+        let text =
+            Kind::of(file.mime) == Some(Kind::Text) && self.tool("read_attachment").is_some();
+        let hash = text.then_some(file.hash);
+        prompts::not_shown(file.name, file.mime, file.bytes.len(), hash)
     }
 
     /// None to show `file` whole; otherwise the text that names it.
@@ -105,8 +96,9 @@ pub fn tool_result(closed: &Closed) -> Option<Message> {
         let line = |key: &str| range[key].as_u64().unwrap_or_default();
         let (from, to, total) = (line("from"), line("to"), line("total"));
         if (from, to) != (1, total) {
-            let lines = format!("[lines {from}-{to} of {total}]");
-            result.content.push(Part::text(lines));
+            result
+                .content
+                .push(Part::text(prompts::lines_read(from, to, total)));
         }
     }
     Some(result)

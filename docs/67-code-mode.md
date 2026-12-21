@@ -22,7 +22,7 @@ declares the tools in TypeScript:
 
 ```ts
 declare const tools: {
-  // Finds tools by words in their names and descriptions, or by exact names.
+  // Finds tools by words in their names, servers and descriptions, or by exact names.
   tool_search(input: { query: string }): Promise<string>;
   // The time now in a time zone.
   get_time(input: { timezone: string; }): Promise<unknown>;
@@ -77,7 +77,8 @@ Printed:
 ## Finding tools
 
 `tools.tool_search({query})` answers with declarations, as text. It finds the
-5 tools with the most of the query's words. A query of exact names, such as
+5 tools with the most of the query's words in their name, their server's name
+or their description. A query of exact names, such as
 `"github.get_issue, get_time"`, gives just those. The model prints the answer,
 and calls the tools in its next script.
 

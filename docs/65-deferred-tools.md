@@ -18,8 +18,9 @@ defer = true
 The model gets two tools instead:
 
 - `tool_search` takes `{query}`. It finds the 5 deferred tools with the most of
-  the query's words in their name or description, and gives each one's name,
-  description and schema.
+  the query's words in their name, their server's name or their description,
+  and gives each one's name, description and schema. So `github` finds the
+  `github` server's tools.
 - `call_tool` takes `{name, arguments}`, and runs a deferred tool.
 
 It works the same on every provider and model. No provider's own tool search is
@@ -47,5 +48,6 @@ named tool's schema first.
 
 ## Known limits
 
-The search matches words in names and descriptions, not argument names. A
+The search matches words in names, server names and descriptions, not argument
+names. A
 worker can offer its own search, such as one by embeddings, under its own name.

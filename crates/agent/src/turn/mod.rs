@@ -10,7 +10,7 @@ use substructure::{
 use substructure_host::Run;
 
 use crate::error::say;
-use crate::{CONTEXT_OVERFLOW, INTERRUPT, MODEL, Message, Part, Role, Usage};
+use crate::{CONTEXT_OVERFLOW, INTERRUPT, MODEL, Message, Part, Role, Usage, prompts};
 
 /// What a decision is about: its branch, its request, and the calls under
 /// the request that closed in the decision's range.
@@ -233,8 +233,8 @@ impl Closed {
     pub fn heard(&self) -> Message {
         let handle = &self.call.branch;
         let text = match self.outcome {
-            Outcome::Ok => format!("{handle} answered: {}", said(&self.result)),
-            _ => format!("{handle} failed: {}", self.reason()),
+            Outcome::Ok => prompts::answered(&handle.0, &said(&self.result)),
+            _ => prompts::failed(&handle.0, &self.reason()),
         };
         Message {
             call_id: Some(self.call.id.0.clone()),

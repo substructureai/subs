@@ -1,10 +1,5 @@
 use crate::{Message, Part, Role};
 
-/// What the default worker asks a summary for.
-pub const SUMMARISE: &str = "Summarise this conversation so far, so that the work can go on \
-    from your summary alone. Give the current goal, the decisions made, the state of the work, \
-    the files and attachments that matter by name, and what comes next. Write only the summary.";
-
 /// The messages a branch whose `path` is summarised in `summary` starts
 /// again from: `summary` with every file on `path` after it, once, as it
 /// was, text kept in a blob as a `text/plain` file; and a copy of the
