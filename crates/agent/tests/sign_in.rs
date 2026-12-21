@@ -509,6 +509,26 @@ async fn a_link_that_was_changed_or_names_another_server_and_a_callback_from_ano
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_sign_in_is_shown_until_one_succeeds_and_leaves_a_working_one_alone() {
+    let server = SignInServer::serve(false).await;
+    let subs = Subs::of(server.mcp(), None).await;
+
+    subs.signs_in(&owner(), "error=access_denied").await;
+    let denied = subs.github().await;
+    subs.sign_in().await;
+    let signed_in = subs.github().await;
+    subs.signs_in(&owner(), "error=access_denied").await;
+    let denied_again = subs.github().await;
+
+    assert_eq!(denied["failed_sign_in"]["error"], "access_denied");
+    assert!(denied["failed_sign_in"]["at"].as_u64().is_some());
+    assert_eq!(denied.get("connected_at"), None);
+    assert_eq!(signed_in.get("failed_sign_in"), None);
+    assert_eq!(denied_again["failed_sign_in"]["error"], "access_denied");
+    assert_eq!(denied_again["connected_at"], signed_in["connected_at"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn subs_signs_in_as_the_configured_app_else_by_its_metadata_document_else_registers() {
     let server = SignInServer::serve(true).await;
     let app = McpServer {

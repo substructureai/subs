@@ -342,12 +342,8 @@ impl Config {
     /// `api_key` and `token_key`, read from `env` or their files; refused
     /// if one can't be, or `token_key` is not 32 bytes in base64.
     pub fn keys(&self, env: impl Fn(&str) -> Option<String>) -> Result<Keys> {
-        let read = |field: &str, source: &Option<SecretSource>| {
-            let key = source.as_ref().map(|source| self.secret(source, &env));
-            key.transpose().map_err(|why| anyhow!("the {field} {why}"))
-        };
-        let api_key = read("api_key", &self.api_key)?.map(Secret);
-        let token_key = read("token_key", &self.token_key)?;
+        let api_key = self.api_key(&env)?;
+        let token_key = self.key("token_key", &self.token_key, &env)?;
         let token_key = token_key.map(|key| {
             let key = STANDARD
                 .decode(key)
@@ -386,6 +382,21 @@ impl Config {
             headers.insert("authorization".into(), format!("Bearer {token}"));
         }
         Ok(Headers(headers))
+    }
+
+    /// `api_key`, read from `env` or its file; refused if it can't be.
+    pub fn api_key(&self, env: impl Fn(&str) -> Option<String>) -> Result<Option<Secret>> {
+        Ok(self.key("api_key", &self.api_key, env)?.map(Secret))
+    }
+
+    fn key(
+        &self,
+        field: &str,
+        source: &Option<SecretSource>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<String>> {
+        let key = source.as_ref().map(|source| self.secret(source, &env));
+        key.transpose().map_err(|why| anyhow!("the {field} {why}"))
     }
 
     /// The secret `source` names, from `env` or its file, beside this one

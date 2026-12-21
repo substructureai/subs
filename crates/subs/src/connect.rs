@@ -1,98 +1,77 @@
-use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use axum::Router;
-use axum::extract::{Query, State};
-use axum::routing::get;
-use serde::Deserialize;
-use substructure_agent::{Catalog, Connections, SignIns};
-use substructure_host::{Owner, SqliteTokens};
-use tokio::net::TcpListener;
-use tokio::sync::mpsc::{Sender, channel};
-use url::Url;
+use serde_json::{Map, Value};
 
-use crate::{Config, Keys, LOCAL};
+use crate::Config;
 
-/// Signs owner `owner` in to server `name` through a callback on this
-/// machine, once the person opens the link `show` is given, and keeps the
-/// tokens in `config`'s database, sealed with the token key. Says who it
-/// signed in as.
+/// How often it asks whether the sign-in is done.
+const POLL: Duration = Duration::from_secs(1);
+
+/// Signs owner `owner` in to server `name` through the subs at the
+/// config's `public_url`, with its `api_key` from `env`, once the person
+/// opens the link `show` is given. Reads nothing else of the config. Says
+/// who it signed in as, or why it could not.
 pub async fn connect(
     config: &Config,
-    catalog: Arc<dyn Catalog>,
-    keys: Keys,
+    env: impl Fn(&str) -> Option<String>,
     owner: &str,
     name: &str,
     show: impl FnOnce(&str),
 ) -> Result<String> {
-    let key = keys
-        .token_key
-        .ok_or_else(|| anyhow!("subs connect needs the config's token_key"))?;
-    let owner = Owner {
-        tenant: LOCAL.into(),
-        id: owner.into(),
-    };
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let url = Url::parse(&format!("http://{}", listener.local_addr()?))?;
-    let tokens = Arc::new(SqliteTokens::open(&config.database, &key)?);
-    let done = url.join("done")?;
-    let sign_ins = SignIns::new(catalog.clone(), tokens, &key, url, Some(done));
-    let sign_ins = Arc::new(sign_ins);
-    let connections = Connections::new(catalog, config.max_blob, Some(sign_ins.clone()))?;
+    let url = config.public_url.as_ref().ok_or_else(|| {
+        anyhow!("subs connect needs the config's public_url, where it signs in through subs")
+    })?;
+    let api_key = config.api_key(env)?;
+    let mut url = url.clone();
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.pop_if_empty().push("connections");
+    }
+    url.query_pairs_mut().append_pair("owner", owner);
+    let client = reqwest::Client::new();
     let connection = async || {
-        let mut connections = connections
-            .of(&owner)
-            .await
-            .map_err(|error| anyhow!(error))?;
+        let asked = client.get(url.clone());
+        let asked = match &api_key {
+            Some(key) => asked.bearer_auth(&key.0),
+            None => asked,
+        };
+        let answer = asked.send().await?;
+        let status = answer.status();
+        if !status.is_success() {
+            let said = answer.text().await.unwrap_or_default();
+            bail!("subs at {url} answered {status}: {said}");
+        }
+        let mut connections: Map<String, Value> = answer.json().await?;
         connections
             .remove(name)
             .ok_or_else(|| anyhow!("no mcp server is named {name}"))
     };
     let before = connection().await?;
-    if before["auth"] != "oauth" {
-        bail!("server {name} takes no sign-in");
-    }
-    let (finished, mut finish) = channel(1);
-    let app = Router::new().route("/done", get(back)).with_state(finished);
-    let app = app.merge(sign_ins.router());
-    let served = tokio::spawn(async move { axum::serve(listener, app).await });
-    show(&sign_ins.link(&owner, name));
-    let back = finish.recv().await;
-    served.abort();
-    let Some(Back { server, error }) = back else {
-        bail!("stopped before the sign-in finished");
+    let link = match (&before["auth"], before["connect"].as_str()) {
+        (auth, Some(link)) if auth == "oauth" => link,
+        _ => bail!("server {name} takes no sign-in"),
     };
-    if let Some(error) = error {
-        bail!("could not sign in to {server}: {error}");
+    show(link);
+    loop {
+        tokio::time::sleep(POLL).await;
+        let connection = connection().await?;
+        if connection.get("connected_at") == before.get("connected_at") {
+            let failed = connection.get("failed_sign_in");
+            if let Some(failed) =
+                failed.filter(|failed| failed["at"] != before["failed_sign_in"]["at"])
+            {
+                let error = failed["error"].as_str().unwrap_or_default();
+                bail!("could not sign in to {name}: {error}");
+            }
+            continue;
+        }
+        let account = &connection["account"];
+        let who = ["email", "name", "id"]
+            .iter()
+            .find_map(|field| account[field].as_str());
+        return Ok(match who {
+            Some(who) => format!("Signed in to {name} as {who}."),
+            None => format!("Signed in to {name}."),
+        });
     }
-    let connection = connection().await?;
-    let account = &connection["account"];
-    let who = ["email", "name", "id"]
-        .iter()
-        .find_map(|field| account[field].as_str());
-    let connected = connection.get("connected_at");
-    match (
-        connected.is_some() && connected != before.get("connected_at"),
-        who,
-    ) {
-        (false, _) => bail!("could not sign in to {name}"),
-        (true, Some(who)) => Ok(format!("Signed in to {name} as {who}.")),
-        (true, None) => Ok(format!("Signed in to {name}.")),
-    }
-}
-
-#[derive(Deserialize)]
-struct Back {
-    server: String,
-    error: Option<String>,
-}
-
-/// Where the callback sends the person: says how it went, and ends it.
-async fn back(State(finished): State<Sender<Back>>, Query(back): Query<Back>) -> String {
-    let said = match &back.error {
-        None => format!("Signed in to {}. You can close this page.", back.server),
-        Some(error) => format!("Could not sign in to {}: {error}.", back.server),
-    };
-    let _ = finished.try_send(back);
-    said
 }

@@ -79,13 +79,23 @@ struct Started {
 }
 
 /// What an owner's connection to a server keeps: the app subs registered
-/// for it, which outlasts its sign-ins, and its sign-in.
+/// for it, which outlasts its sign-ins, its sign-in, and why the last
+/// attempt to sign in failed, until one succeeds.
 #[derive(Default, Serialize, Deserialize)]
 struct Connection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     registered: Option<App>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     login: Option<Login>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_sign_in: Option<FailedSignIn>,
+}
+
+/// Why an attempt to sign in failed, as the callback was told, and when.
+#[derive(Serialize, Deserialize)]
+struct FailedSignIn {
+    error: String,
+    at: u64,
 }
 
 /// What a sign-in gave, as kept: the app it signed in as, if subs
@@ -212,14 +222,17 @@ impl SignIns {
 
     /// What `owner`'s connection to `server`, which uses OAuth, shows: the
     /// link, and once it signs in, what [`Login`] keeps but the tokens, the
-    /// scopes granted, whether it can be refreshed, and until when.
+    /// scopes granted, whether it can be refreshed, and until when; and
+    /// why the last attempt to sign in failed, until one succeeds.
     pub async fn shown(&self, owner: &Owner, server: &str) -> Map<String, Value> {
         let mut shown = Map::from_iter([("connect".into(), json!(self.link(owner, server)))]);
         match read(&*self.tokens, owner, server).await {
-            Ok(Connection {
-                login: Some(login), ..
-            }) => shown.extend(login.shown()),
-            Ok(_) => {}
+            Ok(connection) => {
+                shown.extend(connection.login.iter().flat_map(Login::shown));
+                let failed = connection.failed_sign_in.as_ref();
+                let failed = failed.and_then(|failed| serde_json::to_value(failed).ok());
+                shown.extend(failed.map(|failed| ("failed_sign_in".into(), failed)));
+            }
             Err(error) => {
                 let tenant = &owner.tenant;
                 tracing::warn!(%error, tenant, server, "could not read a login");
@@ -597,14 +610,23 @@ impl SignIns {
             })
             .await
         };
+        let failed = async |error: String| {
+            self.change(&owner, &server, |connection| {
+                let at = Time::now().0;
+                let error = error.clone();
+                connection.failed_sign_in = Some(FailedSignIn { error, at });
+            })
+            .await;
+            Ok((server.clone(), Some(error)))
+        };
         let code = match (callback.error, callback.code) {
             (Some(error), _) => {
                 if error == "unauthorized_client" {
                     register_again().await;
                 }
-                return Ok((server, Some(error)));
+                return failed(error).await;
             }
-            (None, None) => return Ok((server, Some("invalid_request".into()))),
+            (None, None) => return failed("invalid_request".into()).await,
             (None, Some(code)) => code,
         };
         let issuer = callback.iss.as_deref();
@@ -613,7 +635,7 @@ impl SignIns {
             let tenant = &owner.tenant;
             tracing::warn!(%error, tenant, server, "a sign-in failed");
             register_again().await;
-            return Ok((server, Some("sign_in_failed".into())));
+            return failed("sign_in_failed".into()).await;
         }
         Ok((server, None))
     }
@@ -880,7 +902,10 @@ impl CredentialStore for Kept {
         let (owner, server) = (&self.owner, &self.server);
         let mut connection = read(&*self.tokens, owner, server).await.map_err(internal)?;
         match self.refreshes {
-            None => connection.login = Some(Login::new(credentials, self.registered.clone())),
+            None => {
+                connection.login = Some(Login::new(credentials, self.registered.clone()));
+                connection.failed_sign_in = None;
+            }
             Some(connected_at) => {
                 let login = connection.login.as_mut();
                 let Some(login) = login.filter(|login| login.connected_at == connected_at) else {
@@ -930,6 +955,7 @@ async fn write(
         Connection {
             registered: None,
             login: None,
+            failed_sign_in: None,
         } => tokens.delete(owner, server).await,
         connection => {
             tokens

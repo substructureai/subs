@@ -34,13 +34,14 @@ server's [Protected Resource Metadata](https://datatracker.ietf.org/doc/html/rfc
 
 ## Signing in
 
-From a terminal, on the machine that runs subs:
+From a terminal, with the config subs runs and its API key set:
 
 ```sh
 subs connect sentry --owner u1
 ```
 
-It prints a link, opens the browser, and says who signed in.
+It asks the subs at `public_url` for the link, opens the browser, and says who
+signed in, or why the sign-in failed.
 
 From an app, read the owner's connections. Each server that takes a sign-in has
 a `connect` link, new each time:
@@ -91,6 +92,14 @@ keeps an `error` until the owner signs in again:
 
 A refresh that fails for another reason, such as a timeout, is tried again next
 time.
+
+An attempt to sign in that fails, such as when the person says no, is kept as
+`failed_sign_in`, until a sign-in succeeds. A sign-in that already works is
+kept as it is.
+
+```json
+"failed_sign_in": {"error": "access_denied", "at": 1797771698000}
+```
 
 When a server says a tool needs more scopes, they join `scopes_wanted`, and the
 next sign-in asks for them.

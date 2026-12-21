@@ -14,7 +14,7 @@ at the same version.
 - Add the `substructure` crate, the v2 actor layer: history, branches, calls, decisions and the log, kept in a `Store` the host implements. `MemoryStore` and a store test kit ship with it.
 - Add the `substructure-host` crate. It runs `substructure` actors and keeps them in one SQLite file.
 - Add the `substructure-agent` crate. It runs AI agents as `substructure` actors: turns, tools, MCP servers, subagents, compaction and workers.
-- Owners can sign in to MCP servers that use OAuth. Add `subs connect` and the `/connections` API.
+- Owners can sign in to MCP servers that use OAuth. Add `subs connect` and the `/connections` API. `subs connect` signs in through the subs at the config's `public_url`, with its `api_key`, so it runs from any machine. A sign-in that fails is kept as the connection's `failed_sign_in`.
 - `subs serve` stops on SIGTERM. It lets requests finish for up to 5 seconds.
 - Add `GET /health`.
 - Add `subs --version`.

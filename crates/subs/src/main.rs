@@ -34,7 +34,8 @@ enum Cli {
         #[arg(long, default_value = "subs.toml")]
         config: PathBuf,
     },
-    /// Sign an owner in to an MCP server, in a browser on this machine.
+    /// Sign an owner in to an MCP server, through the subs at the config's
+    /// public_url.
     Connect {
         /// The server's name in the config file.
         name: String,
@@ -77,12 +78,11 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             let config = Config::read(&config)?;
             let env = |name: &str| std::env::var(name).ok();
-            let (manifest, keys) = (config.manifest(env)?, config.keys(env)?);
             let show = |link: &str| {
                 println!("Open this link to sign in to {name}:\n\n  {link}\n");
                 open(link);
             };
-            let connected = connect(&config, Arc::new(manifest), keys, &owner, &name, show);
+            let connected = connect(&config, env, &owner, &name, show);
             tokio::select! {
                 connected = connected => println!("{}", connected?),
                 _ = stopped() => {}
