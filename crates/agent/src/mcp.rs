@@ -509,11 +509,12 @@ async fn serve<C: StreamableHttpClient + Send + Sync + 'static>(
 pub fn mcp_tools(server: &str, listed: &Value) -> Result<Vec<Tool>, String> {
     let tools = Vec::<rmcp::model::Tool>::deserialize(&listed["tools"]);
     let tools = tools.map_err(|error| format!("server {server}'s tools: {error}"))?;
-    let tools = tools.into_iter().map(|tool| {
+    let tools = tools.into_iter().enumerate().map(|(at, tool)| {
         let description = tool.description.unwrap_or_default();
         let schema = Value::Object((*tool.input_schema).clone());
         Tool {
             server: Some(server.to_owned()),
+            annotations: listed["tools"][at].get("annotations").cloned(),
             ..Tool::new(&tool.name, description, schema, MCP)
         }
     });

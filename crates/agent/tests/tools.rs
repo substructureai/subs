@@ -61,6 +61,27 @@ async fn a_server_offers_all_its_tools_and_a_clash_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_tool_keeps_the_hints_its_server_gave_and_the_model_is_not_sent_them() {
+    let servers = vec![("files", McpServer::new(&mcp::serve().await))];
+    let catalog = catalog("http://127.0.0.1:1/v1", agent("m", &["files"]), servers);
+    let config = read(catalog).await.unwrap();
+
+    let hints: Vec<_> = config
+        .tools
+        .iter()
+        .map(|tool| (tool.name.as_str(), tool.annotations.clone()))
+        .collect();
+    assert_eq!(
+        hints,
+        [("ls", Some(json!({"readOnlyHint": true}))), ("read", None)]
+    );
+    let ls = &config.tools[0];
+    let seen =
+        json!({"name": "ls", "description": "List a directory", "input_schema": ls.input_schema});
+    assert_eq!(ls.seen(), seen);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_system_text_says_what_each_server_is_for() {
     let described = McpServer {
         description: Some("Files.".into()),

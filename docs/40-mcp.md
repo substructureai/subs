@@ -80,6 +80,13 @@ goes on without it.
 | `description` | What the model is told the server is for. |
 | `oauth` | The app subs signs in as, for a server that takes only registered apps. See [Sign-ins](./45-sign-ins.md). |
 
+## Annotations
+
+A tool keeps the `annotations` its server gave, such as `readOnlyHint` and
+`destructiveHint`, in the config. The model is not sent them. A
+[worker](./50-workers.md) reads them, such as to ask a person before a tool
+that changes things runs.
+
 ## Tool results
 
 A tool's result is everything the server sent: text, and images, audio and

@@ -18,6 +18,7 @@ at the same version.
 - `subs serve` stops on SIGTERM. It lets requests finish for up to 5 seconds.
 - Add `GET /health`.
 - Add `subs --version`.
+- An MCP tool keeps its server's `annotations`, such as `destructiveHint`, in the config, for a worker to read. The model is not sent them.
 - Add a Dockerfile, and a container image for each release.
 - Add code mode: with `codemode`, the model has one tool, `run_code`, whose JavaScript calls the other tools. Scripts run in PsychoScript and survive restarts.
 

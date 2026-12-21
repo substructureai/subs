@@ -41,7 +41,7 @@ pub fn sign_in() -> serde_json::Value {
     }]})
 }
 
-/// `ls` and `read`; reading `missing` is an error, reading `all` gives one
+/// `ls`, marked read-only, and `read`; reading `missing` is an error, reading `all` gives one
 /// block of each kind and a resource whose URI ends in `/`, reading `big`
 /// gives `big()`, reading `locked` fails `-32042` with `sign_in()`, and
 /// reading `elsewhere` asks the client to visit a URL, and once answered,
@@ -53,7 +53,7 @@ struct Files {
 
 #[tool_router]
 impl Files {
-    #[tool(description = "List a directory")]
+    #[tool(description = "List a directory", annotations(read_only_hint = true))]
     fn ls(&self, Parameters(Path { path }): Parameters<Path>) -> String {
         format!("{path}/a")
     }

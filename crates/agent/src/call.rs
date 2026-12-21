@@ -33,6 +33,9 @@ pub struct Tool {
     /// The MCP server that offers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// The hints its MCP server gave, such as `destructiveHint`, as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Value>,
 }
 
 fn client() -> String {
@@ -57,6 +60,7 @@ impl Tool {
             input_schema,
             kind: kind.into(),
             server: None,
+            annotations: None,
         }
     }
 }
