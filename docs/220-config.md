@@ -90,6 +90,7 @@ A preset: config defaults, read when a request names it.
 | `cache_ttl` | the provider's | The prompt cache's lifetime: `"5m"`, `"1h"`. |
 | `mcp` | `[]` | MCP servers whose tools it has. |
 | `defer` | `false` | Send no MCP tools; offer [tool search](./65-deferred-tools.md). |
+| `codemode` | `false` | `true`, or its limits: the model gets one tool, `run_code`. See [Code mode](./67-code-mode.md). |
 | `subagents` | `[]` | `{ name, description, agent?, config? }`. See [Subagents](./80-subagents.md). |
 | `worker` | `"default"` | The worker that decides. |
 | `max_inline` | a tenth of the context | The largest text shown inline, in bytes. |

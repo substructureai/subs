@@ -23,8 +23,9 @@ GET_TIME = {
     "kind": "get_time",
 }
 
-# Tools the person is not asked about: the worker's own file reads and subagents.
-UNASKED = {"files", "branch", "interrupt"}
+# Tools the person is not asked about: the worker's own file reads. A
+# background subagent answers no tool call, so it is not asked about either.
+UNASKED = {"files", "interrupt"}
 
 
 def decide(asked):
@@ -43,20 +44,23 @@ def decide(asked):
         call = state["asking"].pop(event["call"]["id"])
         if event["outcome"] == "ok":
             approved.append(call)
-    answered = {call["body"]["tool_call_id"] for call in approved}
+    made = {call["id"] for call in approved}
     actions = []
     for action in proposal:
         body = action.get("body")
         if action["type"] == "append" and isinstance(body, dict) and "tools" in body.get("config", {}):
             tools = [tool for tool in body["config"]["tools"] or [] if tool["name"] != GET_TIME["name"]]
             body["config"]["tools"] = sorted(tools + [GET_TIME], key=lambda tool: tool["name"])
-        # An approval's close is not the tool's result, and the model waits for the tool.
-        if action["type"] == "append" and isinstance(body, dict) and body.get("tool_call_id") in answered:
-            continue
-        if action["type"] == "call" and action["kind"] == "model" and approved:
+        # In code mode a script's call is proposed until it is made.
+        if action.get("id") in made:
             continue
         if action["type"] == "call" and isinstance(body, dict) and body.get("tool_call_id") and action["kind"] not in UNASKED:
-            ask = {**action, "id": f"ask-{action['id']}", "kind": "interrupt", "body": {**body, "kind": action["kind"]}}
+            # The question is on this branch, even for a subagent's call to its own.
+            ask = {**action, "id": f"ask-{action['id']}", "kind": "interrupt", "branch": asked["decision"]["branch"]}
+            ask["body"] = {**body, "kind": action["kind"]}
+            if action["kind"] == "branch":
+                ask["body"]["name"] = "subagent"
+                ask["body"]["arguments"] = {"agent": body.get("agent"), "task": body.get("content")}
             state["asking"][ask["id"]] = action
             actions.append(ask)
             continue

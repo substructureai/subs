@@ -39,6 +39,7 @@ mod attachment;
 mod blob;
 mod call;
 mod catalog;
+mod code;
 mod compact;
 mod config;
 mod connections;
@@ -72,8 +73,9 @@ pub use catalog::{
     Agent, Catalog, Headers, HttpHeader, Llm, Manifest, McpServer, OAuthApp, RemoteExecutor,
     RemoteWorker, Secret, SecretSource,
 };
+pub use code::{CodeMode, RUN_CODE};
 pub use compact::{SUMMARISE, compacted};
-pub use config::{CLIENT, Config, fold};
+pub use config::{CLIENT, Config, INTERRUPT, fold};
 pub use connections::Connections;
 pub use entry::{DEFAULT, enter, expand};
 pub use error::Error;
@@ -86,10 +88,10 @@ pub use output::close_with_parts;
 pub use profile::{Input, Price, Profile};
 pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
-pub use search::{CALL_TOOL, TOOL_SEARCH, call_tool, search, tool_search};
+pub use search::{CALL_TOOL, TOOL_SEARCH, best, call_tool, search, tool_search};
 pub use sign_in::SignIns;
 pub use subagent::{Subagent, subagent_tool};
 pub use toolbox::{Toolbox, check};
-pub use turn::{Actions, Closed, Turn, background, command, nodes, path, said, user};
+pub use turn::{Actions, Closed, Turn, background, command, nodes, path, said, unanswered, user};
 pub use units::size;
 pub use worker::Worker;

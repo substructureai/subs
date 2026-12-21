@@ -46,6 +46,30 @@ fn read_size<E: Error>(text: String) -> Result<u64, E> {
     size.ok_or_else(|| E::custom(format!("{text:?} is not a size, such as \"32MB\"")))
 }
 
+/// A size in bytes, or written as [`size`] reads it.
+pub fn bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    some_size(deserializer)?.ok_or_else(|| D::Error::custom("a size, such as \"32MB\""))
+}
+
+/// A duration in ms, or written as [`duration`] reads it.
+pub fn millis<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Millis {
+        Number(u64),
+        Text(String),
+    }
+    match Millis::deserialize(deserializer)? {
+        Millis::Number(ms) => Ok(ms),
+        Millis::Text(text) => {
+            let millis = number(&text, &MILLIS);
+            millis.ok_or_else(|| {
+                D::Error::custom(format!("{text:?} is not a duration, such as \"30s\""))
+            })
+        }
+    }
+}
+
 /// A duration written as `"500ms"`, `"30s"`, `"10m"` or `"1h"`.
 pub fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     let text = String::deserialize(deserializer)?;

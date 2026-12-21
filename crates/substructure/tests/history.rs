@@ -1,6 +1,6 @@
 mod support;
 
-use substructure::{Action, CallId, Close, Event, NewCall, NodeId, Outcome, Refused};
+use substructure::{Action, CallId, Close, Event, Fork, NewCall, NodeId, Outcome, Refused};
 use support::*;
 
 #[test]
@@ -24,6 +24,28 @@ fn a_branch_is_appended_to_forked_and_reset() {
     let third = NodeId::from("third");
     assert_eq!(path(&session, "main"), vec![first.clone(), third]);
     assert_eq!(path(&session, "fork"), vec![first, second]);
+}
+
+#[test]
+fn a_fork_again_does_nothing_but_one_that_differs_is_refused() {
+    let mut session = session();
+    turn(&mut session, "turn", "main");
+    let first = NodeId::from("first");
+    let forked = vec![append("first"), fork("helper", Some(&first))];
+    decide(&mut session, "main", forked).unwrap();
+
+    let again = act(&mut session, "helper", fork("helper", Some(&first)));
+    assert_eq!(again, Ok(vec![]));
+    let other = Fork {
+        branch: "helper".into(),
+        tip: Some(first.clone()),
+        worker: "other".into(),
+    };
+    let refused = [fork("helper", None), Action::Fork(other)];
+    let refused = refused.map(|fork| act(&mut session, "helper", fork).unwrap_err());
+    let exists = Refused::BranchExists("helper".into());
+    assert_eq!(refused, [exists.clone(), exists]);
+    assert_eq!(path(&session, "helper"), vec![first]);
 }
 
 #[test]

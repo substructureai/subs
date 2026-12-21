@@ -32,6 +32,25 @@ curl localhost:4000/sessions/s1 -H 'content-type: application/json' -d '{
 
 The close's body is the answer. The worker hears it in its next decision.
 
+## Asking before a tool call
+
+An interrupt whose body has a `tool_call_id` asks about that tool call. The
+default worker reads its close this way:
+
+- Closed `ok`, it answers nothing. The worker makes the call itself, and the
+  default worker waits for the call's result.
+- Closed any other way, it is the tool call's result: the call is refused with
+  the close's `message`.
+
+```json
+{"type": "close", "call": "ask-call_01", "outcome": "error", "body": {"message": "Not now."}}
+```
+
+The model reads `Not now.` as the result of `get_time`.
+
+This works in [code mode](./67-code-mode.md) too. A script's calls are in the
+proposal, and a refused one throws in the script.
+
 ## Waiting
 
 - A waiting interrupt costs nothing. It survives a restart, and can wait for

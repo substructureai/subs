@@ -45,7 +45,7 @@ pub fn render(
         stream: true,
         stream_options: json!({"include_usage": true}),
         tools: config
-            .tools
+            .offered()
             .iter()
             .map(|t| {
                 json!({"type": "function", "function": {

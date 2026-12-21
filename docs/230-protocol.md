@@ -64,7 +64,9 @@ decision with why. `state` replaces the branch's; leave it out to keep it.
   `trace`, an outside trace context.
 - `outcome` is `ok`, `error`, `cancelled` or `timed_out`. A failed close's body
   is `{"message", "code"?}`.
-- `fork` with `"tip": null` starts an empty branch.
+- `fork` with `"tip": null` starts an empty branch. A fork of a branch that
+  exists does nothing if the branch is at that tip with that worker, and is
+  refused otherwise.
 
 ### Nodes
 

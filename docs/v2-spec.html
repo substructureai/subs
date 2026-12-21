@@ -286,7 +286,7 @@ a { color: var(--accent); }
   <thead><tr><th>Action</th><th>What it does</th></tr></thead>
   <tbody>
     <tr><td><code>append {id, body}</code></td><td>Add a node at the branch's tip.</td></tr>
-    <tr><td><code>fork {branch, tip, worker}</code></td><td>Start a new branch at a node, or as an empty root. Refused if it exists.</td></tr>
+    <tr><td><code>fork {branch, tip, worker}</code></td><td>Start a new branch at a node, or as an empty root. Refused if it exists, unless it is at that tip with that worker: then it does nothing.</td></tr>
     <tr><td><code>reset {branch, tip}</code></td><td>Point an existing branch at another node.</td></tr>
     <tr><td><code>call {id, kind, branch, from?, trace?, body, deadline?}</code></td><td>Make a call under the current request, and wait for it.</td></tr>
     <tr><td><code>send {id, kind, branch, from?, trace?, body, deadline?}</code></td><td>Make a call that starts its own tree, and don't wait.</td></tr>
@@ -318,7 +318,7 @@ a { color: var(--accent); }
   <li>An id is opaque. It carries no meaning.</li>
   <li>Whoever makes a node or a call picks its id: a client for its send, a worker for its appends and calls. A worker may use a provider's tool-call id.</li>
   <li>Calls and nodes share one id space.</li>
-  <li>Making a node or call whose id exists already, in the store or earlier in this command, does nothing, so retries are safe. A client can retry a send with the same id.</li>
+  <li>Making a node or call whose id exists already, in the store or earlier in this command, does nothing, and so does forking a branch that is already at the fork's tip with its worker, so retries are safe. A client can retry a send with the same id.</li>
   <li>A command asks the store about all the ids it makes at once, with one read.</li>
   <li>The actor makes one kind of id: a decision's. It is a short hash of its position. If a caller has taken it, the actor hashes again until it finds a free one.</li>
   <li>A caller knows its ids in advance, so a decision can append a node and make a call <code>from</code> it.</li>
@@ -1042,14 +1042,15 @@ url = "https://my-app.example/read-file"</code></pre>
 <ul>
   <li>A request with a <code>config</code> lists its servers and appends it; see <a href="#config">A path's config</a>. Then a request with <code>content</code> is a turn, its user message: text, or a list of text and file parts. One with none finishes with its config. Any other request, such as one that is not an object, fails, and nothing is appended.</li>
   <li>A path with no config, a new session's or a fresh subagent's, starts with its request's: a request with neither fails. Every model call renders the path's config.</li>
-  <li>It appends the request and asks the model; appends each tool result as it closes; and follows the model's answer with the tools the model was offered, read from the settings its call names. Whenever the request is left open with nothing in flight but background subagents, such as after the last tool result, the close of another worker's <code>interrupt</code>, or a reset, it first appends the pending background answers, then, if the path ends with the model's answer, waits while a background subagent works or its answer is pending, or else finishes with that answer if it has no tool calls; otherwise it asks the model again from the tip.</li>
+  <li>It appends the request and asks the model; appends each tool result as it closes; and follows the model's answer with the tools the model was offered, read from the settings its call names. Whenever the request is left open with nothing in flight but background subagents, such as after the last tool result or a reset, it first appends the pending background answers, then, if the path ends with the model's answer, waits while a background subagent works or its answer is pending, or else finishes with that answer if it has no tool calls; otherwise, if a tool call of the model's last answer has no result yet, it waits, as another worker makes that call; otherwise it asks the model again from the tip.</li>
   <li>It attaches requests and tool results alike: a file must be stored, and its size is read from the store. It sends a file whole only if it is an image or PDF that the model takes, within the model's <code>max_image</code> or <code>max_pdf</code>, whose first bytes match its type; or text at most <code>max_inline</code>. Never an empty file, which the renderer refuses. Any other file stays in the message with <code>shown: false</code>, and a text part after it names it. The model's own answers are not checked. Nothing counts what a path has shown: a request the provider refuses as too large fails with the provider's reason.</li>
   <li>With a text limit, it offers <code>read_attachment</code>. It clamps each read to at most 2,000 lines in the <code>files</code> call, never in the model's answer, which is stored exactly as it came. The tool result is the lines read, and a text part saying which they are unless they are the whole file. It does not attach a read's result, so its lines are always shown: naming them would only ask for another read.</li>
   <li>It judges a tool result's text, and a background subagent's answer's, by its size, inline or kept, so <code>max_inline</code> alone decides what is named. Text over it is kept in a blob, not shown, named, and read with <code>read_attachment</code>. A user's own text is never named.</li>
   <li>It offers the config's subagents with one <code>subagent</code> tool, on a branch less deep than <code>max_depth</code>, and hears a background subagent's answer when the branch is idle. See <a href="#subagents">Subagents</a>.</li>
   <li>It compacts a branch whose context fills. See <a href="#compaction">Compaction</a>.</li>
   <li>It defers the config's MCP tools if the config says so, and offers <code>tool_search</code> and <code>call_tool</code>; see <a href="#deferred">Deferred tools</a>. It offers a client's own tools; see <a href="#client-tools">Tools run by a client</a>.</li>
-  <li>To come: tool changes on a running branch, skills, code mode, busy branches, retries and fallbacks, all as toolbox parts.</li>
+  <li>In code mode it offers only <code>run_code</code>, and runs its scripts; see <a href="#codemode">Code mode</a>.</li>
+  <li>To come: tool changes on a running branch, skills, busy branches, retries and fallbacks, all as toolbox parts.</li>
 </ul>
 
 <h3 id="subagents">Subagents</h3>
@@ -1079,7 +1080,7 @@ model = "claude-sonnet-5-5"</code></pre>
   <li><b>Depth.</b> A request from outside has depth 0, and a subagent's is its caller's plus 1, carried in its request's body. It is the config's <code>depth</code>: a listed child's first decision appends it with its config, and a copy's first decision appends <code>{"depth": n}</code> when its inherited config has another. After that the config is the only source, and a later request from outside leaves it. A copy has its caller's config, and so its tools and prefix. A subagent called at <code>max_depth</code> starts nothing, and its result fails at once: <code>NAME can't start: the depth limit, N, is reached</code>, with <code>A copy of you</code> as the name of a copy.</li>
   <li><b>Starting one.</b> When the model calls <code>subagent</code>, the worker, in the decision that appends the answer, finds the subagent its <code>agent</code> argument names, or with none, makes a copy, then:
     <ol>
-      <li><code>fork</code>s a branch with a random name, the handle: for a listed one, <code>tip: null</code>, and the worker its config names, set as the call enters; for a copy, its caller's worker, and the parent's last node before the answer, the node the model call was made from, so the child sees what the parent saw and has its config, so it shares its cache prefix;</li>
+      <li><code>fork</code>s a branch named after its call, the handle: for a listed one, <code>tip: null</code>, and the worker its config names, set as the call enters; for a copy, its caller's worker, and the parent's last node before the answer, the node the model call was made from, so the child sees what the parent saw and has its config, so it shares its cache prefix;</li>
       <li><code>call</code>s it with <code>{content, depth, agent?, config?}</code>, <code>content</code> the task, <code>depth</code> one below the config's, and the subagent's <code>agent</code> and <code>config</code>; a copy's carries neither, as its caller's config is on its path. A blocking call is made from the answer and carries <code>tool_call_id</code>, as every tool call does. A background call's body has <code>background: true</code>, with no <code>tool_call_id</code>, and it is made from no node, so a compaction's reset does not cancel it. A call is a background subagent's if and only if it is a <code>branch</code> call whose body says <code>background: true</code>.</li>
     </ol>
     Several in one answer run at once.
@@ -1125,16 +1126,29 @@ compaction = { llm = "claude", model = "claude-haiku-5-5" }</code></pre>
   <li>The branch waits while it is open, like any call in flight. Cancelling the request cancels it.</li>
   <li>Its body is the question and its close body is the answer. Their shape is up to the worker and its clients.</li>
   <li>Approvals and questions are built by custom workers. A remote worker can turn a tool call in the default worker's proposal into an interrupt.</li>
-  <li>The default worker never opens one. Another worker's call under its request is in flight until it ends; then, if nothing else is, the default worker asks the model again.</li>
+  <li>The default worker never opens one. An interrupt whose body has a <code>tool_call_id</code> asks about that tool call. Closed <code>ok</code>, it answers nothing: the worker that asked makes the call, and the default worker waits for its result. Closed any other way, it is that call's result, a failure with the close's <code>message</code>. So a worker that asks first only changes the default worker's proposal: each tool call becomes an interrupt, and an approved one is made.</li>
+  <li>Another worker's call under its request is in flight until it ends; then, if nothing else is and no tool call waits for its result, the default worker asks the model again.</li>
 </ul>
 
-<h3>Script worker</h3>
+<h3 id="codemode">Code mode</h3>
+<pre><code>[agent.default]
+mcp = ["github"]
+codemode = true          # or its limits: { timeout = "5s", max_tool_calls = 50 }</code></pre>
 <ul>
-  <li>It runs the script from the start in the sandbox.</li>
-  <li>Each <code>await</code> is a call. An await whose call has closed returns from the log.</li>
-  <li>The first open await becomes the decision.</li>
-  <li>When the script returns, it closes its current request.</li>
+  <li><b>The tool.</b> In code mode, the model is sent one tool, <code>run_code {code}</code>, of kind <code>run_code</code>, rendered from the path's config, so the prefix is fixed. The config's tools are kept as they are, for the worker. <code>codemode</code> is <code>null</code> unless given, <code>true</code> for the usual limits, or a table of them. A config without it binds and sends the same bytes as before.</li>
+  <li><b>Its description.</b> How to write a script, then a TypeScript block, <code>declare const tools: {…}</code>: <code>tool_search</code>, then each tool sent, the agent's own first, then each MCP server's as an object of its tools, each with its description's first line above it. A tool's input type is its schema in TypeScript: local <code>$ref</code>s become named types, prefixed with the tool's name. Declarations stop at 12 KiB, at least one, and the rest are named after them. Deferred tools are neither declared nor named.</li>
+  <li><b>Paths.</b> A tool is <code>tools.NAME</code>, an MCP tool <code>tools.SERVER.NAME</code>. A name that is not an identifier is quoted, and written in brackets. A tool that is no server's may not have a server's name.</li>
+  <li><b>A script.</b> <code>code</code> is the body of an async function, run in PsychoScript, in-process, on a blocking thread. It has no network, file system, timer or module. A call returns the tool's result: its text parts joined, kept text read from its blob, parsed if it is JSON, or else a string. Files are left out. A failed call throws an <code>Error</code> with the result's text. Input the tool's schema refuses throws, and no call is made.</li>
+  <li><b>Its result.</b> <code>Script finished.</code>, then <code>Printed:</code> and the lines logged, then <code>Returned:</code> and the value, a string as it is, anything else as JSON; or <code>Script finished. It printed and returned nothing.</code> A script that throws is a failed result: <code>Script failed.</code>, the error and where, then what it printed. Output past <code>max_output</code> is cut, and says so.</li>
+  <li><b>Search.</b> <code>tools.tool_search({query})</code> answers with declarations, each with its whole description: of the tools the query names exactly, comma-separated, as <code>github.get_issue, get_time</code>, or else of the best 5 by its words, as <code>tool_search</code> finds them; or <code>No tool matches. Try other words.</code> It searches every tool, deferred or sent, but <code>tool_search</code> and <code>call_tool</code>.</li>
+  <li><b>Replay.</b> A script runs from its start in each decision that has a <code>run_code</code> call without a result. It is given the results of its calls, one at a time, in the order they closed in the log, and runs until it waits for a call it has no result for, or ends. <code>Date</code> reads the time the model's answer closed. <code>Math.random</code> is seeded from the request's id and the tool call's. So a run given the same results makes the same calls.</li>
+  <li><b>Calls.</b> A script's <code>n</code>th call, from 1, is call <code>REQUEST/ID/n</code>, made from the model's answer's node, with tool call id <code>ID/n</code>, as the model's own calls are, so executors and workers see an ordinary tool call. Its first close that answers <code>ID/n</code> is its result. A call already made is not made again. One that differs from the call made, in kind, tool or input, fails the script: <code>Its call n is not the call it made before.</code></li>
+  <li><b>What it calls.</b> MCP tools, a client's tools, custom kinds, <code>read_attachment</code>, and subagents, blocking only. Not <code>call_tool</code>, and not a background subagent. A tool the model calls directly is refused: <code>Call NAME from run_code: `await tools.…(input)`.</code></li>
+  <li><b>Limits.</b> <code>timeout</code>, 10 s of the thread's CPU for one run; <code>max_heap</code>, 64 MB; <code>max_output</code>, 64 KB; <code>max_tool_calls</code>, 1,000. Each is more than 0. A script past one fails, saying which.</li>
+  <li><b>Cancelling.</b> Closing the request cancels the script's open calls through the core's cascade. An interpreter that stops abnormally fails the script.</li>
+  <li><b>Other workers.</b> A remote worker sees a script's calls in the default worker's proposal. One withheld, such as asked about as an interrupt, is proposed again in each decision until it is made. A subagent's fork is proposed again with it, and does nothing once its branch is forked, as its branch is named after its call.</li>
 </ul>
+<p class="note">Known limits: work before a call is done again on each run, so a script with many calls in sequence costs more compute each time. Files in a result are not given to the script.</p>
 </div>
 
 <h2 id="clients">5. Clients</h2>
@@ -1282,7 +1296,7 @@ DELETE /connections/{server}?owner=ID signs out</code></pre>
   <li><strong>Write <code>substructure</code> fresh</strong>, with a property test for every rule, <code>MemoryStore</code> and the store test kit. <em>Done.</em></li>
   <li><strong>Write the host:</strong> a SQLite store that passes the test kit, executors, deadlines, HTTP and the stream. <em>Done.</em></li>
   <li><strong>Build <code>substructure-agent</code>.</strong> Write messages and rendering fresh, against the cache tests. Port the providers, MCP and the sandbox.</li>
-  <li><strong>Port the default worker</strong> from v1's <code>propose/</code>, then add the script worker.</li>
+  <li><strong>Port the default worker</strong> from v1's <code>propose/</code>, then add <a href="#codemode">code mode</a> to it.</li>
   <li><strong>Adapt the CLI and Slack.</strong></li>
 </ol>
 <p class="note">v2 lives in this repo, on a new branch from <code>main</code>. feat/tree stays frozen as the reference. Each step ends with a simplification review.</p>

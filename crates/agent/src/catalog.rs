@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::code::{CodeMode, codemode};
 use crate::profile;
 use crate::units::{duration, strict};
 use crate::{Profile, Provider, Subagent};
@@ -64,6 +65,12 @@ pub struct Agent {
     pub subagents: Option<Vec<Subagent>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "codemode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub codemode: Option<CodeMode>,
 }
 
 impl Agent {

@@ -27,11 +27,12 @@ var getTime = object{
 	"kind": "get_time",
 }
 
-// Tools the person is not asked about: the worker's own file reads and subagents.
-var unasked = map[string]bool{"files": true, "branch": true, "interrupt": true}
+// Tools the person is not asked about: the worker's own file reads. A
+// background subagent answers no tool call, so it is not asked about either.
+var unasked = map[string]bool{"files": true, "interrupt": true}
 
 type decision struct {
-	Decision      struct{ Current string }
+	Decision      struct{ Branch, Current string }
 	Branch        struct{ State *state }
 	Events        []object
 	Proposal      []object
@@ -55,7 +56,7 @@ func decide(asked decision) object {
 		st = &state{Asking: map[string]object{}}
 	}
 	var approved []object
-	answered := map[any]bool{}
+	made := map[any]bool{}
 	for _, event := range asked.Events {
 		call, _ := event["call"].(object)
 		original, asking := st.Asking[fmt.Sprint(call["id"])]
@@ -65,7 +66,7 @@ func decide(asked decision) object {
 		delete(st.Asking, fmt.Sprint(call["id"]))
 		if event["outcome"] == "ok" {
 			approved = append(approved, original)
-			answered[original["body"].(object)["tool_call_id"]] = true
+			made[original["id"]] = true
 		}
 	}
 	actions := []object{}
@@ -76,11 +77,8 @@ func decide(asked decision) object {
 				config["tools"] = withGetTime(tools)
 			}
 		}
-		// An approval's close is not the tool's result, and the model waits for the tool.
-		if action["type"] == "append" && body["tool_call_id"] != nil && answered[body["tool_call_id"]] {
-			continue
-		}
-		if action["type"] == "call" && action["kind"] == "model" && len(approved) > 0 {
+		// In code mode a script's call is proposed until it is made.
+		if action["type"] == "call" && made[action["id"]] {
 			continue
 		}
 		kind, _ := action["kind"].(string)
@@ -93,7 +91,13 @@ func decide(asked decision) object {
 			for key, value := range body {
 				askBody[key] = value
 			}
+			if kind == "branch" {
+				askBody["name"] = "subagent"
+				askBody["arguments"] = object{"agent": body["agent"], "task": body["content"]}
+			}
+			// The question is on this branch, even for a subagent's call to its own.
 			ask["id"], ask["kind"], ask["body"] = fmt.Sprint("ask-", action["id"]), "interrupt", askBody
+			ask["branch"] = asked.Decision.Branch
 			st.Asking[ask["id"].(string)] = action
 			actions = append(actions, ask)
 			continue

@@ -28,8 +28,9 @@ it reads which calls were open, and runs each again:
 ## Ids make retries safe
 
 Whoever makes a message or a call picks its id. A second action with an id that
-exists does nothing. So a client can resend a message it is unsure of, and a
-worker's decision applied twice changes nothing more.
+exists does nothing, and so does a fork of a branch already at that tip. So a
+client can resend a message it is unsure of, and a worker's decision applied
+twice changes nothing more.
 
 ## Storage
 

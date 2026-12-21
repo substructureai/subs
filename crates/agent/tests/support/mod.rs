@@ -211,6 +211,7 @@ pub fn config(provider: Provider) -> Config {
         mcp: Vec::new(),
         defer: false,
         worker: None,
+        codemode: None,
     }
 }
 

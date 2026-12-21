@@ -8,8 +8,8 @@ use std::time::Duration;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, Close, Command, DECIDE, Event, NewCall, NodeId, Outcome, Position, Refused,
-    Time,
+    Action, BRANCH, Close, Command, DECIDE, Event, Fork, NewCall, NodeId, Outcome, Position,
+    Refused, Time,
 };
 use substructure_host::{ActError, Error, Executor, Executors, Host, Registry, Run};
 use support::*;
@@ -129,7 +129,13 @@ async fn a_call_whose_answer_fails_closes_with_error_and_the_reason() {
         ("panics", Answer(|_| panic!("out of paper")), "out of paper"),
         (
             "is refused",
-            Answer(|_| Command::Act(fork("main"))),
+            Answer(|_| {
+                Command::Act(Action::Fork(Fork {
+                    branch: "main".into(),
+                    tip: None,
+                    worker: "another worker".into(),
+                }))
+            }),
             "the branch main exists already",
         ),
         (

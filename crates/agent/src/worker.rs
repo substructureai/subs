@@ -10,7 +10,7 @@ use crate::rules::{reads_attachment, tool_result};
 use crate::{
     Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Role, SUMMARISE, TOOLS_LIST, Tool,
     Toolbox, Turn, call_tool, command, compacted, fold, path, read_attachment, subagent_tool,
-    tool_search, user,
+    tool_search, unanswered, user,
 };
 
 /// Why a request on a path with no config fails.
@@ -251,6 +251,9 @@ impl Worker {
                 _ => {}
             }
         }
+        if config.codemode.is_some() && turn.model_asked() && !actions.closed() {
+            self.0.run_scripts(run, turn, actions, config).await?;
+        }
         if actions.idle() {
             for closed in &turn.pending {
                 actions.append(&attach(closed.heard()).await?)?;
@@ -263,6 +266,7 @@ impl Worker {
             match (answer, config.compacts(&nodes, false)) {
                 (Some(_), _) if actions.waits() => {}
                 (Some(answer), _) if answer.tool_calls().is_empty() => actions.finish(answer)?,
+                _ if !unanswered(&nodes).is_empty() => {}
                 (_, Some(at)) => actions.compact(SUMMARISE, at, config),
                 _ => actions.ask_model(call)?,
             }

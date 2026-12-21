@@ -16,8 +16,9 @@ const getTime = {
   kind: "get_time",
 };
 
-// Tools the person is not asked about: the worker's own file reads and subagents.
-const unasked = new Set(["files", "branch", "interrupt"]);
+// Tools the person is not asked about: the worker's own file reads. A
+// background subagent answers no tool call, so it is not asked about either.
+const unasked = new Set(["files", "interrupt"]);
 
 // Keeps the default worker's proposal, with get_time in each config's tools,
 // and each tool call asked about first, as an interrupt.
@@ -34,7 +35,7 @@ function decide({ decision, branch, events, proposal, proposal_error }) {
     delete state.asking[event.call.id];
     if (event.outcome === "ok") approved.push(asked);
   }
-  const answered = new Set(approved.map((call) => call.body.tool_call_id));
+  const made = new Set(approved.map((call) => call.id));
   const actions = [];
   for (const action of proposal) {
     if (action.type === "append" && action.body.config && "tools" in action.body.config) {
@@ -43,12 +44,16 @@ function decide({ decision, branch, events, proposal, proposal_error }) {
       tools.sort((a, b) => a.name.localeCompare(b.name));
       action.body.config.tools = tools;
     }
-    // An approval's close is not the tool's result, and the model waits for the tool.
-    if (action.type === "append" && answered.has(action.body.tool_call_id)) continue;
-    if (action.type === "call" && action.kind === "model" && approved.length) continue;
+    // In code mode a script's call is proposed until it is made.
+    if (made.has(action.id)) continue;
     if (action.type === "call" && action.body?.tool_call_id && !unasked.has(action.kind)) {
-      const ask = { ...action, id: `ask-${action.id}`, kind: "interrupt" };
+      // The question is on this branch, even for a subagent's call to its own.
+      const ask = { ...action, id: `ask-${action.id}`, kind: "interrupt", branch: decision.branch };
       ask.body = { ...action.body, kind: action.kind };
+      if (action.kind === "branch") {
+        ask.body.name = "subagent";
+        ask.body.arguments = { agent: action.body.agent, task: action.body.content };
+      }
       state.asking[ask.id] = action;
       actions.push(ask);
       continue;

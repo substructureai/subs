@@ -1,12 +1,17 @@
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use substructure::BRANCH;
 use substructure_host::{Blobs, Run};
 
 use crate::attachment::{File, file, output};
+use crate::blob::stored;
+use crate::code;
+use crate::error::say;
 use crate::{
-    Actions, CALL_TOOL, Config, Connections, Message, Part, Role, TOOL_SEARCH, Tool, search,
+    Actions, CALL_TOOL, Closed, Config, Connections, Message, Part, RUN_CODE, Role, TOOL_SEARCH,
+    Tool, Turn, search, unanswered,
 };
 
 /// What workers are built from: the blobs, parts that read and write
@@ -50,6 +55,13 @@ impl Toolbox {
         if tool_calls.is_empty() && !actions.waits() {
             actions.finish(answer)?;
         }
+        if config.codemode.is_some() {
+            let direct = tool_calls.iter().filter(|(_, name, _)| *name != RUN_CODE);
+            for (id, name, _) in direct {
+                actions.append(&Message::failed(*id, code::direct(name, config)))?;
+            }
+            return Ok(());
+        }
         for (id, name, arguments) in tool_calls {
             let Some(tool) = config.tool(name) else {
                 actions.append(&Message::failed(id, format!("no tool is named {name}")))?;
@@ -79,6 +91,99 @@ impl Toolbox {
             }
         }
         Ok(())
+    }
+
+    /// Runs the script of each `run_code` call of the last answer on the
+    /// path, as `actions` leave it, that no result answers, given the
+    /// results its calls have in `turn`, as [`code`] says: makes the calls
+    /// it asks for that are not made, and once it ends, appends its result.
+    /// One with no `code` fails. Its `Date` is when the model's answer
+    /// came.
+    pub async fn run_scripts(
+        &self,
+        run: &Run,
+        turn: &Turn,
+        actions: &mut Actions,
+        config: &Config,
+    ) -> Result<(), String> {
+        let nodes = actions.nodes(run, turn).await?;
+        let open = unanswered(&nodes);
+        let answer = nodes
+            .iter()
+            .rev()
+            .find(|node| node.body["role"] == "assistant");
+        let Some(node) = answer else {
+            return Ok(());
+        };
+        let answer = Message::deserialize(&node.body).map_err(say)?;
+        let scripts = answer.tool_calls().into_iter();
+        let scripts =
+            scripts.filter(|(id, name, _)| *name == RUN_CODE && open.iter().any(|o| o == id));
+        let tenant = &run.owner.tenant;
+        for (id, _, arguments) in scripts {
+            let Some(code) = arguments["code"].as_str() else {
+                let missing = format!("{RUN_CODE} takes code, a string");
+                actions.append(&Message::failed(id, missing))?;
+                continue;
+            };
+            let asked = |closed: &&Closed| {
+                let answer = closed.answer().and_then(Result::ok);
+                answer
+                    .is_some_and(|answer| answer.tool_calls().iter().any(|(call, ..)| *call == id))
+            };
+            let now = turn
+                .finished
+                .iter()
+                .find(asked)
+                .map_or(0, |closed| closed.at.0);
+            let mut answered = Vec::new();
+            let mut results = Vec::new();
+            for (n, closed) in code::results(turn, id) {
+                answered.push(n);
+                results.push((n, self.value(tenant, closed).await));
+            }
+            let script = code::script(config, turn.id(), id, code, now, results);
+            let ran = tokio::task::spawn_blocking(move || code::run(script)).await;
+            let ran = ran.unwrap_or_else(|stopped| code::Ran {
+                asked: Vec::new(),
+                end: code::End::Failed(format!(
+                    "Script failed.\nThe interpreter stopped: {stopped}"
+                )),
+            });
+            let nodes = (Some(node.id.clone()), node.parent.clone());
+            if let Some(result) = code::act(actions, config, turn, id, nodes, &answered, ran)? {
+                let result = self.attach(tenant, result, |file| config.not_shown(file));
+                actions.append(&result.await?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What a script's call that closed gives it: its result's text, read
+    /// from the blobs where kept, parsed when it is JSON; or if it failed,
+    /// that text. Files are left out.
+    async fn value(&self, tenant: &str, closed: &Closed) -> Result<Value, String> {
+        let result = closed
+            .tool_result()
+            .ok_or("the call answers no tool call")?;
+        let mut text = Vec::new();
+        for part in result.content {
+            match part {
+                Part::Text {
+                    blob: Some(hash), ..
+                } => {
+                    let bytes = stored(&*self.blobs, tenant, &hash).await?;
+                    text.push(String::from_utf8_lossy(&bytes).into_owned());
+                }
+                Part::Text { text: said, .. } => text.push(said),
+                _ => {}
+            }
+        }
+        let text = text.join("\n");
+        match result.error {
+            true => Err(text),
+            false => Ok(serde_json::from_str(&text).unwrap_or(Value::String(text))),
+        }
     }
 
     /// `message` with each file's size read from `tenant`'s blobs. A file

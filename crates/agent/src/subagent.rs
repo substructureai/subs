@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use substructure::BRANCH;
 
-use crate::Tool;
+use crate::{Config, Tool};
 
 /// A subagent a config's `subagent` tool may start: what its model is
 /// told of it, and the config it starts empty with, a preset's name, a
@@ -44,4 +44,27 @@ pub fn subagent_tool(subagents: &[Subagent]) -> Option<Tool> {
         "required": ["task"],
     });
     Some(Tool::new("subagent", description, schema, BRANCH))
+}
+
+impl Config {
+    /// The subagent the `subagent` tool's `arguments.agent` names, or none
+    /// for a copy of the caller. Refused if none has that name, or at
+    /// `max_depth`.
+    pub fn subagent(&self, arguments: &Value) -> Result<Option<&Subagent>, String> {
+        let subagent = match arguments.get("agent").and_then(Value::as_str) {
+            Some(name) => match self.subagents.iter().find(|sub| sub.name == name) {
+                Some(subagent) => Some(subagent),
+                None => return Err(format!("no subagent is named {name}")),
+            },
+            None => None,
+        };
+        let name = subagent.map_or("A copy of you", |subagent| &subagent.name);
+        let max_depth = self.max_depth;
+        if self.depth >= max_depth {
+            return Err(format!(
+                "{name} can't start: the depth limit, {max_depth}, is reached"
+            ));
+        }
+        Ok(subagent)
+    }
 }

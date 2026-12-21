@@ -2,7 +2,7 @@ mod support;
 
 use serde_json::json;
 use substructure::{
-    Action, CallId, Close, Command, DECIDE, Event, NewCall, Outcome, Refused, Time,
+    Action, CallId, Close, Command, DECIDE, Event, Fork, NewCall, Outcome, Refused, Time,
 };
 use support::*;
 
@@ -99,7 +99,15 @@ fn a_refused_command_writes_nothing() {
             Action::Send(call("lost", "tool", "nowhere")),
         ),
         act(&mut session, "fork", fork("fork", Some(&"ghost".into()))),
-        act(&mut session, "main", fork("main", None)),
+        act(
+            &mut session,
+            "main",
+            Action::Fork(Fork {
+                branch: "main".into(),
+                tip: None,
+                worker: "other".into(),
+            }),
+        ),
         act(&mut session, "fork", reset("fork", None)),
         act(
             &mut session,

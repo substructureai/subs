@@ -299,7 +299,12 @@ impl<E> Work<'_, E> {
 
     fn fork(&mut self, fork: Fork, by: Option<CallId>) -> Result<(), Error<E>> {
         self.known_node(fork.tip.as_ref())?;
-        if self.branch(&fork.branch)?.is_some() {
+        if let Some(branch) = self.branch(&fork.branch)? {
+            // A branch already at the fork's tip, with its worker, is what
+            // the fork makes, so retries are safe.
+            if branch.tip == fork.tip && branch.worker == fork.worker {
+                return Ok(());
+            }
             return Err(Refused::BranchExists(fork.branch).into());
         }
         self.emit(Event::BranchForked {

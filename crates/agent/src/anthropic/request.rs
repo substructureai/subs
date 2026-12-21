@@ -58,7 +58,7 @@ pub fn render(
         text if text.is_empty() => Vec::new(),
         text => vec![json!({"type": "text", "text": text})],
     };
-    let mut tools: Vec<Value> = config.tools.iter().map(Tool::seen).collect();
+    let mut tools: Vec<Value> = config.offered().iter().map(Tool::seen).collect();
     let mut messages = turns(path, &target.binding, contents)?;
     for (at, turn) in messages.iter().enumerate() {
         let after_user = at > 0 && messages[at - 1].role == "user";

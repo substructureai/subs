@@ -19,10 +19,12 @@ at the same version.
 - Add `GET /health`.
 - Add `subs --version`.
 - Add a Dockerfile, and a container image for each release.
+- Add code mode: with `codemode`, the model has one tool, `run_code`, whose JavaScript calls the other tools. Scripts run in PsychoScript and survive restarts.
 
 ### Changed
 
 - `subs` is now built on `substructure-agent`. Its config file, HTTP API and worker protocol are new. Data from earlier versions does not migrate.
+- In the default worker, an `interrupt` that closes `ok` no longer answers the tool call it asks about. The worker waits for that call's result.
 
 ### Removed
 

@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 use subs::Config;
 use substructure_agent::{
-    Catalog, HttpHeader, Input, Price, Profile, Provider, SecretSource, Subagent,
+    Catalog, CodeMode, HttpHeader, Input, Price, Profile, Provider, SecretSource, Subagent,
 };
 
 const EXAMPLE: &str = r#"
@@ -315,6 +315,26 @@ fn a_name_that_is_not_defined_is_refused() {
         refused("effort = \"medium\"", "system = \"You help.\""),
         "agent default has both system and system_file"
     );
+}
+
+#[test]
+fn code_mode_is_on_with_the_usual_limits_or_those_written() {
+    let codemode = |value: &str| {
+        let text = format!("{MINIMAL}codemode = {value}\n");
+        Config::parse(&text).map(|config| config.agent["default"].agent.codemode.clone())
+    };
+    assert_eq!(codemode("true").unwrap(), Some(CodeMode::default()));
+    assert_eq!(codemode("false").unwrap(), None);
+    let written = codemode("{ timeout = \"5s\", max_heap = \"8MB\", max_tool_calls = 50 }");
+    let limits = CodeMode {
+        timeout: 5000,
+        max_heap: 8 << 20,
+        max_tool_calls: 50,
+        ..CodeMode::default()
+    };
+    assert_eq!(written.unwrap(), Some(limits));
+    let wrong = codemode("{ max_calls = 50 }").unwrap_err().to_string();
+    assert!(wrong.contains("unknown field `max_calls`"), "{wrong}");
 }
 
 #[test]

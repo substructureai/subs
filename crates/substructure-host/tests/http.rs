@@ -10,7 +10,7 @@ use axum::{Extension, Router};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use substructure::{Action, BRANCH, Branch, Close, DECIDE, Event, NewCall, Outcome};
+use substructure::{Action, BRANCH, Branch, Close, DECIDE, Event, Fork, NewCall, Outcome};
 use substructure_host::{Blob, Caller, Executors, SqliteBlobs, router};
 use support::*;
 use tempfile::tempdir;
@@ -69,7 +69,12 @@ async fn a_session_starts_takes_a_send_and_reads_back_over_http() {
 
     let (forked, _) = post(&app, &fork("main")).await;
     let (sent, body) = post(&app, &Action::Send(call(BRANCH))).await;
-    let (refused, reason) = post(&app, &fork("main")).await;
+    let another = Fork {
+        branch: "main".into(),
+        tip: None,
+        worker: "another worker".into(),
+    };
+    let (refused, reason) = post(&app, &Action::Fork(another)).await;
     let (forked_b, _) = post(&app, &fork("b")).await;
 
     assert_eq!(

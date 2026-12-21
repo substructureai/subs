@@ -3,6 +3,7 @@ use serde_json::{Map, Value, json};
 use substructure::Node;
 use substructure_host::Blob;
 
+use crate::code::{self, CodeMode, codemode};
 use crate::error::say;
 use crate::units::strict;
 use crate::{Profile, Subagent, Tool};
@@ -10,6 +11,10 @@ use crate::{Profile, Subagent, Tool};
 /// The kind of a tool a client offers. No executor runs it: the client
 /// closes its calls.
 pub const CLIENT: &str = "client";
+
+/// The kind of a call that asks a person, which a client closes with the
+/// answer. See [`Closed::answers`](crate::Closed::answers).
+pub const INTERRUPT: &str = "interrupt";
 
 /// What a path's model calls are made with: everything a request needs
 /// besides the path's messages, and the default worker's rules. A path's
@@ -78,6 +83,10 @@ pub struct Config {
     /// The worker of a branch it starts: `default` unless given.
     #[serde(default)]
     pub worker: Option<String>,
+    /// Code mode: the model is sent only `run_code`, and calls every other
+    /// tool from a script.
+    #[serde(default, deserialize_with = "codemode")]
+    pub codemode: Option<CodeMode>,
 }
 
 pub fn max_depth() -> u64 {
@@ -184,8 +193,26 @@ impl Config {
 
     /// Refused if `compact_at` is not 0, or above 0 and at most 1, or the model
     /// writes less than `max_tokens`, or takes no `cache_ttl` of this one, or
-    /// a subagent names neither an agent nor a config.
+    /// a subagent names neither an agent nor a config, or in code mode, a
+    /// limit is 0, or a tool not a server's has a server's name.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(codemode) = &self.codemode {
+            let limits = [
+                ("timeout", codemode.timeout),
+                ("max_heap", codemode.max_heap),
+                ("max_output", codemode.max_output),
+                ("max_tool_calls", codemode.max_tool_calls),
+            ];
+            if let Some((limit, _)) = limits.iter().find(|(_, value)| *value == 0) {
+                return Err(format!("codemode's {limit} is more than 0"));
+            }
+            let mut own = self.tools.iter().chain(&self.deferred);
+            if let Some(tool) =
+                own.find(|tool| tool.server.is_none() && self.mcp.contains(&tool.name))
+            {
+                return Err(format!("tool {} has the name of a server", tool.name));
+            }
+        }
         let mut subagents = self.subagents.iter();
         if let Some(sub) = subagents.find(|sub| sub.agent.is_none() && sub.config.is_none()) {
             return Err(format!(
@@ -219,6 +246,14 @@ impl Config {
         self.max_inline.or(tenth)
     }
 
+    /// The tools a model is sent: `tools`, or in code mode, `run_code`.
+    pub fn offered(&self) -> Vec<Tool> {
+        match self.codemode {
+            Some(_) => vec![code::tool(self)],
+            None => self.tools.clone(),
+        }
+    }
+
     /// The system text a model is sent: `system`, then `servers`.
     pub fn system_text(&self) -> String {
         let parts = [&self.system, &self.servers].into_iter();
@@ -230,10 +265,13 @@ impl Config {
     }
 
     /// What a provider binds reasoning to: the hash of `system`, `servers`
-    /// and `tools`, as they are stored.
+    /// and `tools`, as they are stored, and `codemode` if set.
     pub fn binding(&self) -> Result<String, String> {
         let tools = serde_json::to_value(&self.tools).map_err(say)?;
-        let bound = json!({"system": self.system, "servers": self.servers, "tools": tools});
+        let mut bound = json!({"system": self.system, "servers": self.servers, "tools": tools});
+        if let Some(codemode) = &self.codemode {
+            bound["codemode"] = serde_json::to_value(codemode).map_err(say)?;
+        }
         Ok(Blob::new(bound.to_string().as_bytes()).hash)
     }
 }

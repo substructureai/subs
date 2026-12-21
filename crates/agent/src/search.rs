@@ -41,15 +41,23 @@ pub fn call_tool() -> Tool {
 }
 
 /// The result of `tool_search` call `id` with `arguments`: the best 5
-/// tools `config` defers for its query, those with the most of its words
-/// in their name or description, ignoring case, and of those the first,
-/// each as a model is sent it; or text that says none matches.
+/// tools `config` defers for its query, as [`best`] finds them, each as a
+/// model is sent it; or text that says none matches.
 pub fn search(id: &str, arguments: &Value, config: &Config) -> Message {
     let query = arguments["query"].as_str().unwrap_or_default();
+    let found = best(query, config.deferred.iter(), FOUND);
+    let lines: Vec<String> = found.iter().map(|tool| tool.seen().to_string()).collect();
+    if lines.is_empty() {
+        return Message::tool(id, "No tool matches.");
+    }
+    Message::tool(id, format!("Found tools:\n{}", lines.join("\n")))
+}
+
+/// The `most` of `tools` with the most of `query`'s words in their name or
+/// description, ignoring case, and of those the first.
+pub fn best<'a>(query: &str, tools: impl Iterator<Item = &'a Tool>, most: usize) -> Vec<&'a Tool> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut scored: Vec<(usize, &Tool)> = config
-        .deferred
-        .iter()
+    let mut scored: Vec<(usize, &Tool)> = tools
         .filter_map(|tool| {
             let text = format!("{} {}", tool.name, tool.description).to_lowercase();
             let score = words.iter().filter(|word| text.contains(*word)).count();
@@ -57,10 +65,9 @@ pub fn search(id: &str, arguments: &Value, config: &Config) -> Message {
         })
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    let found = scored.into_iter().take(FOUND);
-    let lines: Vec<String> = found.map(|(_, tool)| tool.seen().to_string()).collect();
-    if lines.is_empty() {
-        return Message::tool(id, "No tool matches.");
-    }
-    Message::tool(id, format!("Found tools:\n{}", lines.join("\n")))
+    scored
+        .into_iter()
+        .take(most)
+        .map(|(_, tool)| tool)
+        .collect()
 }

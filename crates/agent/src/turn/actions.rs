@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::background;
 use crate::error::say;
-use crate::{CALL_TOOL, Config, DEFAULT, MODEL, Message, ModelCall, Tool, Turn};
+use crate::{CALL_TOOL, Config, DEFAULT, MODEL, Message, ModelCall, Subagent, Tool, Turn};
 
 /// A decision's actions for its request. Each call is made from the
 /// branch's tip, as the appends before it move it.
@@ -175,15 +175,29 @@ impl Actions {
     /// Runs `tool` for the model's tool call `id`, as a call of the tool's
     /// kind.
     pub fn run_tool(&mut self, tool: &Tool, id: &str, arguments: &Value) {
+        let call = CallId(Uuid::new_v4().to_string());
+        self.run_tool_as(call, tool, id, arguments, self.tip.clone());
+    }
+
+    /// Runs `tool` for tool call `id` as call `call`, made from node `from`.
+    pub fn run_tool_as(
+        &mut self,
+        call: CallId,
+        tool: &Tool,
+        id: &str,
+        arguments: &Value,
+        from: Option<NodeId>,
+    ) {
         let mut body = json!({"name": tool.name, "arguments": arguments, "tool_call_id": id});
         if let Some(server) = &tool.server {
             body["server"] = json!(server);
         }
-        self.call(&tool.kind, body);
+        self.make(call, self.branch.clone(), &tool.kind, body, from);
     }
 
     /// Starts the subagent of `config` that `arguments.agent` names, for
-    /// the model's tool call `id`, on a new branch, as an empty root of the
+    /// the model's tool call `id`, on a new branch named after its call, as an
+    /// empty root of the
     /// default worker; its call carries its `agent` and `config`, which the
     /// call's entry makes its config, and whose `worker` its branch gets.
     /// With no `agent`, a copy of the caller starts instead, at node `at`,
@@ -192,8 +206,8 @@ impl Actions {
     /// `tool_call_id`, and its close is the result. A `background` one's
     /// carries `background: true` and is made from no node, so a
     /// compaction keeps it, and a result naming its handle, the branch's
-    /// name, is appended at once. At `config`'s `max_depth` none starts,
-    /// and the result says so.
+    /// name, is appended at once. One [`Config::subagent`] refuses starts
+    /// not, and the result says why.
     pub fn run_subagent(
         &mut self,
         id: &str,
@@ -201,23 +215,57 @@ impl Actions {
         at: Option<NodeId>,
         config: &Config,
     ) -> Result<(), String> {
-        let subagent = match arguments.get("agent").and_then(Value::as_str) {
-            Some(name) => match config.subagents.iter().find(|sub| sub.name == name) {
-                Some(subagent) => Some(subagent),
-                None => {
-                    let unknown = format!("no subagent is named {name}");
-                    return self.append(&Message::failed(id, unknown));
-                }
-            },
-            None => None,
+        let subagent = match config.subagent(arguments) {
+            Ok(subagent) => subagent,
+            Err(refused) => return self.append(&Message::failed(id, refused)),
         };
-        let name = subagent.map_or("A copy of you", |subagent| &subagent.name);
-        let max_depth = config.max_depth;
-        if config.depth >= max_depth {
-            let refused = format!("{name} can't start: the depth limit, {max_depth}, is reached");
-            return self.append(&Message::failed(id, refused));
+        let call = CallId(Uuid::new_v4().to_string());
+        let handle = BranchName(call.0.clone());
+        let mut body = self.fork_for(&handle, subagent, arguments, at, config);
+        if arguments["background"] == true {
+            body["background"] = json!(true);
+            self.make(call, handle.clone(), BRANCH, body, None);
+            let name = subagent.map_or("A copy of you", |subagent| &subagent.name);
+            let working = format!("{name} is working as {handle}.");
+            return self.append(&Message::tool(id, working));
         }
-        let handle = BranchName(Uuid::new_v4().to_string());
+        body["tool_call_id"] = json!(id);
+        self.make(call, handle, BRANCH, body, self.tip.clone());
+        Ok(())
+    }
+
+    /// Starts a blocking subagent as [`run_subagent`] does, for tool call
+    /// `id`, as call `call` made from node `from`, unless
+    /// [`Config::subagent`] refuses it.
+    ///
+    /// [`run_subagent`]: Self::run_subagent
+    pub fn subagent_as(
+        &mut self,
+        call: CallId,
+        id: &str,
+        arguments: &Value,
+        at: Option<NodeId>,
+        from: Option<NodeId>,
+        config: &Config,
+    ) -> Result<(), String> {
+        let subagent = config.subagent(arguments)?;
+        let handle = BranchName(call.0.clone());
+        let mut body = self.fork_for(&handle, subagent, arguments, at, config);
+        body["tool_call_id"] = json!(id);
+        self.make(call, handle, BRANCH, body, from);
+        Ok(())
+    }
+
+    /// Forks branch `handle` for `subagent`, or a copy of the caller at
+    /// node `at`, and the body of its call.
+    fn fork_for(
+        &mut self,
+        handle: &BranchName,
+        subagent: Option<&Subagent>,
+        arguments: &Value,
+        at: Option<NodeId>,
+        config: &Config,
+    ) -> Value {
         let (tip, worker) = match subagent {
             Some(_) => (None, DEFAULT.into()),
             None => (at, self.worker.clone()),
@@ -234,17 +282,7 @@ impl Actions {
         if let Some(patch) = subagent.and_then(|subagent| subagent.config.as_ref()) {
             body["config"] = patch.clone();
         }
-        if arguments["background"] == true {
-            body["background"] = json!(true);
-            self.call_on(handle.clone(), BRANCH, body, None);
-            return self.append(&Message::tool(
-                id,
-                format!("{name} is working as {handle}."),
-            ));
-        }
-        body["tool_call_id"] = json!(id);
-        self.call_on(handle, BRANCH, body, self.tip.clone());
-        Ok(())
+        body
     }
 
     /// Makes a call of `kind`, such as an `interrupt`.
@@ -253,18 +291,35 @@ impl Actions {
     }
 
     fn call_on(&mut self, branch: BranchName, kind: &str, body: Value, from: Option<NodeId>) {
+        let call = CallId(Uuid::new_v4().to_string());
+        self.make(call, branch, kind, body, from);
+    }
+
+    fn make(
+        &mut self,
+        id: CallId,
+        branch: BranchName,
+        kind: &str,
+        body: Value,
+        from: Option<NodeId>,
+    ) {
         match background(kind, &body) {
             true => self.working += 1,
             false => self.in_flight += 1,
         }
         self.list.push(Action::Call(NewCall {
-            id: CallId(Uuid::new_v4().to_string()),
+            id,
             kind: kind.into(),
             branch,
             from,
             body,
             ..Default::default()
         }));
+    }
+
+    /// The request is closed, by an action before.
+    pub fn closed(&self) -> bool {
+        self.closed
     }
 
     /// Closes the request with `body`.

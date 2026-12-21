@@ -4,11 +4,13 @@ pub use actions::{Actions, command};
 
 use serde::Deserialize;
 use serde_json::Value;
-use substructure::{BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, Node, NodeId, Outcome};
+use substructure::{
+    BRANCH, Branch, Call, CallId, DECIDE, Decision, Event, Node, NodeId, Outcome, Time,
+};
 use substructure_host::Run;
 
 use crate::error::say;
-use crate::{CONTEXT_OVERFLOW, MODEL, Message, Part, Role, Usage};
+use crate::{CONTEXT_OVERFLOW, INTERRUPT, MODEL, Message, Part, Role, Usage};
 
 /// What a decision is about: its branch, its request, and the calls under
 /// the request that closed in the decision's range.
@@ -53,6 +55,8 @@ pub struct Closed {
     pub result: Value,
     /// Its close attributes, such as a model's token counts.
     pub attributes: Option<Value>,
+    /// When it closed.
+    pub at: Time,
 }
 
 impl Turn {
@@ -84,7 +88,7 @@ impl Turn {
     fn keep_answers(&mut self, unanswered: Vec<String>) {
         let mut open = unanswered.clone();
         self.closed.retain(|closed| {
-            let Some(id) = closed.body["tool_call_id"].as_str() else {
+            let Some(id) = closed.answers() else {
                 return true;
             };
             let at = open.iter().position(|open| open == id);
@@ -127,12 +131,12 @@ impl Turn {
                     turn.made.push((call.clone(), body.clone()))
                 }
                 Event::CallClosed {
+                    at,
                     call,
                     outcome,
                     body,
                     attributes,
                     by,
-                    ..
                 } if turn.under(call) => {
                     turn.ended.push(call.id.clone());
                     let made = turn.made.iter().find(|(made, _)| made.id == call.id);
@@ -144,6 +148,7 @@ impl Turn {
                         outcome: *outcome,
                         result: body.clone().unwrap_or_else(|| outcome.as_str().into()),
                         attributes: attributes.clone(),
+                        at: *at,
                     };
                     if background(&call.kind, &closed.body) {
                         turn.pending.push(closed);
@@ -172,6 +177,11 @@ impl Turn {
         turn.pending
             .retain(|closed| !heard.contains(&closed.call.id.0));
         turn
+    }
+
+    /// The request's id.
+    pub fn id(&self) -> &CallId {
+        &self.id
     }
 
     fn under(&self, call: &Call) -> bool {
@@ -279,12 +289,23 @@ impl Closed {
         Some(Ok(summary))
     }
 
-    /// A tool call's result, answering the `tool_call_id` it was made
-    /// with: a failure's `message`, or else the close body as [`content`]
-    /// reads it, which holds only text and files, or else fails naming the
-    /// part that is neither. None for a call with no `tool_call_id`.
+    /// The tool call it answers: the `tool_call_id` it was made with. An
+    /// interrupt answers it only if it fails, so one that asks before a
+    /// tool runs refuses it, but never stands in for its result.
+    pub fn answers(&self) -> Option<&str> {
+        let asked = self.call.kind == INTERRUPT && self.outcome == Outcome::Ok;
+        let id = self.body["tool_call_id"].as_str();
+        id.filter(|_| !asked)
+    }
+
+    /// A tool call's result, answering the tool call it [`answers`]: a
+    /// failure's `message`, or else the close body as [`content`] reads
+    /// it, which holds only text and files, or else fails naming the part
+    /// that is neither. None for a call that answers none.
+    ///
+    /// [`answers`]: Self::answers
     pub fn tool_result(&self) -> Option<Message> {
-        let id = self.body["tool_call_id"].as_str()?;
+        let id = self.answers()?;
         let failed = self.outcome != Outcome::Ok;
         let content = match self.result["message"].as_str() {
             Some(message) if failed => vec![Part::text(message)],
@@ -379,7 +400,7 @@ fn text_or_file(part: &Part) -> bool {
 
 /// The tool calls of the last answer on the path `nodes` that no tool
 /// result after it answers. A node that is not a message is passed over.
-fn unanswered(nodes: &[Node]) -> Vec<String> {
+pub fn unanswered(nodes: &[Node]) -> Vec<String> {
     let mut answered = Vec::new();
     for node in nodes.iter().rev() {
         let Ok(message) = Message::deserialize(&node.body) else {

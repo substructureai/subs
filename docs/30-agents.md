@@ -32,6 +32,7 @@ config, with `agent`, `config` or both:
 | `system` or `system_file` | The system text, or a file holding it, beside `subs.toml`. |
 | `mcp` | The [MCP servers](./40-mcp.md) whose tools it has. |
 | `defer` | `true` sends none of their tools, and offers [tool search](./65-deferred-tools.md). |
+| `codemode` | `true` gives the model one tool, `run_code`, whose scripts call the rest. See [Code mode](./67-code-mode.md). |
 | `effort` | The provider's reasoning effort, such as `low` or `high`, sent as written. |
 | `max_tokens` | The most the model writes in one answer. Unset, the model's most. |
 | `cache_ttl` | The prompt cache's lifetime, such as `5m` or `1h`. |
