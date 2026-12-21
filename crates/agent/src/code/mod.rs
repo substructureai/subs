@@ -6,7 +6,7 @@
 mod run;
 mod typescript;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
@@ -17,7 +17,10 @@ use substructure::{BRANCH, CallId, NodeId};
 pub use run::{End, Ran, Script, run};
 
 use crate::units::{bytes, millis};
-use crate::{Actions, CALL_TOOL, Closed, Config, Message, TOOL_SEARCH, Tool, Turn, check, prompts};
+use crate::{
+    Actions, CALL_TOOL, Closed, Config, Message, Part, TOOL_SEARCH, Tool, Turn, check, prompts,
+    tool_search,
+};
 use typescript::{Types, key};
 
 /// The tool that runs a script, and the only tool a model in code mode is
@@ -239,7 +242,8 @@ fn search(query: &str, tools: &[Tool]) -> String {
 }
 
 /// The script of `run_code` call `id` under request `request`, with
-/// `code`, at `now`, and the results its calls have: its `Date` reads
+/// `code`, at `now`, the results its calls have, and what its
+/// `tool_search` calls found, each by its place: its `Date` reads
 /// `now`, and its `Math.random` is seeded from both ids. A call is
 /// checked as a direct one is, and a script starts no background
 /// subagent.
@@ -250,6 +254,7 @@ pub fn script(
     code: &str,
     now: u64,
     results: Vec<(usize, Result<Value, String>)>,
+    searched: HashMap<usize, String>,
 ) -> Script {
     let tools: Vec<Tool> = callable(config).into_iter().cloned().collect();
     let paths = tools.iter().map(path).collect();
@@ -278,6 +283,7 @@ pub fn script(
         seed,
         limits: config.codemode.clone().unwrap_or_default(),
         results,
+        searched,
         check: Arc::new(check),
         paths,
         search: Arc::new(move |query| search(query, &tools)),
@@ -312,7 +318,8 @@ pub fn results<'a>(turn: &'a Turn, id: &str) -> Vec<(usize, &'a Closed)> {
 
 /// Makes each call `ran` asked for that `turn` has not, for `run_code`
 /// call `id`, from node `from`, a copy of the caller forking at `at`; and
-/// the result, once the script ends. A script that asks for a call other
+/// the result, once the script ends. A call the run answered itself, a
+/// `tool_search`, is made closed. A script that asks for a call other
 /// than the one it made before fails.
 pub fn act(
     actions: &mut Actions,
@@ -328,6 +335,12 @@ pub fn act(
     let mut end = ran.end;
     for asked in ran.asked {
         let (call, answers) = call(turn.id(), id, asked.n);
+        if let Some(found) = asked.answer {
+            let found = [Part::text(found)];
+            let (tool, from) = (tool_search(), from.clone());
+            actions.answered_tool_as(call, &tool, &answers, &asked.input, from, &found)?;
+            continue;
+        }
         let Some(tool) = tools.iter().find(|tool| path(tool) == asked.path) else {
             continue;
         };

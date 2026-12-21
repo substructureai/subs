@@ -173,6 +173,33 @@ async fn a_deferred_tool_is_found_by_a_search_and_the_prefix_only_grows() {
     assert_eq!(result["content"][0]["text"], found);
     let requests = provider.requests.lock().unwrap().clone();
     assert_extends(&requests[1], &requests[0]);
+    let events = host
+        .events(SESSION, 0, substructure::Position::MAX, None)
+        .await
+        .unwrap();
+    let search = events.iter().find_map(|event| match event {
+        Event::CallOpened { call, body, .. } if call.kind == "tool_search" => {
+            Some((call.id.clone(), body.clone()))
+        }
+        _ => None,
+    });
+    let (search, body) = search.unwrap();
+    assert_eq!(body["tool_call_id"], "t1");
+    assert_eq!(body["arguments"], json!({"query": "alpha"}));
+    let closed = events.iter().find_map(|event| match event {
+        Event::CallClosed {
+            call,
+            outcome,
+            body,
+            ..
+        } if call.id == search => Some((*outcome, body.clone())),
+        _ => None,
+    });
+    let (outcome, body) = closed.unwrap();
+    assert_eq!(outcome, Outcome::Ok);
+    assert_eq!(body.unwrap()[0]["text"], found);
+    let results = sent[1].to_string().matches("tool_result").count();
+    assert_eq!(results, 1, "{}", sent[1]);
     assert_extends(&requests[2], &requests[1]);
     let path = path(&host, SESSION).await;
     let ran = path.iter().filter(|m| m.role == Role::Tool).nth(1).unwrap();

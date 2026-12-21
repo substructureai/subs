@@ -26,6 +26,10 @@ The model gets two tools instead:
 It works the same on every provider and model. No provider's own tool search is
 used.
 
+subs answers a search itself, in the same decision. The search is still a call
+on the log, of kind `tool_search`, opened and closed at once, so a trace shows
+it as a step.
+
 `defer` is all or nothing for the config's MCP servers. A client's own tools,
 and the worker's (`read_attachment`, `subagent`), are always sent.
 

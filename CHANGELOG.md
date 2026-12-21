@@ -19,6 +19,7 @@ at the same version.
 - Add `GET /health`.
 - Add `subs --version`.
 - An MCP tool keeps its server's `annotations`, such as `destructiveHint`, in the config, for a worker to read. The model is not sent them.
+- A `tool_search`, the model's or a script's, is a call on the log, opened and closed in the decision that answers it, so a trace shows it as a step. A script's search counts toward `max_tool_calls`.
 - Add a Dockerfile, and a container image for each release.
 - Add code mode: with `codemode`, the model has one tool, `run_code`, whose JavaScript calls the other tools. Scripts run in PsychoScript and survive restarts.
 

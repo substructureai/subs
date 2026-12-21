@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::background;
 use crate::error::say;
-use crate::{Config, DEFAULT, MODEL, Message, ModelCall, Subagent, Tool, Turn, prompts};
+use crate::{Config, DEFAULT, MODEL, Message, ModelCall, Part, Subagent, Tool, Turn, prompts};
 
 /// A decision's actions for its request. Each call is made from the
 /// branch's tip, as the appends before it move it.
@@ -186,11 +186,50 @@ impl Actions {
         arguments: &Value,
         from: Option<NodeId>,
     ) {
-        let mut body = json!({"name": tool.name, "arguments": arguments, "tool_call_id": id});
-        if let Some(server) = &tool.server {
-            body["server"] = json!(server);
-        }
+        let body = tool_body(tool, id, arguments);
         self.make(call, self.branch.clone(), &tool.kind, body, from);
+    }
+
+    /// Makes `tool`'s call for tool call `id`, which this decision answers
+    /// itself: opened, and closed ok with `content`, at once, so it is on the
+    /// log as any call is. Not in flight.
+    pub fn answered_tool(
+        &mut self,
+        tool: &Tool,
+        id: &str,
+        arguments: &Value,
+        content: &[Part],
+    ) -> Result<(), String> {
+        let call = CallId(Uuid::new_v4().to_string());
+        self.answered_tool_as(call, tool, id, arguments, self.tip.clone(), content)
+    }
+
+    /// [`answered_tool`] does, as call `call`, made from node `from`.
+    ///
+    /// [`answered_tool`]: Self::answered_tool
+    pub fn answered_tool_as(
+        &mut self,
+        call: CallId,
+        tool: &Tool,
+        id: &str,
+        arguments: &Value,
+        from: Option<NodeId>,
+        content: &[Part],
+    ) -> Result<(), String> {
+        let content = serde_json::to_value(content).map_err(say)?;
+        self.list.push(Action::Call(NewCall {
+            id: call.clone(),
+            kind: tool.kind.clone(),
+            branch: self.branch.clone(),
+            from,
+            body: tool_body(tool, id, arguments),
+            ..Default::default()
+        }));
+        self.list.push(Action::Close(Close {
+            body: Some(content),
+            ..Close::new(call, Outcome::Ok)
+        }));
+        Ok(())
     }
 
     /// Starts the subagent of `config` that `arguments.agent` names, for
@@ -338,6 +377,15 @@ impl Actions {
         self.list.push(Action::Close(close));
         self.closed = true;
     }
+}
+
+/// The body of `tool`'s call for tool call `id`.
+fn tool_body(tool: &Tool, id: &str, arguments: &Value) -> Value {
+    let mut body = json!({"name": tool.name, "arguments": arguments, "tool_call_id": id});
+    if let Some(server) = &tool.server {
+        body["server"] = json!(server);
+    }
+    body
 }
 
 /// What a worker answers the decision `run` asks for: `decided`'s actions,

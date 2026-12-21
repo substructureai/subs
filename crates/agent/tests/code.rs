@@ -246,6 +246,54 @@ return await tools['files']['read']({ path: 'a' });";
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_scripts_search_is_a_call_on_the_log_made_once_across_its_runs() {
+    let code = "const found = await tools.tool_search({ query: 'read' });
+const read = await tools.files.read({ path: 'a' });
+return [found.includes('read(input'), read];";
+    let provider = serve(runs(code)).await;
+    let dir = tempdir().unwrap();
+    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let host = host(
+        dir.path(),
+        coding(&provider.url, CodeMode::default(), true, files),
+    );
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    assert_eq!(
+        told(&provider),
+        "Script finished.\nReturned:\n[true,\"contents of a\"]"
+    );
+    let events = host
+        .events(SESSION, 0, substructure::Position::MAX, None)
+        .await
+        .unwrap();
+    let searches: Vec<&Value> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::CallOpened { call, body, .. } if call.kind == "tool_search" => Some(body),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(searches.len(), 1);
+    assert_eq!(searches[0]["tool_call_id"], "t1/1");
+    assert_eq!(searches[0]["arguments"], json!({ "query": "read" }));
+    let found = events.iter().find_map(|event| match event {
+        Event::CallClosed { call, body, .. } if call.kind == "tool_search" => body.clone(),
+        _ => None,
+    });
+    let found = found.unwrap()[0]["text"].as_str().unwrap().to_owned();
+    assert!(found.contains("read(input"), "{found}");
+    let read = events.iter().find_map(|event| match event {
+        Event::CallOpened { call, body, .. } if call.kind == MCP && body["name"] == "read" => {
+            Some(body["tool_call_id"].clone())
+        }
+        _ => None,
+    });
+    assert_eq!(read, Some(json!("t1/2")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_name_that_is_not_an_identifier_is_declared_and_called_in_brackets() {
     let code = "return await tools['my-server']['create-issue']({});";
     let provider = serve(runs(code)).await;

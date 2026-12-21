@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use substructure::BRANCH;
+use substructure::{BRANCH, Outcome};
 use substructure_host::{Blobs, Run};
 
 use crate::attachment::{File, file, output};
@@ -84,7 +85,9 @@ impl Toolbox {
                 TOOL_SEARCH => {
                     let found = search(id, &arguments, config);
                     let found = self.attach(tenant, found, |file| config.not_shown(file));
-                    actions.append(&found.await?)?;
+                    let found = found.await?;
+                    actions.answered_tool(tool, id, &arguments, &found.content)?;
+                    actions.append(&found)?;
                 }
                 CALL_TOOL => actions.call_tool(id, &arguments, config)?,
                 _ => actions.run_tool(tool, id, &arguments),
@@ -137,11 +140,15 @@ impl Toolbox {
                 .map_or(0, |closed| closed.at.0);
             let mut answered = Vec::new();
             let mut results = Vec::new();
+            let mut searched = HashMap::new();
             for (n, closed) in code::results(turn, id) {
                 answered.push(n);
-                results.push((n, self.value(tenant, closed).await));
+                match closed.call.kind == TOOL_SEARCH {
+                    true => _ = searched.insert(n, self.text(tenant, closed).await?),
+                    false => results.push((n, self.value(tenant, closed).await)),
+                }
             }
-            let script = code::script(config, turn.id(), id, code, now, results);
+            let script = code::script(config, turn.id(), id, code, now, results, searched);
             let ran = tokio::task::spawn_blocking(move || code::run(script)).await;
             let ran = ran.unwrap_or_else(|stopped| code::Ran {
                 asked: Vec::new(),
@@ -156,10 +163,19 @@ impl Toolbox {
         Ok(())
     }
 
-    /// What a script's call that closed gives it: its result's text, read
-    /// from the blobs where kept, parsed when it is JSON; or if it failed,
-    /// that text. Files are left out.
+    /// What a script's call that closed gives it: its result's text,
+    /// parsed when it is JSON; or if it failed, that text.
     async fn value(&self, tenant: &str, closed: &Closed) -> Result<Value, String> {
+        let text = self.text(tenant, closed).await?;
+        match closed.outcome == Outcome::Ok {
+            true => Ok(serde_json::from_str(&text).unwrap_or(Value::String(text))),
+            false => Err(text),
+        }
+    }
+
+    /// The text of a script's call's result, read from the blobs where
+    /// kept. Files are left out.
+    async fn text(&self, tenant: &str, closed: &Closed) -> Result<String, String> {
         let result = closed
             .tool_result()
             .ok_or("the call answers no tool call")?;
@@ -176,11 +192,7 @@ impl Toolbox {
                 _ => {}
             }
         }
-        let text = text.join("\n");
-        match result.error {
-            true => Err(text),
-            false => Ok(serde_json::from_str(&text).unwrap_or(Value::String(text))),
-        }
+        Ok(text.join("\n"))
     }
 
     /// `message` with each file's size read from `tenant`'s blobs. A file

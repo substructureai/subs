@@ -22,8 +22,10 @@ pub struct Script {
     pub seed: u64,
     pub limits: CodeMode,
     /// The results its calls have, by their place among its calls, from 1,
-    /// in the order they came.
+    /// in the order they came, but its `tool_search` calls'.
     pub results: Vec<(usize, Result<Value, String>)>,
+    /// What its `tool_search` calls found, by their place among its calls.
+    pub searched: HashMap<usize, String>,
     /// What a call to a tool's path does, besides being asked: it is
     /// refused with why, or else it waits for its result.
     pub check: Check,
@@ -37,11 +39,13 @@ pub type Check = Arc<dyn Fn(&[String], &Value) -> Result<(), String> + Send + Sy
 pub type Search = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// A call a script made: its place among its calls, from 1, the tool's
-/// path, and its input.
+/// path, and its input; and what this run answered it with, if it did, as
+/// it does a `tool_search` it has no result for.
 pub struct Asked {
     pub n: usize,
     pub path: Vec<String>,
     pub input: Value,
+    pub answer: Option<String>,
 }
 
 /// How a run ended.
@@ -92,7 +96,7 @@ pub fn run(script: Script) -> Ran {
         state.clone(),
         script.check,
         script.paths,
-        script.search,
+        (script.search, Arc::new(script.searched)),
         max,
     );
     let runtime = runtime.globals(move |_| [("tools", HostValue::from(tools.clone()))]);
@@ -139,7 +143,7 @@ fn tools(
     state: State,
     check: Check,
     paths: Vec<Vec<String>>,
-    search: Search,
+    (search, searched): (Search, Arc<HashMap<usize, String>>),
     max: u64,
 ) -> Namespace {
     let listed = paths.clone();
@@ -156,14 +160,26 @@ fn tools(
     let resolve = move |path: &[HostString]| -> Resolved {
         let path: Vec<String> = path.iter().map(text).collect();
         if path == [TOOL_SEARCH] {
-            let search = search.clone();
+            let (state, search, searched) = (state.clone(), search.clone(), searched.clone());
             return HostFunction::new(move |args, _: &_| -> HostResult {
-                let query = args
-                    .first()
-                    .and_then(HostValue::to_json)
-                    .unwrap_or_default();
-                let query = query["query"].as_str().unwrap_or_default().to_owned();
-                Ok(HostValue::from(search(&query)))
+                let input = args.first().and_then(HostValue::to_json);
+                let input = input.unwrap_or_else(|| Value::Object(Default::default()));
+                let mut shared = lock(&state);
+                let n = shared.asked.len() + 1;
+                if n as u64 > max {
+                    return Err(thrown(&prompts::too_many_calls(max)));
+                }
+                let query = input["query"].as_str().unwrap_or_default();
+                let answer = (!searched.contains_key(&n)).then(|| search(query));
+                let found = searched.get(&n).or(answer.as_ref()).cloned();
+                let path = path.clone();
+                shared.asked.push(Asked {
+                    n,
+                    path,
+                    input,
+                    answer,
+                });
+                Ok(HostValue::from(found.unwrap_or_default()))
             })
             .into();
         }
@@ -183,7 +199,12 @@ fn tools(
                     return Err(prompts::too_many_calls(max));
                 }
                 let (path, input) = (path.clone(), input.clone());
-                shared.asked.push(Asked { n, path, input });
+                shared.asked.push(Asked {
+                    n,
+                    path,
+                    input,
+                    answer: None,
+                });
                 Ok(n)
             });
             let state = state.clone();

@@ -82,6 +82,10 @@ or their description. A query of exact names, such as
 `"github.get_issue, get_time"`, gives just those. The model prints the answer,
 and calls the tools in its next script.
 
+A search is one of the script's calls, and counts toward `max_tool_calls`. subs
+answers it at once, without waiting for a decision, and puts it on the log as a
+call that opened and closed together. A later run is given that answer.
+
 ## How a script runs
 
 Each of a script's calls is a real call on the log. Its executor sees an
