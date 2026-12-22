@@ -31,8 +31,8 @@ request that fit, and asks again.
    prompt cache.
 2. It resets the branch to a new root: the config, then the summary as a user
    message.
-3. Every file the old path held, and every big text a tool returned, comes
-   after it, not shown, so the model can still read them.
+3. The config keeps the session's [files](./90-files.md), and the summary
+   lists them, so the model can still read them.
 4. It asks the model again.
 
 The old messages stay in the session's history, off the branch's path. The

@@ -51,11 +51,26 @@ pub struct Config {
     /// The model's profile, but its price.
     #[serde(default)]
     pub limits: Profile,
-    /// The largest text file sent whole, in bytes: by default a tenth of
-    /// the model's context at about 4 bytes a token, and with no context
-    /// known, any. A larger one is named, and read with `read_attachment`.
+    /// The root of the path's files: the hash of a directory blob, or
+    /// none for no files.
     #[serde(default)]
-    pub max_inline: Option<u64>,
+    pub files: Option<String>,
+    /// The directory a user's files are added to.
+    #[serde(default = "attachments_dir")]
+    pub attachments_dir: String,
+    /// The directory a tool's files are added to, and its text when that
+    /// is not sent whole.
+    #[serde(default = "results_dir")]
+    pub results_dir: String,
+    /// The largest text file of a user's sent whole, in bytes: by default a
+    /// tenth of the model's context at about 4 bytes a token, and with no
+    /// context known, any. A larger one is named, to read with `file_read`.
+    #[serde(default)]
+    pub max_attachment_in_context: Option<u64>,
+    /// The largest tool result sent whole, and the most one `file_read`
+    /// reads, in bytes, by default as `max_attachment_in_context`.
+    #[serde(default)]
+    pub max_result_in_context: Option<u64>,
     /// How deep its path is: 0 for a request from outside, and a
     /// subagent's one below its caller's.
     #[serde(default)]
@@ -87,6 +102,14 @@ pub struct Config {
     /// tool from a script.
     #[serde(default, deserialize_with = "codemode")]
     pub codemode: Option<CodeMode>,
+}
+
+pub fn attachments_dir() -> String {
+    "attachments".into()
+}
+
+pub fn results_dir() -> String {
+    "results".into()
 }
 
 pub fn max_depth() -> u64 {
@@ -240,10 +263,21 @@ impl Config {
         Ok(())
     }
 
-    /// The largest text file sent whole: see [`Config::max_inline`].
-    pub fn inline_limit(&self) -> Option<u64> {
-        let tenth = self.limits.context.map(|tokens| tokens / 10 * 4);
-        self.max_inline.or(tenth)
+    /// The largest text file of a user's sent whole: see
+    /// [`Config::max_attachment_in_context`].
+    pub fn attachment_limit(&self) -> Option<u64> {
+        self.max_attachment_in_context.or(self.tenth())
+    }
+
+    /// The largest tool result sent whole: see
+    /// [`Config::max_result_in_context`].
+    pub fn result_limit(&self) -> Option<u64> {
+        self.max_result_in_context.or(self.tenth())
+    }
+
+    /// A tenth of the model's context, in bytes at about 4 a token.
+    fn tenth(&self) -> Option<u64> {
+        self.limits.context.map(|tokens| tokens / 10 * 4)
     }
 
     /// The tools a model is sent: `tools`, or in code mode, `run_code`.

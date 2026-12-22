@@ -8,7 +8,7 @@ use substructure::{BRANCH, Outcome};
 use substructure_agent::{Agent, Catalog, Input, Llm, Manifest, Price, Profile, Provider, Usage};
 use support::host::{SESSION, closed, host, model_closed, reply, send, text, turn_in};
 use support::provider::{Answer, serve};
-use support::{Changing, assert_extends, llm, tools};
+use support::{Changing, FILE_TOOLS, all_tools, assert_extends, llm, tools};
 use tempfile::tempdir;
 
 use Input::*;
@@ -337,7 +337,7 @@ async fn a_path_keeps_its_configs_limits_until_it_names_its_preset_again() {
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
     let sent = provider.sent();
-    assert_eq!(tools(&sent[0]), ["read_attachment"]);
+    assert_eq!(all_tools(&sent[0]), FILE_TOOLS);
     assert_eq!(tools(&sent[1]), tools(&sent[0]));
     let requests = provider.requests.lock().unwrap();
     assert_extends(&requests[1], &requests[0]);

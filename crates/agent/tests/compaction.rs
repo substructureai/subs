@@ -345,16 +345,15 @@ async fn a_copy_of_the_caller_compacts_from_its_inherited_path() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_compacted_path_names_the_old_files_and_reads_them() {
+async fn a_compacted_path_lists_the_files_and_reads_them() {
     let dir = tempdir().unwrap();
     let notes = attach(dir.path(), NOTES, "text/plain", "notes.txt").await;
-    let blob = hash(&notes);
-    let read = json!({"blob": blob});
+    let read = json!({"path": "attachments/notes.txt"});
     let provider = serve(vec![
         answer("Noted."),
         says("Fine.", 900),
         answer("They shared notes.txt."),
-        asks(&[tool_use(0, "r1", "read_attachment", read)]),
+        asks(&[tool_use(0, "r1", "file_read", read)]),
         answer("Two."),
     ])
     .await;
@@ -369,26 +368,14 @@ async fn a_compacted_path_names_the_old_files_and_reads_them() {
 
     assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
     let path = path(&host, SESSION).await;
-    let named = format!(
-        "File notes.txt (text/plain, 19 bytes) is not shown. Read it with read_attachment, blob {blob}."
-    );
-    let Part::Blob { size, mime, .. } = &notes else {
-        unreachable!()
-    };
-    let not_shown = Part::Blob {
-        hash: blob.clone(),
-        size: *size,
-        mime: mime.clone(),
-        name: Some("notes.txt".into()),
-        shown: false,
-    };
     let start = Message::user(summary("They shared notes.txt."));
+    let listed = "The files so far:\nattachments/notes.txt (text/plain, 19 bytes, 4 lines)";
     assert_eq!(
         path[0].content,
-        [start.content[0].clone(), not_shown, Part::text(named)]
+        [start.content[0].clone(), Part::text(listed)]
     );
     assert_eq!(path[1], Message::user("What is line two?"));
-    assert_eq!(texts(&path[3]), ["one\ntwo\nthree\nfour"]);
+    assert_eq!(texts(&path[3]), ["one\ntwo\nthree\nfour\n"]);
     assert_eq!(path.len(), 5);
 }
 
@@ -577,7 +564,7 @@ impl Compacts {
                 (Some(Ok(answer)), _) => {
                     let tenant = &run.owner.tenant;
                     self.0
-                        .follow(tenant, &mut actions, &answer, &config)
+                        .follow(tenant, &mut actions, &answer, &config, &mut None)
                         .await?;
                 }
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
@@ -707,34 +694,6 @@ async fn a_summary_with_no_text_fails_and_keeps_the_branch() {
             ]
         );
     }
-}
-
-#[test]
-fn compacted_carries_tool_outputs_kept_in_blobs_as_files() {
-    let kept = Part::Text {
-        text: String::new(),
-        blob: Some("abc".into()),
-        size: 200_000,
-        shown: false,
-    };
-    let named = "Text (200000 bytes) is not shown. Read it with read_attachment, blob abc.";
-    let result = Message {
-        content: vec![kept, Part::text(named)],
-        ..Message::tool("t1", "")
-    };
-    let path = [Message::user("Read the log."), result];
-
-    let (summary, last) = compacted(Message::user("Summary."), &path);
-
-    let file = Part::Blob {
-        hash: "abc".into(),
-        size: 200_000,
-        mime: "text/plain".into(),
-        name: None,
-        shown: false,
-    };
-    assert_eq!(summary.content, [Part::text("Summary."), file]);
-    assert_eq!(last, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use axum::Router;
 use serde_json::{Value, json};
 use substructure_agent::{
-    Agent, Catalog, Config, Contents, Delta, Error, Llm, MCP, Manifest, McpServer, Message,
+    Agent, Catalog, Config, Contents, Delta, Error, FILES, Llm, MCP, Manifest, McpServer, Message,
     ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
     Target, Tool, render,
 };
@@ -202,7 +202,11 @@ pub fn config(provider: Provider) -> Config {
         max_tokens: (provider == Provider::Anthropic).then_some(64_000),
         cache_ttl: None,
         limits: Profile::default(),
-        max_inline: None,
+        files: None,
+        attachments_dir: "attachments".into(),
+        results_dir: "results".into(),
+        max_attachment_in_context: None,
+        max_result_in_context: None,
         depth: 0,
         max_depth: 2,
         compact_at: 0.8,
@@ -340,13 +344,28 @@ pub fn rendered(
     render(path, &ModelCall::default(), config, &target, contents)
 }
 
-/// The names of the tools a request offers, on either provider.
+/// The names of the tools a request offers, on either provider, but the
+/// file tools, which every agent has.
 pub fn tools(request: &Value) -> Vec<&str> {
+    let names = all_tools(request).into_iter();
+    names.filter(|name| !FILE_TOOLS.contains(name)).collect()
+}
+
+/// The names of the tools a request offers, on either provider.
+pub fn all_tools(request: &Value) -> Vec<&str> {
     let tools = request["tools"].as_array().map(Vec::as_slice);
     let tools = tools.unwrap_or_default().iter();
     let tools = tools.map(|tool| tool.get("function").unwrap_or(tool));
     tools.map(|tool| tool["name"].as_str().unwrap()).collect()
 }
+
+/// The names of `tools`, but the file tools.
+pub fn named(tools: &[Tool]) -> Vec<&str> {
+    let tools = tools.iter().filter(|tool| tool.kind != FILES);
+    tools.map(|tool| tool.name.as_str()).collect()
+}
+
+pub const FILE_TOOLS: [&str; 4] = ["file_edit", "file_list", "file_read", "file_write"];
 
 /// A stream of SSE data lines.
 pub fn sse(events: &[Value]) -> String {

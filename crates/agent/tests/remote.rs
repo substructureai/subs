@@ -19,7 +19,7 @@ use substructure::{
     Node, NodeId, Outcome, Reset,
 };
 use substructure_agent::{
-    Actions, Agent, Config, Headers, Manifest, Message, Part, Provider, RemoteExecutor,
+    Actions, Agent, Config, FILES, Headers, Manifest, Message, Part, Provider, RemoteExecutor,
     RemoteWorker, Role, Tool, Turn, command, said,
 };
 use substructure_host::{Executor, Run, Update};
@@ -62,10 +62,10 @@ impl Remote {
     }
 }
 
-/// A config patch, with `read_file` for `read_attachment` in its tools.
+/// A config patch, with `read_file` for the file tools in its tools.
 fn with_read_file(mut patch: Value) -> Value {
     let mut tools: Vec<Tool> = serde_json::from_value(patch["tools"].take()).unwrap();
-    tools.retain(|tool| tool.name != "read_attachment");
+    tools.retain(|tool| tool.kind != FILES);
     tools.push(read_file());
     tools.sort_by(|a, b| a.name.cmp(&b.name));
     patch["tools"] = json!(tools);
@@ -87,7 +87,7 @@ fn read_file() -> Tool {
 }
 
 /// Built on the default worker: names big text files its own way, and
-/// offers its own `read_file` in place of `read_attachment`.
+/// offers its own `read_file` in place of the file tools.
 async fn files_worker(State(remote): State<Remote>, Json(asked): Json<Value>) -> Json<Value> {
     remote.asked.lock().unwrap().push(asked.clone());
     let proposal: Vec<Action> = serde_json::from_value(asked["proposal"].clone()).unwrap();
@@ -443,7 +443,8 @@ fn manifest(llm: &str, worker: &str) -> Manifest {
     let agent = Agent {
         system: Some("You read files.".into()),
         worker: Some(worker.into()),
-        max_inline: Some(1 << 20),
+        max_attachment_in_context: Some(1 << 20),
+        max_result_in_context: Some(1 << 20),
         ..Agent::new("claude", model(Provider::Anthropic))
     };
     support::manifest(llm, vec![("default", agent)], vec![])
@@ -516,8 +517,10 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
     let content = sent[0]["messages"][0]["content"].as_array().unwrap();
     let named =
         format!("<file id=\"{hash}\" name=\"notes.txt\"/> Too long to show. Use read_file.");
-    assert_eq!(content.len(), 2);
+    assert_eq!(content.len(), 3);
     assert_eq!(content[1]["text"], named);
+    let added = "The file above is attachments/notes.txt.";
+    assert_eq!(content[2]["text"], added);
     let result = &sent[1]["messages"][2]["content"][0];
     assert_eq!(result["content"][0]["text"], "line 00002\nline 00003");
     for asked in remote.asked() {
@@ -576,7 +579,7 @@ async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
     serve_on(listener, routes(&host, dir.path()));
     let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
-    let change = json!({"config": {"effort": "low", "max_inline": null}});
+    let change = json!({"config": {"effort": "low", "max_result_in_context": null}});
     send(&host, SESSION, "less", change).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
@@ -591,7 +594,7 @@ async fn a_remote_worker_folds_a_paths_config_from_the_path_alone() {
 
     assert_eq!(config.system, "You read files.");
     assert_eq!(config.effort.as_deref(), Some("low"));
-    assert_eq!(config.max_inline, None);
+    assert_eq!(config.max_result_in_context, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

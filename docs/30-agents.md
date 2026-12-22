@@ -38,7 +38,8 @@ config, with `agent`, `config` or both:
 | `cache_ttl` | The prompt cache's lifetime, such as `5m` or `1h`. |
 | `subagents` | The agents it can hand work to. See [Subagents](./80-subagents.md). |
 | `worker` | The worker that decides for it. `default` unless given. See [Workers](./50-workers.md). |
-| `max_inline` | Text larger than this, in bytes, is kept as a file and named, not shown. See [Files](./90-files.md). |
+| `max_attachment_in_context`, `max_result_in_context` | A user's text file, or a tool's result, larger than this, in bytes, is named, not shown, to read with `file_read`. See [Files](./90-files.md). |
+| `attachments_dir`, `results_dir` | Where files are added to the session's file tree. See [Files](./90-files.md). |
 | `max_depth` | How deep subagents may nest. 2 unless given. |
 | `compact_at`, `compaction` | When and how to [compact](./85-compaction.md). |
 

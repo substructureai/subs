@@ -105,7 +105,8 @@ Stopping the turn cancels the script's open calls.
 
 ## What a script can call
 
-- MCP tools, a client's tools, your own kinds, and `read_attachment`.
+- MCP tools, a client's tools, your own kinds, and the file tools. A file
+  tool's call is answered at once, so it never makes the script run again.
 - Subagents, which block until they answer. Not in the background.
 - Not `call_tool`. Use the tool's name.
 
@@ -132,7 +133,8 @@ A script that passes a limit fails, saying which.
 ## Sandbox
 
 Scripts run in [PsychoScript](https://crates.io/crates/psychoscript), inside
-subs. There is no network, file system, timer or module. Nothing is kept
+subs. There is no network, timer or module. A script reaches the session's
+[files](./90-files.md) only through the file tools. Nothing else is kept
 between scripts.
 
 ## Workers

@@ -363,7 +363,8 @@ async fn tools_of(host: &Arc<Host>, session: &str) -> Vec<String> {
     let mut updates = turn_in(host, session, "default", json!({})).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let config = support::host::config_of(host, session).await;
-    config.tools.into_iter().map(|tool| tool.name).collect()
+    let names = support::named(&config.tools).into_iter();
+    names.map(str::to_owned).collect()
 }
 
 fn listing(ttl_ms: Option<u64>) -> Changes {
@@ -498,7 +499,7 @@ async fn a_clients_tools_replace_only_the_clients_tools() {
 
     let sent = provider.sent();
     let tools: Vec<Vec<&str>> = sent.iter().map(tools).collect();
-    let usual = ["ls", "read", "read_attachment"];
+    let usual = ["ls", "read"];
     assert_eq!(tools[0], [&usual[..], &["shot"]].concat());
     assert_eq!(tools[1], [&["clip"], &usual[..]].concat());
     assert_eq!(tools[2], tools[1]);
@@ -513,14 +514,17 @@ async fn a_model_switch_takes_the_new_models_limits() {
     let host = host(dir.path(), Arc::new(catalog));
     assert_eq!(start(&host, json!("One?")).await, Outcome::Ok);
     let config = config_of(&host, SESSION).await;
-    assert_eq!(config.inline_limit(), Some(400_000));
+    assert_eq!(config.attachment_limit(), Some(400_000));
 
     let small = json!({"config": {"llm": "claude", "model": "small", "max_depth": 3}});
     assert_eq!(ask(&host, SESSION, "small", small).await, Outcome::Ok);
     assert_eq!(ask(&host, SESSION, "two", json!("Two?")).await, Outcome::Ok);
     let config = config_of(&host, SESSION).await;
     assert_eq!(config.limits.context, Some(100_000));
-    assert_eq!((config.max_depth, config.inline_limit()), (3, Some(40_000)));
+    assert_eq!(
+        (config.max_depth, config.attachment_limit()),
+        (3, Some(40_000))
+    );
     let more = json!({"config": {"llm": "claude", "model": "big", "max_tokens": 200_000}});
     assert_eq!(ask(&host, SESSION, "more", more).await, Outcome::Error);
     let less = json!({"config": {"llm": "claude", "model": "big", "max_tokens": 50_000}});

@@ -18,7 +18,7 @@ where a call goes:
 | Kind | Who runs it |
 | --- | --- |
 | `mcp` | The MCP server the tool came from. See [MCP servers](./40-mcp.md). |
-| `files` | subs: `read_attachment`. See [Files](./90-files.md). |
+| `files` | The worker, at once: `file_list`, `file_read`, `file_write` and `file_edit`. See [Files](./90-files.md). |
 | `branch` | A subagent. See [Subagents](./80-subagents.md). |
 | `client` | The client, which closes the call. See [Client tools](./150-client-tools.md). |
 | Any other | The `[executor.KIND]` you serve. |

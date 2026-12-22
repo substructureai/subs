@@ -2,6 +2,8 @@
 //! descriptions, and the results and messages it appends. An executor's
 //! errors are its call's answer, and stay with it.
 
+use substructure_files::{Entry, Kind};
+
 use crate::Subagent;
 
 pub const TOOL_SEARCH: &str = "Search for more tools by words in their names, servers and \
@@ -36,25 +38,122 @@ pub fn wrong_arguments(tool: &str, wrong: &[String]) -> String {
 
 pub const REQUEST_ENDED: &str = "The request ended before this call did.";
 
-pub const READ_ATTACHMENT: &str =
-    "Read lines of an attached text file that is named but not shown.";
-pub const READ_ATTACHMENT_BLOB: &str = "The file's blob hash.";
+pub const FILE_LIST: &str = "List the files and directories in a directory. With glob, list \
+    the files below it whose paths match.";
+pub const FILE_LIST_PATH: &str = "The directory. The top one if left out.";
+pub const FILE_LIST_GLOB: &str = "Which files, such as \"*.csv\" or \"**/*.md\": `*` matches \
+    within a name, and `**` across directories.";
+pub const FILE_READ: &str = "Read a text file, or some of its lines.";
+pub const FILE_PATH: &str = "The file's path, such as attachments/orders.csv.";
+pub const START_LINE: &str = "The first line to read, from 1.";
+pub const END_LINE: &str = "The last line to read.";
+pub const FILE_WRITE: &str =
+    "Write a text file, in place of any file at the path. Its directories are made.";
+pub const FILE_WRITE_TEXT: &str = "The file's whole text.";
+pub const FILE_EDIT: &str = "Replace text in a text file. old_text must match the file exactly, \
+    once, unless replace_all is set.";
+pub const OLD_TEXT: &str = "The text to replace, exactly as it is in the file.";
+pub const NEW_TEXT: &str = "The text to put in its place.";
+pub const REPLACE_ALL: &str = "Replace every match of old_text.";
 
-/// The text that names a file not shown: `hash` to read it with, if it is
-/// text and `read_attachment` is offered.
-pub fn not_shown(name: Option<&str>, mime: &str, size: usize, hash: Option<&str>) -> String {
-    let name = name.map_or("A file".into(), |name| format!("File {name}"));
-    match (size, hash) {
-        (0, _) => format!("{name} ({mime}) is empty."),
-        (_, Some(hash)) => format!(
-            "{name} ({mime}, {size} bytes) is not shown. Read it with read_attachment, blob {hash}."
+pub const NO_TEXT: &str = "the text is missing";
+pub const BACKWARDS: &str = "end_line is before start_line";
+pub const EMPTY_FILE: &str = "[The file is empty.]";
+
+/// `path` and what it is: `path (mime, size bytes, lines lines)`, or for a
+/// directory, `path/`.
+pub fn described(path: &str, entry: &Entry) -> String {
+    if entry.kind == Kind::Dir {
+        return format!("{path}/");
+    }
+    let mut about: Vec<String> = entry.mime.iter().cloned().collect();
+    about.push(format!("{} bytes", entry.size));
+    match entry.lines {
+        Some(1) => about.push("1 line".into()),
+        Some(lines) => about.push(format!("{lines} lines")),
+        None => {}
+    }
+    format!("{path} ({})", about.join(", "))
+}
+
+/// A listing of `lines`, of `total` entries.
+pub fn listed(lines: &[String], total: usize) -> String {
+    match (lines.len(), total) {
+        (0, _) => "No files.".into(),
+        (shown, total) if shown < total => format!(
+            "{}\n[The first {shown} of {total}. List a directory below, or use a glob.]",
+            lines.join("\n")
         ),
-        (_, None) => format!("{name} ({mime}, {size} bytes) is not shown."),
+        _ => lines.join("\n"),
+    }
+}
+
+/// The text after a file in a message: where it is.
+pub fn attached(path: &str) -> String {
+    format!("The file above is {path}.")
+}
+
+/// The text in place of file `path`, not shown.
+pub fn not_shown(path: &str, entry: &Entry) -> String {
+    let described = described(path, entry);
+    match (entry.size, entry.is_text()) {
+        (0, _) => format!("{path} is empty."),
+        (_, true) => format!("{described} is not shown. Read it with file_read."),
+        (_, false) => format!("{described} is not shown."),
+    }
+}
+
+pub fn not_text(path: &str, entry: &Entry) -> String {
+    match &entry.mime {
+        Some(mime) => format!("{path} is {mime}, not text"),
+        None => format!("{path} is not text"),
     }
 }
 
 pub fn lines_read(from: u64, to: u64, total: u64) -> String {
-    format!("[lines {from}-{to} of {total}]")
+    format!(
+        "[Lines {from}-{to} of {total}. Read on from start_line {}.]",
+        to + 1
+    )
+}
+
+/// What the log keeps of a read.
+pub fn read(path: &str, from: u64, to: u64, total: u64) -> String {
+    format!("Read lines {from}-{to} of {total} of {path}.")
+}
+
+pub fn too_much_for_script(path: &str, max: u64) -> String {
+    format!(
+        "{path} is more than a script reads at once, {max} bytes. Read fewer lines with \
+         start_line and end_line."
+    )
+}
+
+pub fn wrote(described: &str) -> String {
+    format!("Wrote {described}.")
+}
+
+pub fn edited(described: &str, n: usize) -> String {
+    match n {
+        1 => format!("Replaced 1 match. Now {described}."),
+        n => format!("Replaced {n} matches. Now {described}."),
+    }
+}
+
+pub fn no_match(path: &str) -> String {
+    format!(
+        "old_text is not in {path}. It must match the file exactly, spaces and line breaks \
+         included."
+    )
+}
+
+pub fn matches(path: &str, n: usize) -> String {
+    format!("old_text is in {path} {n} times. Give more of the text around it, or set replace_all.")
+}
+
+/// The text after a summary: the files kept, `listed`.
+pub fn files_kept(listed: &str) -> String {
+    format!("The files so far:\n{listed}")
 }
 
 pub fn servers(about: &[String]) -> String {
@@ -139,7 +238,7 @@ else as JSON.
 - A script runs again from its start each time a call finishes, and gets the results it has \
 without calling again. So it must make the same calls each time: `Date` and `Math.random` stay \
 the same for the whole script. Work before a call is done again on each run.
-- There is no network, file system, timer or module, and nothing is kept between scripts.
+- There is no network, timer or module, and nothing is kept between scripts but files.
 - Find tools not declared here with `console.log(await tools.tool_search({ query: \"…\" }))`, \
 which answers with their declarations, to call in your next script. A query of exact names, as \
 `\"github.get_issue, local_time\"`, gives just those.";

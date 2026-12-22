@@ -203,7 +203,7 @@ async fn a_branch_keeps_its_rules_and_is_never_told_to_call_a_tool_it_is_not_off
     let host = host(dir.path(), catalog.clone());
     let mut updates = ask_new(&host, SESSION, "default", "One?").await;
     let edited = Agent {
-        max_inline: Some(10),
+        max_attachment_in_context: Some(10),
         ..agent
     };
     catalog
@@ -220,7 +220,7 @@ async fn a_branch_keeps_its_rules_and_is_never_told_to_call_a_tool_it_is_not_off
     let sent = provider.sent();
     assert_eq!(tools(&sent[1]), Vec::<&str>::new());
     let messages = sent[1]["messages"].to_string();
-    assert!(!messages.contains("read_attachment"), "{messages}");
+    assert!(!messages.contains("file_read"), "{messages}");
     assert!(messages.contains(&"x".repeat(100)), "{messages}");
 }
 

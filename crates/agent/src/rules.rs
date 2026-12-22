@@ -1,10 +1,6 @@
-use serde_json::json;
-use substructure::{Action, Node, NodeId, Outcome};
+use substructure::{Node, NodeId};
 
-use crate::{Closed, Config, FILES, File, Input, Kind, Message, Part, prompts};
-
-/// The most lines one `read_attachment` reads.
-const LINES: u64 = 2000;
+use crate::{Config, File, Input, Kind};
 
 impl Config {
     /// Where the path `nodes` is compacted before the model is asked again,
@@ -34,72 +30,22 @@ impl Config {
         nodes.last().filter(|_| compacts).map(|tip| tip.id.clone())
     }
 
-    /// The text that names `file`, not shown, and says how to read it if
-    /// it is text and `read_attachment` is offered.
-    pub fn name(&self, file: &File) -> String {
-        let text =
-            Kind::of(file.mime) == Some(Kind::Text) && self.tool("read_attachment").is_some();
-        let hash = text.then_some(file.hash);
-        prompts::not_shown(file.name, file.mime, file.bytes.len(), hash)
-    }
-
-    /// None to show `file` whole; otherwise the text that names it.
-    pub fn not_shown(&self, file: &File) -> Option<String> {
+    /// `file` is sent to the model whole: text, if not over `limit` bytes,
+    /// or a file of a type the model takes, within its limits. Never one
+    /// that is empty.
+    pub fn shows(&self, file: &File, limit: Option<u64>) -> bool {
         let size = file.bytes.len() as u64;
         let fits = |input, max: Option<u64>| {
             self.limits.takes(input)
                 && max.is_none_or(|max| size.div_ceil(3) * 4 <= max)
                 && file.looks_right()
         };
-        let fits = match Kind::of(file.mime) {
+        match Kind::of(file.mime) {
             _ if size == 0 => false,
-            Some(Kind::Text) => self.inline_limit().is_none_or(|max| size <= max),
+            Some(Kind::Text) => limit.is_none_or(|max| size <= max),
             Some(Kind::Image) => fits(Input::Image, self.limits.max_image),
             Some(Kind::Pdf) => fits(Input::Pdf, self.limits.max_pdf),
             None => false,
-        };
-        (!fits).then(|| self.name(file))
-    }
-
-    /// Sets each `read_attachment` call's lines in `actions`, at most
-    /// 2000 of them. The model's answer keeps what it asked for.
-    pub fn clamp(&self, actions: &mut [Action]) {
-        for action in actions {
-            if let Action::Call(call) = action
-                && call.kind == FILES
-                && call.body["name"] == "read_attachment"
-                && call.body["arguments"].is_object()
-            {
-                let arguments = &mut call.body["arguments"];
-                let line = |key: &str| arguments[key].as_u64();
-                let start = line("start_line").unwrap_or(1).max(1);
-                let most = start.saturating_add(LINES - 1);
-                let end = line("end_line").map_or(most, |end| end.min(most));
-                arguments["start_line"] = json!(start);
-                arguments["end_line"] = json!(end);
-            }
         }
     }
-}
-
-/// `closed` is a `read_attachment` call.
-pub fn reads_attachment(closed: &Closed) -> bool {
-    closed.call.kind == FILES && closed.body["name"] == "read_attachment"
-}
-
-/// `closed`'s tool result, with which lines `read_attachment` read after
-/// them unless they are all.
-pub fn tool_result(closed: &Closed) -> Option<Message> {
-    let mut result = closed.tool_result()?;
-    let read = reads_attachment(closed) && closed.outcome == Outcome::Ok;
-    if let Some(range) = closed.attributes.as_ref().filter(|_| read) {
-        let line = |key: &str| range[key].as_u64().unwrap_or_default();
-        let (from, to, total) = (line("from"), line("to"), line("total"));
-        if (from, to) != (1, total) {
-            result
-                .content
-                .push(Part::text(prompts::lines_read(from, to, total)));
-        }
-    }
-    Some(result)
 }

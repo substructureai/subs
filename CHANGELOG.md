@@ -21,6 +21,7 @@ at the same version.
 - An MCP tool keeps its server's `annotations`, such as `destructiveHint`, in the config, for a worker to read. The model is not sent them.
 - A `tool_search`, the model's or a script's, is a call on the log, opened and closed in the decision that answers it, so a trace shows it as a step. A script's search counts toward `max_tool_calls`.
 - Add a Dockerfile, and a container image for each release.
+- Add a file tree to each session, in the new `substructure-files` crate. A directory is a blob of JSON lines, so the config's `files` field, one hash, names every file, and a change shares what it did not change. A user's files are added under `attachments_dir`, and a tool's files and long results under `results_dir`. Every agent has `file_list`, `file_read`, `file_write` and `file_edit`, which the worker answers at once and logs as calls of kind `files`; a script calls them too. They replace `read_attachment`, and `max_attachment_in_context` and `max_result_in_context` replace `max_inline`.
 - Add code mode: with `codemode`, the model has one tool, `run_code`, whose JavaScript calls the other tools. Scripts run in PsychoScript and survive restarts.
 
 ### Changed

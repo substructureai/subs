@@ -17,8 +17,9 @@
 //! reuse or replace any of them: [`Worker::turn`] is how they fit.
 //!
 //! A tool names the kind of call that runs it: `mcp` for MCP tools,
-//! `files` for file tools, `tool_search` for the search of deferred tools
-//! and `call_tool` for a call by name, which the worker answers itself,
+//! `files` for file tools on the path's files, `tool_search` for the
+//! search of deferred tools and `call_tool` for a call by name, which the
+//! worker answers itself,
 //! `branch` for subagents, `client` for a client's own, which the client
 //! closes, or a custom worker's own kind and executor.
 
@@ -67,7 +68,7 @@ mod turn;
 mod units;
 mod worker;
 
-pub use attachment::{File, read_attachment};
+pub use attachment::File;
 pub use blob::{Contents, Kind};
 pub use call::{ModelCall, Provider, Tool};
 pub use catalog::{
@@ -81,7 +82,10 @@ pub use connections::Connections;
 pub use entry::{DEFAULT, enter, expand};
 pub use error::Error;
 pub use executors::{AgentExecutors, BUILT_IN, TIMER, executors};
-pub use files::{FILES, FilesExecutor};
+pub use files::{
+    Answer, FILE_EDIT, FILE_LIST, FILE_READ, FILE_WRITE, FILES, Reads, ScriptFiles, TenantBlobs,
+    answer, file_tools,
+};
 pub use mcp::{MCP, McpExecutor, TOOLS_LIST, mcp_tools};
 pub use message::{Message, Part, Role};
 pub use model::{CONTEXT_OVERFLOW, MODEL, ModelExecutor};

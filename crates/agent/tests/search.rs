@@ -236,7 +236,7 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
         .agents
         .get_mut("default")
         .unwrap()
-        .max_inline = Some(20);
+        .max_result_in_context = Some(20);
     let dir = tempdir().unwrap();
     let host = host(dir.path(), catalog);
 
@@ -246,7 +246,7 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
     let path = path(&host, SESSION).await;
     let found = path.iter().find(|m| m.role == Role::Tool).unwrap();
     assert!(matches!(found.content[0], Part::Text { shown: false, .. }));
-    let named = "is not shown. Read it with read_attachment";
+    let named = "is not shown. Read it with file_read.";
     let says = |part: &Part| matches!(part, Part::Text { text, .. } if text.contains(named));
     assert!(says(&found.content[1]), "{found:?}");
 }

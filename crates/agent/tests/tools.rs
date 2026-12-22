@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
-use substructure_agent::{Agent, CALL_TOOL, CLIENT, Config, McpServer, Message, Role};
+use substructure_agent::{Agent, CALL_TOOL, CLIENT, Config, FILES, McpServer, Message, Role};
 use substructure_host::{Host, Updates};
 use support::host::{
     SESSION, answer, ask, asks, closed, host, path, send, started, tool_use, turn_in, until,
@@ -54,7 +54,7 @@ async fn a_server_offers_all_its_tools_and_a_clash_fails() {
     let config = async |mcp: &[&str]| config_of(&catalog, agent("m", mcp)).await;
 
     let one = config(&["one"]).await.unwrap();
-    let names: Vec<&str> = one.tools.iter().map(|tool| tool.name.as_str()).collect();
+    let names = support::named(&one.tools);
     assert_eq!(names, ["a", "b", "c"]);
     let clash = config(&["two", "three"]).await;
     assert_eq!(clash, Err("three and two both offer tool a".into()));
@@ -69,13 +69,14 @@ async fn a_tool_keeps_the_hints_its_server_gave_and_the_model_is_not_sent_them()
     let hints: Vec<_> = config
         .tools
         .iter()
+        .filter(|tool| tool.kind != FILES)
         .map(|tool| (tool.name.as_str(), tool.annotations.clone()))
         .collect();
     assert_eq!(
         hints,
         [("ls", Some(json!({"readOnlyHint": true}))), ("read", None)]
     );
-    let ls = &config.tools[0];
+    let ls = config.tools.iter().find(|tool| tool.name == "ls").unwrap();
     let seen =
         json!({"name": "ls", "description": "List a directory", "input_schema": ls.input_schema});
     assert_eq!(ls.seen(), seen);
@@ -418,7 +419,7 @@ async fn a_server_that_needs_a_sign_in_is_left_out_and_never_listed() {
         .await
         .unwrap();
 
-    let names: Vec<&str> = config.tools.iter().map(|tool| tool.name.as_str()).collect();
+    let names = support::named(&config.tools);
     assert_eq!(names, ["a"]);
     assert_eq!(config.servers, "MCP servers:\n- one: One.");
     assert_eq!(posted.load(Ordering::SeqCst), 0);

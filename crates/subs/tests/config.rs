@@ -32,7 +32,8 @@ max_tokens = 16000
 cache_ttl = "1h"
 system_file = "prompt.md"
 mcp = ["files"]
-max_inline = 4096
+max_attachment_in_context = 4096
+attachments_dir = "uploads"
 max_depth = 3
 subagents = [
   {name = "researcher", description = "Finds sources.", agent = "researcher", config = {effort = "low"}},
@@ -145,7 +146,9 @@ fn the_example_parses() {
     assert_eq!(agent.effort.as_deref(), Some("medium"));
     assert_eq!(agent.max_tokens, Some(16000));
     assert_eq!(agent.cache_ttl.as_deref(), Some("1h"));
-    assert_eq!((agent.max_inline, agent.max_depth), (Some(4096), Some(3)));
+    let limit = agent.max_attachment_in_context;
+    assert_eq!((limit, agent.max_depth), (Some(4096), Some(3)));
+    assert_eq!(agent.attachments_dir.as_deref(), Some("uploads"));
     assert_eq!(agent.worker, None);
     let subagents = agent.subagents.as_deref().unwrap();
     let researcher = Subagent {

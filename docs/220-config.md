@@ -93,7 +93,11 @@ A preset: config defaults, read when a request names it.
 | `codemode` | `false` | `true`, or its limits: the model gets one tool, `run_code`. See [Code mode](./67-code-mode.md). |
 | `subagents` | `[]` | `{ name, description, agent?, config? }`. See [Subagents](./80-subagents.md). |
 | `worker` | `"default"` | The worker that decides. |
-| `max_inline` | a tenth of the context | The largest text shown inline, in bytes. |
+| `max_attachment_in_context` | a tenth of the context | The largest text file of a user's sent whole, in bytes. |
+| `max_result_in_context` | a tenth of the context | The largest tool result sent whole, and the most one `file_read` reads, in bytes. |
+| `attachments_dir` | `"attachments"` | Where a user's files are added to the session's files. |
+| `results_dir` | `"results"` | Where a tool's files and long results are added. |
+| `files` | none | The root of the session's files. The worker sets it. |
 | `max_depth` | `2` | How deep subagents nest. |
 | `compact_at` | `0.8` | The share of the context that starts [compaction](./85-compaction.md). `0` never. |
 | `compaction` | none | A config patch for the summary, such as a cheaper model. |

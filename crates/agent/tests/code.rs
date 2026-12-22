@@ -229,7 +229,7 @@ return await tools['files']['read']({ path: 'a' });";
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let sent = provider.sent();
     let description = sent[0]["tools"][0]["description"].as_str().unwrap();
-    assert!(!description.contains("read(input"), "{description}");
+    assert!(!description.contains(" read(input"), "{description}");
     let said = told(&provider);
     let read = "    read(input: { path: string; }): Promise<unknown>;";
     let (found, named) = said.split_once("```\n```").unwrap();

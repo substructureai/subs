@@ -31,7 +31,7 @@ on the log, of kind `tool_search`, opened and closed at once, so a trace shows
 it as a step.
 
 `defer` is all or nothing for the config's MCP servers. A client's own tools,
-and the worker's (`read_attachment`, `subagent`), are always sent.
+and the worker's (the file tools, `subagent`), are always sent.
 
 ## The prompt cache
 

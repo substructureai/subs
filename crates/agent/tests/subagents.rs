@@ -70,7 +70,9 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
     assert_eq!(path[2], Message::tool("t1", "Two papers."));
     let sent = provider.sent();
     assert_eq!(tools(&sent[0]), ["subagent"]);
-    let description = &sent[0]["tools"][0]["description"];
+    let offered = sent[0]["tools"].as_array().unwrap().iter();
+    let subagent = offered.into_iter().find(|tool| tool["name"] == "subagent");
+    let description = &subagent.unwrap()["description"];
     let listed = "Give a task to another agent, which sees only the task. The agents:\n\
         - researcher: Finds and summarises sources.\n\
         Or leave agent out, and a copy of you that knows this conversation does it.";

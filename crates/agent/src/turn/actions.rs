@@ -191,17 +191,18 @@ impl Actions {
     }
 
     /// Makes `tool`'s call for tool call `id`, which this decision answers
-    /// itself: opened, and closed ok with `content`, at once, so it is on the
-    /// log as any call is. Not in flight.
+    /// itself: opened, and closed at once, ok with `answer`'s content or
+    /// failed with its reason, so it is on the log as any call is. Not in
+    /// flight.
     pub fn answered_tool(
         &mut self,
         tool: &Tool,
         id: &str,
         arguments: &Value,
-        content: &[Part],
+        answer: Result<&[Part], &str>,
     ) -> Result<(), String> {
         let call = CallId(Uuid::new_v4().to_string());
-        self.answered_tool_as(call, tool, id, arguments, self.tip.clone(), content)
+        self.answered_tool_as(call, tool, id, arguments, self.tip.clone(), answer)
     }
 
     /// [`answered_tool`] does, as call `call`, made from node `from`.
@@ -214,9 +215,15 @@ impl Actions {
         id: &str,
         arguments: &Value,
         from: Option<NodeId>,
-        content: &[Part],
+        answer: Result<&[Part], &str>,
     ) -> Result<(), String> {
-        let content = serde_json::to_value(content).map_err(say)?;
+        let close = match answer {
+            Ok(content) => Close {
+                body: Some(serde_json::to_value(content).map_err(say)?),
+                ..Close::new(call.clone(), Outcome::Ok)
+            },
+            Err(reason) => Close::failed(call.clone(), reason, None),
+        };
         self.list.push(Action::Call(NewCall {
             id: call.clone(),
             kind: tool.kind.clone(),
@@ -225,10 +232,7 @@ impl Actions {
             body: tool_body(tool, id, arguments),
             ..Default::default()
         }));
-        self.list.push(Action::Close(Close {
-            body: Some(content),
-            ..Close::new(call, Outcome::Ok)
-        }));
+        self.list.push(Action::Close(close));
         Ok(())
     }
 

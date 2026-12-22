@@ -144,7 +144,9 @@ async fn the_request_stays_open_until_a_background_answer_is_in() {
     assert_eq!(sent.len(), 3);
     assert_eq!(last_said(&sent[2]), answered);
     assert_eq!(tools(&sent[0]), ["subagent"]);
-    let background = &sent[0]["tools"][0]["input_schema"]["properties"]["background"];
+    let offered = sent[0]["tools"].as_array().unwrap().iter();
+    let subagent = offered.into_iter().find(|tool| tool["name"] == "subagent");
+    let background = &subagent.unwrap()["input_schema"]["properties"]["background"];
     assert_eq!(background["type"], "boolean");
     let bytes = sent_bytes(&live, LEAD);
     assert_extends(&bytes[1], &bytes[0]);
@@ -324,7 +326,7 @@ async fn stopping_the_request_cancels_its_background_subagents() {
     stopped.await.expect("the researcher's stream is dropped");
 }
 
-/// A long answer is kept in a blob and named, as `max_inline` says.
+/// A long answer is kept in a blob and named, as `max_result_in_context` says.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_blocking_answer_is_kept_and_named() {
     let live = serve_live().await;
@@ -333,7 +335,12 @@ async fn a_long_blocking_answer_is_kept_and_named() {
     live.push(LEAD, answer("Done."));
     let dir = tempdir().unwrap();
     let subagents = vec![subagent("researcher", Some("researcher"))];
-    let host = host(dir.path(), &live, subagents, json!({"max_inline": 20}));
+    let host = host(
+        dir.path(),
+        &live,
+        subagents,
+        json!({"max_result_in_context": 20}),
+    );
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
 
@@ -442,7 +449,12 @@ async fn a_long_background_answer_is_kept_and_named() {
     live.push(LEAD, answer("Done."));
     let dir = tempdir().unwrap();
     let subagents = vec![subagent("researcher", Some("researcher"))];
-    let host = host(dir.path(), &live, subagents, json!({"max_inline": 20}));
+    let host = host(
+        dir.path(),
+        &live,
+        subagents,
+        json!({"max_result_in_context": 20}),
+    );
 
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
 

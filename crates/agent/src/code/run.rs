@@ -11,7 +11,7 @@ use psychoscript::{
 use serde_json::Value;
 
 use super::CodeMode;
-use crate::{TOOL_SEARCH, prompts};
+use crate::prompts;
 
 /// A script, and what it runs with.
 pub struct Script {
@@ -22,30 +22,37 @@ pub struct Script {
     pub seed: u64,
     pub limits: CodeMode,
     /// The results its calls have, by their place among its calls, from 1,
-    /// in the order they came, but its `tool_search` calls'.
+    /// in the order they came, but those it answers itself.
     pub results: Vec<(usize, Result<Value, String>)>,
-    /// What its `tool_search` calls found, by their place among its calls.
-    pub searched: HashMap<usize, String>,
     /// What a call to a tool's path does, besides being asked: it is
     /// refused with why, or else it waits for its result.
     pub check: Check,
     /// The tools' paths, under `tools`.
     pub paths: Vec<Vec<String>>,
-    /// What `tools.tool_search` answers a query with.
-    pub search: Search,
+    /// The paths whose calls `answer` answers at once, which wait for
+    /// nothing.
+    pub here: Vec<Vec<String>>,
+    pub answer: Answer,
 }
 
 pub type Check = Arc<dyn Fn(&[String], &Value) -> Result<(), String> + Send + Sync>;
-pub type Search = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+/// What a call to a path is answered at once, given its place and input.
+pub type Answer = Arc<dyn Fn(&[String], usize, &Value) -> Result<Answered, String> + Send + Sync>;
+
+/// A call's answer: what the script gets, and what the log keeps.
+pub struct Answered {
+    pub value: String,
+    pub logged: String,
+}
 
 /// A call a script made: its place among its calls, from 1, the tool's
-/// path, and its input; and what this run answered it with, if it did, as
-/// it does a `tool_search` it has no result for.
+/// path, and its input; and if it was answered at once, its answer.
 pub struct Asked {
     pub n: usize,
     pub path: Vec<String>,
     pub input: Value,
-    pub answer: Option<String>,
+    pub answer: Option<Result<Answered, String>>,
 }
 
 /// How a run ended.
@@ -96,7 +103,7 @@ pub fn run(script: Script) -> Ran {
         state.clone(),
         script.check,
         script.paths,
-        (script.search, Arc::new(script.searched)),
+        (script.here, script.answer),
         max,
     );
     let runtime = runtime.globals(move |_| [("tools", HostValue::from(tools.clone()))]);
@@ -138,12 +145,12 @@ pub fn run(script: Script) -> Ran {
     Ran { asked, end }
 }
 
-/// The `tools` namespace: each path a tool's, and `tool_search`.
+/// The `tools` namespace: each path a tool's, and those answered `here`.
 fn tools(
     state: State,
     check: Check,
     paths: Vec<Vec<String>>,
-    (search, searched): (Search, Arc<HashMap<usize, String>>),
+    (here, answer): (Vec<Vec<String>>, Answer),
     max: u64,
 ) -> Namespace {
     let listed = paths.clone();
@@ -159,27 +166,35 @@ fn tools(
     };
     let resolve = move |path: &[HostString]| -> Resolved {
         let path: Vec<String> = path.iter().map(text).collect();
-        if path == [TOOL_SEARCH] {
-            let (state, search, searched) = (state.clone(), search.clone(), searched.clone());
+        if here.contains(&path) {
+            let (state, answer) = (state.clone(), answer.clone());
             return HostFunction::new(move |args, _: &_| -> HostResult {
                 let input = args.first().and_then(HostValue::to_json);
                 let input = input.unwrap_or_else(|| Value::Object(Default::default()));
-                let mut shared = lock(&state);
-                let n = shared.asked.len() + 1;
-                if n as u64 > max {
-                    return Err(thrown(&prompts::too_many_calls(max)));
+                let n = {
+                    let mut shared = lock(&state);
+                    let n = shared.asked.len() + 1;
+                    if n as u64 > max {
+                        return Err(thrown(&prompts::too_many_calls(max)));
+                    }
+                    let (path, input) = (path.clone(), input.clone());
+                    shared.asked.push(Asked {
+                        n,
+                        path,
+                        input,
+                        answer: None,
+                    });
+                    n
+                };
+                let answered = answer(&path, n, &input);
+                let value = match &answered {
+                    Ok(answered) => Ok(HostValue::from(answered.value.clone())),
+                    Err(reason) => Err(thrown(reason)),
+                };
+                if let Some(asked) = lock(&state).asked.get_mut(n - 1) {
+                    asked.answer = Some(answered);
                 }
-                let query = input["query"].as_str().unwrap_or_default();
-                let answer = (!searched.contains_key(&n)).then(|| search(query));
-                let found = searched.get(&n).or(answer.as_ref()).cloned();
-                let path = path.clone();
-                shared.asked.push(Asked {
-                    n,
-                    path,
-                    input,
-                    answer,
-                });
-                Ok(HostValue::from(found.unwrap_or_default()))
+                value
             })
             .into();
         }

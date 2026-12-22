@@ -272,9 +272,5 @@ fn an_empty_text_file_is_refused_and_the_default_worker_names_it() {
         name: Some("empty.txt"),
         bytes: &[],
     };
-    let named = given.not_shown(&empty);
-    assert_eq!(
-        named.as_deref(),
-        Some("File empty.txt (text/plain) is empty.")
-    );
+    assert!(!given.shows(&empty, None));
 }

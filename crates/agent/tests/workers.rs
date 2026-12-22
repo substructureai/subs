@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome, Position, Reset};
 use substructure_agent::{
-    Actions, Agent, Config, FILES, File, Kind, MCP, Manifest, McpServer, Message, ModelCall,
+    Actions, Agent, Config, FILES, Kind, MCP, Manifest, McpServer, Message, ModelCall, Part,
     Provider, Role, Tool, Toolbox, Turn, Worker, command, user,
 };
 use substructure_host::{Blobs, Executor, Run, Update};
@@ -53,7 +53,7 @@ impl ShowAll {
                 Some(Ok(answer)) => {
                     let tenant = &run.owner.tenant;
                     self.0
-                        .follow(tenant, &mut actions, &answer, &config)
+                        .follow(tenant, &mut actions, &answer, &config, &mut None)
                         .await?;
                 }
                 Some(Err(reason)) => actions.fail(reason),
@@ -107,7 +107,7 @@ impl SearchBig {
         let turn = Turn::read(run).await?;
         let mut actions = Actions::new(&turn);
         let own = |config: &mut Config| {
-            config.tools.retain(|tool| tool.name != "read_attachment");
+            config.tools.retain(|tool| tool.kind != FILES);
             config.offer(search_file(self.kind), false)
         };
         let started = start(&self.toolbox, run, &turn, &mut actions, own).await?;
@@ -116,12 +116,8 @@ impl SearchBig {
         };
         let call = ModelCall::default();
         if !turn.model_asked() {
-            let attached = self.toolbox.attach(
-                &run.owner.tenant,
-                user(request)?.ok_or("a request has a message")?,
-                big,
-            );
-            actions.append(&attached.await?)?;
+            let asked = user(request)?.ok_or("a request has a message")?;
+            actions.append(&named(asked))?;
             actions.ask_model(&call)?;
         }
         for closed in &turn.closed {
@@ -129,7 +125,7 @@ impl SearchBig {
                 (Some(Ok(answer)), _) => {
                     let tenant = &run.owner.tenant;
                     self.toolbox
-                        .follow(tenant, &mut actions, &answer, &config)
+                        .follow(tenant, &mut actions, &answer, &config, &mut None)
                         .await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
@@ -144,10 +140,35 @@ impl SearchBig {
     }
 }
 
-fn big(file: &File) -> Option<String> {
-    let big = Kind::of(file.mime) == Some(Kind::Text) && file.bytes.len() > 10;
-    let (name, hash) = (file.name.unwrap_or("A file"), file.hash);
-    big.then(|| format!("{name} is too big to show. Search it with search_file, blob {hash}."))
+/// `message` with each text file over 10 bytes not shown, and named.
+fn named(message: Message) -> Message {
+    let mut content = Vec::new();
+    for part in message.content {
+        match part {
+            Part::Blob {
+                hash,
+                size,
+                mime,
+                name,
+                ..
+            } if Kind::of(&mime) == Some(Kind::Text) && size > 10 => {
+                let called = name.as_deref().unwrap_or("A file");
+                let said = format!(
+                    "{called} is too big to show. Search it with search_file, blob {hash}."
+                );
+                content.push(Part::Blob {
+                    hash,
+                    size,
+                    mime,
+                    name,
+                    shown: false,
+                });
+                content.push(Part::text(said));
+            }
+            part => content.push(part),
+        }
+    }
+    Message { content, ..message }
 }
 
 fn search_file(kind: &str) -> Tool {
@@ -220,7 +241,9 @@ impl AskFirst {
             match (closed.answer(), closed.call.kind.as_str()) {
                 (Some(Ok(answer)), _) => {
                     let tenant = &run.owner.tenant;
-                    self.0.follow(tenant, &mut actions, &answer, &ask).await?;
+                    self.0
+                        .follow(tenant, &mut actions, &answer, &ask, &mut None)
+                        .await?;
                 }
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, INTERRUPT) if closed.outcome == Outcome::Ok => {
@@ -244,7 +267,8 @@ impl AskFirst {
 }
 
 /// Agent `default` on an Anthropic model block at `url`, with the tools of
-/// MCP server `mcp` if given, and the default worker's `max_inline` set.
+/// MCP server `mcp` if given, and the default worker's
+/// `max_attachment_in_context` set.
 fn manifest(url: &str, mcp: Option<String>) -> Manifest {
     let settings = config(Provider::Anthropic);
     let agent = Agent {
@@ -252,7 +276,7 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
         system: Some(settings.system),
         max_tokens: settings.max_tokens,
         mcp: Some(mcp.iter().map(|_| "files".to_owned()).collect()),
-        max_inline: Some(10),
+        max_attachment_in_context: Some(10),
         ..Agent::new("claude", model(Provider::Anthropic))
     };
     let mcp = mcp.map(|url| ("files", McpServer::new(&url)));
@@ -326,16 +350,6 @@ async fn a_worker_names_big_files_its_own_way_and_searches_them_with_its_own_too
     assert_eq!(sent[0]["tools"], json!([tool]));
     let result = &sent[1]["messages"][2]["content"][0];
     assert_eq!(result["content"][0]["text"], "three");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_tool_the_files_executor_has_not_fails_its_call() {
-    let (_, result) = search(FILES, false).await;
-
-    assert_eq!(
-        result,
-        json!({"message": "no file tool is named search_file"})
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

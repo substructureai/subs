@@ -1,24 +1,8 @@
-use serde_json::json;
-use substructure_host::{Blob, Blobs};
+use substructure_files::{Entry, Files, Store};
 
-use crate::blob::{essence, stored};
-use crate::error::say;
-use crate::{FILES, Part, Tool, prompts};
-
-/// The tool that reads lines of a text file only named in a message, run
-/// by the `files` executor. It reads `start_line` to `end_line`, from 1.
-pub fn read_attachment() -> Tool {
-    let schema = json!({
-        "type": "object",
-        "properties": {
-            "blob": {"type": "string", "description": prompts::READ_ATTACHMENT_BLOB},
-            "start_line": {"type": "integer", "minimum": 1},
-            "end_line": {"type": "integer", "minimum": 1},
-        },
-        "required": ["blob"],
-    });
-    Tool::new("read_attachment", prompts::READ_ATTACHMENT, schema, FILES)
-}
+use crate::blob::essence;
+use crate::files::TenantBlobs;
+use crate::{Config, Message, Part, Role, prompts};
 
 /// A file in a message, and its bytes as stored.
 pub struct File<'a> {
@@ -43,69 +27,135 @@ impl File<'_> {
     }
 }
 
-/// File `hash` with its size as stored, shown unless `not_shown` names
-/// it, and then the text that names it.
-pub async fn file(
-    blobs: &dyn Blobs,
-    tenant: &str,
-    hash: String,
-    mime: String,
-    name: Option<String>,
-    not_shown: &mut impl FnMut(&File) -> Option<String>,
-) -> Result<(Part, Option<Part>), String> {
-    let bytes = stored(blobs, tenant, &hash).await?;
-    let file = File {
-        hash: &hash,
-        mime: &mime,
-        name: name.as_deref(),
-        bytes: &bytes,
+/// `message` with each of its files added to the files at `root`: a
+/// user's to `config`'s `attachments_dir`, and any other's to its
+/// `results_dir`, by its name, or else as `called`. Each is followed by the
+/// text that says where it is; one `config` does not show is kept, not
+/// shown, and that text says what it is. A result's text that `config`
+/// does not send whole is kept the same way, as `called.txt`. Refused if
+/// a file is not stored.
+pub async fn attach(
+    files: &Files<TenantBlobs>,
+    root: &mut Option<String>,
+    message: Message,
+    config: &Config,
+    called: &str,
+) -> Result<Message, String> {
+    let users = message.role == Role::User && message.call_id.is_none();
+    let (dir, limit) = match users {
+        true => (&config.attachments_dir, config.attachment_limit()),
+        false => (&config.results_dir, config.result_limit()),
     };
-    let named = not_shown(&file);
-    let part = Part::Blob {
-        size: bytes.len() as u64,
-        shown: named.is_none(),
-        hash,
-        mime,
-        name,
+    let mut add = async |bytes: Vec<u8>, mime: &str, name: &str| {
+        let entry = Entry::file(name, &bytes, Some(mime.to_owned()));
+        let added = files.add(root.as_deref(), dir, name, bytes, entry.mime.clone());
+        let (new, path) = added.await.map_err(|error| error.to_string())?;
+        *root = Some(new);
+        Ok::<_, String>((path, entry))
     };
-    Ok((part, named.map(Part::text)))
+    let mut content = Vec::with_capacity(message.content.len());
+    for part in message.content {
+        match part {
+            Part::Blob {
+                hash, mime, name, ..
+            } => {
+                let bytes = stored(files, &hash).await?;
+                let file = File {
+                    hash: &hash,
+                    mime: &mime,
+                    name: name.as_deref(),
+                    bytes: &bytes,
+                };
+                let shown = config.shows(&file, limit);
+                let named = file_name(name.as_deref(), &mime, called);
+                let (path, entry) = add(bytes, &mime, &named).await?;
+                let note = match shown {
+                    true => prompts::attached(&path),
+                    false => prompts::not_shown(&path, &entry),
+                };
+                content.push(Part::Blob {
+                    size: entry.size,
+                    shown,
+                    hash,
+                    mime,
+                    name,
+                });
+                content.push(Part::text(note));
+            }
+            Part::Text { text, blob, .. } if !users && (!text.is_empty() || blob.is_some()) => {
+                let bytes = match &blob {
+                    Some(hash) => stored(files, hash).await?,
+                    None => text.clone().into_bytes(),
+                };
+                let size = bytes.len() as u64;
+                if limit.is_none_or(|max| size <= max) {
+                    content.push(match blob {
+                        Some(hash) => Part::Text {
+                            text,
+                            blob: Some(hash),
+                            size,
+                            shown: true,
+                        },
+                        None => Part::text(text),
+                    });
+                    continue;
+                }
+                let hash = substructure_files::hash(&bytes);
+                let named = format!("{}.txt", safe(called));
+                let (path, entry) = add(bytes, "text/plain", &named).await?;
+                content.push(Part::Text {
+                    text: String::new(),
+                    blob: Some(hash),
+                    size,
+                    shown: false,
+                });
+                content.push(Part::text(prompts::not_shown(&path, &entry)));
+            }
+            part => content.push(part),
+        }
+    }
+    Ok(Message { content, ..message })
 }
 
-/// A tool's output text, inline or kept in blob `kept`, judged as a
-/// `text/plain` file: shown unless `not_shown` names it, and then kept in
-/// `blobs` and followed by the text that names it.
-pub async fn output(
-    blobs: &dyn Blobs,
-    tenant: &str,
-    text: String,
-    kept: Option<String>,
-    not_shown: &mut impl FnMut(&File) -> Option<String>,
-) -> Result<(Part, Option<Part>), String> {
-    let read = match &kept {
-        Some(hash) => Some(stored(blobs, tenant, hash).await?),
-        None => None,
-    };
-    let bytes = read.as_deref().unwrap_or(text.as_bytes());
-    let hash = kept.clone().unwrap_or_else(|| Blob::new(bytes).hash);
-    let file = File {
-        hash: &hash,
-        mime: "text/plain",
-        name: None,
-        bytes,
-    };
-    let named = not_shown(&file);
-    let size = bytes.len() as u64;
-    if kept.is_none() {
-        if named.is_none() {
-            return Ok((Part::text(text), None));
-        }
-        blobs.put(tenant, text.into_bytes()).await.map_err(say)?;
+async fn stored(files: &Files<TenantBlobs>, hash: &str) -> Result<Vec<u8>, String> {
+    let bytes = files
+        .store()
+        .get(hash)
+        .await
+        .map_err(|error| error.to_string())?;
+    bytes.ok_or_else(|| format!("blob {hash} is not stored"))
+}
+
+/// A file's name in a directory: its own, but its directories, or else
+/// `called` with its type's extension.
+fn file_name(name: Option<&str>, mime: &str, called: &str) -> String {
+    let own = name.and_then(|name| name.rsplit(['/', '\\']).next());
+    let own = own.filter(|name| !matches!(*name, "" | "." | ".."));
+    own.map(str::to_owned)
+        .unwrap_or_else(|| format!("{}{}", safe(called), extension(mime)))
+}
+
+/// `name` with no path separators.
+fn safe(name: &str) -> String {
+    let name = name.replace(['/', '\\'], "_");
+    match name.as_str() {
+        "" | "." | ".." => "file".into(),
+        _ => name,
     }
-    let part = Part::Text {
-        text: String::new(),
-        blob: Some(hash),
-        size,
-        shown: named.is_none(),
-    };
-    Ok((part, named.map(Part::text)))
+}
+
+fn extension(mime: &str) -> &'static str {
+    match essence(mime).as_str() {
+        "image/png" => ".png",
+        "image/jpeg" => ".jpg",
+        "image/gif" => ".gif",
+        "image/webp" => ".webp",
+        "application/pdf" => ".pdf",
+        "application/json" => ".json",
+        "text/csv" => ".csv",
+        "text/markdown" => ".md",
+        "text/html" => ".html",
+        "text/plain" => ".txt",
+        _ => "",
+    }
 }

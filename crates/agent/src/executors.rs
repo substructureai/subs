@@ -8,14 +8,14 @@ use substructure_host::{Blobs, Executor, Executors, Registry, Timer};
 use crate::decide::DecideExecutor;
 use crate::remote::{Client, Remote};
 use crate::{
-    Catalog, Connections, DEFAULT, FILES, FilesExecutor, MCP, MODEL, McpExecutor, ModelExecutor,
-    SignIns, Toolbox, enter,
+    Catalog, Connections, DEFAULT, FILES, MCP, MODEL, McpExecutor, ModelExecutor, SignIns, Toolbox,
+    enter,
 };
 
 pub const TIMER: &str = "timer";
 
 /// The kinds of call never sent to a remote executor: those built in, and
-/// `branch`, which no executor runs.
+/// `files` and `branch`, which no executor runs.
 pub const BUILT_IN: [&str; 6] = [MODEL, MCP, FILES, DECIDE, TIMER, BRANCH];
 
 /// The built-in executors, and for any other kind the remote executor the
@@ -32,7 +32,7 @@ pub struct AgentExecutors {
     connections: Arc<Connections>,
 }
 
-/// The executors of timers; of model, MCP and file calls on `catalog` and
+/// The executors of timers; of model and MCP calls on `catalog` and
 /// `blobs`, with text over `max_text_part` bytes in a tool's output kept
 /// in `blobs`; of decisions, by the default worker, `worker` made from
 /// their toolbox, or a remote one; and of any other kind the catalog names
@@ -65,11 +65,9 @@ pub fn executors(
         client: client.clone(),
         connections: connections.clone(),
     };
-    let files = FilesExecutor::new(blobs.clone(), max_text_part);
     let built_in = Executors::from([
         (MODEL.to_owned(), Arc::new(model) as Arc<dyn Executor>),
         (MCP.to_owned(), mcp),
-        (FILES.to_owned(), Arc::new(files)),
         (DECIDE.to_owned(), Arc::new(decide)),
         (TIMER.to_owned(), Arc::new(Timer)),
     ]);

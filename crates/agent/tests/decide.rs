@@ -6,12 +6,11 @@ use substructure_host::{Database, Run};
 
 use serde_json::{Value, json};
 use substructure::{
-    Action, BRANCH, Branch, Call, Commit, DECIDE, Event, NewCall, Node, NodeId, Outcome, Store,
-    Time,
+    Action, BRANCH, Branch, Call, Commit, DECIDE, Event, Node, NodeId, Outcome, Store, Time,
 };
 use substructure_agent::{
-    Actions, Config, Connections, FILES, File, MCP, MODEL, Manifest, Message, ModelCall, Part,
-    Provider, Subagent, Toolbox, Turn, Worker, read_attachment, subagent_tool,
+    Actions, Config, Connections, MCP, MODEL, Manifest, Message, ModelCall, Part, Provider,
+    Subagent, Toolbox, Turn, Worker, file_tools, subagent_tool,
 };
 use support::host::{SESSION, blobs, host, owner};
 use support::*;
@@ -77,7 +76,9 @@ fn chained<'a>(events: impl Iterator<Item = &'a Event>) -> Vec<Event> {
 /// The path's config, with a subagent `helper`.
 fn offered() -> Config {
     let mut config = config(Provider::Anthropic);
-    config.offer(read_attachment(), false).unwrap();
+    for tool in file_tools() {
+        config.offer(tool, false).unwrap();
+    }
     let helper = Subagent {
         name: "helper".into(),
         description: "Helps.".into(),
@@ -317,10 +318,10 @@ async fn a_tool_the_model_was_not_offered_fails_and_the_model_is_asked_again() {
 async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
     let answer = assistant(vec![Part::ToolCall {
         id: "t1".into(),
-        name: "read_attachment".into(),
-        arguments: json!({"blob": "h"}).to_string(),
+        name: "lookup".into(),
+        arguments: json!({"key": "h"}).to_string(),
     }]);
-    let read = json!({"name": "read_attachment", "arguments": {"blob": "h"}, "tool_call_id": "t1"});
+    let read = json!({"name": "lookup", "arguments": {"key": "h"}, "tool_call_id": "t1"});
     let context = [
         opened(call("turn", BRANCH, None), json!({"content": "Read it."})),
         appended("question", &Message::user("Read it.")),
@@ -334,10 +335,10 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
             json!(answer),
         ),
         appended("asked", &answer),
-        opened(call("c1", FILES, Some("asked")), read),
+        opened(call("c1", MCP, Some("asked")), read),
     ];
     let new = [closed(
-        call("c1", FILES, Some("asked")),
+        call("c1", MCP, Some("asked")),
         Outcome::Ok,
         json!("one"),
     )];
@@ -346,43 +347,6 @@ async fn a_tool_result_answers_the_model_after_the_catalog_drops_its_tool() {
 
     assert_eq!(appends(&actions), [Message::tool("t1", "one")]);
     assert!(matches!(&actions[1], Action::Call(model) if model.kind == MODEL));
-}
-
-#[test]
-fn a_read_from_the_largest_line_saturates() {
-    let config = config(Provider::Anthropic);
-    let read = json!({"name": "read_attachment", "arguments": {"start_line": u64::MAX}});
-    let mut actions = [Action::Call(NewCall {
-        kind: FILES.into(),
-        body: read,
-        ..Default::default()
-    })];
-    config.clamp(&mut actions);
-    let Action::Call(call) = &actions[0] else {
-        unreachable!()
-    };
-    assert_eq!(call.body["arguments"]["end_line"], u64::MAX);
-}
-
-#[test]
-fn a_file_not_shown_names_read_attachment_only_if_the_path_offers_it() {
-    let file = File {
-        hash: "h",
-        mime: "text/plain",
-        name: None,
-        bytes: b"text",
-    };
-    let mut config = Config {
-        max_inline: Some(1),
-        ..config(Provider::Anthropic)
-    };
-    let named = "A file (text/plain, 4 bytes) is not shown.";
-    assert_eq!(config.name(&file), named);
-
-    config.max_inline = None;
-    config.offer(read_attachment(), false).unwrap();
-    let read = format!("{named} Read it with read_attachment, blob h.");
-    assert_eq!(config.name(&file), read);
 }
 
 /// A turn whose model gave `helper` a task in the background as `t1`, made

@@ -55,7 +55,7 @@ async fn an_agents_tools_are_kept_by_name_whatever_order_its_servers_are_in() {
 
     let (first, then) = (agent(&["one", "two"]), agent(&["two", "one"]));
     let config = config_of(&manifest, &first).await.unwrap();
-    let names: Vec<&str> = config.tools.iter().map(|t| t.name.as_str()).collect();
+    let names = support::named(&config.tools);
     assert_eq!(names, ["a", "b", "c", "d"]);
     let same = config_of(&manifest, &then).await.unwrap();
     let sent = |config: &Config| json!([config.tools, config.servers]).to_string();

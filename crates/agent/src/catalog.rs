@@ -50,7 +50,13 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defer: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_inline: Option<u64>,
+    pub attachments_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attachment_in_context: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_result_in_context: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_depth: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

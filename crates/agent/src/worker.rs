@@ -1,15 +1,14 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use substructure::{Command, Outcome};
+use substructure::{BRANCH, Command, Outcome};
 use substructure_host::{Executor, Run};
 
 use crate::error::say;
 use crate::mcp::mcp_tools;
-use crate::rules::{reads_attachment, tool_result};
 use crate::{
-    Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Role, SUMMARISE, TOOLS_LIST, Tool,
-    Toolbox, Turn, call_tool, command, compacted, fold, path, prompts, read_attachment,
+    Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Part, Role, SUMMARISE, TOOLS_LIST,
+    Tool, Toolbox, Turn, call_tool, command, compacted, file_tools, fold, path, prompts,
     subagent_tool, tool_search, unanswered, user,
 };
 
@@ -18,13 +17,12 @@ const NO_CONFIG: &str = "a path with no config starts with an agent or a config"
 
 /// The fields of a config its tools are made from. A request whose
 /// `config` names one lists its servers again.
-const TOOLED: [&str; 8] = [
+const TOOLED: [&str; 7] = [
     "tools",
     "deferred",
     "mcp",
     "defer",
     "limits",
-    "max_inline",
     "subagents",
     "max_depth",
 ];
@@ -178,13 +176,15 @@ impl Worker {
     /// and whenever the request is left idle, waits for a background
     /// subagent if the path ends with an answer, or else finishes with an
     /// answer that has no tool calls, or else asks the model again. A
-    /// request first answers the tool calls an earlier one left open.
+    /// request first answers the tool calls an earlier one left open. Each
+    /// message's files are added to the path's, as [`Toolbox::add`] says.
     ///
     /// It compacts the branch instead of asking the model when
     /// [`Config::compacts`] says so of the path, and when a call fails as
     /// too long, or else the request fails. Then it starts the branch
-    /// again from `config`, whole, the summary, the path's files, named,
-    /// and the path's last message if it is a user's.
+    /// again from `config`, whole, with the files as they are, the summary,
+    /// a listing of the files, and the path's last message if it is a
+    /// user's.
     pub async fn turn(
         &self,
         run: &Run,
@@ -199,23 +199,29 @@ impl Worker {
             cache_key: Some(run.session.clone()),
         };
         let tenant = &run.owner.tenant;
-        let attach = |message| {
-            self.0
-                .attach(tenant, message, |file| config.not_shown(file))
-        };
+        let toolbox = &self.0;
+        let root = &mut config.files.clone();
         if !turn.model_asked() && !turn.compacted() {
             for id in &turn.unanswered {
                 actions.append(&Message::failed(id, prompts::REQUEST_ENDED))?;
             }
             match user(request) {
-                Ok(Some(message)) => actions.append(&attach(message).await?)?,
+                Ok(Some(message)) => {
+                    toolbox
+                        .add(tenant, actions, config, root, message, "attachment")
+                        .await?
+                }
                 Ok(None) => {}
                 Err(reason) => actions.fail(reason),
             }
         }
         for closed in &turn.closed {
-            match (closed.answer(), closed.summary(), tool_result(closed)) {
-                (Some(Ok(answer)), ..) => self.0.follow(tenant, actions, &answer, config).await?,
+            match (closed.answer(), closed.summary(), closed.tool_result()) {
+                (Some(Ok(answer)), ..) => {
+                    toolbox
+                        .follow(tenant, actions, &answer, config, root)
+                        .await?
+                }
                 (Some(Err(reason)), ..) if closed.overflowed() => {
                     let nodes = actions.nodes(run, turn).await?;
                     match config.compacts(&nodes, true) {
@@ -226,30 +232,40 @@ impl Worker {
                 (Some(Err(reason)), ..) | (_, Some(Err(reason)), _) => actions.fail(reason),
                 (_, Some(Ok(summary)), _) => {
                     let cut = closed.call.from != turn.branch.tip;
-                    let summary = prompts::summary(&summary, cut);
-                    let path = path(&turn.nodes)?;
-                    let (summary, last) = compacted(Message::user(summary), &path);
-                    let summary = self
-                        .0
-                        .attach(tenant, summary, |file| Some(config.name(file)));
+                    let mut summary = Message::user(prompts::summary(&summary, cut));
+                    if let Some(listed) = toolbox.listing(tenant, root).await? {
+                        let listed = prompts::files_kept(&listed);
+                        summary.content.push(Part::text(listed));
+                    }
+                    let (summary, last) = compacted(summary, &path(&turn.nodes)?);
                     actions.reset(None);
-                    actions.config(config)?;
-                    actions.append(&summary.await?)?;
+                    actions.config(Config {
+                        files: root.clone(),
+                        ..config.clone()
+                    })?;
+                    actions.append(&summary)?;
                     if let Some(last) = last {
                         actions.append(&last)?;
                     }
                 }
-                (_, _, Some(result)) if reads_attachment(closed) => actions.append(&result)?,
-                (_, _, Some(result)) => actions.append(&attach(result).await?)?,
+                (_, _, Some(result)) => {
+                    toolbox
+                        .add(tenant, actions, config, root, result, called(closed))
+                        .await?
+                }
                 _ => {}
             }
         }
         if config.codemode.is_some() && turn.model_asked() && !actions.closed() {
-            self.0.run_scripts(run, turn, actions, config).await?;
+            toolbox
+                .run_scripts(run, turn, actions, config, root)
+                .await?;
         }
         if actions.idle() {
             for closed in &turn.pending {
-                actions.append(&attach(closed.heard()).await?)?;
+                toolbox
+                    .add(tenant, actions, config, root, closed.heard(), "subagent")
+                    .await?;
             }
             let nodes = actions.nodes(run, turn).await?;
             let answer = nodes
@@ -264,8 +280,17 @@ impl Worker {
                 _ => actions.ask_model(call)?,
             }
         }
-        config.clamp(&mut actions.list);
         Ok(())
+    }
+}
+
+/// What the call `closed` is called, to name its files by: its tool's
+/// name, or `subagent`.
+fn called(closed: &Closed) -> &str {
+    match closed.body["name"].as_str() {
+        Some(name) => name,
+        None if closed.call.kind == BRANCH => "subagent",
+        None => &closed.call.kind,
     }
 }
 
@@ -273,9 +298,9 @@ impl Worker {
 /// `listed`, its servers' closed `tools/list` calls, make, and `config`
 /// with it. It keeps a client's tools, adds each listed server's,
 /// deferred if `config` defers, and the section saying what each server
-/// is for, and offers `read_attachment` if text has a limit, below
-/// `max_depth` the `subagent` tool, and with any deferred, `tool_search`
-/// and `call_tool`, all kept by name. Refused if two tools have one name.
+/// is for, and offers the file tools, below `max_depth` the `subagent`
+/// tool, and with any deferred, `tool_search` and `call_tool`, all kept by
+/// name. Refused if two tools have one name.
 fn update(config: &Config, listed: &[&Closed]) -> Result<(Value, Config), String> {
     let theirs = |tools: &[Tool]| {
         let tools = tools.iter().filter(|tool| tool.kind == CLIENT);
@@ -308,8 +333,8 @@ fn update(config: &Config, listed: &[&Closed]) -> Result<(Value, Config), String
         let said = said("description").or(said("instructions"));
         about.extend(said.map(|said| format!("- {server}: {}", said.trim())));
     }
-    if offered.inline_limit().is_some() {
-        offered.offer(read_attachment(), false)?;
+    for tool in file_tools() {
+        offered.offer(tool, false)?;
     }
     if let Some(tool) = subagent_tool(&config.subagents).filter(|_| config.depth < config.max_depth)
     {
