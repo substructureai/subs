@@ -11,8 +11,7 @@ Run an agent on your machine. You write one config file and run one command.
 curl -fsSL https://subs.dev/cli.sh | bash
 ```
 
-`subs` is one binary. It is the server, and it keeps every session in one SQLite
-file.
+`subs` is one binary. It is the server, and it keeps every session in SQLite.
 
 ## Write a config
 

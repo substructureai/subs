@@ -16,6 +16,8 @@ use substructure_host::{
     router,
 };
 
+use substructure_workspaces::Workspaces;
+
 use super::provider::Answer;
 use super::sse;
 
@@ -42,6 +44,11 @@ pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
     Arc::new(SqliteBlobs::open(dir.join("sessions.db"), MAX_BLOB).unwrap())
 }
 
+/// The sessions' files in `dir`.
+pub fn workspaces(dir: &Path) -> Workspaces {
+    Workspaces::open(dir.join("files.db"), MAX_BLOB).unwrap()
+}
+
 /// A host in `dir` on `catalog`, whose decisions the default worker makes.
 pub fn host(dir: &Path, catalog: Arc<dyn Catalog>) -> Arc<Host> {
     host_with(dir, catalog, |t| Arc::new(Worker(t)), vec![])
@@ -51,7 +58,15 @@ pub fn host(dir: &Path, catalog: Arc<dyn Catalog>) -> Arc<Host> {
 pub fn host_signing(dir: &Path, catalog: Arc<dyn Catalog>, sign_ins: Arc<SignIns>) -> Arc<Host> {
     let worker = |toolbox| Arc::new(Worker(toolbox)) as Arc<dyn Executor>;
     let max = (MAX_TEXT_PART, MAX_BLOB);
-    let executors = executors(catalog, blobs(dir), max.0, max.1, Some(sign_ins), worker);
+    let executors = executors(
+        catalog,
+        blobs(dir),
+        workspaces(dir),
+        max.0,
+        max.1,
+        Some(sign_ins),
+        worker,
+    );
     Host::start(dir.join("sessions.db"), executors.unwrap()).unwrap()
 }
 
@@ -63,7 +78,16 @@ pub fn host_with(
     worker: impl FnOnce(Toolbox) -> Arc<dyn Executor>,
     more: Vec<(&str, Arc<dyn Executor>)>,
 ) -> Arc<Host> {
-    let usual = executors(catalog, blobs(dir), MAX_TEXT_PART, MAX_BLOB, None, worker).unwrap();
+    let usual = executors(
+        catalog,
+        blobs(dir),
+        workspaces(dir),
+        MAX_TEXT_PART,
+        MAX_BLOB,
+        None,
+        worker,
+    )
+    .unwrap();
     let more = more.into_iter().map(|(kind, run)| (kind.to_owned(), run));
     let executors = Over(more.collect(), usual);
     Host::start(dir.join("sessions.db"), executors).unwrap()

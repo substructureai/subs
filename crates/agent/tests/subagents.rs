@@ -244,7 +244,12 @@ async fn a_copy_at_max_depth_keeps_its_callers_tools() {
             _ => None,
         })
         .collect();
-    assert_eq!(updates, [json!({"config": {"depth": 1}})]);
+    let [update] = &updates[..] else {
+        panic!("one update: {updates:?}")
+    };
+    assert_eq!(update["config"]["depth"], 1);
+    let shared = &update["config"]["workspace"];
+    assert_eq!(*shared, json!(config_of(&host, SESSION).await.workspace));
 }
 
 #[tokio::test(flavor = "multi_thread")]

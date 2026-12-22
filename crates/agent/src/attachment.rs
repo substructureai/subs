@@ -1,7 +1,9 @@
-use substructure_files::{Entry, Files, Store};
+use substructure_files::Entry;
+use substructure_host::Blobs;
 
-use crate::blob::essence;
-use crate::files::TenantBlobs;
+use crate::blob::{essence, stored};
+use crate::error::say;
+use crate::space::Space;
 use crate::{Config, Message, Part, Role, prompts};
 
 /// A file in a message, and its bytes as stored.
@@ -27,16 +29,16 @@ impl File<'_> {
     }
 }
 
-/// `message` with each of its files added to the files at `root`: a
-/// user's to `config`'s `attachments_dir`, and any other's to its
+/// `message` with each of its files, kept in `tenant`'s `blobs`, added to
+/// `space`: a user's to `config`'s `attachments_dir`, and any other's to its
 /// `results_dir`, by its name, or else as `called`. Each is followed by the
 /// text that says where it is; one `config` does not show is kept, not
 /// shown, and that text says what it is. A result's text that `config`
 /// does not send whole is kept the same way, as `called.txt`. Refused if
 /// a file is not stored.
 pub async fn attach(
-    files: &Files<TenantBlobs>,
-    root: &mut Option<String>,
+    (blobs, tenant): (&dyn Blobs, &str),
+    space: &mut Space,
     message: Message,
     config: &Config,
     called: &str,
@@ -48,9 +50,7 @@ pub async fn attach(
     };
     let mut add = async |bytes: Vec<u8>, mime: &str, name: &str| {
         let entry = Entry::file(name, &bytes, Some(mime.to_owned()));
-        let added = files.add(root.as_deref(), dir, name, bytes, entry.mime.clone());
-        let (new, path) = added.await.map_err(|error| error.to_string())?;
-        *root = Some(new);
+        let path = space.add(dir, name, bytes, mime).await.map_err(say)?;
         Ok::<_, String>((path, entry))
     };
     let mut content = Vec::with_capacity(message.content.len());
@@ -59,7 +59,7 @@ pub async fn attach(
             Part::Blob {
                 hash, mime, name, ..
             } => {
-                let bytes = stored(files, &hash).await?;
+                let bytes = stored(blobs, tenant, &hash).await?;
                 let file = File {
                     hash: &hash,
                     mime: &mime,
@@ -84,7 +84,7 @@ pub async fn attach(
             }
             Part::Text { text, blob, .. } if !users && (!text.is_empty() || blob.is_some()) => {
                 let bytes = match &blob {
-                    Some(hash) => stored(files, hash).await?,
+                    Some(hash) => stored(blobs, tenant, hash).await?,
                     None => text.clone().into_bytes(),
                 };
                 let size = bytes.len() as u64;
@@ -115,15 +115,6 @@ pub async fn attach(
         }
     }
     Ok(Message { content, ..message })
-}
-
-async fn stored(files: &Files<TenantBlobs>, hash: &str) -> Result<Vec<u8>, String> {
-    let bytes = files
-        .store()
-        .get(hash)
-        .await
-        .map_err(|error| error.to_string())?;
-    bytes.ok_or_else(|| format!("blob {hash} is not stored"))
 }
 
 /// A file's name in a directory: its own, but its directories, or else

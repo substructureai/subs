@@ -19,6 +19,23 @@ impl Workspaces {
             .await
     }
 
+    /// The person another system knows as `name`, added if there is none.
+    /// Whoever calls this has checked it.
+    pub async fn person(&self, name: &str) -> Result<String, Error> {
+        let name = name.to_owned();
+        let work = move |db: &Transaction| {
+            let known = "SELECT person FROM links WHERE name = ?1";
+            if let Some(known) = db.query_row(known, [&name], |row| row.get(0)).optional()? {
+                return Ok(known);
+            }
+            let person = add(db, "person", &name, None, None)?;
+            let link = "INSERT INTO links (name, person) VALUES (?1, ?2)";
+            db.execute(link, [&name, &person])?;
+            Ok(person)
+        };
+        self.db.run(work).await
+    }
+
     /// Says that `person` is who another system knows as `name`, such as
     /// `slack:T1/U2`. Whoever calls this has checked it.
     pub async fn link(&self, person: &str, name: &str) -> Result<(), Error> {

@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::background;
 use crate::error::say;
+use crate::space::At;
 use crate::{Config, DEFAULT, MODEL, Message, ModelCall, Part, Subagent, Tool, Turn, prompts};
 
 /// A decision's actions for its request. Each call is made from the
@@ -26,6 +27,8 @@ pub struct Actions {
     /// A background subagent's answer is not yet appended.
     pending: bool,
     closed: bool,
+    /// Where the path has its files.
+    files: Option<At>,
 }
 
 impl Actions {
@@ -41,6 +44,7 @@ impl Actions {
             working,
             pending: !turn.pending.is_empty(),
             closed: false,
+            files: None,
         }
     }
 
@@ -145,6 +149,21 @@ impl Actions {
         Ok(())
     }
 
+    /// The path has its files at `at` before these actions.
+    pub fn had_files_at(&mut self, at: Option<&At>) {
+        self.files = at.cloned();
+    }
+
+    /// Appends the config change that moves the path's files to `at`, if
+    /// they are not there.
+    pub fn files_at(&mut self, at: Option<&At>) -> Result<(), String> {
+        if self.files.as_ref() == at {
+            return Ok(());
+        }
+        self.files = at.cloned();
+        self.config(json!({ "workspace": at }))
+    }
+
     /// Runs the tool `config` defers that the `call_tool` call `id` names
     /// in `arguments`, with the object `arguments.arguments`, as
     /// [`run_tool`] does. Otherwise the result fails.
@@ -242,8 +261,9 @@ impl Actions {
     /// default worker; its call carries its `agent` and `config`, which the
     /// call's entry makes its config, and whose `worker` its branch gets.
     /// With no `agent`, a copy of the caller starts instead, at node `at`,
-    /// with this branch's worker. Either is called with `{content, depth}`, the task,
-    /// its depth one below `config`'s. A blocking one's call carries the
+    /// with this branch's worker. Either is called with `{content, depth, workspace?}`,
+    /// the task, its depth one below `config`'s, and the path's files,
+    /// which it shares. A blocking one's call carries the
     /// `tool_call_id`, and its close is the result. A `background` one's
     /// carries `background: true` and is made from no node, so a
     /// compaction keeps it, and a result naming its handle, the branch's
@@ -316,6 +336,9 @@ impl Actions {
             worker,
         }));
         let mut body = json!({"content": arguments["task"], "depth": config.depth + 1});
+        if let Some(at) = &self.files {
+            body["workspace"] = json!(at);
+        }
         if let Some(agent) = subagent.and_then(|subagent| subagent.agent.as_ref()) {
             body["agent"] = json!(agent);
         }

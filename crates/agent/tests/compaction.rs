@@ -563,8 +563,10 @@ impl Compacts {
             match (closed.answer(), closed.summary()) {
                 (Some(Ok(answer)), _) => {
                     let tenant = &run.owner.tenant;
+                    let files = &mut self.0.files(run, &mut actions, &config).await?;
+
                     self.0
-                        .follow(tenant, &mut actions, &answer, &config, &mut None)
+                        .follow(tenant, &mut actions, &answer, &config, files)
                         .await?;
                 }
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),

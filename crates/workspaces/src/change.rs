@@ -3,8 +3,8 @@ use substructure_files::{Entry, Files, Kind, as_text, clean, replace};
 
 use crate::access::{Acting, access, acting};
 use crate::db::Blobs;
-use crate::workspace::{Tree, keep, tree};
-use crate::{Caller, Can, Error, Workspaces};
+use crate::workspace::{New, Tree, files_of, keep, tree};
+use crate::{Caller, Can, Error, Metadata, Workspaces};
 
 /// One change to a workspace's files. It makes one version, or none if it
 /// changes nothing.
@@ -60,13 +60,18 @@ pub struct Changed {
 
 impl Workspaces {
     /// Makes `change` to the latest version. If another change comes
-    /// first, it is made again to that one's, so neither is lost.
+    /// first, it is made again to that one's, so neither is lost; but
+    /// refused, as [`Error::Moved`], if the latest is not `latest`, when
+    /// given. The version it makes keeps `metadata`.
     pub async fn change(
         &self,
         caller: &Caller,
         workspace: &str,
         change: Change,
+        metadata: Metadata,
+        latest: Option<u64>,
     ) -> Result<Changed, Error> {
+        metadata.check()?;
         let (op, target) = (change.op(), change.target()?);
         let source = change.source().map(str::to_owned);
         loop {
@@ -77,7 +82,10 @@ impl Workspaces {
                 permitted(db, &acting, &of, &at, from.as_deref())
             };
             let head = self.db.run(open).await?;
-            let files = self.files_of(&head.owner);
+            if latest.is_some_and(|latest| latest != head.number) {
+                return Err(Error::Moved(head.number));
+            }
+            let files = files_of(&self.db, &head.owner);
             let made = self.apply(&files, workspace, &head, &change).await;
             let (root, path) = made?;
             let entry = match path.is_empty() {
@@ -94,16 +102,20 @@ impl Workspaces {
             }
             let (by, of) = (caller.clone(), workspace.to_owned());
             let (at, from) = (target.clone(), source.clone());
-            let changed_path = path.clone();
+            let (changed_path, metadata) = (path.clone(), metadata.clone());
             let save = move |db: &Transaction| {
                 let acting = acting(db, &by)?;
                 let now = permitted(db, &acting, &of, &at, from.as_deref())?;
                 if now.number != head.number || now.owner != head.owner {
                     return Ok(None);
                 }
-                let root = root.as_deref();
-                let kept = keep(db, &acting, &of, now.number, root, op, &changed_path)?;
-                Ok(Some(kept))
+                let new = New {
+                    root: root.as_deref(),
+                    op,
+                    path: &changed_path,
+                    metadata: &metadata,
+                };
+                Ok(Some(keep(db, &acting, &of, now.number, new)?))
             };
             if let Some(version) = self.db.run(save).await? {
                 return Ok(changed(version));
@@ -128,6 +140,7 @@ impl Workspaces {
                 if_version,
             } => {
                 let path = clean(path)?;
+                self.fits(&path, bytes)?;
                 let there = files.find(root, &path).await?;
                 let file = there.filter(|entry| entry.kind == Kind::File);
                 match (if_version, &file) {
@@ -163,6 +176,7 @@ impl Workspaces {
                 for edit in edits {
                     (text, _) = replace(&text, &edit.old, &edit.new, edit.all)?;
                 }
+                self.fits(&path, text.as_bytes())?;
                 let written = files.write(root, &path, text.into_bytes(), entry.mime);
                 Ok((Some(written.await?.0), path))
             }
@@ -173,6 +187,7 @@ impl Workspaces {
                 mime,
             } => {
                 let dir = clean(dir)?;
+                self.fits(name, bytes)?;
                 let added = files.add(root, &dir, name, bytes.clone(), mime.clone());
                 let (root, path) = added.await?;
                 Ok((Some(root), path))
@@ -204,6 +219,18 @@ impl Workspaces {
                 let path = clean(path)?;
                 Ok((files.remove(root, &path).await?, path))
             }
+        }
+    }
+
+    fn fits(&self, path: &str, bytes: &[u8]) -> Result<(), Error> {
+        let size = bytes.len() as u64;
+        match size <= self.max {
+            true => Ok(()),
+            false => Err(Error::TooBig {
+                path: path.to_owned(),
+                size,
+                max: self.max,
+            }),
         }
     }
 

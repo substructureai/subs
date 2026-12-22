@@ -1,23 +1,4 @@
-use std::collections::HashMap;
-use std::sync::Mutex;
-
-use async_trait::async_trait;
-use substructure_files::{Buffer, Entry, Error, Files, Kind, Store, hash};
-
-#[derive(Default)]
-struct Memory(Mutex<HashMap<String, Vec<u8>>>);
-
-#[async_trait]
-impl Store for Memory {
-    async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.0.lock().unwrap().get(hash).cloned())
-    }
-
-    async fn put(&self, bytes: Vec<u8>) -> Result<(), Error> {
-        self.0.lock().unwrap().insert(hash(&bytes), bytes);
-        Ok(())
-    }
-}
+use substructure_files::{Error, Files, Kind, Memory};
 
 fn text(name: &str) -> Option<String> {
     Some(format!("text/{name}"))
@@ -193,24 +174,6 @@ async fn a_glob_finds_files_below_a_directory() {
     assert_eq!(found("src", "*.rs").await, ["main.rs"]);
     let bad = files.glob(root.as_deref(), "", "a[").await;
     assert!(matches!(bad, Err(Error::BadGlob(..))));
-}
-
-#[tokio::test]
-async fn a_buffer_keeps_writes_until_flushed() {
-    let buffer = Buffer::new(Memory::default());
-    let files = Files::new(buffer);
-    let (root, _) = files
-        .write(None, "a.txt", b"x".to_vec(), None)
-        .await
-        .unwrap();
-    assert_eq!(files.read(Some(&root), "a.txt").await.unwrap().1, b"x");
-    let entry = Entry::file("a.txt", b"x", None);
-    assert_eq!(entry.hash, hash(b"x"));
-    files.store().flush().await.unwrap();
-    assert_eq!(
-        files.store().get(&entry.hash).await.unwrap(),
-        Some(b"x".to_vec())
-    );
 }
 
 #[tokio::test]

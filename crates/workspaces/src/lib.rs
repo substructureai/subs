@@ -28,6 +28,7 @@ mod accounts;
 mod change;
 mod connection;
 mod db;
+mod metadata;
 mod view;
 mod workspace;
 
@@ -36,6 +37,7 @@ use std::path::Path;
 pub use access::{Caller, Can};
 pub use change::{Change, Changed, Edit};
 pub use connection::{Connect, Reach, Secret};
+pub use metadata::Metadata;
 pub use view::View;
 pub use workspace::{AdminOpen, Read, Version, Workspace};
 
@@ -45,12 +47,16 @@ use db::Db;
 #[derive(Clone)]
 pub struct Workspaces {
     db: Db,
+    max: u64,
 }
 
 impl Workspaces {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+    /// Those in the SQLite file at `path`, where each file is at most
+    /// `max` bytes.
+    pub fn open(path: impl AsRef<Path>, max: u64) -> Result<Self, Error> {
         Ok(Self {
             db: Db::open(path.as_ref())?,
+            max,
         })
     }
 }
@@ -74,6 +80,11 @@ pub enum Error {
     NeedsVersion { path: String, now: u64 },
     #[error("{path} has changed since version {since}. Read it again. It is now {now}.")]
     Stale { path: String, since: u64, now: u64 },
+    /// A change was only to be made to an older version.
+    #[error("the workspace has changed. It is now at version {0}.")]
+    Moved(u64),
+    #[error("{path} is {size} bytes. A file is at most {max}.")]
+    TooBig { path: String, size: u64, max: u64 },
     #[error(transparent)]
     Files(#[from] substructure_files::Error),
     #[error(transparent)]

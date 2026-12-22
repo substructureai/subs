@@ -1,12 +1,12 @@
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::BTreeMap;
 
-use async_trait::async_trait;
 use serde_json::{Value, json};
-use substructure_files::{Buffer, Error, Files, Kind, Store, as_text, replace, slice};
-use substructure_host::Blobs;
+use substructure_files::{Entry, Error as FileError, Files, Memory, as_text, replace, slice};
+use substructure_workspaces::Error;
 use tokio::runtime::Handle;
+use tokio::sync::Mutex;
 
+use crate::space::{Snapshot, Space};
 use crate::{Tool, prompts};
 
 /// The kind of the file tools' calls, which the worker answers itself.
@@ -26,25 +26,23 @@ const LINES: u64 = 2000;
 /// The most bytes one `file_read` of a script's reads.
 const SCRIPT_READ: u64 = 1 << 20;
 
-/// A tenant's blobs, as a store of files.
-#[derive(Clone)]
-pub struct TenantBlobs {
-    pub blobs: Arc<dyn Blobs>,
-    pub tenant: String,
-}
+/// Files the file tools work on.
+#[allow(async_fn_in_trait)]
+pub trait Shelf {
+    /// What is in directory `path`, or with `glob`, each file below it
+    /// that matches, by its path below it.
+    async fn list(&self, path: &str, glob: Option<&str>) -> Result<Vec<(String, Entry)>, Error>;
 
-#[async_trait]
-impl Store for TenantBlobs {
-    async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
-        let got = self.blobs.get(&self.tenant, hash).await;
-        got.map_err(|error| Error::Store(error.to_string()))
-    }
+    async fn read(&self, path: &str) -> Result<(Entry, Vec<u8>), Error>;
 
-    async fn put(&self, bytes: Vec<u8>) -> Result<(), Error> {
-        let put = self.blobs.put(&self.tenant, bytes).await;
-        put.map(drop)
-            .map_err(|error| Error::Store(error.to_string()))
-    }
+    /// Writes what `make` makes of file `path`, if there is one, in its
+    /// place. `make` is run again if the file changes first. The file,
+    /// and what else `make` made.
+    async fn update<T: Send>(
+        &mut self,
+        path: &str,
+        make: impl Fn(Option<&(Entry, Vec<u8>)>) -> Result<(Vec<u8>, T), Error> + Send + Sync,
+    ) -> Result<(Entry, T), Error>;
 }
 
 /// The tools on a path's files: list, read, write and edit.
@@ -103,40 +101,29 @@ pub enum Reads {
     Script,
 }
 
-/// What a file tool answered: its text, what the log keeps of it, and
-/// the path it wrote, if it did.
+/// What a file tool answered: its text, and what the log keeps of it.
 pub struct Answer {
     pub text: String,
     pub logged: String,
-    pub wrote: Option<String>,
 }
 
-/// What file tool `name` answers `arguments` with, on the files at
-/// `root`, which a write moves.
-pub async fn answer<S: Store>(
-    files: &Files<S>,
-    root: &mut Option<String>,
+/// What file tool `name` answers `arguments` with, on the files of
+/// `shelf`.
+pub async fn answer(
+    shelf: &mut impl Shelf,
     name: &str,
     arguments: &Value,
     reads: Reads,
 ) -> Result<Answer, String> {
-    let at = root.as_deref();
     let text = |key: &str| arguments[key].as_str();
     let path = text("path").unwrap_or_default();
     let said = |text: String| Answer {
         logged: text.clone(),
         text,
-        wrote: None,
     };
     match name {
         FILE_LIST => {
-            let listed = match text("glob") {
-                Some(glob) => files.glob(at, path, glob).await,
-                None => files.list(at, path).await.map(|entries| {
-                    let named = entries.into_iter().map(|entry| (entry.name.clone(), entry));
-                    named.collect()
-                }),
-            };
+            let listed = shelf.list(path, text("glob")).await;
             let listed = listed.map_err(|error| failed(path, error))?;
             let under = |name: &str| match path.trim_matches('/') {
                 "" | "." => name.to_owned(),
@@ -150,7 +137,7 @@ pub async fn answer<S: Store>(
             Ok(said(prompts::listed(&lines, listed.len())))
         }
         FILE_READ => {
-            let (entry, bytes) = files.read(at, path).await.map_err(|e| failed(path, e))?;
+            let (entry, bytes) = shelf.read(path).await.map_err(|e| failed(path, e))?;
             let text = as_text(&bytes).ok_or_else(|| prompts::not_text(path, &entry))?;
             let line = |key: &str| arguments[key].as_u64();
             let (max_lines, max_bytes) = match reads {
@@ -159,7 +146,7 @@ pub async fn answer<S: Store>(
             };
             let from = line("start_line").unwrap_or(1);
             let read = slice(text, from, line("end_line"), max_lines, max_bytes);
-            let read = read.map_err(|error| failed(path, error))?;
+            let read = read.map_err(|error| failed(path, error.into()))?;
             let logged = prompts::read(path, read.from, read.to, read.total);
             let text = match reads {
                 Reads::Script if read.text.len() as u64 > SCRIPT_READ => {
@@ -173,43 +160,31 @@ pub async fn answer<S: Store>(
                     format!("{}\n{note}", read.text.trim_end_matches('\n'))
                 }
             };
-            Ok(Answer {
-                text,
-                logged,
-                wrote: None,
-            })
+            Ok(Answer { text, logged })
         }
         FILE_WRITE => {
             let text = text("text").ok_or(prompts::NO_TEXT)?;
-            let mime = files.find(at, path).await.ok().flatten();
-            let mime = mime.and_then(|entry| entry.mime);
-            let written = files.write(at, path, text.as_bytes().to_vec(), mime).await;
-            let (new, entry) = written.map_err(|error| failed(path, error))?;
-            *root = Some(new);
-            Ok(Answer {
-                wrote: Some(path.to_owned()),
-                ..said(prompts::wrote(&prompts::described(path, &entry)))
-            })
+            let write = |_: Option<&_>| Ok((text.as_bytes().to_vec(), ()));
+            let written = shelf.update(path, write).await;
+            let (entry, ()) = written.map_err(|error| failed(path, error))?;
+            Ok(said(prompts::wrote(&prompts::described(path, &entry))))
         }
         FILE_EDIT => {
-            let (entry, bytes) = files.read(at, path).await.map_err(|e| failed(path, e))?;
-            let text = as_text(&bytes).ok_or_else(|| prompts::not_text(path, &entry))?;
-            let (old, new) = (
-                arguments["old_text"].as_str(),
-                arguments["new_text"].as_str(),
-            );
-            let (Some(old), Some(new)) = (old, new) else {
+            let (Some(old), Some(new)) = (text("old_text"), text("new_text")) else {
                 return Err(prompts::NO_TEXT.into());
             };
             let all = arguments["replace_all"] == true;
-            let (edited, n) = replace(text, old, new, all).map_err(|e| failed(path, e))?;
-            let written = files.write(at, path, edited.into_bytes(), entry.mime).await;
-            let (new, entry) = written.map_err(|error| failed(path, error))?;
-            *root = Some(new);
-            Ok(Answer {
-                wrote: Some(path.to_owned()),
-                ..said(prompts::edited(&prompts::described(path, &entry), n))
-            })
+            let edit = |there: Option<&(Entry, Vec<u8>)>| {
+                let (entry, bytes) = there.ok_or_else(|| FileError::NotFound(path.to_owned()))?;
+                let Some(text) = as_text(bytes) else {
+                    return Ok((bytes.clone(), Err(prompts::not_text(path, entry))));
+                };
+                let (edited, n) = replace(text, old, new, all)?;
+                Ok((edited.into_bytes(), Ok(n)))
+            };
+            let edited = shelf.update(path, edit).await;
+            let (entry, n) = edited.map_err(|error| failed(path, error))?;
+            Ok(said(prompts::edited(&prompts::described(path, &entry), n?)))
         }
         name => Err(prompts::no_tool(name)),
     }
@@ -218,76 +193,107 @@ pub async fn answer<S: Store>(
 /// What the model is told of `error` on `path`.
 fn failed(path: &str, error: Error) -> String {
     match error {
-        Error::NoMatch => prompts::no_match(path),
-        Error::Matches(n) => prompts::matches(path, n),
-        Error::Backwards(..) => prompts::BACKWARDS.into(),
+        Error::Files(FileError::NoMatch) => prompts::no_match(path),
+        Error::Files(FileError::Matches(n)) => prompts::matches(path, n),
+        Error::Files(FileError::Backwards(..)) => prompts::BACKWARDS.into(),
         error => error.to_string(),
     }
 }
 
-/// A script's files: those at the root when its model's answer came, with
-/// what it wrote, held in memory until [`ScriptFiles::save`]. So each run
-/// of the script reads what the run before did.
+/// A script's files: those when its model's answer came, with what it
+/// wrote over them, held in memory until [`ScriptFiles::save`]. So each
+/// run of the script reads what the run before did.
 pub struct ScriptFiles {
-    files: Files<Buffer<TenantBlobs>>,
-    root: Mutex<Option<String>>,
-    wrote: Mutex<BTreeSet<String>>,
+    shelf: Mutex<Over>,
     handle: Handle,
+}
+
+/// Files written over a snapshot.
+struct Over {
+    under: Snapshot,
+    files: Files<Memory>,
+    root: Option<String>,
 }
 
 impl ScriptFiles {
     /// Must be made in a Tokio runtime, and answered off it.
-    pub fn new(store: TenantBlobs, root: Option<String>) -> Self {
+    pub fn new(under: Snapshot) -> Self {
+        let shelf = Mutex::new(Over {
+            under,
+            files: Files::new(Memory::default()),
+            root: None,
+        });
         Self {
-            files: Files::new(Buffer::new(store)),
-            root: Mutex::new(root),
-            wrote: Mutex::default(),
+            shelf,
             handle: Handle::current(),
         }
     }
 
     /// What file tool `name` answers. Blocks.
     pub fn answer(&self, name: &str, arguments: &Value) -> Result<Answer, String> {
-        let mut root = self.root.lock().unwrap_or_else(PoisonError::into_inner);
-        let answer = answer(&self.files, &mut root, name, arguments, Reads::Script);
-        let answer = self.handle.block_on(answer)?;
-        if let Some(path) = &answer.wrote {
-            let mut wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
-            wrote.insert(path.clone());
-        }
-        Ok(answer)
+        self.handle.block_on(async {
+            let mut shelf = self.shelf.lock().await;
+            answer(&mut *shelf, name, arguments, Reads::Script).await
+        })
     }
 
-    /// Stores what it wrote, and sets each file it wrote in `root`, which
-    /// may have moved since the script started.
-    pub async fn save(
-        &self,
-        files: &Files<TenantBlobs>,
-        root: &mut Option<String>,
-    ) -> Result<(), String> {
-        let ours = self
-            .root
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let wrote = std::mem::take(&mut *self.wrote.lock().unwrap_or_else(PoisonError::into_inner));
-        if wrote.is_empty() {
-            return Ok(());
-        }
-        self.files
-            .store()
-            .flush()
-            .await
-            .map_err(|error| error.to_string())?;
-        for path in wrote {
-            let entry = self.files.find(ours.as_deref(), &path).await;
-            let entry = entry.map_err(|error| error.to_string())?;
-            let Some(entry) = entry.filter(|entry| entry.kind == Kind::File) else {
-                continue;
-            };
-            let set = files.set(root.as_deref(), &path, entry).await;
-            *root = Some(set.map_err(|error| failed(&path, error))?);
+    /// Puts each file it wrote in `space`, which may have moved since the
+    /// script started.
+    pub async fn save(&self, space: &mut Space) -> Result<(), String> {
+        let shelf = self.shelf.lock().await;
+        let root = shelf.root.as_deref();
+        let wrote = shelf.files.glob(root, "", "**").await;
+        for (path, _) in wrote.map_err(|error| error.to_string())? {
+            let read = shelf.files.read(root, &path).await;
+            let (_, bytes) = read.map_err(|error| error.to_string())?;
+            let saved = space.update(&path, |_| Ok((bytes.clone(), ()))).await;
+            saved.map_err(|error| failed(&path, error))?;
         }
         Ok(())
+    }
+}
+
+impl Shelf for Over {
+    async fn list(&self, path: &str, glob: Option<&str>) -> Result<Vec<(String, Entry)>, Error> {
+        let root = self.root.as_deref();
+        let over = match glob {
+            Some(glob) => self.files.glob(root, path, glob).await,
+            None => self.files.list(root, path).await.map(|entries| {
+                let named = entries.into_iter().map(|entry| (entry.name.clone(), entry));
+                named.collect()
+            }),
+        };
+        match (self.under.list(path, glob).await, over) {
+            (Err(Error::Files(FileError::NotFound(_))), over) => Ok(over?),
+            (under, Err(FileError::NotFound(_))) => under,
+            (under, over) => {
+                let all: BTreeMap<_, _> = under?.into_iter().chain(over?).collect();
+                Ok(all.into_iter().collect())
+            }
+        }
+    }
+
+    async fn read(&self, path: &str) -> Result<(Entry, Vec<u8>), Error> {
+        match self.files.read(self.root.as_deref(), path).await {
+            Err(FileError::NotFound(_)) => self.under.read(path).await,
+            read => Ok(read?),
+        }
+    }
+
+    async fn update<T: Send>(
+        &mut self,
+        path: &str,
+        make: impl Fn(Option<&(Entry, Vec<u8>)>) -> Result<(Vec<u8>, T), Error> + Send + Sync,
+    ) -> Result<(Entry, T), Error> {
+        let there = match self.read(path).await {
+            Err(Error::Files(FileError::NotFound(_))) => None,
+            there => Some(there?),
+        };
+        let (bytes, made) = make(there.as_ref())?;
+        let mime = there.and_then(|(entry, _)| entry.mime);
+        let written = self.files.write(self.root.as_deref(), path, bytes, mime);
+        let (root, entry) = written.await?;
+        self.root = Some(root);
+        Ok((entry, made))
     }
 }

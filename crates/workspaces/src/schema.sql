@@ -41,7 +41,7 @@ CREATE TABLE links (
 
 CREATE INDEX links_of ON links (person);
 
--- `head` is its latest version.
+-- `head` is its latest version. `metadata` is a JSON object of text.
 CREATE TABLE workspaces (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -49,6 +49,7 @@ CREATE TABLE workspaces (
     head INTEGER NOT NULL,
     forked_from TEXT,
     forked_at INTEGER,
+    metadata TEXT NOT NULL,
     deleted INTEGER
 );
 
@@ -57,6 +58,7 @@ CREATE INDEX workspaces_of ON workspaces (owner);
 -- The tree after each change. `path` is what `op` changed. `agent` is the
 -- name of the connection that made it, none if a person did it
 -- themselves, and `person` whom it acted for.
+-- `metadata`, a JSON object of text, is what the caller said of it.
 CREATE TABLE versions (
     workspace TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
     number INTEGER NOT NULL,
@@ -66,6 +68,7 @@ CREATE TABLE versions (
     path TEXT NOT NULL,
     agent TEXT,
     person TEXT,
+    metadata TEXT NOT NULL,
     PRIMARY KEY (workspace, number)
 );
 

@@ -6,6 +6,7 @@ use substructure_host::{Executor, Run};
 
 use crate::error::say;
 use crate::mcp::mcp_tools;
+use crate::space::At;
 use crate::{
     Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Part, Role, SUMMARISE, TOOLS_LIST,
     Tool, Toolbox, Turn, call_tool, command, compacted, file_tools, fold, path, prompts,
@@ -33,8 +34,8 @@ const TOOLED: [&str; 7] = [
 /// tools of each of the config's MCP servers with `mcp` calls, all at
 /// once, and then also appends an update of `tools`, `deferred` and
 /// `servers` from them. Then it is a turn if it has a message, and
-/// otherwise finishes with the patch. A request whose `depth` the path's
-/// config has not, a subagent's, appends it. Nothing else changes a path's
+/// otherwise finishes with the patch. A request whose `depth` or
+/// `workspace` the path's config has not, a subagent's, appends it. Nothing else changes a path's
 /// config, so a catalog edit or an MCP server's new tools reach a path only
 /// when asked. It keeps no branch state: all it decides from is on the
 /// path.
@@ -68,8 +69,8 @@ impl Worker {
     }
 
     /// The config the turn's request runs with: the path's, or before its
-    /// model is first asked, the path's with the request's `config` and
-    /// `depth` over it, appended as a patch. A request whose `config` names
+    /// model is first asked, the path's with the request's `config`,
+    /// `depth` and `workspace` over it, appended as a patch. A request whose `config` names
     /// a field the tools are made from, or whose path has the tools of a
     /// server that needs a sign-in exactly when the owner can't use it,
     /// first lists each of its MCP servers' tools that the owner's
@@ -116,6 +117,12 @@ impl Worker {
         let depth = request["depth"].as_u64();
         if let Some(depth) = depth.filter(|depth| *depth != config.depth) {
             patch.insert("depth".into(), json!(depth));
+            config = patched(&patch)?;
+        }
+        let workspace = request.get("workspace").map(Option::<At>::deserialize);
+        let workspace = workspace.transpose().map_err(say)?.flatten();
+        if let Some(at) = workspace.filter(|at| config.workspace.as_ref() != Some(at)) {
+            patch.insert("workspace".into(), json!(at));
             config = patched(&patch)?;
         }
         config.check()?;
@@ -200,7 +207,7 @@ impl Worker {
         };
         let tenant = &run.owner.tenant;
         let toolbox = &self.0;
-        let root = &mut config.files.clone();
+        let space = &mut toolbox.files(run, actions, config).await?;
         if !turn.model_asked() && !turn.compacted() {
             for id in &turn.unanswered {
                 actions.append(&Message::failed(id, prompts::REQUEST_ENDED))?;
@@ -208,7 +215,7 @@ impl Worker {
             match user(request) {
                 Ok(Some(message)) => {
                     toolbox
-                        .add(tenant, actions, config, root, message, "attachment")
+                        .add(tenant, actions, config, space, message, "attachment")
                         .await?
                 }
                 Ok(None) => {}
@@ -219,7 +226,7 @@ impl Worker {
             match (closed.answer(), closed.summary(), closed.tool_result()) {
                 (Some(Ok(answer)), ..) => {
                     toolbox
-                        .follow(tenant, actions, &answer, config, root)
+                        .follow(tenant, actions, &answer, config, space)
                         .await?
                 }
                 (Some(Err(reason)), ..) if closed.overflowed() => {
@@ -233,14 +240,14 @@ impl Worker {
                 (_, Some(Ok(summary)), _) => {
                     let cut = closed.call.from != turn.branch.tip;
                     let mut summary = Message::user(prompts::summary(&summary, cut));
-                    if let Some(listed) = toolbox.listing(tenant, root).await? {
+                    if let Some(listed) = toolbox.listing(space).await? {
                         let listed = prompts::files_kept(&listed);
                         summary.content.push(Part::text(listed));
                     }
                     let (summary, last) = compacted(summary, &path(&turn.nodes)?);
                     actions.reset(None);
                     actions.config(Config {
-                        files: root.clone(),
+                        workspace: space.at().cloned(),
                         ..config.clone()
                     })?;
                     actions.append(&summary)?;
@@ -250,7 +257,7 @@ impl Worker {
                 }
                 (_, _, Some(result)) => {
                     toolbox
-                        .add(tenant, actions, config, root, result, called(closed))
+                        .add(tenant, actions, config, space, result, called(closed))
                         .await?
                 }
                 _ => {}
@@ -258,13 +265,13 @@ impl Worker {
         }
         if config.codemode.is_some() && turn.model_asked() && !actions.closed() {
             toolbox
-                .run_scripts(run, turn, actions, config, root)
+                .run_scripts(run, turn, actions, config, space)
                 .await?;
         }
         if actions.idle() {
             for closed in &turn.pending {
                 toolbox
-                    .add(tenant, actions, config, root, closed.heard(), "subagent")
+                    .add(tenant, actions, config, space, closed.heard(), "subagent")
                     .await?;
             }
             let nodes = actions.nodes(run, turn).await?;

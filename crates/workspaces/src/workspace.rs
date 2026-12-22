@@ -4,9 +4,9 @@ use substructure_files::{Entry, Files};
 use crate::access::{Acting, HELD, REACHED, access, acting, find, is_admin};
 use crate::accounts::{account, belongs_to};
 use crate::connection::reach_created;
-use crate::db::{Blobs, id, now};
+use crate::db::{Blobs, Db, id, now};
 use crate::view::put;
-use crate::{Caller, Can, Error, View, Workspaces};
+use crate::{Caller, Can, Error, Metadata, View, Workspaces};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
@@ -18,6 +18,7 @@ pub struct Workspace {
     pub version: u64,
     /// The workspace it is a fork of, and the version it started at.
     pub forked_from: Option<(String, u64)>,
+    pub metadata: Metadata,
 }
 
 /// A change, and who made it.
@@ -33,6 +34,7 @@ pub struct Version {
     pub agent: Option<String>,
     /// The person who made it, or whom the agent acted for.
     pub person: Option<String>,
+    pub metadata: Metadata,
 }
 
 /// A file as read, and the version it was read at.
@@ -67,6 +69,7 @@ impl Workspaces {
         caller: &Caller,
         name: &str,
         owner: Option<&str>,
+        metadata: Metadata,
     ) -> Result<Workspace, Error> {
         let (caller, name) = (caller.clone(), name.to_owned());
         let owner = owner.map(str::to_owned);
@@ -78,20 +81,21 @@ impl Workspaces {
             if owner != own && !db.query_row(member, [&owner, &acting.as_], |row| row.get(0))? {
                 return Err(Error::NotFound(owner));
             }
-            make(db, &acting, &name, &owner, None)
+            make(db, &acting, &name, &owner, None, metadata)
         };
         self.db.run(work).await
     }
 
     /// Makes a workspace that starts as `workspace` was at `version`, or
-    /// is. It has the same owner and none of the views, and shares every
-    /// file.
+    /// is. It has the same owner, none of the views or the metadata, and
+    /// shares every file.
     pub async fn fork(
         &self,
         caller: &Caller,
         workspace: &str,
         version: Option<u64>,
         name: &str,
+        metadata: Metadata,
     ) -> Result<Workspace, Error> {
         let (caller, name) = (caller.clone(), name.to_owned());
         let workspace = workspace.to_owned();
@@ -99,13 +103,15 @@ impl Workspaces {
             let acting = acting(db, &caller)?;
             let access = access(db, &acting, &workspace, "", Can::Read)?;
             let from = tree(db, &access.owner, &workspace, version)?;
-            make(db, &acting, &name, &access.owner, Some((&workspace, from)))
+            let from = Some((workspace.as_str(), from));
+            make(db, &acting, &name, &access.owner, from, metadata)
         };
         self.db.run(work).await
     }
 
-    /// The workspaces a view lets the caller into, by name.
-    pub async fn list(&self, caller: &Caller) -> Result<Vec<Workspace>, Error> {
+    /// The workspaces a view lets the caller into whose metadata has all
+    /// of `with`, by name.
+    pub async fn list(&self, caller: &Caller, with: Metadata) -> Result<Vec<Workspace>, Error> {
         let caller = caller.clone();
         let work = move |db: &Transaction| {
             let acting = acting(db, &caller)?;
@@ -113,6 +119,10 @@ impl Workspaces {
                 "SELECT {WORKSPACE} FROM workspaces w
                  WHERE w.deleted IS NULL AND {REACHED}
                  AND EXISTS (SELECT 1 FROM views v WHERE v.workspace = w.id AND {HELD})
+                 AND NOT EXISTS (
+                     SELECT key, value FROM json_each(:with)
+                     EXCEPT SELECT key, value FROM json_each(w.metadata)
+                 )
                  ORDER BY w.name, w.id"
             ))?;
             let found = query.query_map(
@@ -121,6 +131,7 @@ impl Workspaces {
                     ":now": now(),
                     ":everything": acting.everything,
                     ":connection": acting.agent.as_ref().map(|(id, _)| id),
+                    ":with": with,
                 },
                 workspace,
             )?;
@@ -143,6 +154,26 @@ impl Workspaces {
             ))?;
             let found = query.query_map([team], workspace)?;
             Ok(found.collect::<Result<_, _>>()?)
+        };
+        self.db.run(work).await
+    }
+
+    /// Replaces the metadata of a workspace the caller can manage.
+    pub async fn set_metadata(
+        &self,
+        caller: &Caller,
+        workspace: &str,
+        metadata: Metadata,
+    ) -> Result<(), Error> {
+        let (caller, workspace) = (caller.clone(), workspace.to_owned());
+        let work = move |db: &Transaction| {
+            metadata.check()?;
+            access(db, &acting(db, &caller)?, &workspace, "", Can::Manage)?;
+            db.execute(
+                "UPDATE workspaces SET metadata = ?2 WHERE id = ?1",
+                params![workspace, metadata],
+            )?;
+            Ok(())
         };
         self.db.run(work).await
     }
@@ -176,10 +207,8 @@ impl Workspaces {
         version: Option<u64>,
     ) -> Result<Read, Error> {
         let tree = self.open_at(caller, workspace, path, version).await?;
-        let (entry, bytes) = self
-            .files_of(&tree.owner)
-            .read(tree.root.as_deref(), path)
-            .await?;
+        let files = files_of(&self.db, &tree.owner);
+        let (entry, bytes) = files.read(tree.root.as_deref(), path).await?;
         Ok(Read {
             entry,
             bytes,
@@ -198,7 +227,7 @@ impl Workspaces {
         version: Option<u64>,
     ) -> Result<Vec<(String, Entry)>, Error> {
         let tree = self.open_at(caller, workspace, path, version).await?;
-        let (files, root) = (self.files_of(&tree.owner), tree.root.as_deref());
+        let (files, root) = (files_of(&self.db, &tree.owner), tree.root.as_deref());
         Ok(match glob {
             Some(glob) => files.glob(root, path, glob).await?,
             None => {
@@ -206,6 +235,27 @@ impl Workspaces {
                 entries.map(|entry| (entry.name.clone(), entry)).collect()
             }
         })
+    }
+
+    /// The versions after `version`, oldest first, for one who can read
+    /// all of `workspace`.
+    pub async fn since(
+        &self,
+        caller: &Caller,
+        workspace: &str,
+        version: u64,
+    ) -> Result<Vec<Version>, Error> {
+        let (caller, workspace) = (caller.clone(), workspace.to_owned());
+        let work = move |db: &Transaction| {
+            access(db, &acting(db, &caller)?, &workspace, "", Can::Read)?;
+            let mut query = db.prepare(&format!(
+                "SELECT {VERSION} FROM versions
+                 WHERE workspace = ?1 AND number > ?2 ORDER BY number"
+            ))?;
+            let versions = query.query_map(params![workspace, version], self::version)?;
+            Ok(versions.collect::<Result<_, _>>()?)
+        };
+        self.db.run(work).await
     }
 
     /// The versions that changed `path`, latest first, at most `most`.
@@ -220,25 +270,17 @@ impl Workspaces {
         let whole = substructure_files::clean(path)?.is_empty();
         let of = workspace.to_owned();
         let work = move |db: &Transaction| {
-            let mut query = db.prepare(
-                "SELECT number, at, op, path, agent, person, root
-                 FROM versions WHERE workspace = ?1 ORDER BY number DESC",
-            )?;
+            let mut query = db.prepare(&format!(
+                "SELECT {VERSION}, root FROM versions
+                 WHERE workspace = ?1 ORDER BY number DESC"
+            ))?;
             let versions = query.query_map([of], |row| {
-                let version = Version {
-                    number: row.get(0)?,
-                    at: row.get(1)?,
-                    op: row.get(2)?,
-                    path: row.get(3)?,
-                    agent: row.get(4)?,
-                    person: row.get(5)?,
-                };
-                Ok((version, row.get::<_, Option<String>>(6)?))
+                Ok((version(row)?, row.get::<_, Option<String>>("root")?))
             })?;
             Ok(versions.collect::<Result<Vec<_>, _>>()?)
         };
         let versions = self.db.run(work).await?;
-        let files = self.files_of(&tree.owner);
+        let files = files_of(&self.db, &tree.owner);
         let mut changed = Vec::new();
         let mut versions = versions.into_iter().peekable();
         while let Some((version, root)) = versions.next() {
@@ -280,14 +322,6 @@ impl Workspaces {
         self.db.run(work).await
     }
 
-    /// `owner`'s blobs, as files.
-    pub fn files_of(&self, owner: &str) -> Files<Blobs> {
-        Files::new(Blobs {
-            db: self.db.clone(),
-            owner: owner.to_owned(),
-        })
-    }
-
     /// The tree at `version`, or now, if the caller can read `path`.
     async fn open_at(
         &self,
@@ -319,7 +353,30 @@ async fn hash_at(
     }
 }
 
-const WORKSPACE: &str = "w.id, w.name, w.owner, w.head, w.forked_from, w.forked_at";
+/// `owner`'s blobs in `db`, as files. Whoever reads one has checked it may
+/// be read.
+pub fn files_of(db: &Db, owner: &str) -> Files<Blobs> {
+    Files::new(Blobs {
+        db: db.clone(),
+        owner: owner.to_owned(),
+    })
+}
+
+const WORKSPACE: &str = "w.id, w.name, w.owner, w.head, w.forked_from, w.forked_at, w.metadata";
+
+const VERSION: &str = "number, at, op, path, agent, person, metadata";
+
+fn version(row: &Row) -> rusqlite::Result<Version> {
+    Ok(Version {
+        number: row.get(0)?,
+        at: row.get(1)?,
+        op: row.get(2)?,
+        path: row.get(3)?,
+        agent: row.get(4)?,
+        person: row.get(5)?,
+        metadata: row.get(6)?,
+    })
+}
 
 fn workspace(row: &Row) -> rusqlite::Result<Workspace> {
     let from: Option<String> = row.get(4)?;
@@ -330,6 +387,7 @@ fn workspace(row: &Row) -> rusqlite::Result<Workspace> {
         owner: row.get(2)?,
         version: row.get(3)?,
         forked_from: from.zip(at),
+        metadata: row.get(6)?,
     })
 }
 
@@ -369,7 +427,9 @@ fn make(
     name: &str,
     owner: &str,
     from: Option<(&str, Tree)>,
+    metadata: Metadata,
 ) -> Result<Workspace, Error> {
+    metadata.check()?;
     if acting.most < Can::Edit {
         return Err(Error::Denied {
             has: acting.most,
@@ -384,12 +444,13 @@ fn make(
         forked_from: from
             .as_ref()
             .map(|(from, tree)| (from.to_string(), tree.number)),
+        metadata,
     };
     let (source, at) = made.forked_from.clone().unzip();
     db.execute(
-        "INSERT INTO workspaces (id, name, owner, head, forked_from, forked_at)
-         VALUES (?1, ?2, ?3, 0, ?4, ?5)",
-        params![made.id, made.name, made.owner, source, at],
+        "INSERT INTO workspaces (id, name, owner, head, forked_from, forked_at, metadata)
+         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
+        params![made.id, made.name, made.owner, source, at, made.metadata],
     )?;
     let own = view(owner, Can::Manage, None)?;
     put(db, &made.id, &own)?;
@@ -409,34 +470,47 @@ fn make(
     let Some((_, tree)) = from.filter(|(_, tree)| tree.root.is_some()) else {
         return Ok(made);
     };
-    let version = keep(db, acting, &made.id, 0, tree.root.as_deref(), "fork", "")?;
+    let forked = New {
+        root: tree.root.as_deref(),
+        op: "fork",
+        path: "",
+        metadata: &Metadata::default(),
+    };
+    let version = keep(db, acting, &made.id, 0, forked)?;
     Ok(Workspace { version, ..made })
 }
 
-/// Keeps `root` as the version after `head`, which `op` on `path` made.
+/// A version to keep: the tree `op` on `path` made.
+pub struct New<'a> {
+    pub root: Option<&'a str>,
+    pub op: &'a str,
+    pub path: &'a str,
+    pub metadata: &'a Metadata,
+}
+
+/// Keeps `new` as the version after `head`.
 pub fn keep(
     db: &Transaction,
     acting: &Acting,
     workspace: &str,
     head: u64,
-    root: Option<&str>,
-    op: &str,
-    path: &str,
+    new: New,
 ) -> Result<u64, Error> {
     let number = head + 1;
     let agent = acting.agent.as_ref().map(|(_, name)| name);
     db.execute(
-        "INSERT INTO versions (workspace, number, root, at, op, path, agent, person)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO versions (workspace, number, root, at, op, path, agent, person, metadata)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             workspace,
             number,
-            root,
+            new.root,
             now(),
-            op,
-            path,
+            new.op,
+            new.path,
             agent,
-            acting.person
+            acting.person,
+            new.metadata
         ],
     )?;
     db.execute(

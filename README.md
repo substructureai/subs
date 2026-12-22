@@ -3,8 +3,8 @@
 
 > Pre-1.0: APIs and the wire protocol can change between releases.
 
-`subs` runs AI agents as durable sessions. It is one binary and one SQLite
-file.
+`subs` runs AI agents as durable sessions. It is one binary, and keeps
+everything in SQLite.
 
 Declare agents in a config file. subs calls the model, runs MCP tools, signs
 each user in to the servers they use, keeps every step, and picks up where it

@@ -202,7 +202,7 @@ pub fn config(provider: Provider) -> Config {
         max_tokens: (provider == Provider::Anthropic).then_some(64_000),
         cache_ttl: None,
         limits: Profile::default(),
-        files: None,
+        workspace: None,
         attachments_dir: "attachments".into(),
         results_dir: "results".into(),
         max_attachment_in_context: None,

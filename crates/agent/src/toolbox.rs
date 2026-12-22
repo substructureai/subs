@@ -4,73 +4,76 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use substructure::{BRANCH, Outcome};
-use substructure_files::Files;
 use substructure_host::{Blobs, Run};
 
 use crate::attachment::attach;
 use crate::blob::stored;
 use crate::code;
 use crate::error::say;
-use crate::files::{self, FILE_LIST, Reads, ScriptFiles, TenantBlobs};
+use crate::files::{self, FILE_LIST, Reads, ScriptFiles, Shelf};
+use crate::space::{Space, Spaces};
 use crate::{
     Actions, CALL_TOOL, Closed, Config, Connections, FILES, Message, Part, RUN_CODE, TOOL_SEARCH,
     Tool, Turn, fold, prompts, search, unanswered,
 };
 
-/// What workers are built from: the blobs, parts that read and write
-/// them, and the owner's connections.
+/// What workers are built from: the blobs, the sessions' files, parts that
+/// read and write them, and the owner's connections.
 #[derive(Clone)]
 pub struct Toolbox {
     blobs: Arc<dyn Blobs>,
+    spaces: Spaces,
     connections: Arc<Connections>,
 }
 
 impl Toolbox {
-    pub fn new(blobs: Arc<dyn Blobs>, connections: Arc<Connections>) -> Self {
-        Self { blobs, connections }
-    }
-
-    /// `tenant`'s files.
-    pub fn files(&self, tenant: &str) -> Files<TenantBlobs> {
-        Files::new(self.store(tenant))
-    }
-
-    fn store(&self, tenant: &str) -> TenantBlobs {
-        TenantBlobs {
-            blobs: self.blobs.clone(),
-            tenant: tenant.to_owned(),
+    pub fn new(blobs: Arc<dyn Blobs>, spaces: Spaces, connections: Arc<Connections>) -> Self {
+        Self {
+            blobs,
+            spaces,
+            connections,
         }
     }
 
-    /// Appends `message` with its files added to the files at `root`, as
-    /// [`attach`] says, after the config change that adds them, if any.
+    /// The files of the path `config` is of, as [`Spaces::open`] has them,
+    /// after the config change that moves them, if any.
+    pub async fn files(
+        &self,
+        run: &Run,
+        actions: &mut Actions,
+        config: &Config,
+    ) -> Result<Space, String> {
+        let space = self.spaces.open(run, config.workspace.clone()).await?;
+        actions.had_files_at(config.workspace.as_ref());
+        actions.files_at(space.at())?;
+        Ok(space)
+    }
+
+    /// Appends `message` with its files added to `space`, as [`attach`]
+    /// says, after the config change that adds them, if any.
     pub async fn add(
         &self,
         tenant: &str,
         actions: &mut Actions,
         config: &Config,
-        root: &mut Option<String>,
+        space: &mut Space,
         message: Message,
         called: &str,
     ) -> Result<(), String> {
-        let before = root.clone();
-        let message = attach(&self.files(tenant), root, message, config, called).await?;
-        moved(actions, &before, root)?;
+        let blobs = (&*self.blobs, tenant);
+        let message = attach(blobs, space, message, config, called).await?;
+        actions.files_at(space.at())?;
         actions.append(&message)
     }
 
-    /// Every file at `root`, as `file_list` lists them, if there are any.
-    pub async fn listing(
-        &self,
-        tenant: &str,
-        root: &Option<String>,
-    ) -> Result<Option<String>, String> {
-        let mut at = root.clone();
+    /// Every file of `space`, as `file_list` lists them, if it has any.
+    pub async fn listing(&self, space: &mut Space) -> Result<Option<String>, String> {
+        if space.list("", None).await.map_err(say)?.is_empty() {
+            return Ok(None);
+        }
         let all = json!({"glob": "**"});
-        let files = self.files(tenant);
-        let listed = files::answer(&files, &mut at, FILE_LIST, &all, Reads::Script);
-        let listed = listed.await?;
-        Ok(root.is_some().then_some(listed.text))
+        let listed = files::answer(space, FILE_LIST, &all, Reads::Script).await?;
+        Ok(Some(listed.text))
     }
 
     /// `run`'s owner's connections, as [`Connections::of`] has them.
@@ -82,8 +85,8 @@ impl Toolbox {
     /// of that name in `config`, sent or deferred, or gives it a failed
     /// result if there is none. A `call_tool` runs as
     /// [`Actions::call_tool`] says, and a `tool_search` is answered with
-    /// [`search`], added as [`Toolbox::add`] says, and a file tool's on the
-    /// files at `root`, which a write moves. A call whose arguments, or a
+    /// [`search`], added as [`Toolbox::add`] says, and a file tool's on
+    /// `space`. A subagent shares it, so it is made first. A call whose arguments, or a
     /// `call_tool`'s for the tool it names, fail [`check`] runs nothing,
     /// and its result says why. A forked subagent starts at the node
     /// before the answer. An answer with no tool calls finishes
@@ -95,7 +98,7 @@ impl Toolbox {
         actions: &mut Actions,
         answer: &Message,
         config: &Config,
-        root: &mut Option<String>,
+        space: &mut Space,
     ) -> Result<(), String> {
         let before = actions.tip();
         actions.append(answer)?;
@@ -128,17 +131,22 @@ impl Toolbox {
                 continue;
             }
             match tool.kind.as_str() {
-                BRANCH => actions.run_subagent(id, &arguments, before.clone(), config)?,
+                BRANCH => {
+                    if config.subagent(&arguments).is_ok() {
+                        space.make().await.map_err(say)?;
+                        actions.files_at(space.at())?;
+                    }
+                    actions.run_subagent(id, &arguments, before.clone(), config)?;
+                }
                 TOOL_SEARCH => {
                     let found = search(id, &arguments, config);
                     actions.answered_tool(tool, id, &arguments, Ok(&found.content))?;
-                    self.add(tenant, actions, config, root, found, TOOL_SEARCH)
+                    self.add(tenant, actions, config, space, found, TOOL_SEARCH)
                         .await?;
                 }
                 FILES => {
-                    let (files, before) = (self.files(tenant), root.clone());
                     let reads = Reads::Model(config.result_limit());
-                    let answered = files::answer(&files, root, name, &arguments, reads).await;
+                    let answered = files::answer(space, name, &arguments, reads).await;
                     let logged = answered.as_ref().map(|answer| [Part::text(&answer.logged)]);
                     let logged = logged.as_ref().map(|parts| &parts[..]);
                     actions.answered_tool(
@@ -147,7 +155,7 @@ impl Toolbox {
                         &arguments,
                         logged.map_err(|reason| reason.as_str()),
                     )?;
-                    moved(actions, &before, root)?;
+                    actions.files_at(space.at())?;
                     actions.append(&match answered {
                         Ok(answer) => Message::tool(id, answer.text),
                         Err(reason) => Message::failed(id, reason),
@@ -165,15 +173,15 @@ impl Toolbox {
     /// results its calls have in `turn`, as [`code`] says: makes the calls
     /// it asks for that are not made, and once it ends, appends its result.
     /// One with no `code` fails. Its `Date` is when the model's answer
-    /// came, and its files those at the root then, with what it writes,
-    /// which is set in `root` after each run.
+    /// came, and its files those then, with what it writes, which is saved
+    /// to `space` after each run.
     pub async fn run_scripts(
         &self,
         run: &Run,
         turn: &Turn,
         actions: &mut Actions,
         config: &Config,
-        root: &mut Option<String>,
+        space: &mut Space,
     ) -> Result<(), String> {
         let nodes = actions.nodes(run, turn).await?;
         let open = unanswered(&nodes);
@@ -184,7 +192,7 @@ impl Toolbox {
             return Ok(());
         };
         let node = &nodes[at];
-        let then = fold(&nodes[..=at])?.and_then(|config| config.files);
+        let then = fold(&nodes[..=at])?.and_then(|config| config.workspace);
         let answer = Message::deserialize(&node.body).map_err(say)?;
         let scripts = answer.tool_calls().into_iter();
         let scripts =
@@ -216,21 +224,30 @@ impl Toolbox {
                     _ => results.push((n, self.value(tenant, closed).await)),
                 }
             }
-            let files = Arc::new(ScriptFiles::new(self.store(tenant), then.clone()));
+            let files = Arc::new(ScriptFiles::new(space.snapshot(then.clone())));
             let theirs = files.clone();
             let theirs: code::Files = Arc::new(move |name, input| theirs.answer(name, input));
             let script = code::script(config, turn.id(), id, code, now, results, searched, theirs);
             let ran = tokio::task::spawn_blocking(move || code::run(script)).await;
-            let before = root.clone();
-            files.save(&self.files(tenant), root).await?;
-            moved(actions, &before, root)?;
+            files.save(space).await?;
             let ran = ran.unwrap_or_else(|stopped| code::Ran {
                 asked: Vec::new(),
                 end: code::End::Failed(prompts::stopped(&stopped.to_string())),
             });
+            let starts = |asked: &code::Asked| {
+                asked.answer.is_none() && config.subagent(&asked.input).is_ok()
+            };
+            if ran
+                .asked
+                .iter()
+                .any(|asked| asked.path == ["subagent"] && starts(asked))
+            {
+                space.make().await.map_err(say)?;
+            }
+            actions.files_at(space.at())?;
             let nodes = (Some(node.id.clone()), node.parent.clone());
             if let Some(result) = code::act(actions, config, turn, id, nodes, &answered, ran)? {
-                self.add(tenant, actions, config, root, result, RUN_CODE)
+                self.add(tenant, actions, config, space, result, RUN_CODE)
                     .await?;
             }
         }
@@ -267,19 +284,6 @@ impl Toolbox {
             }
         }
         Ok(text.join("\n"))
-    }
-}
-
-/// Appends the config change that moves the files from `before` to
-/// `root`, if they moved.
-fn moved(
-    actions: &mut Actions,
-    before: &Option<String>,
-    root: &Option<String>,
-) -> Result<(), String> {
-    match root == before {
-        true => Ok(()),
-        false => actions.config(json!({ "files": root })),
     }
 }
 

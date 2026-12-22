@@ -8,13 +8,21 @@ const PAST: Option<u64> = Some(1);
 #[tokio::test]
 async fn a_private_workspace_does_not_exist_for_anyone_else() {
     let acme = acme().await;
-    let notes = acme.all.create(&acme.ana, "notes", None).await.unwrap().id;
+    let notes = acme
+        .all
+        .create(&acme.ana, "notes", None, none())
+        .await
+        .unwrap()
+        .id;
     acme.write(&acme.ana, &notes, "a.md", "secret").await;
 
     let (chat, _) = acme.chat().await;
     for caller in [&acme.ben, &acme.dana, &acme.bot_agent, &chat] {
         assert!(acme.hidden(caller, &notes).await, "{caller:?}");
-        let write = acme.all.change(caller, &notes, write("b.md", "x")).await;
+        let write = acme
+            .all
+            .change(caller, &notes, write("b.md", "x"), none(), None)
+            .await;
         assert!(gone(&write, &notes));
         assert!(gone(&acme.all.admin_opens(caller, &notes).await, &notes));
     }
@@ -62,7 +70,10 @@ async fn a_teams_workspace_is_private_until_shared_and_its_admin_is_seen_opening
         .share(&acme.ana, &plan, "", &acme.team, Can::Read, None);
     share.await.unwrap();
     assert_eq!(acme.text(&acme.ben, &plan, "a.md").await.unwrap(), "plan");
-    let edit = acme.all.change(&acme.ben, &plan, write("b", "x")).await;
+    let edit = acme
+        .all
+        .change(&acme.ben, &plan, write("b", "x"), none(), None)
+        .await;
     assert!(matches!(
         edit,
         Err(Error::Denied {
@@ -92,7 +103,10 @@ async fn a_view_of_a_folder_opens_only_that_folder() {
     }
     let up = acme.text(ben, &plan, "open/../c.md").await;
     assert!(matches!(up, Err(Error::Files(_))));
-    assert!(gone(&acme.all.fork(ben, &plan, None, "mine").await, &plan));
+    assert!(gone(
+        &acme.all.fork(ben, &plan, None, "mine", none()).await,
+        &plan
+    ));
     assert!(gone(&acme.all.history(ben, &plan, "", 9).await, &plan));
     let seen = acme.all.history(ben, &plan, "open", 9).await.unwrap();
     let seen: Vec<&str> = seen.iter().map(|version| version.path.as_str()).collect();
@@ -103,19 +117,30 @@ async fn a_view_of_a_folder_opens_only_that_folder() {
         to: "open/c.md".into(),
         version: None,
     };
-    assert!(gone(&acme.all.change(ben, &plan, steal).await, &plan));
+    assert!(gone(
+        &acme.all.change(ben, &plan, steal, none(), None).await,
+        &plan
+    ));
     let out = Change::Copy {
         from: "open/a.md".into(),
         to: "d.md".into(),
         version: None,
     };
-    assert!(gone(&acme.all.change(ben, &plan, out).await, &plan));
+    assert!(gone(
+        &acme.all.change(ben, &plan, out, none(), None).await,
+        &plan
+    ));
 }
 
 #[tokio::test]
 async fn cancelling_a_view_cancels_those_made_from_it_at_once() {
     let acme = acme().await;
-    let notes = acme.all.create(&acme.ana, "notes", None).await.unwrap().id;
+    let notes = acme
+        .all
+        .create(&acme.ana, "notes", None, none())
+        .await
+        .unwrap()
+        .id;
     let (ana, ben, dana) = (&acme.ana, &acme.ben, &acme.dana);
     let bens = acme
         .all
@@ -124,7 +149,7 @@ async fn cancelling_a_view_cancels_those_made_from_it_at_once() {
     let bens = bens.unwrap();
     let danas = acme.all.share(ben, &notes, "", id(dana), Can::Read, None);
     danas.await.unwrap();
-    assert_eq!(acme.all.list(dana).await.unwrap().len(), 1);
+    assert_eq!(acme.all.list(dana, none()).await.unwrap().len(), 1);
 
     let not_hers = acme.all.cancel(dana, &bens).await;
     assert!(matches!(not_hers, Err(Error::Denied { .. })));
@@ -140,7 +165,12 @@ async fn cancelling_a_view_cancels_those_made_from_it_at_once() {
 #[tokio::test]
 async fn a_view_is_no_stronger_and_lasts_no_longer_than_what_it_is_made_from() {
     let acme = acme().await;
-    let notes = acme.all.create(&acme.ana, "notes", None).await.unwrap().id;
+    let notes = acme
+        .all
+        .create(&acme.ana, "notes", None, none())
+        .await
+        .unwrap()
+        .id;
     let (ana, ben, dana) = (&acme.ana, &acme.ben, &acme.dana);
     let edit = acme.all.share(ana, &notes, "", id(ben), Can::Edit, None);
     edit.await.unwrap();
@@ -163,7 +193,7 @@ async fn a_view_is_no_stronger_and_lasts_no_longer_than_what_it_is_made_from() {
     let views = acme.all.views(ana, &notes).await.unwrap();
     assert_eq!(views.last().unwrap().expires, soon);
 
-    let over = acme.all.create(ana, "over", None).await.unwrap().id;
+    let over = acme.all.create(ana, "over", None, none()).await.unwrap().id;
     let past = acme.all.share(ana, &over, "", id(ben), Can::Edit, PAST);
     past.await.unwrap();
     assert!(acme.hidden(ben, &over).await);
@@ -172,7 +202,12 @@ async fn a_view_is_no_stronger_and_lasts_no_longer_than_what_it_is_made_from() {
 #[tokio::test]
 async fn an_agent_can_not_share_cancel_or_see_who_else_can_open_it_unless_it_manages() {
     let acme = acme().await;
-    let notes = acme.all.create(&acme.ana, "notes", None).await.unwrap().id;
+    let notes = acme
+        .all
+        .create(&acme.ana, "notes", None, none())
+        .await
+        .unwrap()
+        .id;
     let ana = id(&acme.ana);
     let claude = agent(&acme.all, &acme.ana, ana, Can::Manage, Reach::Everything).await;
     acme.write(&claude, &notes, "a.md", "x").await;
@@ -204,7 +239,7 @@ async fn a_chat_reaches_its_own_workspace_and_no_other_chats() {
     );
     assert_eq!(acme.text(&one, &first, "a.md").await.unwrap(), "one");
     assert_eq!(acme.text(&acme.ana, &first, "a.md").await.unwrap(), "one");
-    let owner = acme.all.list(&one).await.unwrap()[0].owner.clone();
+    let owner = acme.all.list(&one, none()).await.unwrap()[0].owner.clone();
     assert_eq!(owner, acme.team);
 
     let only = Reach::Only(vec![second.clone()]);
@@ -257,7 +292,12 @@ async fn a_teams_files_and_shares_outlast_who_made_them() {
     let acme = acme().await;
     let plan = acme.anas("plan").await;
     acme.write(&acme.ana, &plan, "a.md", "plan").await;
-    let own = acme.all.create(&acme.ana, "own", None).await.unwrap().id;
+    let own = acme
+        .all
+        .create(&acme.ana, "own", None, none())
+        .await
+        .unwrap()
+        .id;
     let share = acme
         .all
         .share(&acme.ana, &plan, "", id(&acme.ben), Can::Edit, None);
@@ -269,7 +309,7 @@ async fn a_teams_files_and_shares_outlast_who_made_them() {
 
     assert!(acme.hidden(&acme.ana, &plan).await);
     assert_eq!(acme.text(&acme.ben, &plan, "a.md").await.unwrap(), "plan");
-    let kept = acme.all.list(&acme.ana).await.unwrap();
+    let kept = acme.all.list(&acme.ana, none()).await.unwrap();
     let kept: Vec<&str> = kept.iter().map(|found| found.id.as_str()).collect();
     assert_eq!(kept, [own], "nor the channel's, now she is not in the team");
 }
@@ -303,18 +343,26 @@ async fn a_guest_in_a_channel_opens_its_files_themselves_only_if_an_admin_allows
         .all
         .share(&acme.dana, &plan, "", id(&guest), Can::Read, None);
     share.await.unwrap();
-    assert_eq!(acme.all.list(&guest).await.unwrap().len(), 2);
+    assert_eq!(acme.all.list(&guest, none()).await.unwrap().len(), 2);
 }
 
 #[tokio::test]
 async fn a_connection_is_never_more_than_its_holder_and_ends_with_what_made_it() {
     let acme = acme().await;
-    let notes = acme.all.create(&acme.ana, "notes", None).await.unwrap().id;
+    let notes = acme
+        .all
+        .create(&acme.ana, "notes", None, none())
+        .await
+        .unwrap()
+        .id;
     let ana = id(&acme.ana);
     let reads = agent(&acme.all, &acme.ana, ana, Can::Read, Reach::Everything).await;
-    let change = acme.all.change(&reads, &notes, write("a", "x")).await;
+    let change = acme
+        .all
+        .change(&reads, &notes, write("a", "x"), none(), None)
+        .await;
     assert!(matches!(change, Err(Error::Denied { .. })));
-    let create = acme.all.create(&reads, "more", None).await;
+    let create = acme.all.create(&reads, "more", None, none()).await;
     assert!(matches!(create, Err(Error::Denied { .. })));
     let more = connect(ana, Can::Edit, Reach::Everything);
     let more = acme.all.connect(&reads, more).await;
@@ -328,7 +376,12 @@ async fn a_connection_is_never_more_than_its_holder_and_ends_with_what_made_it()
     let limited = agent(&acme.all, &acme.ana, ana, Can::Edit, own.clone()).await;
     assert!(acme.hidden(&limited, &notes).await);
     let inner = agent(&acme.all, &limited, ana, Can::Edit, own).await;
-    let made = acme.all.create(&inner, "made", None).await.unwrap().id;
+    let made = acme
+        .all
+        .create(&inner, "made", None, none())
+        .await
+        .unwrap()
+        .id;
     acme.write(&inner, &made, "a", "x").await;
     assert_eq!(acme.text(&limited, &made, "a").await.unwrap(), "x");
 
@@ -336,7 +389,10 @@ async fn a_connection_is_never_more_than_its_holder_and_ends_with_what_made_it()
     assert!(gone(&not_bens, id(&limited)));
     acme.all.disconnect(&acme.ana, id(&limited)).await.unwrap();
     for ended in [&limited, &inner, &Caller::Person("person_0".into())] {
-        assert!(matches!(acme.all.list(ended).await, Err(Error::SignedOut)));
+        assert!(matches!(
+            acme.all.list(ended, none()).await,
+            Err(Error::SignedOut)
+        ));
     }
     let mut over = connect(ana, Can::Read, Reach::Everything);
     over.expires = PAST;

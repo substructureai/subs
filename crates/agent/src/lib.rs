@@ -62,6 +62,7 @@ mod reply;
 mod rules;
 mod search;
 mod sign_in;
+mod space;
 mod subagent;
 mod toolbox;
 mod turn;
@@ -83,8 +84,8 @@ pub use entry::{DEFAULT, enter, expand};
 pub use error::Error;
 pub use executors::{AgentExecutors, BUILT_IN, TIMER, executors};
 pub use files::{
-    Answer, FILE_EDIT, FILE_LIST, FILE_READ, FILE_WRITE, FILES, Reads, ScriptFiles, TenantBlobs,
-    answer, file_tools,
+    Answer, FILE_EDIT, FILE_LIST, FILE_READ, FILE_WRITE, FILES, Reads, ScriptFiles, Shelf, answer,
+    file_tools,
 };
 pub use mcp::{MCP, McpExecutor, TOOLS_LIST, mcp_tools};
 pub use message::{Message, Part, Role};
@@ -96,6 +97,7 @@ pub use render::{Target, render};
 pub use reply::{Delta, Parser, Reply, Stop, Usage};
 pub use search::{CALL_TOOL, TOOL_SEARCH, best, call_tool, search, tool_search};
 pub use sign_in::SignIns;
+pub use space::{At, Snapshot, Space, Spaces, person};
 pub use subagent::{Subagent, subagent_tool};
 pub use toolbox::{Toolbox, check};
 pub use turn::{Actions, Closed, Turn, background, command, nodes, path, said, unanswered, user};

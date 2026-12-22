@@ -9,10 +9,10 @@ use substructure::{
     Action, BRANCH, Branch, Call, Commit, DECIDE, Event, Node, NodeId, Outcome, Store, Time,
 };
 use substructure_agent::{
-    Actions, Config, Connections, MCP, MODEL, Manifest, Message, ModelCall, Part, Provider,
+    Actions, Config, Connections, MCP, MODEL, Manifest, Message, ModelCall, Part, Provider, Spaces,
     Subagent, Toolbox, Turn, Worker, file_tools, subagent_tool,
 };
-use support::host::{SESSION, blobs, host, owner};
+use support::host::{SESSION, blobs, host, owner, workspaces};
 use support::*;
 use tempfile::tempdir;
 
@@ -24,7 +24,11 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
     let catalog = Arc::new(Manifest::default());
     let connections = Arc::new(Connections::new(catalog, 1 << 20, None).unwrap());
-    let worker = Worker(Toolbox::new(blobs(dir.path()), connections));
+    let worker = Worker(Toolbox::new(
+        blobs(dir.path()),
+        Spaces::new(workspaces(dir.path())),
+        connections,
+    ));
     let host = host(dir.path(), Arc::new(Manifest::default()));
     blobs(dir.path())
         .put(&owner().tenant, PNG.to_vec())

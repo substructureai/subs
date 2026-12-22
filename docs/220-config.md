@@ -37,7 +37,7 @@ URL that is not HTTP refuses the file, and subs does not start.
 
 | Key | Default | What it is |
 | --- | --- | --- |
-| `database` | required | The SQLite file, relative to the working directory. |
+| `database` | required | The SQLite file, relative to the working directory. Sessions' files are in another beside it, `NAME.files.db`. |
 | `host` | `"127.0.0.1"` | Where it listens. `"0.0.0.0"` for every interface. |
 | `port` | required | The port. |
 | `api_key` | none | A secret every request must send as `Authorization: Bearer`. See [Authentication](./190-auth.md). |

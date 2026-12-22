@@ -314,49 +314,19 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
-/// A store that keeps what is put in memory, over another it reads
-/// through to, until [`Buffer::flush`].
-pub struct Buffer<S> {
-    inner: S,
-    kept: Mutex<HashMap<String, Vec<u8>>>,
-}
-
-impl<S: Store> Buffer<S> {
-    pub fn new(inner: S) -> Self {
-        Self {
-            inner,
-            kept: Mutex::default(),
-        }
-    }
-
-    /// Puts what it keeps in the store under it.
-    pub async fn flush(&self) -> Result<(), Error> {
-        let kept = {
-            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::take(&mut *kept)
-        };
-        for bytes in kept.into_values() {
-            self.inner.put(bytes).await?;
-        }
-        Ok(())
-    }
-}
+/// A store in memory.
+#[derive(Default)]
+pub struct Memory(Mutex<HashMap<String, Vec<u8>>>);
 
 #[async_trait]
-impl<S: Store> Store for Buffer<S> {
+impl Store for Memory {
     async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
-        let kept = {
-            let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-            kept.get(hash).cloned()
-        };
-        match kept {
-            Some(bytes) => Ok(Some(bytes)),
-            None => self.inner.get(hash).await,
-        }
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(kept.get(hash).cloned())
     }
 
     async fn put(&self, bytes: Vec<u8>) -> Result<(), Error> {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         kept.insert(hash(&bytes), bytes);
         Ok(())
     }

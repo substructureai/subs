@@ -35,7 +35,8 @@ twice changes nothing more.
 ## Storage
 
 One SQLite file holds every session, with write-ahead logging and full sync. A
-command is one transaction: all of it is written, or none.
+command is one transaction: all of it is written, or none. Sessions' [files](./90-files.md)
+are in a second file, saved just before the step that made them.
 
 Decisions are logged. Replaying the log never asks a worker again, so a worker
 need not give the same answer twice.

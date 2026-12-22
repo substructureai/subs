@@ -24,8 +24,9 @@ serde_ignored = "0.1"
 sha2 = "0.10"
 substructure = { path = "../substructure" }
 substructure-files = { path = "../files" }
+substructure-workspaces = { path = "../workspaces" }
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 

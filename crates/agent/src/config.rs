@@ -5,6 +5,7 @@ use substructure_host::Blob;
 
 use crate::code::{self, CodeMode, codemode};
 use crate::error::say;
+use crate::space::At;
 use crate::units::strict;
 use crate::{Profile, Subagent, Tool};
 
@@ -51,10 +52,10 @@ pub struct Config {
     /// The model's profile, but its price.
     #[serde(default)]
     pub limits: Profile,
-    /// The root of the path's files: the hash of a directory blob, or
+    /// The workspace of the path's files, at the version the path has, or
     /// none for no files.
     #[serde(default)]
-    pub files: Option<String>,
+    pub workspace: Option<At>,
     /// The directory a user's files are added to.
     #[serde(default = "attachments_dir")]
     pub attachments_dir: String,

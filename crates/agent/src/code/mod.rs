@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use substructure::{BRANCH, CallId, NodeId};
 
-pub use run::{Answered, End, Ran, Script, run};
+pub use run::{Answered, Asked, End, Ran, Script, run};
 
 use crate::files::Answer;
 use crate::units::{bytes, millis};

@@ -9,12 +9,14 @@ use axum::routing::get;
 use axum::{Extension, Router};
 use substructure_agent::{Catalog, Secret, SignIns, Worker, executors};
 use substructure_host::{Caller, Executor, Host, SqliteBlobs, SqliteTokens, router};
+use substructure_workspaces::Workspaces;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 
 use crate::{Config, Keys, LOCAL};
 
-/// Runs the sessions in `config`'s database with the settings in
+/// Runs the sessions in `config`'s database, with their files in another
+/// next to it, `NAME.files.db`, with the settings in
 /// `catalog`, and serves them on `listener`, to callers the api key lets
 /// in, until it fails, or `stopped` and the requests it is serving have
 /// finished. With a token key, owners sign in to servers that use OAuth,
@@ -28,6 +30,8 @@ pub async fn serve(
     stopped: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let blobs = Arc::new(SqliteBlobs::open(&config.database, config.max_blob)?);
+    let files = config.database.with_extension("files.db");
+    let workspaces = Workspaces::open(files, config.max_blob)?;
     let sign_ins = match (keys.token_key, &config.public_url) {
         (Some(key), Some(public_url)) => {
             let tokens = Arc::new(SqliteTokens::open(&config.database, &key)?);
@@ -42,6 +46,7 @@ pub async fn serve(
     let executors = executors(
         catalog,
         blobs.clone(),
+        workspaces,
         max_text_part,
         max_blob,
         sign_ins.clone(),

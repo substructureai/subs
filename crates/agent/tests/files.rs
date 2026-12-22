@@ -3,11 +3,14 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
-use substructure::{BRANCH, Event, Node, Outcome, Position};
-use substructure_agent::{Agent, CodeMode, FILES, Manifest, McpServer, RUN_CODE, TenantBlobs};
-use substructure_files::Files;
+use substructure::{Action, BRANCH, Event, Fork, NewCall, Outcome, Position, Reset};
+use substructure_agent::{
+    Agent, At, CodeMode, FILES, Manifest, McpServer, RUN_CODE, Subagent, person,
+};
 use substructure_host::Host;
+use substructure_workspaces::{Caller, Change, Metadata};
 use support::host::*;
 use support::provider::serve;
 use support::{FILE_TOOLS, LEAD, all_tools, last_said, manifest, mcp};
@@ -20,31 +23,20 @@ fn agent_at(url: &str, agent: Agent) -> Arc<Manifest> {
     Arc::new(manifest(url, vec![("default", agent)], vec![]))
 }
 
-/// The files in `dir`'s blobs.
-fn files(dir: &Path) -> Files<TenantBlobs> {
-    Files::new(TenantBlobs {
-        blobs: blobs(dir),
-        tenant: owner().tenant,
-    })
+/// Each workspace and version the branch's config nodes set, in order.
+async fn moves(host: &Host) -> Vec<At> {
+    let configs = configs(host, SESSION).await;
+    let moved = configs.iter().map(|node| &node["config"]["workspace"]);
+    let moved = moved.filter(|at| at.is_object());
+    moved.map(|at| At::deserialize(at).unwrap()).collect()
 }
 
-/// Each root the branch's config nodes set, in order.
-async fn roots(host: &Host) -> Vec<String> {
-    let branch = host.branch(SESSION, &"main".into()).await.unwrap();
-    let path: Vec<Node> = host
-        .path(SESSION, &branch.unwrap().tip.unwrap())
-        .await
-        .unwrap();
-    let roots = path
-        .iter()
-        .filter_map(|node| node.body["config"]["files"].as_str());
-    roots.map(str::to_owned).collect()
-}
-
-/// `path`'s text at `root`.
-async fn text(files: &Files<TenantBlobs>, root: &str, path: &str) -> String {
-    let (_, bytes) = files.read(Some(root), path).await.unwrap();
-    String::from_utf8(bytes).unwrap()
+/// The text of `path` at `at`, as the owner reads it.
+async fn text(dir: &Path, at: &At, path: &str) -> String {
+    let all = workspaces(dir);
+    let owner = Caller::Person(all.person(&person(&owner())).await.unwrap());
+    let read = all.read(&owner, &at.id, path, Some(at.version)).await;
+    String::from_utf8(read.unwrap().bytes).unwrap()
 }
 
 /// The text of each tool result of `message`, in order.
@@ -110,20 +102,20 @@ async fn a_model_edits_an_attachment_in_place_and_the_old_one_is_kept() {
         results(&sent[2]["messages"][4]),
         ["id,total\nA1,10\nA2,25\n"]
     );
-    let roots = roots(&host).await;
-    assert_eq!(roots.len(), 2, "one change each to add and to edit");
-    let files = files(dir.path());
+    let moves = moves(&host).await;
+    assert_eq!(moves.len(), 2, "one change each to add and to edit");
+    assert_eq!(moves[0].id, moves[1].id);
     assert_eq!(
-        text(&files, &roots[0], path).await,
+        text(dir.path(), &moves[0], path).await,
         "id,total\nA1,10\nA2,20\n"
     );
     assert_eq!(
-        text(&files, &roots[1], path).await,
+        text(dir.path(), &moves[1], path).await,
         "id,total\nA1,10\nA2,25\n"
     );
     assert_eq!(
-        config_of(&host, SESSION).await.files.as_ref(),
-        Some(&roots[1])
+        config_of(&host, SESSION).await.workspace.as_ref(),
+        Some(&moves[1])
     );
     let calls = file_calls(&host).await;
     let named = |calls: &[(String, String, Outcome)]| {
@@ -200,10 +192,9 @@ async fn the_attachments_directory_is_a_setting() {
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let said = last_said(&provider.sent()[0]).to_owned();
     assert_eq!(said, "The file above is inbox/today/notes.txt.");
-    let roots = roots(&host).await;
-    let files = files(dir.path());
+    let moves = moves(&host).await;
     assert_eq!(
-        text(&files, &roots[0], "inbox/today/notes.txt").await,
+        text(dir.path(), &moves[0], "inbox/today/notes.txt").await,
         "hi\n"
     );
 }
@@ -240,12 +231,14 @@ async fn a_script_edits_an_attachment_and_each_run_reads_what_it_wrote() {
     let after = "id,amount\nA1,10\nA2,20\nTOTAL,30\n";
     let told = last_said(provider.sent().last().unwrap()).to_owned();
     assert_eq!(told, format!("Script finished.\nReturned:\n{after}"));
-    let roots = roots(&host).await;
-    let files = files(dir.path());
-    let last = roots.last().unwrap();
-    assert_eq!(text(&files, last, "attachments/orders.csv").await, after);
+    let moves = moves(&host).await;
+    let last = moves.last().unwrap();
     assert_eq!(
-        text(&files, &roots[0], "attachments/orders.csv").await,
+        text(dir.path(), last, "attachments/orders.csv").await,
+        after
+    );
+    assert_eq!(
+        text(dir.path(), &moves[0], "attachments/orders.csv").await,
         "id,total\nA1,10\nA2,20\n"
     );
     let calls: Vec<(String, String)> = file_calls(&host)
@@ -263,4 +256,157 @@ async fn a_script_edits_an_attachment_and_each_run_reads_what_it_wrote() {
         ],
         "each file call is on the log once, though the script ran twice"
     );
+}
+
+/// An edit of `a.txt` as tool call `id`.
+fn edits(id: &str, old: &str, new: &str) -> support::provider::Answer {
+    let edit = json!({"path": "a.txt", "old_text": old, "new_text": new});
+    asks(&[tool_use(0, id, "file_edit", edit)])
+}
+
+fn writes(id: &str, text: &str) -> support::provider::Answer {
+    let write = json!({"path": "a.txt", "text": text});
+    asks(&[tool_use(0, id, "file_write", write)])
+}
+
+/// Sends `text` to `branch` as request `id`, and waits for it.
+async fn say_to(host: &Arc<Host>, branch: &str, id: &str, text: &str) {
+    let mut updates = host.subscribe(SESSION, 0).await.unwrap();
+    let send = Action::Send(NewCall {
+        id: id.into(),
+        kind: BRANCH.into(),
+        branch: branch.into(),
+        body: json!({ "content": text }),
+        ..Default::default()
+    });
+    host.act(SESSION, send).await.unwrap();
+    assert_eq!(ended(&mut updates, id).await.0, Outcome::Ok);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_and_a_fork_have_the_files_of_their_point_and_leave_the_others() {
+    let dir = tempdir().unwrap();
+    let provider = serve(vec![
+        writes("t1", "one"),
+        answer("Written."),
+        edits("t2", "one", "two"),
+        answer("Edited."),
+        edits("t3", "one", "three"),
+        answer("Edited."),
+        edits("t4", "one", "four"),
+        answer("Edited."),
+        edits("t5", "three", "five"),
+        answer("Edited."),
+    ])
+    .await;
+    let host = host(dir.path(), agent_at(&provider.url, support::agent(LEAD)));
+    let mut updates = turn_in(&host, SESSION, "default", json!("Write.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let main = host.branch(SESSION, &"main".into()).await.unwrap();
+    let point = main.unwrap().tip;
+    say_to(&host, "main", "two", "Edit.").await;
+    let first = moves(&host).await;
+    assert_eq!(first[0].id, first[1].id, "one path, one workspace");
+
+    let fork = Action::Fork(Fork {
+        branch: "other".into(),
+        tip: point.clone(),
+        worker: "default".into(),
+    });
+    host.act(SESSION, fork).await.unwrap();
+    let reset = Action::Reset(Reset {
+        branch: "main".into(),
+        tip: point,
+    });
+    host.act(SESSION, reset).await.unwrap();
+    say_to(&host, "main", "three", "Edit.").await;
+    let three = moves(&host).await.pop().unwrap();
+    say_to(&host, "other", "four", "Edit.").await;
+    say_to(&host, "main", "five", "Edit.").await;
+    let five = moves(&host).await.pop().unwrap();
+
+    assert_ne!(three.id, first[1].id, "the reset path has its own");
+    assert_eq!(five.id, three.id, "and goes on with it");
+    let text = async |at| text(dir.path(), at, "a.txt").await;
+    assert_eq!(text(&first[1]).await, "two");
+    assert_eq!(text(&three).await, "three");
+    assert_eq!(text(&five).await, "five");
+    let tip = host.branch(SESSION, &"other".into()).await.unwrap();
+    let path = host.path(SESSION, &tip.unwrap().tip.unwrap()).await;
+    let other = substructure_agent::fold(&path.unwrap()).unwrap().unwrap();
+    let other = other.workspace.unwrap();
+    assert!(other.id != three.id && other.id != first[1].id);
+    assert_eq!(text(&other).await, "four");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_works_on_its_callers_files() {
+    let dir = tempdir().unwrap();
+    let provider = serve(vec![
+        writes("t1", "one"),
+        delegates("helper", "Edit a.txt."),
+        edits("t3", "one", "two"),
+        answer("Edited."),
+        edits("t4", "two", "three"),
+        answer("Done."),
+        edits("t5", "three", "four"),
+        answer("Done."),
+    ])
+    .await;
+    let helper = Subagent {
+        name: "helper".into(),
+        description: "Edits files.".into(),
+        agent: Some("helper".into()),
+        config: None,
+    };
+    let lead = Agent {
+        subagents: Some(vec![helper]),
+        ..support::agent(LEAD)
+    };
+    let agents = vec![("default", lead), ("helper", support::agent(LEAD))];
+    let catalog = Arc::new(manifest(&provider.url, agents, vec![]));
+    let host = host(dir.path(), catalog);
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Write, then edit.")).await;
+
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    say_to(&host, "main", "again", "Edit.").await;
+    let moves = moves(&host).await;
+    assert!(moves.iter().all(|at| at.id == moves[0].id), "{moves:?}");
+    let last = moves.last().unwrap();
+    assert_eq!(text(dir.path(), last, "a.txt").await, "four");
+    let versions: Vec<u64> = moves.iter().map(|at| at.version).collect();
+    assert_eq!(versions, [1, 2, 3, 4]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_edit_is_what_the_model_reads_next() {
+    let dir = tempdir().unwrap();
+    let provider = serve(vec![
+        writes("t1", "one"),
+        answer("Written."),
+        asks(&[tool_use(0, "t2", "file_read", json!({"path": "a.txt"}))]),
+        answer("Read."),
+    ])
+    .await;
+    let host = host(dir.path(), agent_at(&provider.url, support::agent(LEAD)));
+    let mut updates = turn_in(&host, SESSION, "default", json!("Write.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let at = moves(&host).await.pop().unwrap();
+    let all = workspaces(dir.path());
+    let alex = Caller::Person(all.person(&person(&owner())).await.unwrap());
+    let edit = Change::Write {
+        path: "a.txt".into(),
+        bytes: b"theirs".into(),
+        mime: None,
+        if_version: Some(at.version),
+    };
+    let edited = all.change(&alex, &at.id, edit, Metadata::default(), None);
+    edited.await.unwrap();
+
+    say_to(&host, "main", "two", "Read it.").await;
+
+    assert_eq!(last_said(provider.sent().last().unwrap()), "theirs");
+    let now = moves(&host).await.pop().unwrap();
+    assert_eq!((now.id, now.version), (at.id, 2), "in the same workspace");
 }

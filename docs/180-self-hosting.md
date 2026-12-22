@@ -3,13 +3,13 @@ title: Self-hosting
 group: Running it
 ---
 
-subs is one binary and one SQLite file. Run it anywhere you can run a
+subs is one binary and two SQLite files. Run it anywhere you can run a
 container or a Linux process, and you hold every key.
 
 ## What it needs
 
-- One process. Sessions are in one SQLite file, so run one copy, not several.
-- A disk that keeps the database, and `token.key` if owners sign in.
+- One process. Sessions are in a SQLite file, so run one copy, not several.
+- A disk that keeps the database, the files database beside it, and `token.key` if owners sign in.
 - HTTPS in front, from a proxy or your platform. subs serves plain HTTP.
 - The keys of your model providers, in its environment.
 
@@ -101,16 +101,18 @@ nothing.
 
 ## Backups
 
-Back up the database and `token.key` together. Without the key, sign-ins can't
+Back up the database, the files database beside it, `sessions.files.db` for
+`sessions.db`, and `token.key` together. Without the key, sign-ins can't
 be read, and owners must sign in again.
 
-Copy a live database with SQLite's backup, not `cp`:
+Copy live databases with SQLite's backup, not `cp`:
 
 ```sh
+sqlite3 /data/sessions.files.db ".backup /backups/sessions-$(date +%F).files.db"
 sqlite3 /data/sessions.db ".backup /backups/sessions-$(date +%F).db"
 ```
 
-Or stream it continuously with [Litestream](https://litestream.io).
+Or stream them continuously with [Litestream](https://litestream.io).
 
 ## Upgrading
 

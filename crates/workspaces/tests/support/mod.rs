@@ -1,9 +1,16 @@
 #![allow(dead_code)]
 
 use substructure_workspaces::{
-    Caller, Can, Change, Changed, Connect, Edit, Error, Reach, Workspaces,
+    Caller, Can, Change, Changed, Connect, Edit, Error, Metadata, Reach, Workspaces,
 };
 use tempfile::TempDir;
+
+/// The most bytes in a file.
+pub const MAX: u64 = 1000;
+
+pub fn none() -> Metadata {
+    Metadata::default()
+}
 
 /// Team Acme, with its admin Dana and members Ana and Ben, and its bot,
 /// which keeps a group of a channel Ana and Ben are in.
@@ -27,7 +34,7 @@ pub fn id(caller: &Caller) -> &str {
 
 pub async fn acme() -> Acme {
     let dir = tempfile::tempdir().unwrap();
-    let all = Workspaces::open(dir.path().join("files.db")).unwrap();
+    let all = Workspaces::open(dir.path().join("files.db"), MAX).unwrap();
     let dana = person(&all, "Dana").await;
     let ana = person(&all, "Ana").await;
     let ben = person(&all, "Ben").await;
@@ -89,18 +96,24 @@ impl Acme {
             reach,
         )
         .await;
-        let made = self.all.create(&agent, "chat", None).await.unwrap();
+        let made = self.all.create(&agent, "chat", None, none()).await.unwrap();
         (agent, made.id)
     }
 
     /// A workspace of the team's that Ana made.
     pub async fn anas(&self, name: &str) -> String {
-        let made = self.all.create(&self.ana, name, Some(&self.team)).await;
+        let made = self
+            .all
+            .create(&self.ana, name, Some(&self.team), none())
+            .await;
         made.unwrap().id
     }
 
     pub async fn write(&self, by: &Caller, of: &str, path: &str, text: &str) -> Changed {
-        self.all.change(by, of, write(path, text)).await.unwrap()
+        self.all
+            .change(by, of, write(path, text), none(), None)
+            .await
+            .unwrap()
     }
 
     pub async fn text(&self, by: &Caller, of: &str, path: &str) -> Result<String, Error> {
@@ -121,9 +134,9 @@ impl Acme {
     /// Whether `by` finds nothing at all of workspace `of`: in it, or
     /// listed.
     pub async fn hidden(&self, by: &Caller, of: &str) -> bool {
-        let listed = self.all.list(by).await.unwrap();
+        let listed = self.all.list(by, none()).await.unwrap();
         let read = self.all.files_in(by, of, "", None, None).await;
-        let fork = self.all.fork(by, of, None, "copy").await;
+        let fork = self.all.fork(by, of, None, "copy", none()).await;
         !listed.iter().any(|found| found.id == of) && gone(&read, of) && gone(&fork, of)
     }
 }
