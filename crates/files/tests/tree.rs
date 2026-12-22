@@ -212,3 +212,25 @@ async fn a_buffer_keeps_writes_until_flushed() {
         Some(b"x".to_vec())
     );
 }
+
+#[tokio::test]
+async fn a_remove_drops_the_directories_it_leaves_empty() {
+    let files = Files::new(Memory::default());
+    let (root, _) = files
+        .write(None, "a/b/c.txt", b"x".to_vec(), None)
+        .await
+        .unwrap();
+    let (both, _) = files
+        .write(Some(&root), "a/d.txt", b"y".to_vec(), None)
+        .await
+        .unwrap();
+    let left = files.remove(Some(&both), "a/b/c.txt").await.unwrap();
+    let listed = files.list(left.as_deref(), "a").await.unwrap();
+    let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["d.txt"]);
+    assert_eq!(files.remove(Some(&root), "a/b").await, Ok(None));
+    let missing = files.remove(Some(&root), "a/x").await;
+    assert_eq!(missing, Err(Error::NotFound("a/x".into())));
+    let below = files.remove(Some(&root), "a/b/c.txt/d").await;
+    assert_eq!(below, Err(Error::NotDir("a/b/c.txt".into())));
+}

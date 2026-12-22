@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use text::{Slice, as_text, count_lines, replace, slice};
-pub use tree::{Buffer, Files};
+pub use tree::{Buffer, Files, clean};
 
 /// Where blobs are kept, by their [`hash`].
 #[async_trait]

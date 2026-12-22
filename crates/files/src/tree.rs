@@ -213,6 +213,43 @@ impl<S: Store> Files<S> {
         Err(Error::BadPath(path.to_owned()))
     }
 
+    /// The root without the file or directory at `path`, or any directory
+    /// that leaves empty; none if nothing is left.
+    pub async fn remove(&self, root: Option<&str>, path: &str) -> Result<Option<String>, Error> {
+        let names = names(path)?;
+        if names.is_empty() {
+            return Err(Error::BadPath(path.to_owned()));
+        }
+        let mut levels = Vec::with_capacity(names.len());
+        let mut dir = root.map(str::to_owned);
+        for (depth, name) in names.iter().enumerate() {
+            let entries = self.entries(dir.as_deref()).await?;
+            let at = entries.binary_search_by(|entry| entry.name.as_str().cmp(name));
+            let at = at.map_err(|_| Error::NotFound(names.join("/")))?;
+            if depth + 1 < names.len() && entries[at].kind != Kind::Dir {
+                return Err(Error::NotDir(names[..=depth].join("/")));
+            }
+            dir = Some(entries[at].hash.clone());
+            levels.push((entries, at));
+        }
+        let mut child = None;
+        for (depth, (mut entries, at)) in levels.into_iter().enumerate().rev() {
+            match child.take() {
+                Some(entry) => entries[at] = entry,
+                None => _ = entries.remove(at),
+            }
+            if entries.is_empty() {
+                continue;
+            }
+            let hash = self.put_dir(&entries).await?;
+            match depth.checked_sub(1) {
+                Some(up) => child = Some(Entry::dir(names[up], hash)),
+                None => return Ok(Some(hash)),
+            }
+        }
+        Ok(None)
+    }
+
     /// The hash of directory `path`, none if it is empty.
     async fn dir(&self, root: Option<&str>, path: &str) -> Result<Option<String>, Error> {
         if names(path)?.is_empty() {
@@ -242,6 +279,12 @@ impl<S: Store> Files<S> {
         let bytes = self.store.get(hash).await?;
         bytes.ok_or_else(|| Error::Missing(hash.to_owned()))
     }
+}
+
+/// `path` as the tree reads it: its names joined by `/`, `""` for the
+/// root. Refused if one is `..`.
+pub fn clean(path: &str) -> Result<String, Error> {
+    Ok(names(path)?.join("/"))
 }
 
 /// `path`'s names. Refused if one is `..`.
