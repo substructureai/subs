@@ -8,8 +8,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use substructure_agent::{
     Agent, BUILT_IN, Config as AgentConfig, DEFAULT, FILES, Headers, HttpHeader, Llm, Manifest,
-    McpServer, Models, Provider, REF, RemoteExecutor, RemoteWorker, Secret, SecretSource, Volume,
-    size,
+    McpServer, Provider, REF, RemoteExecutor, RemoteWorker, Secret, SecretSource, Volume, size,
 };
 use url::Url;
 
@@ -39,10 +38,6 @@ pub struct Config {
     /// The largest blob, in bytes.
     #[serde(default = "max_blob", deserialize_with = "size")]
     pub max_blob: u64,
-    /// What is known of models is refreshed from models.dev, not only as
-    /// built in.
-    #[serde(default = "refresh_models")]
-    pub refresh_models: bool,
     #[serde(default)]
     pub llm: BTreeMap<String, Llm>,
     pub agent: BTreeMap<String, AgentBlock>,
@@ -71,10 +66,6 @@ fn max_text_part() -> u64 {
 
 fn max_blob() -> u64 {
     32 << 20
-}
-
-fn refresh_models() -> bool {
-    true
 }
 
 /// The keys `serve` takes, as read.
@@ -278,14 +269,7 @@ impl Config {
     /// can't be read stays defined, unusable, and says why; a remote worker or
     /// executor is refused.
     pub fn manifest(&self, env: impl Fn(&str) -> Option<String>) -> Result<Manifest> {
-        let models = match self.refresh_models {
-            true => Models::default(),
-            false => Models::built_in(),
-        };
-        let mut manifest = Manifest {
-            models,
-            ..Manifest::default()
-        };
+        let mut manifest = Manifest::default();
         for (name, llm) in &self.llm {
             let usual = match llm.provider {
                 Provider::Anthropic => "ANTHROPIC_API_KEY",

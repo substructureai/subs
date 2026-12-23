@@ -45,7 +45,6 @@ URL that is not HTTP refuses the file, and subs does not start.
 | `token_key` | none | 32 bytes in base64, a secret: seals sign-in tokens and signs links. Given with `public_url`. |
 | `return_to` | none | Where people land after a sign-in. |
 | `max_blob` | `"32MB"` | The largest file, and the largest reply from a worker or executor. |
-| `refresh_models` | `true` | Refresh what subs knows of [models](./70-llms.md#model-profiles) from models.dev, at most once a day, as they are used. |
 | `max_text_part` | `"16KB"` | Text larger than this in a tool result is stored as a blob, not in the log. |
 
 ## `[llm.NAME]`

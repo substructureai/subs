@@ -369,9 +369,9 @@ fn a_presets_compaction_is_a_config_patch_on_a_defined_llm() {
 
 #[tokio::test]
 async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs() {
-    let (_dir, mut config) = example();
-    config.refresh_models = false;
-    let manifest = config.manifest(env).unwrap();
+    let (_dir, config) = example();
+    let mut manifest = config.manifest(env).unwrap();
+    manifest.models = Models::built_in();
 
     assert_eq!(
         manifest.agents["default"].system.as_deref(),

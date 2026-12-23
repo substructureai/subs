@@ -58,7 +58,7 @@ why, such as `the llm gpt needs OPENAI_API_KEY set`.
 
 subs knows each model's context window, most output, inputs and price, from
 [models.dev](https://models.dev). It has a copy built in, and refreshes it
-once a day as it is used, unless `refresh_models = false`. A new session starts
+once a day as it is used. A new session starts
 with what is known then, and keeps it. It knows the models of
 `api.anthropic.com`, `api.openai.com` and `openrouter.ai`. A model on any other
 URL is known only by what you write:
