@@ -112,6 +112,16 @@ impl<H: Host> Asked<H> for Read {
                 error => format!("{path}: {error}"),
             })?;
         let asked = to.map_or(read.total, |to| to.min(read.total));
+        if on.lines.is_none() && read.to < asked {
+            return Err(format!(
+                "{path} is {} bytes, and a script reads at most {} at once. Read it in parts, \
+                 with start_line and end_line. It has {} lines.",
+                whole.len(),
+                on.bytes,
+                read.total
+            )
+            .into());
+        }
         text(match read.total {
             0 => "[The file is empty.]".into(),
             total if read.to < asked => format!(
@@ -281,6 +291,17 @@ impl<H: Host> Asked<H> for Diff {
             return text(whole);
         }
         let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+        if on.lines.is_none() {
+            return Err(format!(
+                "the diff is {} bytes, and a script gets at most {} at once. Give a path to see \
+                 less. {} files differ: {}",
+                whole.len(),
+                on.bytes,
+                paths.len(),
+                paths.join(", ")
+            )
+            .into());
+        }
         text(format!(
             "{}[Lines 1-{} of {}. Give a path to see less. The files that differ: {}]",
             shown.text,

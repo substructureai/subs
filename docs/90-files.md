@@ -143,8 +143,8 @@ const { ref } = await files.file_write({
 return ref;
 ```
 
-A script reads at most 1 MB at once. As for any tool, text that is JSON is
-parsed.
+A script reads at most 1 MB at once, and more is an error, so it never works on
+part of a file without knowing. As for any tool, text that is JSON is parsed.
 
 ## Volumes from outside
 
@@ -176,6 +176,7 @@ names the volume can read those snapshots.
 
 - The files are those in the tarball's one top folder, as GitHub, GitLab and
   `git archive` make them.
+- `file_history` names the folder, which has the commit in a tarball from GitHub.
 - Links are left out, and so are files over 8 MB. A tarball is at most 128 MB, and
   512 MB unpacked.
 - A git submodule is not in its parent's tarball. Give it a volume of its own.

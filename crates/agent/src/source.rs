@@ -140,9 +140,9 @@ impl Sources {
             return Ok(tag);
         };
         let files = tokio::task::spawn_blocking(move || unpack(&bytes));
-        let files = files.await.map_err(say)??;
+        let (folder, files) = files.await.map_err(say)??;
         let (what, from) = (
-            format!("copy {at}"),
+            format!("copy {}", folder.as_deref().unwrap_or(at)),
             Metadata::from([(URL, &*settings.url)]),
         );
         let made = all.import(owner, volume, at, files, &what, from).await;
@@ -211,13 +211,17 @@ async fn body(answer: &mut Response) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The files of a gzipped tarball, by their paths in its one folder. Links,
-/// files over [`MAX_FILE`] and paths out of it are left out.
-fn unpack(tarball: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+type Unpacked = (Option<String>, Vec<(String, Vec<u8>)>);
+
+/// The one folder of a gzipped tarball, whose name often has the commit, and
+/// its files by their paths there. Links, files over [`MAX_FILE`] and paths
+/// out of it are left out.
+fn unpack(tarball: &[u8]) -> Result<Unpacked, String> {
     let bad = |error: std::io::Error| format!("it is not a gzipped tarball: {error}");
     // Bounds what is unpacked, whatever the headers say.
     let unzipped = GzDecoder::new(tarball).take(MAX_FILES);
     let mut archive = tar::Archive::new(unzipped);
+    let mut folder = None;
     let mut files = Vec::new();
     for entry in archive.entries().map_err(bad)? {
         let mut entry = entry.map_err(bad)?;
@@ -238,6 +242,7 @@ fn unpack(tarball: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             continue;
         }
         let inside = inside.join("/");
+        folder = folder.or_else(|| names.as_ref()?.first().map(|name| (*name).to_owned()));
         if entry.size() > MAX_FILE {
             tracing::info!(path = inside, size = entry.size(), "left out a large file");
             continue;
@@ -248,7 +253,7 @@ fn unpack(tarball: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     }
     match archive.into_inner().limit() {
         0 => Err(format!("its files are over {MAX_FILES} bytes")),
-        _ => Ok(files),
+        _ => Ok((folder, files)),
     }
 }
 

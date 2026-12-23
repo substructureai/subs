@@ -52,7 +52,9 @@ pub struct Opened {
     pub volume: String,
     /// What each snapshot the call makes keeps.
     pub metadata: Metadata,
-    /// The most lines and bytes of text a result gives.
+    /// The most lines and bytes of text a result gives. With no limit on
+    /// lines a script is asking, and text it would not get whole is an
+    /// error, as it would not see a note that says so.
     pub lines: Option<u64>,
     pub bytes: u64,
 }

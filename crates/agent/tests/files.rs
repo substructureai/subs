@@ -432,3 +432,47 @@ async fn a_subagent_works_from_the_ref_in_its_task_and_answers_with_its_own() {
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     assert_eq!(last_said(provider.sent().last().unwrap()), "two");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_gets_a_big_file_whole_or_in_parts_but_never_cut() {
+    let code = "const { files } = tools;
+        const row = 'x'.repeat(99) + '\\n';
+        const { ref } = await files.file_write({
+            ref: 'main',
+            files: [
+                { path: 'big.txt', text: row.repeat(15000) },
+                { path: 'in/a.txt', text: row.repeat(6000) },
+                { path: 'in/b.txt', text: row.repeat(6000) },
+            ],
+        });
+        const said = [];
+        for (const get of [
+            () => files.file_read({ ref, path: 'big.txt' }),
+            () => files.file_diff({ from: 'main', to: ref, path: 'in' }),
+        ]) {
+            try { await get(); } catch (error) { said.push(error.message); }
+        }
+        const half = await files.file_read({ ref, path: 'big.txt', end_line: 7500 });
+        return [...said, half.length].join('\\n');";
+    let dir = tempdir().unwrap();
+    let run = tool_use(0, "t1", RUN_CODE, json!({ "code": code }));
+    let provider = serve(vec![asks(&[run]), answer("Done.")]).await;
+    let agent = Agent {
+        codemode: Some(CodeMode::default()),
+        ..support::agent(LEAD)
+    };
+    let host = host(dir.path(), agent_at(&provider.url, agent));
+
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let told = last_said(provider.sent().last().unwrap()).to_owned();
+    let wanted = [
+        "big.txt is 1500000 bytes, and a script reads at most",
+        "2 files differ: in/a.txt, in/b.txt",
+        "\n750000",
+    ];
+    for wanted in wanted {
+        assert!(told.contains(wanted), "{wanted} is not in: {told}");
+    }
+}
