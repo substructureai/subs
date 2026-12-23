@@ -29,8 +29,10 @@ request that fit, and asks again.
    conversation, with the config's `compaction`: a patch, such as a cheaper
    model. With no `compaction`, the summary uses the same model and shares the
    prompt cache.
-2. It resets the branch to a new root: the config, then the summary as a user
-   message.
+2. It resets the branch to a new root: the config, then the user's latest
+   messages, then the summary as a user message. The messages are kept word for
+   word, without their files, up to 20,000 tokens at about 4 bytes each, or a
+   tenth of the model's context if that is less.
 3. The session's [files](./90-files.md) are kept. The summary gives the path and
    ref of each file the work needs, so the model can still read them.
 4. It asks the model again.

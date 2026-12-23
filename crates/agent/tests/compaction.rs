@@ -146,7 +146,9 @@ async fn an_answer_over_compact_at_compacts_before_the_next_ask_after_a_restart(
     assert_eq!(
         path(&host, SESSION).await,
         [
-            Message::user(summary("They said hi.")),
+            Message::user("Hi."),
+            Message::user("Next."),
+            Message::note(summary("They said hi.")),
             Message::user("Again."),
             Message::assistant("Done."),
         ]
@@ -188,7 +190,9 @@ async fn a_summary_runs_with_the_configs_compaction_patch_and_a_bad_one_never_en
     assert_eq!(
         path(&host, SESSION).await,
         [
-            Message::user(summary("They said hi.")),
+            Message::user("Hi."),
+            Message::user("Next."),
+            Message::note(summary("They said hi.")),
             Message::user("Again."),
             Message::assistant("Done."),
         ]
@@ -238,7 +242,9 @@ async fn an_overflow_summarises_to_the_last_answers_parent_and_asks_again() {
     assert_eq!(
         path(&host, SESSION).await,
         [
-            Message::user(cut_short("They said hi.")),
+            Message::user("Hi."),
+            Message::user("Next."),
+            Message::note(cut_short("They said hi.")),
             Message::user("Again."),
             Message::assistant("Done."),
         ]
@@ -336,7 +342,10 @@ async fn a_copy_of_the_caller_compacts_from_its_inherited_path() {
     let sent = provider.sent();
     assert_eq!(last_said(&sent[4]), SUMMARISE);
     let child = sent[5]["messages"].as_array().unwrap();
-    assert_eq!(child[0]["content"][0]["text"], cut_short("They said hi."));
+    let given = child[0]["content"].as_array().unwrap().iter();
+    let given: Vec<&Value> = given.map(|block| &block["text"]).collect();
+    let start = ["Hi.", "Next.", "Delegate.", &cut_short("They said hi.")];
+    assert_eq!(given[..4], start);
     assert_eq!(last_said(&sent[5]), "Check it.");
     assert_eq!(
         path(&host, SESSION).await[6],
@@ -368,14 +377,16 @@ async fn a_compacted_path_reads_a_file_at_the_ref_its_summary_gives() {
 
     assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
     let path = path(&host, SESSION).await;
-    let start = summary("They shared attachments/notes.txt, at ref REF.");
+    let start = path[..3].iter().flat_map(texts).map(masked);
+    let shared = summary("They shared attachments/notes.txt, at ref REF.");
+    let named = "The file above is attachments/notes.txt, at ref REF.";
     assert_eq!(
-        texts(&path[0]).into_iter().map(masked).collect::<Vec<_>>(),
-        [start]
+        start.collect::<Vec<_>>(),
+        ["Keep my notes.", named, "Next.", &shared]
     );
-    assert_eq!(path[1], Message::user("What is line two?"));
-    assert_eq!(texts(&path[3]), ["one\ntwo\nthree\nfour\n"]);
-    assert_eq!(path.len(), 5);
+    assert_eq!(path[3], Message::user("What is line two?"));
+    assert_eq!(texts(&path[5]), ["one\ntwo\nthree\nfour\n"]);
+    assert_eq!(path.len(), 7);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -423,11 +434,12 @@ async fn a_background_answer_still_arrives_after_a_compaction() {
     assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
     let handle = handle.unwrap();
     let path = path(&host, SESSION).await;
-    let heard = path[2].call_id.clone();
+    let heard = path[3].call_id.clone();
     assert_eq!(
         path,
         [
-            Message::user(summary("A researcher is on it.")),
+            Message::user("Research."),
+            Message::note(summary("A researcher is on it.")),
             Message::assistant("Waiting."),
             Message {
                 call_id: heard,
@@ -436,7 +448,7 @@ async fn a_background_answer_still_arrives_after_a_compaction() {
             Message::assistant("Done."),
         ]
     );
-    assert!(path[2].call_id.is_some());
+    assert!(path[3].call_id.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -567,11 +579,11 @@ impl Compacts {
                 (_, Some(Ok(summary))) => {
                     let before = Message::user(format!("Before: {summary}"));
                     let path = substructure_agent::path(&turn.nodes)?;
-                    let (before, last) = compacted(before, &path);
                     actions.reset(None);
                     actions.config(&config)?;
-                    actions.append(&before)?;
-                    actions.append(&last.ok_or("the request is last")?)?;
+                    for message in compacted(before, &path, 0) {
+                        actions.append(&message)?;
+                    }
                 }
                 (None, None) => {}
             }
@@ -654,7 +666,12 @@ async fn a_path_over_compact_at_since_a_summary_compacts_again_once_grown_by_a_q
     assert_eq!(
         path(&host, SESSION).await,
         [
-            Message::user(summary("Summed again.")),
+            Message::user("Hi."),
+            Message::user("Next."),
+            Message::user("More."),
+            Message::user("Again."),
+            Message::user("Last."),
+            Message::note(summary("Summed again.")),
             Message::user("Final."),
             Message::assistant("Done."),
         ]
@@ -744,14 +761,44 @@ fn a_first_answer_without_tokens_does_not_stop_compaction() {
 }
 
 #[test]
-fn compacted_carries_a_last_background_answer() {
+fn compacted_keeps_the_users_latest_words_and_a_last_message_whole() {
     let heard = Message {
         call_id: Some("c1".into()),
         ..Message::user("r1 answered: Two papers.")
     };
-    let path = [Message::user("Research."), heard.clone()];
+    let picture = || Part::Blob {
+        hash: "h".into(),
+        size: 1_000_000,
+        mime: "image/png".into(),
+        name: None,
+        shown: true,
+    };
+    let with = |text: &str| Message {
+        content: vec![Part::text(text), picture()],
+        ..Message::user("")
+    };
+    let path = [
+        Message::user("Oldest."),
+        Message::note("Summary, the first."),
+        with("Research."),
+        Message::assistant("On it."),
+        heard.clone(),
+        Message::user("Hurry."),
+        Message::assistant("Yes."),
+    ];
+    let summary = Message::note("Summary.");
+    let after = |path: &[Message], room| compacted(summary.clone(), path, room);
 
-    let (_, last) = compacted(Message::user("Summary."), &path);
-
-    assert_eq!(last, Some(heard));
+    let kept = [
+        Message::user("Research."),
+        Message::user("Hurry."),
+        summary.clone(),
+    ];
+    assert_eq!(after(&path, 15), kept);
+    assert_eq!(after(&path, 14), kept[1..]);
+    assert_eq!(
+        after(&path[..5], 9),
+        [kept[0].clone(), summary.clone(), heard]
+    );
+    assert_eq!(after(&path[2..3], 0), [summary.clone(), with("Research.")]);
 }

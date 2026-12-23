@@ -227,6 +227,12 @@ impl Turn {
         self.made(MODEL)
     }
 
+    /// How many times the model has been asked for this request.
+    pub fn model_calls(&self) -> u64 {
+        let asked = self.made.iter().filter(|(call, _)| call.kind == MODEL);
+        asked.count() as u64
+    }
+
     /// A summary has been asked for, to compact the branch.
     pub fn compacted(&self) -> bool {
         self.made.iter().any(|(call, body)| summarises(call, body))

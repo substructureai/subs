@@ -48,6 +48,7 @@ fn settings_are_only_what_the_call_asks_for() {
     for provider in PROVIDERS {
         let call = ModelCall {
             cache_key: Some("session-1".into()),
+            ..ModelCall::default()
         };
         let expected = match provider {
             Provider::Anthropic => json!({

@@ -225,6 +225,7 @@ pub fn config(provider: Provider) -> Config {
         max_result_in_context: None,
         depth: 0,
         max_depth: 2,
+        max_model_calls: None,
         compact_at: 0.8,
         compaction: Default::default(),
         subagents: Vec::new(),

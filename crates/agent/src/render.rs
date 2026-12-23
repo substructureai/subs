@@ -46,7 +46,7 @@ pub fn render(
         return Err(Error::Failed(format!("{model} takes no system messages")));
     }
     match target.provider {
-        Provider::Anthropic => anthropic::render(path, config, target, contents),
+        Provider::Anthropic => anthropic::render(path, call, config, target, contents),
         Provider::Openai => openai::render(path, call, config, contents),
     }
 }

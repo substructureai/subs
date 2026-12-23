@@ -43,6 +43,7 @@ config, with `agent`, `config` or both:
 | `attachments_dir`, `results_dir` | Where files are saved in the session's volume. See [Files](./90-files.md). |
 | `send_files` | `true` lets the model send the person a file. See [Files](./90-files.md#sending-a-file). |
 | `max_depth` | How deep subagents may nest. 2 unless given. |
+| `max_model_calls` | The most times one request asks the model, so it can't go on forever. |
 | `compact_at`, `compaction` | When and how to [compact](./85-compaction.md). |
 
 ## The config is on the path

@@ -82,6 +82,10 @@ pub struct Config {
     /// Subagents start only on a path less deep than this.
     #[serde(default = "max_depth")]
     pub max_depth: u64,
+    /// The most times one request asks the model. The last may call no
+    /// tool. Any number unless given.
+    #[serde(default)]
+    pub max_model_calls: Option<u64>,
     /// The share of the model's context a model call may use before the
     /// path is compacted: above 0 and at most 1, or 0, never.
     #[serde(default = "compact_at")]
@@ -107,6 +111,8 @@ pub struct Config {
     #[serde(default, deserialize_with = "codemode")]
     pub codemode: Option<CodeMode>,
 }
+
+const KEPT: u64 = 80_000;
 
 pub fn attachments_dir() -> String {
     "attachments".into()
@@ -218,7 +224,8 @@ impl Config {
         strict(config).map_err(|error| format!("config: {error}"))
     }
 
-    /// Refused if `compact_at` is not 0, or above 0 and at most 1, or the model
+    /// Refused if `max_model_calls` is 0, or `compact_at` is not 0, or above
+    /// 0 and at most 1, or the model
     /// writes less than `max_tokens`, or takes no `cache_ttl` of this one, or
     /// a subagent names neither an agent nor a config, or a server has the
     /// name of the one of files, or in code mode, a limit is 0, or a tool not
@@ -250,6 +257,9 @@ impl Config {
                 sub.name
             ));
         }
+        if self.max_model_calls == Some(0) {
+            return Err("max_model_calls is more than 0".into());
+        }
         let compact_at = self.compact_at;
         if !(0.0..=1.0).contains(&compact_at) {
             let range = "a share of the context, at most 1, or 0, never";
@@ -280,6 +290,13 @@ impl Config {
     /// [`Config::max_result_in_context`].
     pub fn result_limit(&self) -> Option<u64> {
         self.max_result_in_context.or(self.tenth())
+    }
+
+    /// How much of the user's own text a compacted path keeps, in bytes:
+    /// 20,000 tokens at about 4 bytes each, or a tenth of the model's
+    /// context if that is less.
+    pub fn kept_limit(&self) -> u64 {
+        self.tenth().unwrap_or(KEPT).min(KEPT)
     }
 
     /// A tenth of the model's context, in bytes at about 4 a token.

@@ -27,6 +27,8 @@ at the same version.
 - What subs knows of models is refreshed from models.dev once a day as it is used.
 - A model call's `cost` is what the provider says it charged, if it does, as OpenRouter does.
 - A file the model is not shown says why, as when the model takes no images. A script gets the files of a result, and the model sees those it returns.
+- Add `max_model_calls`, the most times one request asks the model. The last can call no tool, and answers with what it has.
+- Compaction keeps the user's latest messages, word for word, beside the summary.
 - A model's tool call arguments stream as `progress`, as its text does.
 - Add code mode: with `codemode`, the model has one tool, `run_code`, whose JavaScript calls the other tools. Scripts run in PsychoScript and survive restarts.
 

@@ -22,6 +22,8 @@ struct Request<'a> {
     stream_options: Value,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'a str>,
     messages: Vec<Value>,
 }
 
@@ -33,6 +35,7 @@ pub fn render(
 ) -> Result<Vec<u8>, Error> {
     let system = config.system_text();
     let system = (!system.is_empty()).then(|| json!({"role": "system", "content": system}));
+    let offered = config.offered();
     let request = Request {
         model: &config.model,
         max_completion_tokens: config.max_tokens,
@@ -44,8 +47,8 @@ pub fn render(
             .map(|ttl| if ttl == "24h" { "24h" } else { "in_memory" }),
         stream: true,
         stream_options: json!({"include_usage": true}),
-        tools: config
-            .offered()
+        tool_choice: (call.no_tools && !offered.is_empty()).then_some("none"),
+        tools: offered
             .iter()
             .map(|t| {
                 json!({"type": "function", "function": {

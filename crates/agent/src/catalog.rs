@@ -65,6 +65,8 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_depth: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_model_calls: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_at: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<Map<String, Value>>,

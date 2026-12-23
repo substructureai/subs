@@ -112,6 +112,7 @@ A preset: config defaults, read when a request names it.
 | `results_dir` | `"results"` | Where a tool's files and long results are saved. |
 | `send_files` | `false` | The model can send a file to the person, with `file_send`. See [Files](./90-files.md#sending-a-file). |
 | `max_depth` | `2` | How deep subagents nest. |
+| `max_model_calls` | none | The most times one request asks the model. The last can call no tool, and the model is told to answer with what it has. |
 | `compact_at` | `0.8` | The share of the context that starts [compaction](./85-compaction.md). `0` never. |
 | `compaction` | none | A config patch for the summary, such as a cheaper model. |
 

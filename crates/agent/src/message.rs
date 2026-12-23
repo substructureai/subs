@@ -22,6 +22,9 @@ pub struct Message {
     /// An answer's: it was cut off at the output token limit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// The worker's own words in a user message, such as a summary.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
     /// A background subagent's answer's: the id of the call it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
@@ -30,6 +33,14 @@ pub struct Message {
 impl Message {
     pub fn user(text: impl Into<String>) -> Self {
         Self::new(Role::User, text)
+    }
+
+    /// A user message of the worker's own words.
+    pub fn note(text: impl Into<String>) -> Self {
+        Self {
+            note: true,
+            ..Self::user(text)
+        }
     }
 
     pub fn assistant(text: impl Into<String>) -> Self {
@@ -108,6 +119,7 @@ impl Message {
             error: false,
             tokens: None,
             truncated: false,
+            note: false,
             call_id: None,
         }
     }

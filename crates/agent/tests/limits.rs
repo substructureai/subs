@@ -8,7 +8,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Outcome, Position};
 use substructure_agent::{
-    Agent, CodeMode, MODEL, OUTPUT_LIMIT, Price, Profile, RUN_CODE, Subagent,
+    Agent, CLIENT, CodeMode, Config, MODEL, Manifest, Message, ModelCall, OUTPUT_LIMIT, Price,
+    Profile, Provider, RUN_CODE, Subagent, Tool, render,
 };
 use substructure_host::{Host, Update};
 use support::host::*;
@@ -266,4 +267,89 @@ async fn openais_length_and_filter_are_the_same_stops() {
     assert!(cut.message.says_nothing());
     let (_, filtered) = gpt(json!({"content": "Well,"}), "content_filter");
     assert_eq!(json!(filtered.stop), "refusal");
+}
+
+/// Agent `lead`, which one request may ask three times.
+fn thrice(url: &str) -> Manifest {
+    let lead = Agent {
+        max_model_calls: Some(3),
+        ..support::agent(LEAD)
+    };
+    manifest(url, vec![("lead", lead)], vec![])
+}
+
+fn lists(id: &str) -> Answer {
+    asks(&[tool_use(0, id, "file_list", json!({"ref": "main"}))])
+}
+
+const LAST: &str = "The limit of 3 model calls for one request is reached, so no more tools can \
+    run. Answer now with what you have, say that the limit stopped you, and say what is left to do.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_model_call_a_request_may_make_calls_no_tool_and_the_next_request_starts_over() {
+    let provider = serve(vec![
+        lists("t1"),
+        lists("t2"),
+        answer("So far, nothing."),
+        lists("t3"),
+        answer("Done."),
+    ])
+    .await;
+    let dir = tempdir().unwrap();
+    let host = support::host::host(dir.path(), Arc::new(thrice(&provider.url)));
+
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Go.")).await;
+
+    assert_eq!(ended(&mut updates, "turn").await.0, Outcome::Ok);
+    ask(&host, &mut updates, "two", "Go on.").await;
+    let sent = provider.sent();
+    let choices: Vec<&Value> = sent.iter().map(|sent| &sent["tool_choice"]).collect();
+    let none = json!({"type": "none"});
+    assert_eq!(
+        choices,
+        [
+            &Value::Null,
+            &Value::Null,
+            &none,
+            &Value::Null,
+            &Value::Null
+        ]
+    );
+    assert_eq!(sent[2]["tools"], sent[1]["tools"]);
+    assert_eq!(last_said(&sent[2]), LAST);
+    assert_eq!(last_said(&sent[3]), "Go on.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_calls_a_tool_in_its_last_call_fails_the_request() {
+    let provider = serve(vec![lists("t1"), lists("t2"), lists("t3")]).await;
+    let dir = tempdir().unwrap();
+    let host = support::host::host(dir.path(), Arc::new(thrice(&provider.url)));
+
+    let mut updates = turn_in(&host, SESSION, "lead", json!("Go.")).await;
+
+    let over = "the limit of 3 model calls for one request is reached";
+    assert_eq!(ended(&mut updates, "turn").await, failed(over));
+    assert_eq!(provider.sent().len(), 3);
+}
+
+#[test]
+fn openai_is_told_that_no_tool_can_be_called_if_any_is_offered() {
+    let choice = |tools: Vec<Tool>| {
+        let config = Config {
+            tools,
+            ..support::config(Provider::Openai)
+        };
+        let call = ModelCall {
+            no_tools: true,
+            ..ModelCall::default()
+        };
+        let path = [Message::user("Hi.")];
+        let target = support::target(Provider::Openai, &config);
+        let bytes = render(&path, &call, &config, &target, &Default::default()).unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["tool_choice"].take()
+    };
+    let tool = Tool::new("look", "", json!({"type": "object"}), CLIENT);
+    assert_eq!(choice(vec![tool]), "none");
+    assert_eq!(choice(vec![]), Value::Null);
 }

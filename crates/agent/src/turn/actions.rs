@@ -123,7 +123,8 @@ impl Actions {
     /// Asks for a summary of the path to node `at`, as `task` says: forks a
     /// branch there with the branch's worker, and calls it with `task` as
     /// its message and `config`'s `compaction` as its config, with
-    /// `compact_at` 0, so it never compacts the path it is to summarise.
+    /// `compact_at` 0, so it never compacts the path it is to summarise, and
+    /// no `max_model_calls`.
     /// With no other model, its model call extends the one made from `at`,
     /// so it shares its cache. See [`Closed::summary`].
     ///
@@ -137,6 +138,9 @@ impl Actions {
         }));
         let mut patch = config.compaction.clone();
         patch.insert("compact_at".into(), json!(0));
+        if config.max_model_calls.is_some() {
+            patch.insert("max_model_calls".into(), Value::Null);
+        }
         let body = json!({"content": task, "config": patch});
         self.call_on(branch, BRANCH, body, Some(at));
     }

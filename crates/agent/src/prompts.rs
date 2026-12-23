@@ -147,6 +147,18 @@ pub const SUMMARISE: &str = "Summarise this conversation so far, so that the wor
     the files and attachments that matter, each by its path and ref, the latest ref of each volume \
     you changed, and what comes next. Write only the summary.";
 
+/// What the model is told before the last answer a request may ask it for.
+pub fn last_call(limit: u64) -> String {
+    format!(
+        "The limit of {limit} model calls for one request is reached, so no more tools can run. \
+         Answer now with what you have, say that the limit stopped you, and say what is left to do."
+    )
+}
+
+pub fn too_many_model_calls(limit: u64) -> String {
+    format!("the limit of {limit} model calls for one request is reached")
+}
+
 /// The message a compacted branch starts from; `cut`, if the summary
 /// stops before the last steps.
 pub fn summary(summary: &str, cut: bool) -> String {

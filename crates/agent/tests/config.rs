@@ -211,6 +211,7 @@ impl Plain {
             actions.append(&user(request)?.unwrap())?;
             let call = ModelCall {
                 cache_key: Some(run.session.clone()),
+                ..ModelCall::default()
             };
             actions.ask_model(&call)?;
         }
@@ -254,6 +255,7 @@ impl Reuses {
             actions.append(&user(request)?.unwrap())?;
             let call = ModelCall {
                 cache_key: Some(run.session.clone()),
+                ..ModelCall::default()
             };
             actions.ask_model(&call)?;
         }

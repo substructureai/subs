@@ -192,8 +192,10 @@ impl Worker {
     /// It compacts the branch instead of asking the model when
     /// [`Config::compacts`] says so of the path, and when a call fails as
     /// too long, or else the request fails. Then it starts the branch
-    /// again from `config`, whole, the summary, and the path's last message
-    /// if it is a user's.
+    /// again from `config`, whole, and what [`compacted`] keeps.
+    ///
+    /// The last of the config's `max_model_calls` may call no tool, and
+    /// says so to the model.
     pub async fn turn(
         &self,
         run: &Run,
@@ -206,6 +208,7 @@ impl Worker {
         };
         let call = &ModelCall {
             cache_key: Some(run.session.clone()),
+            no_tools: false,
         };
         let toolbox = &self.0;
         if !turn.model_asked() && !turn.compacted() {
@@ -264,13 +267,12 @@ impl Worker {
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
                 (_, Some(Ok(summary))) => {
                     let cut = closed.call.from != turn.branch.tip;
-                    let summary = Message::user(prompts::summary(&summary, cut));
-                    let (summary, last) = compacted(summary, &path(&turn.nodes)?);
+                    let summary = Message::note(prompts::summary(&summary, cut));
+                    let path = path(&turn.nodes)?;
                     actions.reset(None);
                     actions.config(config)?;
-                    actions.append(&summary)?;
-                    if let Some(last) = last {
-                        actions.append(&last)?;
+                    for message in compacted(summary, &path, config.kept_limit()) {
+                        actions.append(&message)?;
                     }
                 }
                 _ => {}
@@ -295,11 +297,24 @@ impl Worker {
                 .last()
                 .and_then(|tip| Message::deserialize(&tip.body).ok());
             let answer = answer.filter(|answer| answer.role == Role::Assistant);
+            let asked = turn.model_calls();
             match (answer, config.compacts(&nodes, false)) {
                 (Some(_), _) if actions.waits() => {}
                 (Some(answer), _) if answer.tool_calls().is_empty() => actions.finish(answer)?,
                 _ if !unanswered(&nodes).is_empty() => {}
+                _ if config.max_model_calls.is_some_and(|max| asked >= max) => {
+                    actions.fail(prompts::too_many_model_calls(asked))
+                }
                 (_, Some(at)) => actions.compact(SUMMARISE, at, config),
+                _ if config.max_model_calls == Some(asked + 1) => {
+                    if asked > 0 {
+                        actions.append(&Message::note(prompts::last_call(asked + 1)))?;
+                    }
+                    actions.ask_model(&ModelCall {
+                        no_tools: true,
+                        ..call.clone()
+                    })?
+                }
                 _ => actions.ask_model(call)?,
             }
         }

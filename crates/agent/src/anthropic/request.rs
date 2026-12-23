@@ -3,7 +3,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::blob::{Sent, sent};
-use crate::{Config, Contents, Error, Message, Part, Provider, Role, Target, Tool};
+use crate::{Config, Contents, Error, Message, ModelCall, Part, Provider, Role, Target, Tool};
 
 /// The beta that lets a request say what to do with reasoning bound to
 /// another prefix.
@@ -24,6 +24,8 @@ struct Request<'a> {
     system: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<Value>,
     messages: Vec<Turn<'a>>,
 }
 
@@ -50,6 +52,7 @@ enum Block<'a> {
 /// or before an answer.
 pub fn render(
     path: &[Message],
+    call: &ModelCall,
     config: &Config,
     target: &Target,
     contents: &Contents,
@@ -100,6 +103,7 @@ pub fn render(
             .map(|effort| json!({ "effort": effort })),
         stream: true,
         system,
+        tool_choice: (call.no_tools && !tools.is_empty()).then(|| json!({"type": "none"})),
         tools,
         messages,
     };

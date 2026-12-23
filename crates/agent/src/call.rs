@@ -17,6 +17,9 @@ pub struct ModelCall {
     /// OpenAI's `prompt_cache_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_key: Option<String>,
+    /// The answer may call no tool.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_tools: bool,
 }
 
 /// A tool, and how it runs. A model is sent only its name, description and
