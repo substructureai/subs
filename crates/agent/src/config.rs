@@ -5,9 +5,8 @@ use substructure_host::Blob;
 
 use crate::code::{self, CodeMode, codemode};
 use crate::error::say;
-use crate::space::At;
 use crate::units::strict;
-use crate::{Profile, Subagent, Tool};
+use crate::{FILES, Profile, Subagent, Tool};
 
 /// The kind of a tool a client offers. No executor runs it: the client
 /// closes its calls.
@@ -52,23 +51,19 @@ pub struct Config {
     /// The model's profile, but its price.
     #[serde(default)]
     pub limits: Profile,
-    /// The workspace of the path's files, at the version the path has, or
-    /// none for no files.
-    #[serde(default)]
-    pub workspace: Option<At>,
-    /// The directory a user's files are added to.
+    /// The directory a user's files are saved in.
     #[serde(default = "attachments_dir")]
     pub attachments_dir: String,
-    /// The directory a tool's files are added to, and its text when that
+    /// The directory a tool's files are saved in, and its text when that
     /// is not sent whole.
     #[serde(default = "results_dir")]
     pub results_dir: String,
-    /// The mounts it reads, by name: each is a folder of that
-    /// name among the path's files, in place of any there.
+    /// The volumes its file tools reach besides its session's own files, by
+    /// name.
     #[serde(default)]
-    pub mounts: Vec<String>,
+    pub volumes: Vec<String>,
     /// Its model can send files, with `file_send`: its clients show a file
-    /// a `files` call closed with.
+    /// a call of it closed with.
     #[serde(default)]
     pub send_files: bool,
     /// The largest text file of a user's sent whole, in bytes: by default a
@@ -225,10 +220,13 @@ impl Config {
 
     /// Refused if `compact_at` is not 0, or above 0 and at most 1, or the model
     /// writes less than `max_tokens`, or takes no `cache_ttl` of this one, or
-    /// a subagent names neither an agent nor a config, or files are added to
-    /// a mount, or in code mode, a
-    /// limit is 0, or a tool not a server's has a server's name.
+    /// a subagent names neither an agent nor a config, or a server has the
+    /// name of the one of files, or in code mode, a limit is 0, or a tool not
+    /// a server's has a server's name.
     pub fn check(&self) -> Result<(), String> {
+        if self.mcp.iter().any(|name| name == FILES) {
+            return Err(format!("the mcp server {FILES} is built in"));
+        }
         if let Some(codemode) = &self.codemode {
             let limits = [
                 ("timeout", codemode.timeout),
@@ -240,18 +238,10 @@ impl Config {
                 return Err(format!("codemode's {limit} is more than 0"));
             }
             let mut own = self.tools.iter().chain(&self.deferred);
-            if let Some(tool) =
-                own.find(|tool| tool.server.is_none() && self.mcp.contains(&tool.name))
-            {
+            let server = |name: &String| name == FILES || self.mcp.contains(name);
+            if let Some(tool) = own.find(|tool| tool.server.is_none() && server(&tool.name)) {
                 return Err(format!("tool {} has the name of a server", tool.name));
             }
-        }
-        let kept = [&self.attachments_dir, &self.results_dir];
-        let mut kept = kept
-            .iter()
-            .filter_map(|dir| dir.trim_matches('/').split('/').next());
-        if let Some(dir) = kept.find(|dir| self.mounts.iter().any(|mount| mount == dir)) {
-            return Err(format!("{dir} is both a mount and where files are added"));
         }
         let mut subagents = self.subagents.iter();
         if let Some(sub) = subagents.find(|sub| sub.agent.is_none() && sub.config.is_none()) {

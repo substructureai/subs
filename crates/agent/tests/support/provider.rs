@@ -57,12 +57,41 @@ pub async fn serve(answers: Vec<Answer>) -> Provider {
 }
 
 async fn answer(State(script): State<Script>, body: Bytes) -> Response {
+    let refs = refs(std::str::from_utf8(&body).unwrap());
     let answer = {
         let mut script = script.lock().unwrap();
         script.1.lock().unwrap().push(body);
         script.0.pop_front().expect("an answer for each request")
     };
-    respond(answer)
+    respond(told(answer, &refs))
+}
+
+/// Each snapshot's id in `text`, once, in order.
+pub fn refs(text: &str) -> Vec<String> {
+    let mut refs: Vec<String> = Vec::new();
+    for (at, _) in text.match_indices("ref") {
+        let after = text[at + 3..].trim_start_matches([' ', '\\', '"', ':']);
+        let id: String = after.chars().take_while(char::is_ascii_hexdigit).collect();
+        if id.len() == 8 && !refs.contains(&id) {
+            refs.push(id);
+        }
+    }
+    refs
+}
+
+/// `answer` with `$REF1` as the first of `refs`, and so on, and `$REF` as
+/// the last.
+fn told(answer: Answer, refs: &[String]) -> Answer {
+    let Answer::Stream(mut sse) = answer else {
+        return answer;
+    };
+    for (at, id) in refs.iter().enumerate().rev() {
+        sse = sse.replace(&format!("$REF{}", at + 1), id);
+    }
+    Answer::Stream(match refs.last() {
+        Some(last) => sse.replace("$REF", last),
+        None => sse,
+    })
 }
 
 /// A provider on a local port that answers each model from its own

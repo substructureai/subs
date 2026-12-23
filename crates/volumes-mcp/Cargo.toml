@@ -1,0 +1,31 @@
+[package]
+name = "substructure-volumes-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "Volumes of versioned files, for any agent, over MCP"
+license = "MIT"
+
+[[bin]]
+name = "files"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1.89"
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+mime_guess = "2"
+percent-encoding = "2"
+rmcp = { version = "3.1.2", default-features = false, features = ["server", "transport-io"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+substructure-files = { path = "../files" }
+substructure-volumes = { path = "../volumes" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+
+[dev-dependencies]
+rmcp = { version = "3.1.2", features = ["client", "transport-child-process"] }
+reqwest = "0.13.2"
+tempfile = "3"

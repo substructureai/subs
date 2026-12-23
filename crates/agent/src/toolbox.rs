@@ -2,98 +2,81 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::{Map, Value};
-use substructure::{BRANCH, Outcome};
+use serde_json::{Map, Value, json};
+use substructure::{CallId, Outcome};
 use substructure_host::{Blobs, Run};
 
 use crate::attachment::attach;
 use crate::blob::stored;
 use crate::code;
 use crate::error::say;
-use crate::files::{self, Outbox, Reads};
-use crate::over::ScriptFiles;
-use crate::space::{Space, Spaces};
 use crate::{
-    Actions, CALL_TOOL, Closed, Config, Connections, FILES, Message, Part, RUN_CODE, TOOL_SEARCH,
-    Tool, Turn, fold, prompts, search, unanswered,
+    Actions, Catalog, Closed, Config, Connections, FILE_SAVE, FILES, Message, Part, RUN_CODE,
+    TOOL_SEARCH, Tool, Turn, prompts, said, unanswered,
 };
 
-/// What workers are built from: the blobs, the sessions' files, parts that
-/// read and write them, and the owner's connections.
+/// What workers are built from: the catalog, the blobs, and the owner's
+/// connections.
 #[derive(Clone)]
 pub struct Toolbox {
+    catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
-    spaces: Spaces,
     connections: Arc<Connections>,
 }
 
 impl Toolbox {
-    pub fn new(blobs: Arc<dyn Blobs>, spaces: Spaces, connections: Arc<Connections>) -> Self {
+    pub fn new(
+        catalog: Arc<dyn Catalog>,
+        blobs: Arc<dyn Blobs>,
+        connections: Arc<Connections>,
+    ) -> Self {
         Self {
+            catalog,
             blobs,
-            spaces,
             connections,
         }
     }
 
-    /// The files of the path `config` is of, as [`Spaces::open`] has them,
-    /// after the config change that moves them, if any.
-    pub async fn files(
+    /// `message` as the model gets it, as [`attach`] says, once its files
+    /// are saved. Until then none: call `key/saved` of `turn` saves them,
+    /// made if it is not yet.
+    pub async fn settle(
         &self,
         run: &Run,
+        turn: &Turn,
         actions: &mut Actions,
         config: &Config,
-    ) -> Result<Space, String> {
-        let at = config.workspace.clone();
-        let space = self.spaces.open(run, at, &config.mounts).await?;
-        actions.had_files_at(config.workspace.as_ref());
-        actions.files_at(space.at())?;
-        Ok(space)
-    }
-
-    /// Appends `message` with its files added to `space`, as [`attach`]
-    /// says, after the config change that adds them, if any.
-    pub async fn add(
-        &self,
-        tenant: &str,
-        actions: &mut Actions,
-        config: &Config,
-        space: &mut Space,
         message: Message,
-        called: &str,
-    ) -> Result<(), String> {
-        let blobs = (&*self.blobs, tenant);
-        let message = attach(blobs, space, message, config, called).await?;
-        actions.files_at(space.at())?;
-        actions.append(&message)
+        (key, called): (&str, &str),
+    ) -> Result<Option<Message>, String> {
+        let id = CallId(format!("{key}/saved"));
+        let saved = turn.finished.iter().find(|closed| closed.call.id == id);
+        let at = saved.map(saved_at).transpose()?;
+        let blobs = (&*self.blobs, run.owner.tenant.as_str());
+        let at_or_none = at.as_deref().unwrap_or_default();
+        let (message, files) = attach(blobs, message, config, called, at_or_none).await?;
+        if files.is_empty() || at.is_some() {
+            return Ok(Some(message));
+        }
+        if !turn.calls().iter().any(|(call, _)| call.id == id) {
+            actions.call_server(id, FILES, FILE_SAVE, json!({ "files": files }));
+        }
+        Ok(None)
     }
 
-    /// Every file of `space`, as `file_list` lists them, if it has any, but
-    /// for those of mounts.
-    pub async fn listing(&self, space: &Space) -> Result<Option<String>, String> {
-        let kept = space.kept().await.map_err(say)?;
-        Ok((!kept.is_empty()).then(|| files::listing("", &kept)))
-    }
-
-    /// Each mount of `config`, and what it is.
-    pub async fn mounts(
+    /// Each volume of `config`, and what it has.
+    pub async fn volumes(
         &self,
         run: &Run,
         config: &Config,
     ) -> Result<Vec<(String, Option<String>)>, String> {
-        let mut mounts = Vec::new();
-        for name in &config.mounts {
-            let mount = self.spaces.mounts().mount(&run.owner.tenant, name).await?;
-            mounts.push((name.clone(), mount.description));
+        let mut volumes = Vec::new();
+        for name in &config.volumes {
+            let volume = self.catalog.volume(&run.owner.tenant, name).await?;
+            let volume = volume.ok_or_else(|| format!("no volume is named {name}"))?;
+            volumes.push((name.clone(), volume.description));
         }
-        Ok(mounts)
-    }
-
-    fn outbox(&self, tenant: &str) -> Outbox {
-        Outbox {
-            blobs: self.blobs.clone(),
-            tenant: tenant.to_owned(),
-        }
+        Ok(volumes)
     }
 
     /// `run`'s owner's connections, as [`Connections::of`] has them.
@@ -101,106 +84,18 @@ impl Toolbox {
         self.connections.of(&run.owner).await
     }
 
-    /// Appends the model's `answer`, then runs each tool call with the tool
-    /// of that name in `config`, sent or deferred, or gives it a failed
-    /// result if there is none. A `call_tool` runs as
-    /// [`Actions::call_tool`] says, and a `tool_search` is answered with
-    /// [`search`], added as [`Toolbox::add`] says, and a file tool's on
-    /// `space`. A subagent shares it, so it is made first. A call whose arguments, or a
-    /// `call_tool`'s for the tool it names, fail [`check`] runs nothing,
-    /// and its result says why. A forked subagent starts at the node
-    /// before the answer. An answer with no tool calls finishes
-    /// the request, unless it [`waits`](Actions::waits) for a background
-    /// subagent.
-    pub async fn follow(
-        &self,
-        tenant: &str,
-        actions: &mut Actions,
-        answer: &Message,
-        config: &Config,
-        space: &mut Space,
-    ) -> Result<(), String> {
-        let (before, outbox) = (actions.tip(), self.outbox(tenant));
-        actions.append(answer)?;
-        let tool_calls = answer.tool_calls();
-        if tool_calls.is_empty() && !actions.waits() {
-            actions.finish(answer)?;
-        }
-        if config.codemode.is_some() {
-            let direct = tool_calls.iter().filter(|(_, name, _)| *name != RUN_CODE);
-            for (id, name, _) in direct {
-                actions.append(&Message::failed(*id, code::direct(name, config)))?;
-            }
-            return Ok(());
-        }
-        for (id, name, arguments) in tool_calls {
-            let Some(tool) = config.tool(name) else {
-                actions.append(&Message::failed(id, prompts::no_tool(name)))?;
-                continue;
-            };
-            let named = config
-                .deferred
-                .iter()
-                .find(|t| arguments["name"] == t.name.as_str());
-            let checked = check(tool, &arguments).and_then(|()| match named {
-                Some(named) if tool.kind == CALL_TOOL => check(named, &arguments["arguments"]),
-                _ => Ok(()),
-            });
-            if let Err(wrong) = checked {
-                actions.append(&Message::failed(id, wrong))?;
-                continue;
-            }
-            match tool.kind.as_str() {
-                BRANCH => {
-                    if config.subagent(&arguments).is_ok() {
-                        space.make().await.map_err(say)?;
-                        actions.files_at(space.at())?;
-                    }
-                    actions.run_subagent(id, &arguments, before.clone(), config)?;
-                }
-                TOOL_SEARCH => {
-                    let found = search(id, &arguments, config);
-                    actions.answered_tool(tool, id, &arguments, Ok(&found.content))?;
-                    self.add(tenant, actions, config, space, found, TOOL_SEARCH)
-                        .await?;
-                }
-                FILES => {
-                    let reads = Reads::Model(config.result_limit());
-                    let answered = files::answer(space, &outbox, name, &arguments, reads).await;
-                    let logged = answered.as_ref().map(|answer| &answer.logged[..]);
-                    actions.answered_tool(
-                        tool,
-                        id,
-                        &arguments,
-                        logged.map_err(|reason| reason.as_str()),
-                    )?;
-                    actions.files_at(space.at())?;
-                    actions.append(&match answered {
-                        Ok(answer) => Message::tool(id, answer.text),
-                        Err(reason) => Message::failed(id, reason),
-                    })?;
-                }
-                CALL_TOOL => actions.call_tool(id, &arguments, config)?,
-                _ => actions.run_tool(tool, id, &arguments),
-            }
-        }
-        Ok(())
-    }
-
     /// Runs the script of each `run_code` call of the last answer on the
     /// path, as `actions` leave it, that no result answers, given the
     /// results its calls have in `turn`, as [`code`] says: makes the calls
     /// it asks for that are not made, and once it ends, appends its result.
     /// One with no `code` fails. Its `Date` is when the model's answer
-    /// came, and its files those then, with what it writes, which is saved
-    /// to `space` after each run.
+    /// came.
     pub async fn run_scripts(
         &self,
         run: &Run,
         turn: &Turn,
         actions: &mut Actions,
         config: &Config,
-        space: &mut Space,
     ) -> Result<(), String> {
         let nodes = actions.nodes(run, turn).await?;
         let open = unanswered(&nodes);
@@ -211,7 +106,6 @@ impl Toolbox {
             return Ok(());
         };
         let node = &nodes[at];
-        let then = fold(&nodes[..=at])?.and_then(|config| config.workspace);
         let answer = Message::deserialize(&node.body).map_err(say)?;
         let scripts = answer.tool_calls().into_iter();
         let scripts =
@@ -239,38 +133,22 @@ impl Toolbox {
                 answered.push(n);
                 match closed.call.kind.as_str() {
                     TOOL_SEARCH => _ = searched.insert(n, self.text(tenant, closed).await?),
-                    FILES => {}
                     _ => results.push((n, self.value(tenant, closed).await)),
                 }
             }
-            let files = Arc::new(ScriptFiles::new(
-                space.snapshot(then.clone()),
-                self.outbox(tenant),
-            ));
-            let theirs = files.clone();
-            let theirs: code::Files = Arc::new(move |name, input| theirs.answer(name, input));
-            let script = code::script(config, turn.id(), id, code, now, results, searched, theirs);
+            let script = code::script(config, turn.id(), id, code, now, results, searched);
             let ran = tokio::task::spawn_blocking(move || code::run(script)).await;
-            files.save(space).await?;
             let ran = ran.unwrap_or_else(|stopped| code::Ran {
                 asked: Vec::new(),
                 end: code::End::Failed(prompts::stopped(&stopped.to_string())),
             });
-            let starts = |asked: &code::Asked| {
-                asked.answer.is_none() && config.subagent(&asked.input).is_ok()
-            };
-            if ran
-                .asked
-                .iter()
-                .any(|asked| asked.path == ["subagent"] && starts(asked))
-            {
-                space.make().await.map_err(say)?;
-            }
-            actions.files_at(space.at())?;
             let nodes = (Some(node.id.clone()), node.parent.clone());
             if let Some(result) = code::act(actions, config, turn, id, nodes, &answered, ran)? {
-                self.add(tenant, actions, config, space, result, RUN_CODE)
-                    .await?;
+                let key = (&*format!("{}/{id}", turn.id().0), RUN_CODE);
+                let settled = self.settle(run, turn, actions, config, result, key);
+                if let Some(result) = settled.await? {
+                    actions.append(&result)?;
+                }
             }
         }
         Ok(())
@@ -307,6 +185,17 @@ impl Toolbox {
         }
         Ok(text.join("\n"))
     }
+}
+
+/// The ref `closed`, a `file_save` call, saved at.
+fn saved_at(closed: &Closed) -> Result<String, String> {
+    let said = match closed.outcome {
+        Outcome::Ok => said(&closed.result),
+        _ => return Err(format!("could not save files: {}", closed.reason())),
+    };
+    let saved: Value = serde_json::from_str(&said).map_err(say)?;
+    let at = saved["ref"].as_str().map(str::to_owned);
+    at.ok_or_else(|| "saved files have no ref".into())
 }
 
 /// Refused, saying what is wrong, if `arguments` do not match `tool`'s

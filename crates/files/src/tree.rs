@@ -148,49 +148,54 @@ impl<S: Store> Files<S> {
         Ok(root)
     }
 
-    /// The root with `bytes` added to directory `dir` as file `name`, or
-    /// if another file has that name, `name-2` and so on before its
-    /// extension; and its path. A file of the same bytes and name is
-    /// kept, not added again.
-    pub async fn add(
-        &self,
-        root: Option<&str>,
-        dir: &str,
-        name: &str,
-        bytes: Vec<u8>,
-        mime: Option<String>,
-    ) -> Result<(String, String), Error> {
-        if names(name)?.len() != 1 {
-            return Err(Error::BadPath(name.to_owned()));
-        }
-        let there = match self.dir(root, dir).await {
-            Err(Error::NotFound(_)) => None,
-            found => found?,
-        };
-        let entries = self.entries(there.as_deref()).await?;
-        let digest = hash(&bytes);
-        let (stem, extension) = match name.rsplit_once('.') {
-            Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
-            _ => (name, String::new()),
-        };
-        let mut n = 1;
-        let free = loop {
-            let tried = match n {
-                1 => name.to_owned(),
-                n => format!("{stem}-{n}{extension}"),
-            };
-            match named(&entries, &tried) {
-                Some(entry) if entry.kind == Kind::File && entry.hash == digest => {
-                    let root = root.ok_or_else(|| Error::NotFound(dir.to_owned()))?;
-                    return Ok((root.to_owned(), join(dir, &tried)));
-                }
-                Some(_) => n += 1,
-                None => break tried,
+    /// Stores what `entry` is, and all that is in it, in `other` too.
+    pub async fn give<T: Store>(&self, entry: &Entry, other: &Files<T>) -> Result<(), Error> {
+        let mut left = vec![entry.clone()];
+        while let Some(entry) = left.pop() {
+            let bytes = self.bytes(&entry.hash).await?;
+            if entry.kind == Kind::Dir {
+                left.extend(entries(&entry.hash, &bytes)?);
             }
-        };
-        let path = join(dir, &free);
-        let (root, _) = self.write(root, &path, bytes, mime).await?;
-        Ok((root, path))
+            other.store.put(bytes).await?;
+        }
+        Ok(())
+    }
+
+    /// Each file below the top that `from` and `to` do not both have the
+    /// same, by path, in order: what it is in each.
+    pub async fn changed(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+    ) -> Result<Vec<Difference>, Error> {
+        let mut found = Vec::new();
+        let owned = |root: Option<&str>| root.map(str::to_owned);
+        let mut dirs = vec![(String::new(), owned(from), owned(to))];
+        while let Some((at, from, to)) = dirs.pop() {
+            if from == to {
+                continue;
+            }
+            let mut both: BTreeMap<String, (Option<Entry>, Option<Entry>)> = BTreeMap::new();
+            for entry in self.entries(from.as_deref()).await? {
+                let name = entry.name.clone();
+                both.entry(name).or_default().0 = Some(entry);
+            }
+            for entry in self.entries(to.as_deref()).await? {
+                let name = entry.name.clone();
+                both.entry(name).or_default().1 = Some(entry);
+            }
+            for (name, (from, to)) in both {
+                let path = join(&at, &name);
+                let (from, from_dir) = parted(from);
+                let (to, to_dir) = parted(to);
+                dirs.push((path.clone(), from_dir, to_dir));
+                if from != to {
+                    found.push(Difference { path, from, to });
+                }
+            }
+        }
+        found.sort_by(|one, other| one.path.cmp(&other.path));
+        Ok(found)
     }
 
     /// The root with `entry`, renamed, at `path`, in place of what was
@@ -294,9 +299,25 @@ impl<S: Store> Files<S> {
         Ok(digest)
     }
 
-    async fn bytes(&self, hash: &str) -> Result<Vec<u8>, Error> {
+    pub async fn bytes(&self, hash: &str) -> Result<Vec<u8>, Error> {
         let bytes = self.store.get(hash).await?;
         bytes.ok_or_else(|| Error::Missing(hash.to_owned()))
+    }
+}
+
+/// A file that differs between two trees: what it is in each, if there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    pub path: String,
+    pub from: Option<Entry>,
+    pub to: Option<Entry>,
+}
+
+/// The file `entry` is, and the hash of the directory it is.
+fn parted(entry: Option<Entry>) -> (Option<Entry>, Option<String>) {
+    match entry {
+        Some(entry) if entry.kind == Kind::Dir => (None, Some(entry.hash)),
+        entry => (entry, None),
     }
 }
 

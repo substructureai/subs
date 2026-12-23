@@ -31,8 +31,8 @@ request that fit, and asks again.
    prompt cache.
 2. It resets the branch to a new root: the config, then the summary as a user
    message.
-3. The config keeps the session's [files](./90-files.md), and the summary
-   lists them, so the model can still read them.
+3. The session's [files](./90-files.md) are kept. The summary gives the path and
+   ref of each file the work needs, so the model can still read them.
 4. It asks the model again.
 
 The old messages stay in the session's history, off the branch's path. The
@@ -51,4 +51,4 @@ compacting could not help.
 ## Known limits
 
 After a request that was too long, the steps after the last request that fit
-are not in the summary. Only their files are kept.
+are not in the summary.

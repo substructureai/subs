@@ -65,8 +65,8 @@ as an HTTP endpoint. See [Workers](./50-workers.md).
 
 ## Executors
 
-An **executor** runs calls of one kind. subs has executors for `model`, `mcp`
-and `files`. A tool of your own runs on an executor you serve. See
+An **executor** runs calls of one kind. subs has executors for `model` and
+`mcp`. A tool of your own runs on an executor you serve. See
 [Tools](./60-tools.md).
 
 ## What the engine does not do

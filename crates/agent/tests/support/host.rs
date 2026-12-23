@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Command, Event, NewCall, Outcome};
 use substructure_agent::{
-    AgentExecutors, Catalog, Config, MCP, MODEL, Message, Part, SignIns, Toolbox, Worker,
+    AgentExecutors, Catalog, Config, FILES, MCP, MODEL, Message, Part, SignIns, Toolbox, Worker,
     executors, fold,
 };
 use substructure_host::{
@@ -16,7 +16,7 @@ use substructure_host::{
     router,
 };
 
-use substructure_workspaces::Workspaces;
+use substructure_volumes::Volumes;
 
 use super::provider::Answer;
 use super::sse;
@@ -45,8 +45,8 @@ pub fn blobs(dir: &Path) -> Arc<dyn Blobs> {
 }
 
 /// The sessions' files in `dir`.
-pub fn workspaces(dir: &Path) -> Workspaces {
-    Workspaces::open(dir.join("files.db"), MAX_BLOB).unwrap()
+pub fn volumes(dir: &Path) -> Volumes {
+    Volumes::open(dir.join("files.db"), MAX_BLOB).unwrap()
 }
 
 /// A host in `dir` on `catalog`, whose decisions the default worker makes.
@@ -61,7 +61,7 @@ pub fn host_signing(dir: &Path, catalog: Arc<dyn Catalog>, sign_ins: Arc<SignIns
     let executors = executors(
         catalog,
         blobs(dir),
-        workspaces(dir),
+        volumes(dir),
         max.0,
         max.1,
         Some(sign_ins),
@@ -81,7 +81,7 @@ pub fn host_with(
     let usual = executors(
         catalog,
         blobs(dir),
-        workspaces(dir),
+        volumes(dir),
         MAX_TEXT_PART,
         MAX_BLOB,
         None,
@@ -98,7 +98,7 @@ struct Over(Executors, AgentExecutors);
 
 #[async_trait]
 impl Registry for Over {
-    /// An `mcp` executor over the usual one runs tool calls, not lists.
+    /// An `mcp` executor over the usual one runs servers' tool calls.
     async fn executor(&self, tenant: &str, kind: &str) -> Option<Arc<dyn Executor>> {
         let usual = self.1.executor(tenant, kind).await;
         match (self.0.get(kind), usual) {
@@ -120,15 +120,16 @@ impl Registry for Over {
     }
 }
 
-/// Runs `mcp` tool calls on one executor, and requests on another.
+/// Runs `mcp` tool calls on one executor, but for the file tools', and the
+/// rest on another.
 struct Split(Arc<dyn Executor>, Arc<dyn Executor>);
 
 #[async_trait]
 impl Executor for Split {
     async fn run(&self, run: Run) -> Command {
-        match run.body.get("method") {
-            Some(_) => self.1.run(run).await,
-            None => self.0.run(run).await,
+        match run.body.get("method").is_some() || run.body["server"] == FILES {
+            true => self.1.run(run).await,
+            false => self.0.run(run).await,
         }
     }
 }

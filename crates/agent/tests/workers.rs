@@ -50,13 +50,7 @@ impl ShowAll {
         }
         for closed in &turn.closed {
             match closed.answer() {
-                Some(Ok(answer)) => {
-                    let tenant = &run.owner.tenant;
-                    let files = &mut self.0.files(run, &mut actions, &config).await?;
-                    self.0
-                        .follow(tenant, &mut actions, &answer, &config, files)
-                        .await?;
-                }
+                Some(Ok(answer)) => actions.follow(&answer, &config)?,
                 Some(Err(reason)) => actions.fail(reason),
                 None => {}
             }
@@ -108,7 +102,9 @@ impl SearchBig {
         let turn = Turn::read(run).await?;
         let mut actions = Actions::new(&turn);
         let own = |config: &mut Config| {
-            config.tools.retain(|tool| tool.kind != FILES);
+            config
+                .tools
+                .retain(|tool| tool.server.as_deref() != Some(FILES));
             config.offer(search_file(self.kind), false)
         };
         let started = start(&self.toolbox, run, &turn, &mut actions, own).await?;
@@ -123,13 +119,7 @@ impl SearchBig {
         }
         for closed in &turn.closed {
             match (closed.answer(), closed.tool_result()) {
-                (Some(Ok(answer)), _) => {
-                    let tenant = &run.owner.tenant;
-                    let files = &mut self.toolbox.files(run, &mut actions, &config).await?;
-                    self.toolbox
-                        .follow(tenant, &mut actions, &answer, &config, files)
-                        .await?;
-                }
+                (Some(Ok(answer)), _) => actions.follow(&answer, &config)?,
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, Some(result)) => actions.append(&result)?,
                 (None, None) => {}
@@ -241,13 +231,7 @@ impl AskFirst {
             let asked = &closed.body;
             let id = asked["tool_call_id"].as_str().unwrap_or_default();
             match (closed.answer(), closed.call.kind.as_str()) {
-                (Some(Ok(answer)), _) => {
-                    let tenant = &run.owner.tenant;
-                    let files = &mut self.0.files(run, &mut actions, &ask).await?;
-                    self.0
-                        .follow(tenant, &mut actions, &answer, &ask, files)
-                        .await?;
-                }
+                (Some(Ok(answer)), _) => actions.follow(&answer, &ask)?,
                 (Some(Err(reason)), _) => actions.fail(reason),
                 (None, INTERRUPT) if closed.outcome == Outcome::Ok => {
                     let name = asked["name"].as_str().unwrap_or_default();
@@ -278,11 +262,11 @@ fn manifest(url: &str, mcp: Option<String>) -> Manifest {
         effort: settings.effort,
         system: Some(settings.system),
         max_tokens: settings.max_tokens,
-        mcp: Some(mcp.iter().map(|_| "files".to_owned()).collect()),
+        mcp: Some(mcp.iter().map(|_| "disk".to_owned()).collect()),
         max_attachment_in_context: Some(10),
         ..Agent::new("claude", model(Provider::Anthropic))
     };
-    let mcp = mcp.map(|url| ("files", McpServer::new(&url)));
+    let mcp = mcp.map(|url| ("disk", McpServer::new(&url)));
     support::manifest(url, vec![("default", agent)], mcp.into_iter().collect())
 }
 

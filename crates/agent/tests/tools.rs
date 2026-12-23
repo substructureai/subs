@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, CallId, Close, Command, Event, Outcome};
 use substructure_agent::{Agent, CALL_TOOL, CLIENT, Config, FILES, McpServer, Message, Role};
 use substructure_host::{Host, Updates};
+use substructure_volumes_mcp::ABOUT;
 use support::host::{
     SESSION, answer, ask, asks, closed, host, path, send, started, tool_use, turn_in, until,
 };
 use support::provider::serve;
-use support::{Changing, assert_extends, listen, manifest, mcp, tools};
+use support::{Changing, assert_extends, listen, manifest, mcp, system_of, tools};
 use tempfile::tempdir;
 
 /// Agent `default` on Anthropic block `claude` at `url`, with MCP servers
@@ -62,14 +63,14 @@ async fn a_server_offers_all_its_tools_and_a_clash_fails() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_keeps_the_hints_its_server_gave_and_the_model_is_not_sent_them() {
-    let servers = vec![("files", McpServer::new(&mcp::serve().await))];
-    let catalog = catalog("http://127.0.0.1:1/v1", agent("m", &["files"]), servers);
+    let servers = vec![("disk", McpServer::new(&mcp::serve().await))];
+    let catalog = catalog("http://127.0.0.1:1/v1", agent("m", &["disk"]), servers);
     let config = read(catalog).await.unwrap();
 
     let hints: Vec<_> = config
         .tools
         .iter()
-        .filter(|tool| tool.kind != FILES)
+        .filter(|tool| tool.server.as_deref() != Some(FILES))
         .map(|tool| (tool.name.as_str(), tool.annotations.clone()))
         .collect();
     assert_eq!(
@@ -98,14 +99,18 @@ async fn the_system_text_says_what_each_server_is_for() {
 
     let listed = settings(agent("m", &["two", "three", "one"])).await;
     assert_eq!(listed.system, "You help.");
-    let servers = "MCP servers:\n- one: Files.\n- two: Talks to GitHub.";
+    let files = format!("- files: {ABOUT}");
+    let servers = format!("MCP servers:\n- one: Files.\n- two: Talks to GitHub.\n{files}");
     assert_eq!(listed.servers, servers);
     assert_eq!(listed.system_text(), format!("You help.\n\n{servers}"));
     let bare = Agent {
         system: None,
         ..agent("m", &["three"])
     };
-    assert_eq!(settings(bare).await.system_text(), "");
+    assert_eq!(
+        settings(bare).await.system_text(),
+        format!("MCP servers:\n{files}")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -130,10 +135,10 @@ async fn a_branch_keeps_what_its_servers_said_when_it_started() {
     assert_eq!(closed(&mut fresh, BRANCH).await.0, Outcome::Ok);
 
     let sent = provider.sent();
-    let system = |at: usize| sent[at]["system"][0]["text"].as_str().unwrap().to_owned();
-    assert!(system(0).ends_with("- one: First."), "{}", system(0));
+    let system = |at: usize| system_of(&sent[at]);
+    assert!(system(0).contains("- one: First.\n"), "{}", system(0));
     assert_eq!(system(1), system(0));
-    assert!(system(2).ends_with("- one: Second."), "{}", system(2));
+    assert!(system(2).contains("- one: Second.\n"), "{}", system(2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -313,10 +318,10 @@ async fn call_tool_checks_the_arguments_of_the_tool_it_names() {
     .await;
     let deferring = Agent {
         defer: Some(true),
-        ..agent("m", &["files"])
+        ..agent("m", &["disk"])
     };
     let files = McpServer::new(&mcp::serve().await);
-    let catalog = catalog(&provider.url, deferring, vec![("files", files)]);
+    let catalog = catalog(&provider.url, deferring, vec![("disk", files)]);
     let dir = tempdir().unwrap();
     let host = host(dir.path(), catalog);
     let mut updates = turn_in(&host, SESSION, "default", json!("Look.")).await;
@@ -387,7 +392,8 @@ async fn a_system_change_keeps_the_servers_section() {
     let changed = config.patch(&update).unwrap();
 
     assert_eq!(changed.tools, config.tools);
-    assert_eq!(changed.system_text(), "New.\n\nMCP servers:\n- one: One.");
+    let servers = format!("MCP servers:\n- one: One.\n- files: {ABOUT}");
+    assert_eq!(changed.system_text(), format!("New.\n\n{servers}"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -421,6 +427,7 @@ async fn a_server_that_needs_a_sign_in_is_left_out_and_never_listed() {
 
     let names = support::named(&config.tools);
     assert_eq!(names, ["a"]);
-    assert_eq!(config.servers, "MCP servers:\n- one: One.");
+    let servers = format!("MCP servers:\n- one: One.\n- files: {ABOUT}");
+    assert_eq!(config.servers, servers);
     assert_eq!(posted.load(Ordering::SeqCst), 0);
 }

@@ -45,11 +45,11 @@ fn told(provider: &Provider) -> String {
 }
 
 /// Runs `code` as the model's one script, with `codemode`'s limits and the
-/// `files` server, and what it was told of it.
+/// `disk` server, and what it was told of it.
 async fn ran(code: &str, codemode: CodeMode) -> String {
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let host = host(dir.path(), coding(&provider.url, codemode, false, files));
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
@@ -63,7 +63,7 @@ async fn with_tools(
 ) -> (Provider, TempDir, Arc<Host>, substructure_host::Updates) {
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let catalog = coding(&provider.url, CodeMode::default(), false, files);
     let host = host_with(
         dir.path(),
@@ -84,13 +84,13 @@ fn closes(run: &Run, outcome: Outcome, body: Value) -> Command {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_model_is_sent_only_run_code_and_reads_what_its_script_prints_and_returns() {
-    let code = "const a = await tools.files.ls({ path: 'src' });
+    let code = "const a = await tools.disk.ls({ path: 'src' });
 console.log('listed', a);
-const b = await tools.files.read({ path: a });
+const b = await tools.disk.read({ path: a });
 return { a, b };";
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let host = host(
         dir.path(),
         coding(&provider.url, CodeMode::default(), false, files),
@@ -102,7 +102,7 @@ return { a, b };";
     assert_eq!(tools(&sent[0]), [RUN_CODE]);
     let description = sent[0]["tools"][0]["description"].as_str().unwrap();
     let declared =
-        "  files: {\n    // List a directory\n    ls(input: { path: string; }): Promise<unknown>;";
+        "  disk: {\n    // List a directory\n    ls(input: { path: string; }): Promise<unknown>;";
     assert!(description.contains(declared), "{description}");
     let said = r#"Script finished.
 Printed:
@@ -129,7 +129,7 @@ impl Executor for Pair {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_a_script_awaits_together_run_at_once() {
     let code =
-        "return await Promise.all([tools.files.ls({ path: 'a' }), tools.files.ls({ path: 'b' })]);";
+        "return await Promise.all([tools.disk.ls({ path: 'a' }), tools.disk.ls({ path: 'b' })]);";
     let pair = Arc::new(Pair(Barrier::new(2)));
     let (provider, _dir, _host, mut updates) = with_tools(code, pair).await;
 
@@ -143,13 +143,13 @@ async fn calls_a_script_awaits_together_run_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_that_fails_throws_and_a_script_may_catch_it() {
     let caught = ran(
-        "try { await tools.files.read({ path: 'missing' }); } catch (e) { return 'caught: ' + e.message; }",
+        "try { await tools.disk.read({ path: 'missing' }); } catch (e) { return 'caught: ' + e.message; }",
         CodeMode::default(),
     );
     let said = "Script finished.\nReturned:\ncaught: no such file";
     assert_eq!(caught.await, said);
     let thrown = ran(
-        "console.log('first');\nawait tools.files.read({ path: 'missing' });",
+        "console.log('first');\nawait tools.disk.read({ path: 'missing' });",
         CodeMode::default(),
     );
     let said = "Script failed.\nError: no such file\n    at <program>:2:7\nPrinted:\nfirst";
@@ -159,8 +159,8 @@ async fn a_tool_that_fails_throws_and_a_script_may_catch_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn time_and_randomness_stay_the_same_across_runs() {
     let code = "const at = Date.now(), r = Math.random();
-await tools.files.ls({ path: String(r) });
-await tools.files.ls({ path: String(at) });
+await tools.disk.ls({ path: String(r) });
+await tools.disk.ls({ path: String(at) });
 return [at === Date.now(), r === Math.random() ? 'same' : 'next'];";
     assert_eq!(
         ran(code, CodeMode::default()).await,
@@ -174,7 +174,7 @@ async fn each_limit_fails_the_script_with_why() {
         max_tool_calls: 1,
         ..CodeMode::default()
     };
-    let twice = "await tools.files.ls({ path: 'a' });\nawait tools.files.ls({ path: 'b' });";
+    let twice = "await tools.disk.ls({ path: 'a' });\nawait tools.disk.ls({ path: 'b' });";
     let said = ran(twice, calls).await;
     assert!(
         said.contains("A script makes at most 1 tool calls."),
@@ -214,12 +214,12 @@ async fn each_limit_fails_the_script_with_why() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_script_finds_deferred_tools_and_calls_them_by_path() {
     let code = "console.log(await tools.tool_search({ query: 'read' }));
-console.log(await tools.tool_search({ query: 'files.ls' }));
+console.log(await tools.tool_search({ query: 'disk.ls' }));
 try { await tools.nope({}); } catch (e) { console.log(e.message); }
-return await tools['files']['read']({ path: 'a' });";
+return await tools['disk']['read']({ path: 'a' });";
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let host = host(
         dir.path(),
         coding(&provider.url, CodeMode::default(), true, files),
@@ -248,11 +248,11 @@ return await tools['files']['read']({ path: 'a' });";
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scripts_search_is_a_call_on_the_log_made_once_across_its_runs() {
     let code = "const found = await tools.tool_search({ query: 'read' });
-const read = await tools.files.read({ path: 'a' });
+const read = await tools.disk.read({ path: 'a' });
 return [found.includes('read(input'), read];";
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let host = host(
         dir.path(),
         coding(&provider.url, CodeMode::default(), true, files),
@@ -329,7 +329,7 @@ async fn a_tool_called_directly_in_code_mode_is_refused_with_how_to_call_it() {
     let read = tool_use(0, "t1", "read", json!({ "path": "a" }));
     let provider = serve(vec![asks(&[read]), answer("Done.")]).await;
     let dir = tempdir().unwrap();
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let host = host(
         dir.path(),
         coding(&provider.url, CodeMode::default(), false, files),
@@ -338,7 +338,7 @@ async fn a_tool_called_directly_in_code_mode_is_refused_with_how_to_call_it() {
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let path = path(&host, SESSION).await;
-    let refused = "Call read from run_code: `await tools.files.read(input)`.";
+    let refused = "Call read from run_code: `await tools.disk.read(input)`.";
     assert_eq!(path[2], Message::failed("t1", refused));
 }
 
@@ -356,7 +356,7 @@ impl Executor for Gate {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_the_turn_cancels_the_calls_its_script_waits_for() {
-    let code = "return await tools.files.ls({ path: 'a' });";
+    let code = "return await tools.disk.ls({ path: 'a' });";
     let (asked, never) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let gate = Arc::new(Gate(never, asked.clone()));
     let (_provider, _dir, host, mut updates) = with_tools(code, gate).await;
@@ -437,13 +437,13 @@ impl Asks {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_asks_before_each_call_a_script_makes_and_makes_only_those_allowed() {
-    let code = "const a = await tools.files.read({ path: 'a' });
+    let code = "const a = await tools.disk.read({ path: 'a' });
 let b;
-try { b = await tools.files.read({ path: 'b' }); } catch (e) { b = e.message; }
+try { b = await tools.disk.read({ path: 'b' }); } catch (e) { b = e.message; }
 return [a, b];";
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let catalog = coding(&provider.url, CodeMode::default(), false, files);
     let host = host_with(dir.path(), catalog, |t| Arc::new(Asks(Worker(t))), vec![]);
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
@@ -484,7 +484,7 @@ return [a, b];";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_subagent_a_worker_holds_back_is_forked_once() {
-    let code = "return await Promise.all([tools.files.ls({ path: 'a' }), \
+    let code = "return await Promise.all([tools.disk.ls({ path: 'a' }), \
                 tools.subagent({ agent: 'researcher', task: 'Find.' })]);";
     let provider = serve(vec![
         asks(&[tool_use(0, "t1", RUN_CODE, json!({ "code": code }))]),
@@ -500,13 +500,13 @@ async fn a_subagent_a_worker_holds_back_is_forked_once() {
         config: None,
     };
     let lead = Agent {
-        mcp: Some(vec!["files".into()]),
+        mcp: Some(vec!["disk".into()]),
         codemode: Some(CodeMode::default()),
         subagents: Some(vec![researcher]),
         ..support::agent(LEAD)
     };
     let agents = vec![("default", lead), ("researcher", support::agent(LEAD))];
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let catalog = Arc::new(manifest(&provider.url, agents, files));
     let host = host_with(dir.path(), catalog, |t| Arc::new(Asks(Worker(t))), vec![]);
     let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;

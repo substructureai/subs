@@ -7,8 +7,8 @@ use base64::engine::general_purpose::STANDARD;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use substructure_agent::{
-    Agent, BUILT_IN, Config as AgentConfig, DEFAULT, Headers, HttpHeader, Llm, Manifest, McpServer,
-    Mount, Provider, RemoteExecutor, RemoteWorker, Secret, SecretSource, size,
+    Agent, BUILT_IN, Config as AgentConfig, DEFAULT, FILES, Headers, HttpHeader, Llm, Manifest,
+    McpServer, Provider, REF, RemoteExecutor, RemoteWorker, Secret, SecretSource, Volume, size,
 };
 use url::Url;
 
@@ -45,9 +45,9 @@ pub struct Config {
     pub mcp: BTreeMap<String, McpServer>,
     #[serde(default)]
     pub worker: BTreeMap<String, RemoteWorker>,
-    /// Folders agents read. A path is from the config file.
+    /// Files agents share, copied from a URL.
     #[serde(default)]
-    pub mount: BTreeMap<String, Mount>,
+    pub volume: BTreeMap<String, Volume>,
     /// Remote executors, by the kind of call they run.
     #[serde(default)]
     pub executor: BTreeMap<String, RemoteExecutor>,
@@ -103,14 +103,15 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if a preset names an llm, mcp server, mount, worker or agent it
+    /// Refused if a preset names an llm, mcp server, volume, worker or agent it
     /// does not define, or gives two subagents one name, or a subagent
     /// neither an agent nor a config, or a config with a field a config
     /// does not have, or has both `system` and `system_file`; or it
     /// defines a remote executor of a built-in kind or a remote worker
     /// named `default`; or a secret names both or neither of `env` and
     /// `file`; or a block's `http_headers` set `authorization` and it has a
-    /// `bearer_token`; or it has one of `public_url` and `token_key` and not
+    /// `bearer_token`; or it defines an MCP server named `files`, or a
+    /// volume whose `url` has no `{ref}`; or it has one of `public_url` and `token_key` and not
     /// the other, or `return_to` without them, or a URL not on HTTP.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
@@ -126,9 +127,9 @@ impl Config {
             if let Some(mcp) = mcp.find(|mcp| !config.mcp.contains_key(*mcp)) {
                 bail!("agent {name} uses mcp {mcp}, which is not defined");
             }
-            let mut mounts = agent.mounts.iter().flatten();
-            if let Some(mount) = mounts.find(|mount| !config.mount.contains_key(*mount)) {
-                bail!("agent {name} uses mount {mount}, which is not defined");
+            let mut volumes = agent.volumes.iter().flatten();
+            if let Some(volume) = volumes.find(|name| !config.volume.contains_key(*name)) {
+                bail!("agent {name} uses volume {volume}, which is not defined");
             }
             let subagents = agent.subagents.as_deref().unwrap_or_default();
             for (at, subagent) in subagents.iter().enumerate() {
@@ -181,11 +182,17 @@ impl Config {
         {
             bail!("executor {kind} is built in, so it can't be remote");
         }
-        let mut mounts = config.mount.keys();
-        if let Some(name) = mounts
-            .find(|name| name.is_empty() || name.contains(['/', '\0']) || name.starts_with('.'))
-        {
-            bail!("mount {name:?} is not a folder's name");
+        if config.mcp.contains_key(FILES) {
+            bail!("mcp {FILES} is built in");
+        }
+        for (name, volume) in &config.volume {
+            if !volume.url.contains(REF) {
+                bail!("volume {name}'s url has no {REF}, where a branch, tag or commit goes");
+            }
+            let url = Url::parse(&volume.url.replace(REF, "main"));
+            if !url.is_ok_and(|url| ["http", "https"].contains(&url.scheme())) {
+                bail!("volume {name}'s url is not an http or https URL");
+            }
         }
         if config.worker.contains_key(DEFAULT) {
             bail!("worker default is built in, so it can't be remote");
@@ -242,7 +249,12 @@ impl Config {
             let block = format!("executor {kind}");
             (block, &executor.bearer_token, &executor.http_headers)
         });
+        let volumes = config.volume.iter().map(|(name, volume)| {
+            let block = format!("volume {name}");
+            (block, &volume.bearer_token, &volume.http_headers)
+        });
         let blocks = llms.chain(mcp).chain(workers).chain(executors);
+        let blocks = blocks.chain(volumes);
         for (block, token, http_headers) in blocks {
             let token = token.as_ref().map(|token| ("bearer_token", token));
             let taken: Vec<&str> = token.map(|_| "authorization").into_iter().collect();
@@ -253,8 +265,8 @@ impl Config {
 
     /// The settings, with system files read and each secret read from
     /// `env` or its file, and a model block's usual key, from its
-    /// provider's variable, unless its headers send one. A model block or MCP server whose secret can't be
-    /// read stays defined, unusable, and says why; a remote worker or
+    /// provider's variable, unless its headers send one. A model block, MCP server or volume whose secret
+    /// can't be read stays defined, unusable, and says why; a remote worker or
     /// executor is refused.
     pub fn manifest(&self, env: impl Fn(&str) -> Option<String>) -> Result<Manifest> {
         let mut manifest = Manifest::default();
@@ -329,9 +341,21 @@ impl Config {
             };
             manifest.workers.insert(name.clone(), worker);
         }
-        for (name, mount) in &self.mount {
-            let mount = mount.clone().beside(&self.dir);
-            manifest.mounts.insert(name.clone(), mount);
+        for (name, volume) in &self.volume {
+            let token = volume.bearer_token.as_ref();
+            match self.headers(&volume.http_headers, token, &env) {
+                Ok(headers) => {
+                    let volume = Volume {
+                        headers,
+                        ..volume.clone()
+                    };
+                    manifest.volumes.insert(name.clone(), volume);
+                }
+                Err(why) => {
+                    let why = format!("the volume {name} {why}");
+                    manifest.unusable.insert(format!("volume.{name}"), why);
+                }
+            }
         }
         for (kind, executor) in &self.executor {
             let token = executor.bearer_token.as_ref();

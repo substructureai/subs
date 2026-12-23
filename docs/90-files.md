@@ -6,9 +6,9 @@ group: Building agents
 A file is stored once, as a **blob**, and messages refer to it by its hash. The
 log holds no file's bytes.
 
-Each session also has a **workspace**, a file tree with a version for every
-change. Every file a user sends is added to it, and the model reads and edits
-files there with the file tools.
+Each session also has a **volume**: files with history, which the model reads,
+searches and edits with the file tools. An agent can use other volumes too, such
+as one with a repository's code.
 
 ## Sending a file
 
@@ -29,23 +29,20 @@ curl localhost:4000/blobs --data-binary @orders.csv
 `mime` is the client's word for what the bytes are. A blob is at most
 `max_blob`, 32 MB unless set. Each tenant reads only its own blobs.
 
-## The workspace
-
-The file is added to the workspace as `attachments/orders.csv`. A second, different
-`orders.csv` becomes `orders-2.csv`. The same file sent again keeps its path.
-
-The message keeps the file, and a line after it says where it is:
+The file is saved in the session's volume as `attachments/orders.csv`. A second
+`orders.csv` in the same message becomes `orders-2.csv`. The message keeps the
+file, and a line after it says where it is:
 
 ```
-The file above is attachments/orders.csv.
+The file above is attachments/orders.csv, at ref 4f0b8d31.
 ```
 
 Files a tool returns go under `results/` instead, named after the tool.
 
 | Setting | Default | |
 |---|---|---|
-| `attachments_dir` | `attachments` | Where a user's files are added. |
-| `results_dir` | `results` | Where a tool's files, and its long results, are added. |
+| `attachments_dir` | `attachments` | Where a user's files are saved. |
+| `results_dir` | `results` | Where a tool's files, and its long results, are saved. |
 
 ## What the model is sent
 
@@ -60,7 +57,7 @@ Any other file stays in the message, not shown, and the line after it says what
 it is:
 
 ```
-attachments/orders.csv (text/csv, 120412 bytes, 1403 lines) is not shown. Read it with file_read.
+attachments/orders.csv (text/csv, 120412 bytes, 1403 lines), at ref 4f0b8d31, is not shown. Read it with file_read.
 ```
 
 A file is text if it is valid UTF-8 with no null bytes, whatever its `mime`.
@@ -74,106 +71,150 @@ result does not fill the context. A user's own text is never named.
 Separately, any text part over `max_text_part`, 16 KB unless set, is stored as a
 blob rather than in the log. This changes nothing the model is sent.
 
+## Refs
+
+A **snapshot** is a volume's files at one moment. Its id is 8 characters, and
+its files never change. A **branch** is a name for a snapshot, which can move to
+another. Every volume has `main`.
+
+A **ref** is either one. Each file tool takes the `ref` to work at:
+
+```json
+{"ref": "4f0b8d31", "edits": [
+  {"path": "attachments/orders.csv", "old_text": "test-1,10\n", "new_text": ""}
+]}
+```
+
+An edit makes a new snapshot and moves no branch. Its result gives the new ref,
+which the model uses from then on:
+
+```json
+{"changed": ["attachments/orders.csv (text/csv, 52301 bytes, 611 lines)"], "ref": "b81c02ea"}
+```
+
+So the conversation itself says which files it is at, and nothing else keeps
+track:
+
+- **A fork or a reset** goes on from the refs its messages have.
+- **A subagent** gets a ref in its task, and gives the new one in its answer.
+  Both have the session's volume. Two that edit from one ref make two
+  snapshots, which `file_merge` brings together.
+- **Compaction** asks for the latest ref of each volume in the summary.
+- **Attachments and long results** are each a snapshot of their own, from `main`.
+  `file_copy` with `from_ref` brings a file from one into another.
+
 ## The file tools
 
-Every agent has these tools on its session's files:
+Every agent has these tools, as if from an MCP server named `files`:
 
 | Tool | Input | Answer |
 |---|---|---|
-| `file_list` | `path?`, `glob?`, `version?` | A directory's entries, one a line; with `glob`, the files below it that match, such as `**/*.csv`. At most 1,000. |
-| `file_read` | `path`, `start_line?`, `end_line?`, `version?` | The text, exactly. The model reads at most 2,000 lines and `max_result_in_context` bytes at once; a note says which lines when not all. |
-| `Grep` | `pattern`, `path?`, `glob?`, `output_mode?`, `-A?`, `-B?`, `-C?`, `-i?`, `multiline?`, `head_limit?`, `offset?`, `version?` | Searches text files as ripgrep does, and answers as it does: `path:line:text`. `output_mode` may be `files_with_matches` or `count`. At most 250 lines unless `head_limit` says. |
-| `file_write` | `path`, `text` | Writes a text file, in place of any file there. Its directories are made. |
-| `file_edit` | `path`, `old_text`, `new_text`, `replace_all?` | Replaces `old_text`, which must match exactly once unless `replace_all`. |
-| `file_copy` | `from`, `to?`, `version?` | Copies a file or directory, in place of what is there. With `version` and no `to`, it restores the old one. |
-| `file_delete` | `path` | Deletes a file or directory. The versions before keep it. |
-| `file_history` | `path?` | The last 50 changes to a file or directory, each with its version. |
-| `file_send` | `path` | Sends a file to the person. Only with `send_files = true`. |
+| `file_list` | `ref`, `path?`, `glob?` | A directory's entries, one a line; with `glob`, the files below it that match, such as `**/*.csv`. |
+| `file_read` | `ref`, `path`, `start_line?`, `end_line?` | The text, exactly, or an image. At most 2,000 lines, and 50 KB or `max_result_in_context`; a note says where to read on. |
+| `Grep` | `ref`, `pattern`, `path?`, `glob?`, `output_mode?`, `-A?`, `-B?`, `-C?`, `-i?`, `multiline?`, `head_limit?`, `offset?` | Searches text files as ripgrep does, and answers as it does: `path:line:text`. |
+| `file_history` | `ref`, `path?` | The changes that led to `ref`, each with its own ref. |
+| `file_diff` | `from`, `to`, `path?` | What changed between two refs, as a unified diff. |
+| `file_write` | `ref`, `files` | Writes text files, each a `path` and `text`. |
+| `file_edit` | `ref`, `edits` | Replaces text in one or more files. Each `old_text` must match exactly once unless `replace_all`. If one fails, nothing changes. |
+| `file_copy` | `ref`, `from`, `to?`, `from_ref?`, `from_volume?` | Copies a file or directory, also from another ref or volume. |
+| `file_delete` | `ref`, `paths` | Deletes files or directories. The snapshots before keep them. |
+| `file_merge` | `from`, `into` | Brings the changes of one ref into another, and says which files conflict. |
+| `file_send` | `ref`, `path` | Sends a file to the person. Only with `send_files = true`. |
 
-The worker answers each call itself, at once. Each is still a call on the log,
-of kind `files`, so a trace shows it as a step. A read's log entry says which
-lines it read, not the text.
+Each also takes `volume`, the name of another volume. Without it, a tool works on
+the session's own.
 
-In code mode a script calls the same tools, `await tools.file_read({ path })`,
-and gets the same text without the note. A script reads at most 1 MB at once.
-Its file calls are answered at once, so they never make the script run again.
+Each call is a call on the log like any MCP tool's: kind `mcp`, server `files`.
+subs also makes `file_save` calls there, which save attachments and long
+results. The model does not ask for those, so they have no `tool_call_id`. A
+worker that asks a person before a tool runs should let them through. The file
+tools' `annotations` say that none is destructive.
 
-## Mounts
+In code mode a script calls the same tools, and keeps a ref in a variable:
 
-An agent can read files from outside, such as a git repository's, as a folder
-beside its session's files:
+```js
+const { files } = tools;
+const text = await files.file_read({ ref: "4f0b8d31", path: "attachments/orders.csv" });
+const rows = text.split("\n").filter((row) => !row.startsWith("test-"));
+const { ref } = await files.file_write({
+  ref: "4f0b8d31",
+  files: [{ path: "attachments/orders.csv", text: rows.join("\n") }],
+});
+return ref;
+```
+
+A script reads at most 1 MB at once. As for any tool, text that is JSON is
+parsed.
+
+## Volumes from outside
+
+An agent can use files kept elsewhere, such as a repository's code. Name the
+volume, give the URL of a gzipped tarball with `{ref}` in it, and name it in the
+agent:
 
 ```toml
-[mount.shop]
-type = "git"
-path = "/data/repos/shop"
+[volume.shop]
+url = "https://api.github.com/repos/acme/shop/tarball/{ref}"
+bearer_token = { env = "GITHUB_TOKEN" }
 description = "The shop: a Rails app, and its mobile app in mobile/."
 
 [agent.support]
-mounts = ["shop"]
+volumes = ["shop"]
 ```
 
-Its model searches and reads `shop/` with the file tools. It can't change it, but
-can copy a file out of it.
+Its model reads `{"volume": "shop", "ref": "main"}`. The ref goes into the URL, so
+it can be any branch, tag or commit the server knows. subs downloads it the first
+time it is used. Each ref read is a branch of the volume.
 
-subs looks at the source again when a session asks and a minute has passed, and
-keeps a version for each change it finds: `file_history` of `shop` lists them. If
-the source can't be read, sessions keep what it last had. Files over 8 MB are left
-out.
+subs looks at a ref again when it is used and a minute has passed. It sends the
+`ETag` it was last given, so a ref that did not change costs one small request.
+If the server can't be reached, sessions keep the last copy.
 
-A search is of text in memory, with no index. The first after a restart loads the
-folder.
+The model can edit these files as it does its own: an edit makes a snapshot in
+subs and changes nothing at the URL. Every session of the tenant whose config
+names the volume can read those snapshots.
 
-Every session of the tenant whose config names a mount can read it.
+- The files are those in the tarball's one top folder, as GitHub, GitLab and
+  `git archive` make them.
+- Links are left out, and so are files over 8 MB. A tarball is at most 128 MB, and
+  512 MB unpacked.
+- A git submodule is not in its parent's tarball. Give it a volume of its own.
+- The keys go to the URL's own host. They are not sent on to a host it redirects
+  to.
 
-### `git`
-
-A repository on the same machine. subs reads the committed files, not the working
-tree, and runs nothing in the repository. It never fetches: something else does,
-such as `git pull` on a timer. Each version is a commit.
-
-Submodules that are checked out are read too, at the commit the repository pins.
-Links are left out.
+For a private GitHub repository, use a fine-grained token with read-only access to
+its contents.
 
 ## How files are kept
 
-A session's workspace is made when it first keeps a file, and belongs to the
-session's owner. Every change makes a version, and unchanged files are shared
-between versions, not copied. The config's `workspace` field holds the
-workspace's id and the version the path is at.
+A session's volume is made when it is first used, and belongs to the session's
+owner. Unchanged files are shared between snapshots, not copied.
 
-So a fork or a reset has the files of its point. Its next request on changed
-files goes on in a new workspace, a fork at that version, and the one it came
-from is left as it is.
-
-- **Subagents** work on their caller's files. Two that change one file at once
-  both keep their changes, unless one replaces the whole file.
-- **After a crash**, a step that runs again finds the change it made, and does
-  not make it twice.
-- **Compaction** keeps the files, and the summary lists them.
+After a crash, a call that runs again may make its snapshot again. Nothing refers
+to the first.
 
 Files are in their own SQLite file, beside `database` and named after it:
 `sessions.files.db` for `sessions.db`. Back up both.
 
-This is the `substructure-workspaces` crate, which knows nothing of sessions or
-agents.
+This is the `substructure-volumes` crate, which knows nothing of sessions or
+agents. Its tools are in `substructure-volumes-mcp`, which is also a program,
+`files`, that serves them over MCP to any agent.
 
 ## Reading a file
 
 `GET /blobs/{hash}` gives the bytes of a file a message names, as a download. A
 worker or executor reads what a user sent this way. Files the model wrote or
-edited are in the workspace, which has no HTTP API yet: the model gives one to
-the person with `file_send`.
+edited are in the session's volume, which has no HTTP API yet: the model gives
+one to the person with `file_send`.
 
 ## Sending a file
 
 Set `send_files = true` on an agent whose client shows files. Its model gets
-`file_send`, a call of kind `files`. The call closes with a list of parts, the
-file among them:
+`file_send`. The call closes with a list of parts, the file among them:
 
 ```json
-{"type": "blob", "hash": "…", "size": 1204, "mime": "text/csv", "name": "orders.csv"}
+{"type": "blob", "hash": "…", "size": 1204, "mime": "text/csv", "name": "orders.csv", "shown": false}
 ```
 
-The client reads it with `GET /blobs/{hash}`. It is the file as it was when it
-was sent, whatever changes later.
+The client reads it with `GET /blobs/{hash}`. It is the file as it was at that
+ref, whatever changes later. The model is not shown it.

@@ -31,7 +31,7 @@ effort = "medium"
 max_tokens = 16000
 cache_ttl = "1h"
 system_file = "prompt.md"
-mcp = ["files"]
+mcp = ["docs"]
 max_attachment_in_context = 4096
 attachments_dir = "uploads"
 max_depth = 3
@@ -54,9 +54,9 @@ timeout = "20s"
 url = "https://my-app.example/read-file"
 http_headers = { "X-Region" = "west-7", "X-API-Key" = { file = "executor.key" } }
 
-[mcp.files]
+[mcp.docs]
 url = "http://localhost:8931/mcp"
-bearer_token = { file = "files.key" }
+bearer_token = { file = "docs.key" }
 http_headers = { "X-MCP-Readonly" = "true" }
 timeout = "30s"
 
@@ -118,7 +118,7 @@ fn from_file(name: &str) -> SecretSource {
 fn example() -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("prompt.md"), "You help.").unwrap();
-    std::fs::write(dir.path().join("files.key"), "k1\n").unwrap();
+    std::fs::write(dir.path().join("docs.key"), "k1\n").unwrap();
     std::fs::write(dir.path().join("executor.key"), "e1").unwrap();
     std::fs::write(dir.path().join("subs.toml"), EXAMPLE).unwrap();
     let config = Config::read(&dir.path().join("subs.toml")).unwrap();
@@ -142,7 +142,7 @@ fn the_example_parses() {
     assert_eq!(claude.stream_timeout, Duration::from_secs(90));
     let agent = &config.agent["default"].agent;
     assert_eq!(agent.llm.as_deref(), Some("claude"));
-    assert_eq!(agent.mcp.as_deref(), Some(&["files".to_owned()][..]));
+    assert_eq!(agent.mcp.as_deref(), Some(&["docs".to_owned()][..]));
     assert_eq!(agent.effort.as_deref(), Some("medium"));
     assert_eq!(agent.max_tokens, Some(16000));
     assert_eq!(agent.cache_ttl.as_deref(), Some("1h"));
@@ -174,9 +174,9 @@ fn the_example_parses() {
     assert_eq!(read_file.timeout, Duration::from_secs(600));
     let shown = format!("{read_file:?}");
     assert!(!shown.contains("west-7"), "{shown}");
-    let files = &config.mcp["files"];
+    let files = &config.mcp["docs"];
     assert_eq!(files.url, "http://localhost:8931/mcp");
-    assert_eq!(files.bearer_token, Some(from_file("files.key")));
+    assert_eq!(files.bearer_token, Some(from_file("docs.key")));
     assert!(files.headers.0.is_empty());
     assert_eq!(files.timeout, Duration::from_secs(30));
     let opus = &claude.models["claude-opus-5-5"];
@@ -211,7 +211,7 @@ fn the_example_parses() {
 #[test]
 fn unwritten_settings_are_the_usual_ones() {
     let plain = Config::parse(&format!(
-        "{MINIMAL}[mcp.files]\nurl = \"http://localhost:8931/mcp\"\n\
+        "{MINIMAL}[mcp.docs]\nurl = \"http://localhost:8931/mcp\"\n\
          [worker.files]\nurl = \"http://localhost:8932/worker\"\n"
     ))
     .unwrap();
@@ -220,7 +220,7 @@ fn unwritten_settings_are_the_usual_ones() {
     let gpt = &plain.llm["gpt"];
     let usual = (3, Duration::from_secs(60), Duration::from_secs(300));
     assert_eq!((gpt.retries, gpt.max_retry_wait, gpt.stream_timeout), usual);
-    assert_eq!(plain.mcp["files"].timeout, Duration::from_secs(10));
+    assert_eq!(plain.mcp["docs"].timeout, Duration::from_secs(10));
     let agent = &plain.agent["default"].agent;
     assert_eq!((&agent.worker, &agent.subagents), (&None, &None));
     let files = &plain.worker["files"];
@@ -244,7 +244,7 @@ fn a_size_or_duration_must_say_its_unit() {
     let field = refused("retries", "retry");
     assert!(field.contains("unknown field `retry`"), "{field}");
     let headers = refused(
-        "bearer_token = { file = \"files.key\" }",
+        "bearer_token = { file = \"docs.key\" }",
         "headers = { authorization = \"Bearer k\" }",
     );
     assert!(headers.contains("unknown field `headers`"), "{headers}");
@@ -269,31 +269,13 @@ fn a_name_that_is_not_defined_is_refused() {
         "agent default uses llm opus, which is not defined"
     );
     assert_eq!(
-        refused("mcp = [\"files\"]", "mcp = [\"files\", \"web\"]"),
+        refused("mcp = [\"docs\"]", "mcp = [\"docs\", \"web\"]"),
         "agent default uses mcp web, which is not defined"
     );
     assert_eq!(
-        refused("mcp = [\"files\"]", "mounts = [\"shop\"]"),
-        "agent default uses mount shop, which is not defined"
+        refused("mcp = [\"docs\"]", "volumes = [\"shop\"]"),
+        "agent default uses volume shop, which is not defined"
     );
-    let named = EXAMPLE.to_owned() + "\n[mount.\"a/b\"]\ntype = \"git\"\npath = \"shop\"\n";
-    let named = Config::parse(&named).err().unwrap().to_string();
-    let mount = |settings: &str| {
-        let text = EXAMPLE.to_owned() + "\n[mount.shop]\n" + settings;
-        Config::parse(&text).map_err(|error| error.to_string())
-    };
-    let git = "type = \"git\"\npath = \"shop\"\ndescription = \"The shop.\"\n";
-    assert!(mount(git).is_ok());
-    let wrong = [
-        ("path = \"shop\"\n".to_owned(), "missing field `type`"),
-        (git.replace("git", "ftp"), "unknown variant `ftp`"),
-        (git.replace("path", "file"), "unknown field `file`"),
-    ];
-    for (settings, why) in wrong {
-        let refused = mount(&settings).unwrap_err();
-        assert!(refused.contains(why), "{refused}");
-    }
-    assert_eq!(named, "mount \"a/b\" is not a folder's name");
     assert_eq!(
         refused("worker = \"files\"", "worker = \"web\""),
         "agent researcher uses worker web, which is not defined"
@@ -322,8 +304,8 @@ fn a_name_that_is_not_defined_is_refused() {
         "llm claude's x-api-key header is {env = NAME} or {file = PATH}"
     );
     assert_eq!(
-        refused("{ file = \"files.key\" }", "{}"),
-        "mcp files's bearer_token is {env = NAME} or {file = PATH}"
+        refused("{ file = \"docs.key\" }", "{}"),
+        "mcp docs's bearer_token is {env = NAME} or {file = PATH}"
     );
     assert_eq!(
         refused(
@@ -334,7 +316,7 @@ fn a_name_that_is_not_defined_is_refused() {
     );
     assert_eq!(
         refused("\"X-MCP-Readonly\"", "\"Authorization\""),
-        "mcp files's Authorization header is sent with its key"
+        "mcp docs's Authorization header is sent with its key"
     );
     assert_eq!(
         refused("effort = \"medium\"", "system = \"You help.\""),
@@ -431,7 +413,7 @@ async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs
         read_file.headers.0,
         sent(&[("X-API-Key", "e1"), ("X-Region", "west-7")])
     );
-    let files = manifest.mcp("local", "files").await.unwrap().unwrap();
+    let files = manifest.mcp("local", "docs").await.unwrap().unwrap();
     assert_eq!(
         files.headers.0,
         sent(&[("X-MCP-Readonly", "true"), ("authorization", "Bearer k1")])
@@ -502,11 +484,11 @@ async fn a_secret_that_cant_be_read_makes_a_model_block_or_server_unusable_and_s
     let claude = manifest.llm("local", "claude").await.err().unwrap();
     assert_eq!(claude, "the llm claude needs CLAUDE_KEY set");
 
-    std::fs::remove_file(dir.path().join("files.key")).unwrap();
+    std::fs::remove_file(dir.path().join("docs.key")).unwrap();
     let manifest = config.manifest(env).unwrap();
-    let files = manifest.mcp("local", "files").await.err().unwrap();
-    let path = dir.path().join("files.key");
-    let unread = format!("the mcp server files can't read {}: ", path.display());
+    let files = manifest.mcp("local", "docs").await.err().unwrap();
+    let path = dir.path().join("docs.key");
+    let unread = format!("the mcp server docs can't read {}: ", path.display());
     assert!(files.starts_with(&unread), "{files}");
 
     std::fs::write(dir.path().join("executor.key"), "\n").unwrap();
@@ -522,6 +504,42 @@ async fn a_secret_that_cant_be_read_makes_a_model_block_or_server_unusable_and_s
     assert_eq!(stopped, "the worker files needs WORKER_KEY set");
 }
 
+#[tokio::test]
+async fn a_volume_is_a_url_with_a_ref_and_its_key_is_only_sent() {
+    let (dir, _) = example();
+    let file = dir.path().join("subs.toml");
+    let volume = |settings: &str| {
+        let text = EXAMPLE.replace("mcp = [\"docs\"]", "mcp = [\"docs\"]\nvolumes = [\"shop\"]");
+        std::fs::write(&file, text + "\n[volume.shop]\n" + settings).unwrap();
+        Config::read(&file)
+    };
+    let url = "url = \"https://api.github.com/repos/acme/shop/tarball/{ref}\"\n";
+    let keyed = "description = \"The shop.\"\nbearer_token = { env = \"SHOP_KEY\" }\n";
+    let config = volume(&format!("{url}{keyed}")).unwrap();
+    let env = |name: &str| (name != "SHOP_KEY").then(|| "key".to_owned());
+    let unset = config.manifest(env).unwrap();
+    let unset = unset.volume("local", "shop").await.err().unwrap();
+    assert_eq!(unset, "the volume shop needs SHOP_KEY set");
+    let manifest = config.manifest(|_| Some("v1".into())).unwrap();
+    let shop = manifest.volume("local", "shop").await.unwrap().unwrap();
+    assert_eq!(shop.description.as_deref(), Some("The shop."));
+    let key = [("authorization".to_owned(), "Bearer v1".to_owned())];
+    assert_eq!(shop.headers.0, key.into());
+    assert!(!format!("{shop:?}").contains("v1"));
+
+    let refused = |settings: &str| format!("{:#}", volume(settings).err().unwrap());
+    let wrong = [
+        (keyed.to_owned(), "missing field `url`"),
+        (url.replace("{ref}", "main"), "{ref}"),
+        (url.replace("https", "ftp"), "http"),
+        (format!("{url}path = \"shop\"\n"), "unknown field `path`"),
+    ];
+    for (settings, why) in wrong {
+        let refused = refused(&settings);
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
 #[test]
 fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refused() {
     let remote = |table: &str| {
@@ -529,7 +547,7 @@ fn a_remote_executor_of_a_built_in_kind_or_a_remote_worker_named_default_is_refu
         Config::parse(&text).err().unwrap().to_string()
     };
 
-    for kind in ["model", "mcp", "files", "decide", "timer", "branch"] {
+    for kind in ["model", "mcp", "decide", "timer", "branch"] {
         let built_in = format!("executor {kind} is built in, so it can't be remote");
         assert_eq!(remote(&format!("executor.{kind}")), built_in);
     }

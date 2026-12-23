@@ -108,8 +108,7 @@ A config's `tools` are `{name, description, input_schema, kind, server?}`.
 | Kind | Body |
 | --- | --- |
 | `model` | `{cache_key?}` |
-| `mcp` | `{server, name, arguments, tool_call_id}`, or `{server, method: "tools/list"}` |
-| `files` | `{name, arguments, tool_call_id}`, opened and closed by the worker at once |
+| `mcp` | `{server, name, arguments, tool_call_id?}`, or `{server, method: "tools/list"}` |
 | `branch` | A subagent's request: `{content, depth, agent?, config?, tool_call_id?, background?}` |
 | Your kind | `{name, arguments, tool_call_id}` |
 

@@ -1,9 +1,9 @@
+use serde_json::{Value, json};
 use substructure_files::Entry;
 use substructure_host::Blobs;
 
 use crate::blob::{essence, stored};
 use crate::error::say;
-use crate::space::Space;
 use crate::{Config, Message, Part, Role, prompts};
 
 /// A file in a message, and its bytes as stored.
@@ -29,35 +29,41 @@ impl File<'_> {
     }
 }
 
-/// `message` with each of its files, kept in `tenant`'s `blobs`, added to
-/// `space`: a user's to `config`'s `attachments_dir`, and any other's to its
-/// `results_dir`, by its name, or else as `called`. Each is followed by the
-/// text that says where it is; one `config` does not show is kept, not
-/// shown, and that text says what it is. A result's text that `config`
-/// does not send whole is kept the same way, as `called.txt`. Refused if
-/// a file is not stored.
+/// `message` as the model gets it once its files, kept in `tenant`'s
+/// `blobs`, are saved at `at`, and what to save, as `file_save` takes it: a
+/// user's in `config`'s `attachments_dir`, and any other's in its
+/// `results_dir`, each by its name, or else as `called`. Each is followed
+/// by the text that says where it is; one `config` does not show is kept,
+/// not shown, and that text says what it is. A result's text that `config`
+/// does not send whole is kept the same way, as `called.txt`. A file
+/// already not shown is the person's, and stays as it is. Refused if a file
+/// is not stored.
 pub async fn attach(
     (blobs, tenant): (&dyn Blobs, &str),
-    space: &mut Space,
     message: Message,
     config: &Config,
     called: &str,
-) -> Result<Message, String> {
+    at: &str,
+) -> Result<(Message, Vec<Value>), String> {
     let users = message.role == Role::User && message.call_id.is_none();
     let (dir, limit) = match users {
         true => (&config.attachments_dir, config.attachment_limit()),
         false => (&config.results_dir, config.result_limit()),
     };
-    let mut add = async |bytes: Vec<u8>, mime: &str, name: &str| {
-        let entry = Entry::file(name, &bytes, Some(mime.to_owned()));
-        let path = space.add(dir, name, bytes, mime).await.map_err(say)?;
-        Ok::<_, String>((path, entry))
+    let mut files = Files {
+        dir,
+        names: Vec::new(),
+        saved: Vec::new(),
     };
     let mut content = Vec::with_capacity(message.content.len());
     for part in message.content {
         match part {
             Part::Blob {
-                hash, mime, name, ..
+                hash,
+                mime,
+                name,
+                shown: true,
+                ..
             } => {
                 let bytes = stored(blobs, tenant, &hash).await?;
                 let file = File {
@@ -68,11 +74,8 @@ pub async fn attach(
                 };
                 let shown = config.shows(&file, limit);
                 let named = file_name(name.as_deref(), &mime, called);
-                let (path, entry) = add(bytes, &mime, &named).await?;
-                let note = match shown {
-                    true => prompts::attached(&path),
-                    false => prompts::not_shown(&path, &entry),
-                };
+                let entry = Entry::file(&named, &bytes, Some(mime.clone()));
+                let path = files.save(&named, &hash, &mime);
                 content.push(Part::Blob {
                     size: entry.size,
                     shown,
@@ -80,9 +83,17 @@ pub async fn attach(
                     mime,
                     name,
                 });
-                content.push(Part::text(note));
+                content.push(Part::text(match shown {
+                    true => prompts::attached(&path, at),
+                    false => prompts::not_shown(&path, &entry, at),
+                }));
             }
-            Part::Text { text, blob, .. } if !users && (!text.is_empty() || blob.is_some()) => {
+            Part::Text {
+                text,
+                blob,
+                shown: true,
+                ..
+            } if !users && (!text.is_empty() || blob.is_some()) => {
                 let bytes = match &blob {
                     Some(hash) => stored(blobs, tenant, hash).await?,
                     None => text.clone().into_bytes(),
@@ -100,21 +111,58 @@ pub async fn attach(
                     });
                     continue;
                 }
-                let hash = substructure_files::hash(&bytes);
                 let named = format!("{}.txt", safe(called));
-                let (path, entry) = add(bytes, "text/plain", &named).await?;
+                let mime = "text/plain";
+                let entry = Entry::file(&named, &bytes, Some(mime.to_owned()));
+                let hash = match blob {
+                    Some(hash) => hash,
+                    None => blobs.put(tenant, bytes).await.map_err(say)?.hash,
+                };
+                let path = files.save(&named, &hash, mime);
                 content.push(Part::Text {
                     text: String::new(),
                     blob: Some(hash),
                     size,
                     shown: false,
                 });
-                content.push(Part::text(prompts::not_shown(&path, &entry)));
+                content.push(Part::text(prompts::not_shown(&path, &entry, at)));
             }
             part => content.push(part),
         }
     }
-    Ok(Message { content, ..message })
+    Ok((Message { content, ..message }, files.saved))
+}
+
+/// The files of one message to save in `dir`.
+struct Files<'a> {
+    dir: &'a str,
+    names: Vec<String>,
+    saved: Vec<Value>,
+}
+
+impl Files<'_> {
+    /// Adds a file, as `name` or, if one before has it, as `name-2`. Its
+    /// path.
+    fn save(&mut self, name: &str, blob: &str, mime: &str) -> String {
+        let (stem, extension) = match name.rfind('.').filter(|at| *at > 0) {
+            Some(at) => name.split_at(at),
+            None => (name, ""),
+        };
+        let mut free = name.to_owned();
+        let mut n = 2;
+        while self.names.contains(&free) {
+            free = format!("{stem}-{n}{extension}");
+            n += 1;
+        }
+        let path = match self.dir.trim_matches('/') {
+            "" => free.clone(),
+            dir => format!("{dir}/{free}"),
+        };
+        self.names.push(free);
+        self.saved
+            .push(json!({ "path": path, "blob": blob, "mime": mime }));
+        path
+    }
 }
 
 /// A file's name in a directory: its own, but its directories, or else

@@ -12,8 +12,8 @@ use axum::response::Redirect;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, FILES, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Mount,
-    Part, Profile, Provider, RemoteExecutor, RemoteWorker, Role, Secret, Worker,
+    Agent, Catalog, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Profile,
+    Provider, RemoteExecutor, RemoteWorker, Role, Secret, Volume, Worker,
 };
 use substructure_host::{Blob, Executor, Host, Owner, Run, Update, Updates};
 use support::host::*;
@@ -79,7 +79,7 @@ fn manifest(url: &str) -> Manifest {
 /// Agent `default` with the tools of the test MCP server, whose calls go to
 /// `tools`.
 async fn start(dir: &Path, url: &str, tools: impl Executor + 'static) -> Arc<Host> {
-    let manifest = on_mcp(url, &mcp::serve().await, &["files"]);
+    let manifest = on_mcp(url, &mcp::serve().await, &["disk"]);
     host(dir, Arc::new(manifest), Some(Arc::new(tools)))
 }
 
@@ -403,8 +403,8 @@ impl Catalog for Tenants {
         self.of(tenant)?.worker(tenant, name).await
     }
 
-    async fn mount(&self, tenant: &str, name: &str) -> Result<Option<Mount>, String> {
-        self.of(tenant)?.mount(tenant, name).await
+    async fn volume(&self, tenant: &str, name: &str) -> Result<Option<Volume>, String> {
+        self.of(tenant)?.volume(tenant, name).await
     }
 
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {
@@ -527,7 +527,7 @@ fn on_mcp(provider: &str, url: &str, names: &[&str]) -> Manifest {
 /// closed, the path it leaves, and the second request.
 async fn read_over_mcp(path: &str) -> ((Outcome, Option<Value>), Vec<Message>, Value) {
     let provider = serve(vec![asks_to_read(path), answer("Done.")]).await;
-    let manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
+    let manifest = on_mcp(&provider.url, &mcp::serve().await, &["disk"]);
     let dir = tempdir().unwrap();
     let host = host(dir.path(), Arc::new(manifest), None);
 
@@ -592,7 +592,7 @@ async fn an_mcp_result_is_kept_whole_and_the_worker_names_what_it_does_not_show(
         panic!("text: {:?}", result[7]);
     };
     assert_eq!(serde_json::from_str::<Value>(text).unwrap(), link);
-    let sent = &second["messages"][2]["content"][0]["content"];
+    let sent = &bare(&second["messages"][2]["content"][0]["content"]);
     let types: Vec<&str> = sent
         .as_array()
         .unwrap()
@@ -605,16 +605,25 @@ async fn an_mcp_result_is_kept_whole_and_the_worker_names_what_it_does_not_show(
             "text", "image", "text", "text", "document", "text", "text", "document", "text"
         ]
     );
-    assert_eq!(sent[2]["text"], "The file above is results/read.png.");
+    assert_eq!(
+        sent[2]["text"],
+        "The file above is results/read.png, at ref REF."
+    );
     let named = sent[3]["text"].as_str().unwrap();
     let read = "Read it with file_read.";
     assert_eq!(
         named,
-        format!("results/read (audio/mpeg, 3 bytes, 1 line) is not shown. {read}")
+        format!("results/read (audio/mpeg, 3 bytes, 1 line), at ref REF, is not shown. {read}")
     );
     assert_eq!(sent[4]["source"]["data"], "one\ntwo\n");
-    assert_eq!(sent[5]["text"], "The file above is results/notes.txt.");
-    assert_eq!(sent[8]["text"], "The file above is results/read.txt.");
+    assert_eq!(
+        sent[5]["text"],
+        "The file above is results/notes.txt, at ref REF."
+    );
+    assert_eq!(
+        sent[8]["text"],
+        "The file above is results/read.txt, at ref REF."
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -675,7 +684,7 @@ async fn two_servers_of_one_agent_may_not_offer_one_tool() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_whose_list_fails_is_left_out_of_the_request() {
     let provider = serve(vec![answer("Hi.")]).await;
-    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
+    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["disk"]);
     manifest
         .mcp
         .insert("down".into(), McpServer::new("http://127.0.0.1:1/mcp"));
@@ -717,8 +726,9 @@ async fn an_attached_image_is_sent_inline_and_kept_by_its_hash() {
     assert_eq!(image["type"], "image");
     let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="});
     assert_eq!(image["source"], source);
-    let first = json!(path(&host, SESSION).await[0].content);
-    let added = json!({"type": "text", "text": "The file above is attachments/cat.png."});
+    let first = bare(&json!(path(&host, SESSION).await[0].content));
+    let added =
+        json!({"type": "text", "text": "The file above is attachments/cat.png, at ref REF."});
     let mut kept = asked["content"].as_array().unwrap().clone();
     kept.push(added);
     assert_eq!(first, json!(kept));
@@ -765,7 +775,8 @@ async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
     assert_eq!(request["max_tokens"], 128_000);
     let tools = request["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "file_read"));
-    let content = request["messages"][0]["content"].as_array().unwrap();
+    let content = bare(&request["messages"][0]["content"]);
+    let content = content.as_array().unwrap();
     let said = content[1..].iter().map(|block| match &block["text"] {
         Value::Null => &block["type"],
         text => text,
@@ -774,27 +785,33 @@ async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
         said.cloned().collect::<Vec<_>>(),
         [
             json!("image"),
-            json!("The file above is attachments/shot.png."),
+            json!("The file above is attachments/shot.png, at ref REF."),
             json!("document"),
-            json!("The file above is attachments/short.txt."),
+            json!("The file above is attachments/short.txt, at ref REF."),
             json!(
-                "attachments/long.txt (text/plain, 54 bytes, 3 lines) is not shown. Read it with \
+                "attachments/long.txt (text/plain, 54 bytes, 3 lines), at ref REF, is not shown. Read it with \
                  file_read."
             ),
             json!("attachments/empty.txt is empty."),
-            json!("attachments/fake.png (image/png, 7 bytes) is not shown."),
-            json!("attachments/big.png (image/png, 108 bytes) is not shown."),
+            json!("attachments/fake.png (image/png, 7 bytes), at ref REF, is not shown."),
+            json!("attachments/big.png (image/png, 108 bytes), at ref REF, is not shown."),
             json!(
-                "attachments/spec.pdf (application/pdf, 8 bytes, 1 line) is not shown. Read it \
+                "attachments/spec.pdf (application/pdf, 8 bytes, 1 line), at ref REF, is not shown. Read it \
                  with file_read."
             ),
-            json!("attachments/song.mp3 (audio/mpeg, 4 bytes) is not shown."),
+            json!("attachments/song.mp3 (audio/mpeg, 4 bytes), at ref REF, is not shown."),
         ]
     );
 }
 
-/// A `file_read` of `arguments`, as the `index`th block.
-fn reads(index: usize, id: &str, arguments: Value) -> Vec<Value> {
+/// `value` with each snapshot's id as `REF`.
+fn bare(value: &Value) -> Value {
+    serde_json::from_str(&masked(&value.to_string())).unwrap()
+}
+
+/// A `file_read` of `arguments` at the last ref, as the `index`th block.
+fn reads(index: usize, id: &str, mut arguments: Value) -> Vec<Value> {
+    arguments["ref"] = json!("$REF");
     tool_use(index, id, "file_read", arguments)
 }
 
@@ -814,7 +831,7 @@ fn results(message: &Value) -> Vec<(String, Vec<Value>, Value)> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_big_text_attachment_is_added_to_the_files_and_read_with_file_read() {
+async fn a_big_text_attachment_is_saved_and_read_with_file_read() {
     let dir = tempdir().unwrap();
     let notes = attach(
         dir.path(),
@@ -853,40 +870,33 @@ async fn a_big_text_attachment_is_added_to_the_files_and_read_with_file_read() {
 
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let sent = provider.sent();
-    let named = "attachments/notes.txt (text/plain, 19 bytes, 4 lines) is not shown. Read it with \
+    let named = "attachments/notes.txt (text/plain, 19 bytes, 4 lines), at ref REF, is not shown. Read it with \
                  file_read.";
-    let content = &sent[0]["messages"][0]["content"];
+    let content = &bare(&sent[0]["messages"][0]["content"]);
     assert_eq!(content[1]["text"], named);
     assert_eq!(content[2]["type"], "image");
-    assert_eq!(content[3]["text"], "The file above is attachments/cat.png.");
+    assert_eq!(
+        content[3]["text"],
+        "The file above is attachments/cat.png, at ref REF."
+    );
     let first = json!(path(&host, SESSION).await[0]);
     assert_eq!(first["content"][1]["hash"], json!(notes_hash));
     assert_eq!(first["content"][1]["shown"], json!(false));
     assert_eq!(
         results(&sent[1]["messages"][2]),
         [
-            (
-                "t1".into(),
-                vec![json!(
-                    "two\nthree\n[Lines 2-3 of 4. Read on from start_line 4.]"
-                )],
-                Value::Null
-            ),
+            ("t1".into(), vec![json!("two\nthree\n")], Value::Null),
             (
                 "t2".into(),
                 vec![json!("end_line is before start_line")],
                 json!(true)
             ),
-            (
-                "t3".into(),
-                vec![json!("attachments/cat.png is image/png, not text")],
-                json!(true)
-            ),
+            ("t3".into(), vec![Value::Null], Value::Null),
         ]
     );
     let events = host.events(SESSION, 0, Position::MAX, None).await.unwrap();
     let reads = events.iter().filter(|event| match event {
-        Event::CallOpened { call, .. } => call.kind == FILES,
+        Event::CallOpened { body, .. } => body["name"] == "file_read",
         _ => false,
     });
     assert_eq!(reads.count(), 3, "each read is a call on the log");
@@ -947,7 +957,7 @@ async fn a_request_that_is_not_text_and_files_fails_and_the_branch_goes_on() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_big_tool_result_is_kept_added_to_the_files_and_read_with_file_read() {
+async fn a_big_tool_result_is_saved_and_read_with_file_read() {
     let big = mcp::big();
     let hash = Blob::new(big.as_bytes()).hash;
     let path = "results/read.txt";
@@ -960,7 +970,7 @@ async fn a_big_tool_result_is_kept_added_to_the_files_and_read_with_file_read() 
         reads(1, "t3", json!({"path": path})),
     ]);
     let provider = serve(vec![asks_to_read("big"), read, answer("Done.")]).await;
-    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
+    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["disk"]);
     manifest
         .agents
         .get_mut("default")
@@ -979,15 +989,12 @@ async fn a_big_tool_result_is_kept_added_to_the_files_and_read_with_file_read() 
     let longest = events.iter().map(|event| json!(event).to_string().len());
     assert!(longest.max().unwrap() < MAX_TEXT_PART as usize);
     let sent = provider.sent();
-    let named = &sent[1]["messages"][2]["content"][0]["content"];
-    let words = "results/read.txt (text/plain, 204800 bytes, 2048 lines) is not shown. Read it \
+    let named = &bare(&sent[1]["messages"][2]["content"][0]["content"]);
+    let words = "results/read.txt (text/plain, 204800 bytes, 2048 lines), at ref REF, is not shown. Read it \
                  with file_read.";
     assert_eq!(named, &json!([{"type": "text", "text": words}]));
     let lines: Vec<&str> = big.lines().collect();
-    let two = format!(
-        "{}\n[Lines 2-3 of 2048. Read on from start_line 4.]",
-        lines[1..3].join("\n")
-    );
+    let two = format!("{}\n", lines[1..3].join("\n"));
     let most = format!(
         "{}\n[Lines 1-40 of 2048. Read on from start_line 41.]",
         lines[..40].join("\n")
@@ -1006,7 +1013,7 @@ async fn model_calls_render_their_paths_config_and_share_the_cache() {
     let both = [reads_path(0, "t1", "a"), reads_path(1, "t2", "b")];
     let provider = serve(vec![asks(&both), answer("Both.")]).await;
     let names = (0..50).map(|n| format!("tool_{n:02}")).collect();
-    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["files"]);
+    let mut manifest = on_mcp(&provider.url, &mcp::serve().await, &["disk"]);
     let many = McpServer::new(&mcp::serve_tools(names).await);
     manifest.mcp.insert("many".into(), many);
     let agent = manifest.agents.get_mut("default").unwrap();
@@ -1029,7 +1036,7 @@ async fn model_calls_render_their_paths_config_and_share_the_cache() {
     assert!(bodies[0].to_string().len() < 1024, "{}", bodies[0]);
     assert_eq!(bodies[0]["cache_key"], SESSION);
     let config = config_of(&host, SESSION).await;
-    assert_eq!((config.system.len(), config.tools.len()), (20_000, 60));
+    assert_eq!((config.system.len(), config.tools.len()), (20_000, 62));
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);

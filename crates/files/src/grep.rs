@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use globset::{GlobBuilder, GlobMatcher};
@@ -123,68 +122,56 @@ impl Corpus {
     }
 
     pub fn grep(&self, grep: &Grep) -> Result<Found, Error> {
-        search(&[("", self)], grep)
-    }
-}
-
-/// What `grep` finds in each of `parts`, in order: the directory its files
-/// are in, `""` for the top, and the files.
-pub fn search(parts: &[(&str, &Corpus)], grep: &Grep) -> Result<Found, Error> {
-    let bad = |error: regex::Error| Error::BadPattern(error.to_string());
-    let regex = RegexBuilder::new(&grep.pattern)
-        .case_insensitive(grep.ignore_case)
-        .multi_line(true)
-        .dot_matches_new_line(grep.multiline)
-        .build()
-        .map_err(bad)?;
-    let glob = grep.glob.as_deref().map(Glob::new).transpose()?;
-    let under = clean(&grep.path)?;
-    let mut shown = Shown {
-        lines: Vec::new(),
-        left: grep.skip,
-        most: grep.most,
-    };
-    let mut any = under.is_empty();
-    let docs = parts
-        .iter()
-        .flat_map(|(dir, corpus)| corpus.docs.iter().map(move |doc| (*dir, doc)));
-    for (dir, doc) in docs {
-        let path = match dir {
-            "" => Cow::from(&doc.path),
-            dir => Cow::from(format!("{dir}/{}", doc.path)),
+        let bad = |error: regex::Error| Error::BadPattern(error.to_string());
+        let regex = RegexBuilder::new(&grep.pattern)
+            .case_insensitive(grep.ignore_case)
+            .multi_line(true)
+            .dot_matches_new_line(grep.multiline)
+            .build()
+            .map_err(bad)?;
+        let glob = grep.glob.as_deref().map(Glob::new).transpose()?;
+        let under = clean(&grep.path)?;
+        let mut shown = Shown {
+            lines: Vec::new(),
+            left: grep.skip,
+            most: grep.most,
         };
-        let Some(name) = below(&path, &under) else {
-            continue;
-        };
-        any = true;
-        if glob.as_ref().is_some_and(|glob| !glob.takes(name)) {
-            continue;
+        let mut any = under.is_empty();
+        for doc in &self.docs {
+            let path = &doc.path;
+            let Some(name) = below(path, &under) else {
+                continue;
+            };
+            any = true;
+            if glob.as_ref().is_some_and(|glob| !glob.takes(name)) {
+                continue;
+            }
+            let text = &*doc.text;
+            let mut matches = Matches::new(&regex, text, grep.multiline);
+            match grep.show {
+                Show::Files if matches.next().is_some() => shown.push(|| path.to_string()),
+                Show::Files => {}
+                Show::Counts => match matches.count() {
+                    0 => {}
+                    count => shown.push(|| format!("{path}:{count}")),
+                },
+                Show::Lines { before, after } => shown.context(path, text, matches, before, after),
+            }
+            if shown.full() {
+                shown.lines.truncate(grep.most);
+                return Ok(Found {
+                    lines: shown.lines,
+                    more: true,
+                });
+            }
         }
-        let text = &*doc.text;
-        let mut matches = Matches::new(&regex, text, grep.multiline);
-        match grep.show {
-            Show::Files if matches.next().is_some() => shown.push(|| path.to_string()),
-            Show::Files => {}
-            Show::Counts => match matches.count() {
-                0 => {}
-                count => shown.push(|| format!("{path}:{count}")),
-            },
-            Show::Lines { before, after } => shown.context(&path, text, matches, before, after),
-        }
-        if shown.full() {
-            shown.lines.truncate(grep.most);
-            return Ok(Found {
+        match any {
+            true => Ok(Found {
                 lines: shown.lines,
-                more: true,
-            });
+                more: false,
+            }),
+            false => Err(Error::NoText(under)),
         }
-    }
-    match any {
-        true => Ok(Found {
-            lines: shown.lines,
-            more: false,
-        }),
-        false => Err(Error::NoText(under)),
     }
 }
 

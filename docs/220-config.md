@@ -76,22 +76,17 @@ URL that is not HTTP refuses the file, and subs does not start.
 
 See [MCP servers](./40-mcp.md) and [Sign-ins](./45-sign-ins.md).
 
-## `[mount.NAME]`
+## `[volume.NAME]`
 
-Files from outside, which agents read as the folder `NAME/`. See
-[Mounts](./90-files.md#mounts).
-
-| Key | Default | What it is |
-| --- | --- | --- |
-| `type` | required | Where they are from. `git` is the one type so far. |
-| `description` | none | What the model is told it is. |
-
-With `type = "git"`:
+Files from outside, which agents use as volume `NAME`. See
+[Volumes](./90-files.md#volumes-from-outside).
 
 | Key | Default | What it is |
 | --- | --- | --- |
-| `path` | required | A git repository on the same machine, from `subs.toml`. |
-| `commit` | `"HEAD"` | The commit read, or the branch or tag. |
+| `url` | required | Where to get its files: a gzipped tarball's URL, with `{ref}` where a branch, tag or commit goes. |
+| `description` | none | What the model is told it has. |
+| `bearer_token` | none | Sent as `Authorization: Bearer`. |
+| `http_headers` | none | Headers for every request. |
 
 ## `[agent.NAME]`
 
@@ -106,17 +101,16 @@ A preset: config defaults, read when a request names it.
 | `max_tokens` | the model's most | The most it writes in one answer. |
 | `cache_ttl` | the provider's | The prompt cache's lifetime: `"5m"`, `"1h"`. |
 | `mcp` | `[]` | MCP servers whose tools it has. |
-| `mounts` | `[]` | Mounts it reads, each as a folder. |
+| `volumes` | `[]` | Volumes from outside it can use. |
 | `defer` | `false` | Send no MCP tools; offer [tool search](./65-deferred-tools.md). |
 | `codemode` | `false` | `true`, or its limits: the model gets one tool, `run_code`. See [Code mode](./67-code-mode.md). |
 | `subagents` | `[]` | `{ name, description, agent?, config? }`. See [Subagents](./80-subagents.md). |
 | `worker` | `"default"` | The worker that decides. |
 | `max_attachment_in_context` | a tenth of the context | The largest text file of a user's sent whole, in bytes. |
 | `max_result_in_context` | a tenth of the context | The largest tool result sent whole, and the most one `file_read` reads, in bytes. |
-| `attachments_dir` | `"attachments"` | Where a user's files are added to the session's files. |
-| `results_dir` | `"results"` | Where a tool's files and long results are added. |
+| `attachments_dir` | `"attachments"` | Where a user's files are saved in the session's volume. |
+| `results_dir` | `"results"` | Where a tool's files and long results are saved. |
 | `send_files` | `false` | The model can send a file to the person, with `file_send`. See [Files](./90-files.md#sending-a-file). |
-| `files` | none | The root of the session's files. The worker sets it. |
 | `max_depth` | `2` | How deep subagents nest. |
 | `compact_at` | `0.8` | The share of the context that starts [compaction](./85-compaction.md). `0` never. |
 | `compaction` | none | A config patch for the summary, such as a cheaper model. |
@@ -135,8 +129,7 @@ A [remote worker](./50-workers.md). `default` is built in and can't be defined.
 ## `[executor.KIND]`
 
 A [remote executor](./60-tools.md) for tool calls of kind `KIND`. The built-in
-kinds, `model`, `mcp`, `files`, `decide`, `timer` and `branch`, can't be
-defined.
+kinds, `model`, `mcp`, `decide`, `timer` and `branch`, can't be defined.
 
 | Key | Default | What it is |
 | --- | --- | --- |

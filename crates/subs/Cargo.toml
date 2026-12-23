@@ -20,7 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
 substructure-agent = { path = "../agent" }
-substructure-workspaces = { path = "../workspaces" }
+substructure-volumes = { path = "../volumes" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 toml = "0.8"
 tracing = "0.1"

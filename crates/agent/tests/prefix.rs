@@ -15,7 +15,9 @@ use support::host::{
     thinking, tool_use, turn_in,
 };
 use support::provider::{Answer, serve};
-use support::{Changing, assert_extends, call, config, llm, manifest, mcp, parse, sse, tools};
+use support::{
+    Changing, assert_extends, call, config, llm, manifest, mcp, parse, sse, system_of, tools,
+};
 use tempfile::tempdir;
 
 const OPUS: &str = "claude-opus-5-5";
@@ -95,8 +97,8 @@ async fn a_preset_changed_in_the_catalog_reaches_a_path_that_names_it_and_new_se
     assert_eq!(sent[1]["tools"], sent[0]["tools"]);
     let requests = provider.requests.lock().unwrap();
     assert_extends(&requests[1], &requests[0]);
-    assert_eq!(sent[0]["system"][0]["text"], "First.");
-    assert_eq!(sent[3]["system"][0]["text"], "Second.");
+    assert!(system_of(&sent[0]).starts_with("First."));
+    assert!(system_of(&sent[3]).starts_with("Second."));
     let asked = sent
         .iter()
         .map(|sent| (&sent["model"], &sent["output_config"]["effort"]));
@@ -143,7 +145,7 @@ async fn a_config_change_replaces_only_the_fields_it_names() {
     assert_eq!(sent[1]["system"], sent[0]["system"]);
     assert_eq!(tools(&sent[1]), tools(&sent[0]));
     assert_eq!(thoughts(&sent[1]), ["T1"]);
-    assert_eq!(sent[2]["system"][0]["text"], "Mine.");
+    assert!(system_of(&sent[2]).starts_with("Mine."));
     assert_eq!(sent[2]["output_config"]["effort"], "low");
     assert_eq!(tools(&sent[2]), tools(&sent[0]));
     assert_eq!(thoughts(&sent[2]), Vec::<&str>::new());
@@ -296,7 +298,7 @@ async fn a_copy_of_the_caller_keeps_its_config_and_reasoning() {
     delegate(&host, &mut updates).await;
 
     let sent = provider.sent();
-    assert_eq!(sent[2]["system"][0]["text"], "You work.");
+    assert!(system_of(&sent[2]).starts_with("You work.\n"));
     assert_eq!(thoughts(&sent[2]), ["T1"]);
     let max_tokens: Vec<&Value> = sent.iter().map(|sent| &sent["max_tokens"]).collect();
     assert_eq!(max_tokens, [1000, 1000, 1000, 1000]);

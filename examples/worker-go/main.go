@@ -27,9 +27,12 @@ var getTime = object{
 	"kind": "get_time",
 }
 
-// Tools the person is not asked about: the worker's own file reads. A
-// background subagent answers no tool call, so it is not asked about either.
-var unasked = map[string]bool{"files": true, "interrupt": true}
+// Calls the person is not asked about: questions, and those to the built-in
+// file tools. A background subagent answers no tool call, so it is not asked
+// about either.
+func unasked(kind string, body object) bool {
+	return kind == "interrupt" || body["server"] == "files"
+}
 
 type decision struct {
 	Decision      struct{ Branch, Current string }
@@ -82,7 +85,7 @@ func decide(asked decision) object {
 			continue
 		}
 		kind, _ := action["kind"].(string)
-		if action["type"] == "call" && body["tool_call_id"] != nil && !unasked[kind] {
+		if action["type"] == "call" && body["tool_call_id"] != nil && !unasked(kind, body) {
 			ask := object{}
 			for key, value := range action {
 				ask[key] = value

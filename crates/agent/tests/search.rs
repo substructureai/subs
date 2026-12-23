@@ -222,7 +222,7 @@ async fn call_tool_runs_only_a_deferred_tool_with_an_object() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
+async fn a_search_result_is_shown_whole_whatever_the_limit_on_results() {
     let provider = serve(vec![
         gpt_asks("t1", TOOL_SEARCH, json!({"query": "alpha"})),
         gpt_answer("Done."),
@@ -245,10 +245,10 @@ async fn a_search_result_is_named_not_shown_when_it_is_too_big() {
 
     let path = path(&host, SESSION).await;
     let found = path.iter().find(|m| m.role == Role::Tool).unwrap();
-    assert!(matches!(found.content[0], Part::Text { shown: false, .. }));
-    let named = "is not shown. Read it with file_read.";
-    let says = |part: &Part| matches!(part, Part::Text { text, .. } if text.contains(named));
-    assert!(says(&found.content[1]), "{found:?}");
+    let [Part::Text { text, .. }] = &found.content[..] else {
+        panic!("one text: {found:?}")
+    };
+    assert!(text.contains("Does alpha."), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

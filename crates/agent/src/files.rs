@@ -1,382 +1,311 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use serde_json::{Value, json};
-use substructure_files::{
-    Entry, Error as FileError, Found, Grep, Show, as_text, clean, replace, slice,
+use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use rmcp::model::{
+    Annotations, CallToolResult, ContentBlock, EmbeddedResource, JsonObject, ResourceContents, Role,
 };
-use substructure_host::Blobs;
-use substructure_workspaces::{Error, Version};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::json;
+use substructure::Time;
+use substructure_host::{Blobs, Owner, Run};
+use substructure_volumes::{Caller, Can, Change, Connect, Error, MAIN, Metadata, Reach, Volumes};
+use substructure_volumes_mcp::{
+    self as shared, ABOUT, Asked, BYTES, Failed, Host, LINES, Opened, answered, saved, tool,
+};
 
+use crate::blob::stored;
 use crate::error::say;
-use crate::{Part, Tool, prompts};
+use crate::source::Sources;
+use crate::{Catalog, Config, Tool, fold, mcp_tools, nodes, prompts};
 
-/// The kind of the file tools' calls, which the worker answers itself.
+/// The MCP server of files, which runs in this process.
 pub const FILES: &str = "files";
 
-pub const FILE_LIST: &str = "file_list";
-pub const FILE_READ: &str = "file_read";
-pub const GREP: &str = "Grep";
-pub const FILE_WRITE: &str = "file_write";
-pub const FILE_EDIT: &str = "file_edit";
-pub const FILE_COPY: &str = "file_copy";
-pub const FILE_DELETE: &str = "file_delete";
-pub const FILE_HISTORY: &str = "file_history";
+/// Its tool that sends a file to the person.
 pub const FILE_SEND: &str = "file_send";
 
-/// The most entries one `file_list` lists.
-const LISTED: usize = 1000;
+/// Its tool that keeps a message's files, which no model is offered.
+pub const FILE_SAVE: &str = "file_save";
 
-/// The most lines one `file_read` of the model's reads.
-const LINES: u64 = 2000;
+/// The most bytes of text a script's call is answered with.
+const SCRIPT_BYTES: u64 = 1 << 20;
 
-/// The most bytes one `file_read` of a script's reads.
-const SCRIPT_READ: u64 = 1 << 20;
+/// What each snapshot is marked with: the session, the branch and the call
+/// that made it.
+const SESSION: &str = "subs.session";
+const BRANCH: &str = "subs.branch";
+const CALL: &str = "subs.call";
 
-/// The most versions one `file_history` lists.
-const VERSIONS: usize = 50;
+/// The metadata that says which volume of the catalog a volume is.
+const VOLUME: &str = "subs.volume";
 
-/// Files the file tools work on. A `version` is one before now.
-#[allow(async_fn_in_trait)]
-pub trait Shelf {
-    /// What is in directory `path`, or with `glob`, each file below it
-    /// that matches, by its path below it.
-    async fn list(
-        &self,
-        path: &str,
-        glob: Option<&str>,
-        version: Option<u64>,
-    ) -> Result<Vec<(String, Entry)>, Error>;
+/// How long a connection lasts, and how long before its end another is
+/// made, in ms.
+const LASTS: u64 = 24 * 60 * 60 * 1000;
+const RENEWED: u64 = 60 * 60 * 1000;
 
-    async fn read(&self, path: &str, version: Option<u64>) -> Result<(Entry, Vec<u8>), Error>;
-
-    async fn grep(&self, grep: Grep, version: Option<u64>) -> Result<Found, Error>;
-
-    /// The versions that changed `path`, latest first, at most `most`.
-    async fn history(&self, path: &str, most: usize) -> Result<Vec<Version>, Error>;
-
-    /// Writes what `make` makes of file `path`, if there is one, in its
-    /// place. `make` is run again if the file changes first. The file,
-    /// and what else `make` made.
-    async fn update<T: Send>(
-        &mut self,
-        path: &str,
-        make: impl Fn(Option<&(Entry, Vec<u8>)>) -> Result<(Vec<u8>, T), Error> + Send + Sync,
-    ) -> Result<(Entry, T), Error>;
-
-    /// Copies the file or directory `from`, as it was at `version`, or is,
-    /// to `to`, in place of what is there.
-    async fn copy(&mut self, from: &str, version: Option<u64>, to: &str) -> Result<(), Error>;
-
-    /// Deletes a file or directory. The last version it is in, if any.
-    async fn delete(&mut self, path: &str) -> Result<Option<u64>, Error>;
-}
-
-/// Where a file that is sent is kept: a tenant's blobs.
+/// Files with history: each session's own, its owner's, and the volumes of
+/// the catalog, each tenant's. The one part of the agent that knows where
+/// they are.
 #[derive(Clone)]
-pub struct Outbox {
-    pub blobs: Arc<dyn Blobs>,
-    pub tenant: String,
+pub struct Files {
+    all: Volumes,
+    catalog: Arc<dyn Catalog>,
+    blobs: Arc<dyn Blobs>,
+    sources: Sources,
+    /// Each owner's connection, and when it ends.
+    agents: Arc<Mutex<HashMap<String, (Caller, u64)>>>,
 }
 
-/// The tools on a path's files, with one to send them if `send`.
-pub fn file_tools(send: bool) -> Vec<Tool> {
-    let path = |about: &str| json!({"type": "string", "description": about});
-    let line = |about: &str| json!({"type": "integer", "minimum": 1, "description": about});
-    let text = |about: &str| json!({"type": "string", "description": about});
-    let tool = |name, about, properties: Value, required: &[&str]| {
-        let schema = json!({"type": "object", "properties": properties, "required": required});
-        Tool::new(name, about, schema, FILES)
-    };
-    let version = |about: &str| json!({"type": "integer", "minimum": 0, "description": about});
-    let mut tools = vec![
-        tool(
-            FILE_LIST,
-            prompts::FILE_LIST,
-            json!({
-                "path": path(prompts::FILE_LIST_PATH),
-                "glob": text(prompts::FILE_LIST_GLOB),
-                "version": version(prompts::FILE_VERSION),
-            }),
-            &[],
-        ),
-        tool(
-            FILE_READ,
-            prompts::FILE_READ,
-            json!({
-                "path": path(prompts::FILE_PATH),
-                "start_line": line(prompts::START_LINE),
-                "end_line": line(prompts::END_LINE),
-                "version": version(prompts::FILE_VERSION),
-            }),
-            &["path"],
-        ),
-        tool(
-            GREP,
-            prompts::GREP,
-            json!({
-                "pattern": text(prompts::GREP_PATTERN),
-                "path": path(prompts::GREP_PATH),
-                "glob": text(prompts::GREP_GLOB),
-                "output_mode": {
-                    "type": "string",
-                    "enum": ["content", "files_with_matches", "count"],
-                    "description": prompts::GREP_OUTPUT,
-                },
-                "-B": version("Lines to show before each match."),
-                "-A": version("Lines to show after each match."),
-                "-C": version("Lines to show before and after each match."),
-                "-i": {"type": "boolean", "description": "Ignore case."},
-                "multiline": {"type": "boolean", "description": prompts::GREP_MULTILINE},
-                "head_limit": version(prompts::GREP_LIMIT),
-                "offset": version("How many lines of output to leave out first."),
-                "version": version(prompts::FILE_VERSION),
-            }),
-            &["pattern"],
-        ),
-        tool(
-            FILE_WRITE,
-            prompts::FILE_WRITE,
-            json!({"path": path(prompts::FILE_PATH), "text": text(prompts::FILE_WRITE_TEXT)}),
-            &["path", "text"],
-        ),
-        tool(
-            FILE_EDIT,
-            prompts::FILE_EDIT,
-            json!({
-                "path": path(prompts::FILE_PATH),
-                "old_text": text(prompts::OLD_TEXT),
-                "new_text": text(prompts::NEW_TEXT),
-                "replace_all": {"type": "boolean", "description": prompts::REPLACE_ALL},
-            }),
-            &["path", "old_text", "new_text"],
-        ),
-        tool(
-            FILE_COPY,
-            prompts::FILE_COPY,
-            json!({
-                "from": path(prompts::FILE_COPY_FROM),
-                "to": path(prompts::FILE_COPY_TO),
-                "version": version(prompts::FILE_VERSION),
-            }),
-            &["from"],
-        ),
-        tool(
-            FILE_DELETE,
-            prompts::FILE_DELETE,
-            json!({"path": path(prompts::FILE_DELETE_PATH)}),
-            &["path"],
-        ),
-        tool(
-            FILE_HISTORY,
-            prompts::FILE_HISTORY,
-            json!({"path": path(prompts::FILE_HISTORY_PATH)}),
-            &[],
-        ),
-    ];
+/// The files one call works on.
+struct Session<'a> {
+    files: &'a Files,
+    run: &'a Run,
+    config: Option<Config>,
+}
+
+/// The tools a model is offered, with one to send files if `send`.
+pub fn tools(send: bool) -> Result<Vec<Tool>, String> {
+    let mut tools = shared::tools::<Session>();
     if send {
-        let schema = json!({"path": path(prompts::FILE_PATH)});
-        tools.push(tool(FILE_SEND, prompts::FILE_SEND, schema, &["path"]));
+        tools.push(tool::<Session, Send>());
     }
-    tools
+    mcp_tools(FILES, &json!({ "tools": tools }))
 }
 
-/// How much one `file_read` reads, and who for.
-#[derive(Clone, Copy)]
-pub enum Reads {
-    /// The model: at most 2000 lines and this many bytes, and a note
-    /// saying which lines when not all.
-    Model(Option<u64>),
-    /// A script: up to 1 MB, and refused past it.
-    Script,
+/// What a model is told of the tools, and of `volumes`, each with what it
+/// has.
+pub fn about(volumes: &[(String, Option<String>)]) -> String {
+    prompts::files(ABOUT, volumes)
 }
 
-/// What a file tool answered: its text, and what the log keeps of it.
-pub struct Answer {
-    pub text: String,
-    pub logged: Vec<Part>,
-}
+impl Files {
+    pub fn new(
+        all: Volumes,
+        catalog: Arc<dyn Catalog>,
+        blobs: Arc<dyn Blobs>,
+    ) -> Result<Self, reqwest::Error> {
+        Ok(Self {
+            all,
+            catalog,
+            blobs,
+            sources: Sources::new()?,
+            agents: Arc::default(),
+        })
+    }
 
-/// What file tool `name` answers `arguments` with, on the files of
-/// `shelf`. A file sent is kept in `outbox`, and the log says so.
-pub async fn answer(
-    shelf: &mut impl Shelf,
-    outbox: &Outbox,
-    name: &str,
-    arguments: &Value,
-    reads: Reads,
-) -> Result<Answer, String> {
-    let text = |key: &str| arguments[key].as_str();
-    let path = text("path").unwrap_or_default();
-    let said = |text: String| Answer {
-        logged: vec![Part::text(&text)],
-        text,
-    };
-    let version = arguments["version"].as_u64();
-    match name {
-        FILE_LIST => {
-            let listed = shelf.list(path, text("glob"), version).await;
-            let listed = listed.map_err(|error| failed(path, error))?;
-            Ok(said(listing(path, &listed)))
-        }
-        FILE_READ => {
-            let read = shelf.read(path, version).await;
-            let (entry, bytes) = read.map_err(|e| failed(path, e))?;
-            let text = as_text(&bytes).ok_or_else(|| prompts::not_text(path, &entry))?;
-            let line = |key: &str| arguments[key].as_u64();
-            let (max_lines, max_bytes) = match reads {
-                Reads::Model(bytes) => (Some(LINES), bytes),
-                Reads::Script => (None, None),
-            };
-            let from = line("start_line").unwrap_or(1);
-            let read = slice(text, from, line("end_line"), max_lines, max_bytes);
-            let read = read.map_err(|error| failed(path, error.into()))?;
-            let logged = prompts::read(path, read.from, read.to, read.total);
-            let logged = vec![Part::text(logged)];
-            let text = match reads {
-                Reads::Script if read.text.len() as u64 > SCRIPT_READ => {
-                    return Err(prompts::too_much_for_script(path, SCRIPT_READ));
-                }
-                Reads::Script => read.text.to_owned(),
-                Reads::Model(_) if read.total == 0 => prompts::EMPTY_FILE.to_owned(),
-                Reads::Model(_) if read.is_whole() => read.text.to_owned(),
-                Reads::Model(_) => {
-                    let note = prompts::lines_read(read.from, read.to, read.total);
-                    format!("{}\n{note}", read.text.trim_end_matches('\n'))
-                }
-            };
-            Ok(Answer { text, logged })
-        }
-        GREP => {
-            let number = |key: &str| arguments[key].as_u64();
-            let around = number("-C").unwrap_or(0);
-            let grep = Grep {
-                pattern: text("pattern").unwrap_or_default().to_owned(),
-                path: path.to_owned(),
-                glob: text("glob").map(str::to_owned),
-                ignore_case: arguments["-i"] == true,
-                multiline: arguments["multiline"] == true,
-                show: match text("output_mode") {
-                    Some("files_with_matches") => Show::Files,
-                    Some("count") => Show::Counts,
-                    _ => Show::Lines {
-                        before: number("-B").unwrap_or(around),
-                        after: number("-A").unwrap_or(around),
-                    },
-                },
-                skip: number("offset").unwrap_or(0) as usize,
-                most: Grep::most(number("head_limit").map(|limit| limit as usize)),
-            };
-            let found = shelf.grep(grep.clone(), version).await;
-            let found = found.map_err(|error| failed(path, error))?;
-            let bytes = match reads {
-                Reads::Model(bytes) => bytes.unwrap_or(SCRIPT_READ),
-                Reads::Script => SCRIPT_READ,
-            };
-            let text = found.said(&grep, bytes as usize);
-            let logged = prompts::searched(&grep.pattern, found.lines.len());
-            Ok(Answer {
-                text,
-                logged: vec![Part::text(logged)],
-            })
-        }
-        FILE_WRITE => {
-            let text = text("text").ok_or(prompts::NO_TEXT)?;
-            let write = |_: Option<&_>| Ok((text.as_bytes().to_vec(), ()));
-            let written = shelf.update(path, write).await;
-            let (entry, ()) = written.map_err(|error| failed(path, error))?;
-            Ok(said(prompts::wrote(&entry.described(path))))
-        }
-        FILE_EDIT => {
-            let (Some(old), Some(new)) = (text("old_text"), text("new_text")) else {
-                return Err(prompts::NO_TEXT.into());
-            };
-            let all = arguments["replace_all"] == true;
-            let edit = |there: Option<&(Entry, Vec<u8>)>| {
-                let (entry, bytes) = there.ok_or_else(|| FileError::NotFound(path.to_owned()))?;
-                let Some(text) = as_text(bytes) else {
-                    return Ok((bytes.clone(), Err(prompts::not_text(path, entry))));
-                };
-                let (edited, n) = replace(text, old, new, all)?;
-                Ok((edited.into_bytes(), Ok(n)))
-            };
-            let edited = shelf.update(path, edit).await;
-            let (entry, n) = edited.map_err(|error| failed(path, error))?;
-            Ok(said(prompts::edited(&entry.described(path), n?)))
-        }
-        FILE_COPY => {
-            let from = text("from").unwrap_or_default();
-            let to = text("to").unwrap_or(from);
-            let same = clean(from).ok() == clean(to).ok();
-            if same && version.is_none() {
-                return Err(prompts::COPY_WHERE.into());
-            }
-            let copied = shelf.copy(from, version, to).await;
-            copied.map_err(|error| failed(from, error))?;
-            Ok(said(prompts::copied(from, version, to)))
-        }
-        FILE_DELETE => {
-            let deleted = shelf.delete(path).await;
-            let kept = deleted.map_err(|error| failed(path, error))?;
-            Ok(said(prompts::deleted(path, kept)))
-        }
-        FILE_HISTORY => {
-            let versions = shelf.history(path, VERSIONS + 1).await;
-            let versions = versions.map_err(|error| failed(path, error))?;
-            let more = versions.len() > VERSIONS;
-            let lines: Vec<String> = versions
-                .iter()
-                .take(VERSIONS)
-                .map(Version::to_string)
-                .collect();
-            Ok(said(prompts::history(&lines, more)))
-        }
-        FILE_SEND => {
-            let (entry, bytes) = shelf
-                .read(path, version)
+    /// What tool `name` answers `arguments` with, for the call of `run`,
+    /// which reaches the volumes of the config it was made with.
+    pub async fn call(
+        &self,
+        run: &Run,
+        name: &str,
+        arguments: JsonObject,
+    ) -> Result<CallToolResult, String> {
+        let session = &Session {
+            files: self,
+            run,
+            config: fold(&nodes(run, run.call.from.as_ref()).await?)?,
+        };
+        Ok(match name {
+            FILE_SEND => answered::<_, Send>(session, arguments).await,
+            FILE_SAVE => answered::<_, Save>(session, arguments).await,
+            name => shared::call(session, name, arguments)
                 .await
-                .map_err(|e| failed(path, e))?;
-            let blob = outbox.blobs.put(&outbox.tenant, bytes).await.map_err(say)?;
-            let text = prompts::sent(&entry.described(path));
-            let binary = || match entry.is_text() {
-                true => "text/plain".to_owned(),
-                false => "application/octet-stream".to_owned(),
-            };
-            let file = Part::Blob {
-                hash: blob.hash,
-                size: blob.size,
-                mime: entry.mime.clone().unwrap_or_else(binary),
-                name: Some(entry.name),
-                shown: false,
-            };
-            Ok(Answer {
-                logged: vec![Part::text(&text), file],
-                text,
-            })
+                .ok_or_else(|| prompts::no_tool(name))?,
+        })
+    }
+
+    /// The volume of the catalog named `name`, as an agent that edits it.
+    async fn volume(
+        &self,
+        tenant: &str,
+        name: &str,
+        refs: &[&str],
+    ) -> Result<(Caller, String), String> {
+        let settings = self.catalog.volume(tenant, name).await?;
+        let settings = settings.ok_or_else(|| format!("no volume is named {name}"))?;
+        let owner = keeper(tenant);
+        let person = self.all.person(&owner).await.map_err(say)?;
+        let person = Caller::Person(person);
+        let mark = Metadata::from([(VOLUME, name)]);
+        let volume = self.all.find_or_create(&person, name, mark).await;
+        let volume = volume.map_err(say)?.id;
+        for at in refs {
+            let updated = self
+                .sources
+                .update(&self.all, &person, &volume, &settings, at);
+            let updated = updated.await;
+            updated.map_err(|why| format!("{name} can't be read at {at:?}: {why}"))?;
         }
-        name => Err(prompts::no_tool(name)),
+        let agent = self.agent(owner, Can::Edit).await.map_err(say)?;
+        Ok((agent, volume))
+    }
+
+    /// An agent that `can` do what the person named `name` can.
+    async fn agent(&self, name: String, can: Can) -> Result<Caller, Error> {
+        let now = Time::now().0;
+        let known = {
+            let agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+            agents.get(&name).cloned()
+        };
+        if let Some((agent, _)) = known.filter(|(_, ends)| *ends > now + RENEWED) {
+            return Ok(agent);
+        }
+        let person = self.all.person(&name).await?;
+        let ends = now + LASTS;
+        let connect = Connect {
+            name: "subs".into(),
+            acts_as: person.clone(),
+            person: None,
+            can,
+            reach: Reach::Everything,
+            expires: Some(ends),
+        };
+        let made = self.all.connect(&Caller::Person(person), connect).await?;
+        let agent = Caller::Agent(made.connection);
+        let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        agents.insert(name, (agent.clone(), ends));
+        Ok(agent)
     }
 }
 
-/// What `file_list` answers: a line for each of `listed`, below `path`.
-pub fn listing(path: &str, listed: &[(String, Entry)]) -> String {
-    let under = |name: &str| match path.trim_matches('/') {
-        "" | "." => name.to_owned(),
-        dir => format!("{dir}/{name}"),
-    };
-    let lines: Vec<String> = listed
-        .iter()
-        .take(LISTED)
-        .map(|(name, entry)| entry.described(&under(name)))
-        .collect();
-    prompts::listed(&lines, listed.len())
+/// The name volumes know `owner` by, no other's.
+pub fn person(owner: &Owner) -> String {
+    json!(["subs", owner.tenant, owner.id]).to_string()
 }
 
-/// What the model is told of `error` on `path`.
-pub fn failed(path: &str, error: Error) -> String {
-    match error {
-        Error::Files(FileError::NoMatch) => prompts::no_match(path),
-        Error::Files(FileError::Matches(n)) => prompts::matches(path, n),
-        Error::Files(FileError::Backwards(..)) => prompts::BACKWARDS.into(),
-        error => error.to_string(),
+/// The name volumes know the owner of `tenant`'s own by, no session's
+/// owner's.
+fn keeper(tenant: &str) -> String {
+    json!(["subs.volumes", tenant]).to_string()
+}
+
+#[async_trait]
+impl Host for Session<'_> {
+    async fn open(&self, name: Option<&str>, refs: &[&str]) -> Result<Opened, String> {
+        let Session { files, run, config } = self;
+        let (caller, volume) = match name {
+            None => {
+                let agent = files.agent(person(&run.owner), Can::Manage).await;
+                let agent = agent.map_err(say)?;
+                let mark = Metadata::from([(SESSION, &*run.session)]);
+                let own = files.all.find_or_create(&agent, &run.session, mark).await;
+                (agent, own.map_err(say)?.id)
+            }
+            Some(name) => {
+                let volumes = config.as_ref().map(|config| &config.volumes[..]);
+                let volumes = volumes.unwrap_or_default();
+                if !volumes.iter().any(|volume| volume == name) {
+                    return Err(prompts::no_volume(name, volumes));
+                }
+                files.volume(&run.owner.tenant, name, refs).await?
+            }
+        };
+        let script = config.as_ref().is_some_and(|it| it.codemode.is_some());
+        let limit = config.as_ref().and_then(Config::result_limit);
+        let (lines, bytes) = match script {
+            true => (None, SCRIPT_BYTES),
+            false => (Some(LINES), limit.unwrap_or(BYTES).min(BYTES)),
+        };
+        Ok(Opened {
+            all: files.all.clone(),
+            caller,
+            volume,
+            metadata: Metadata::from([
+                (SESSION, &*run.session),
+                (BRANCH, &*run.call.branch.0),
+                (CALL, &*run.call.id.0),
+            ]),
+            lines,
+            bytes,
+        })
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Send {
+    /// The volume the file is in. Your own files if left out.
+    volume: Option<String>,
+    /// The snapshot or branch to send it from: after an edit, the ref its result gave.
+    r#ref: String,
+    /// The file's path, such as reports/june.csv.
+    path: String,
+}
+
+impl Asked<Session<'_>> for Send {
+    const NAME: &str = FILE_SEND;
+    const ABOUT: &str = "Send a file to the person, attached to the conversation. They can't \
+        open your files themselves.";
+    const READS: bool = true;
+
+    fn on(&self) -> (Option<&str>, Vec<&str>) {
+        let volume = self.volume.as_deref().filter(|name| !name.is_empty());
+        (volume, vec![&self.r#ref])
+    }
+
+    async fn answer(self, _: &Session<'_>, on: &Opened) -> Result<Vec<ContentBlock>, Failed> {
+        let (at, path) = (&self.r#ref, &self.path);
+        let read = on.all.read(&on.caller, &on.volume, at, path).await?;
+        let (entry, bytes) = (read.entry, read.bytes);
+        let mime = entry.mime.clone().unwrap_or_else(|| {
+            let mime = match entry.is_text() {
+                true => "text/plain",
+                false => "application/octet-stream",
+            };
+            mime.to_owned()
+        });
+        let file = ResourceContents::blob(STANDARD.encode(bytes), &entry.name);
+        let theirs = Annotations::default().with_audience(vec![Role::User]);
+        let file = EmbeddedResource::new(file.with_mime_type(mime)).with_annotations(theirs);
+        Ok(vec![
+            ContentBlock::text(format!("Sent {}.", entry.described(path))),
+            ContentBlock::Resource(file),
+        ])
+    }
+}
+
+/// Files to keep, each a blob of the tenant's, in a snapshot of their own.
+#[derive(Deserialize, JsonSchema)]
+struct Save {
+    files: Vec<Kept>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Kept {
+    path: String,
+    blob: String,
+    mime: String,
+}
+
+impl Asked<Session<'_>> for Save {
+    const NAME: &str = FILE_SAVE;
+    const ABOUT: &str = "Keep files.";
+    const READS: bool = false;
+
+    fn on(&self) -> (Option<&str>, Vec<&str>) {
+        (None, vec![MAIN])
+    }
+
+    async fn answer(self, host: &Session<'_>, on: &Opened) -> Result<Vec<ContentBlock>, Failed> {
+        let (blobs, tenant) = (&*host.files.blobs, &host.run.owner.tenant);
+        let mut changes = Vec::with_capacity(self.files.len());
+        for Kept { path, blob, mime } in self.files {
+            changes.push(Change::Write {
+                path,
+                bytes: stored(blobs, tenant, &blob).await?,
+                mime: Some(mime),
+            });
+        }
+        let metadata = on.metadata.clone();
+        let changed = on
+            .all
+            .change(&on.caller, &on.volume, MAIN, changes, metadata);
+        let said = saved(&None, &changed.await?).to_string();
+        Ok(vec![ContentBlock::text(said)])
     }
 }

@@ -9,10 +9,10 @@ use substructure::{
     Action, BRANCH, Branch, Call, Commit, DECIDE, Event, Node, NodeId, Outcome, Store, Time,
 };
 use substructure_agent::{
-    Actions, Config, Connections, MCP, MODEL, Manifest, Message, ModelCall, Part, Provider, Spaces,
-    Subagent, Toolbox, Turn, Worker, file_tools, subagent_tool,
+    Actions, Config, Connections, MCP, MODEL, Manifest, Message, ModelCall, Part, Provider,
+    Subagent, Toolbox, Turn, Worker, subagent_tool,
 };
-use support::host::{SESSION, blobs, host, owner, workspaces};
+use support::host::{SESSION, blobs, host, owner};
 use support::*;
 use tempfile::tempdir;
 
@@ -23,12 +23,8 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let dir = tempdir().unwrap();
     let catalog = Arc::new(Manifest::default());
-    let connections = Arc::new(Connections::new(catalog, 1 << 20, None).unwrap());
-    let worker = Worker(Toolbox::new(
-        blobs(dir.path()),
-        Spaces::new(workspaces(dir.path()), Arc::new(Manifest::default())),
-        connections,
-    ));
+    let connections = Arc::new(Connections::new(catalog.clone(), 1 << 20, None).unwrap());
+    let worker = Worker(Toolbox::new(catalog, blobs(dir.path()), connections));
     let host = host(dir.path(), Arc::new(Manifest::default()));
     blobs(dir.path())
         .put(&owner().tenant, PNG.to_vec())
@@ -80,9 +76,6 @@ fn chained<'a>(events: impl Iterator<Item = &'a Event>) -> Vec<Event> {
 /// The path's config, with a subagent `helper`.
 fn offered() -> Config {
     let mut config = config(Provider::Anthropic);
-    for tool in file_tools(false) {
-        config.offer(tool, false).unwrap();
-    }
     let helper = Subagent {
         name: "helper".into(),
         description: "Helps.".into(),
@@ -152,7 +145,7 @@ fn appends(actions: &[Action]) -> Vec<Message> {
 }
 
 fn read(id: &str, path: &str) -> Value {
-    json!({"name": "read", "arguments": {"path": path}, "tool_call_id": id, "server": "files"})
+    json!({"name": "read", "arguments": {"path": path}, "tool_call_id": id, "server": "disk"})
 }
 
 /// A turn whose model asked for tools `t1` and `t2`, made as `c1` and `c2`

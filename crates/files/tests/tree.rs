@@ -91,54 +91,39 @@ async fn paths_that_are_not_there_or_wrong_are_refused() {
 }
 
 #[tokio::test]
-async fn add_picks_a_free_name_and_keeps_the_same_file_once() {
+async fn the_changed_files_of_two_trees_are_those_that_differ() {
     let files = Files::new(Memory::default());
-    let (root, path) = files
-        .add(None, "attachments", "orders.csv", b"1".to_vec(), None)
-        .await
-        .unwrap();
-    assert_eq!(path, "attachments/orders.csv");
-    let (same, path) = files
-        .add(
-            Some(&root),
-            "attachments",
-            "orders.csv",
-            b"1".to_vec(),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        (same.as_str(), path.as_str()),
-        (root.as_str(), "attachments/orders.csv")
-    );
-    let (root, path) = files
-        .add(
-            Some(&root),
-            "attachments",
-            "orders.csv",
-            b"2".to_vec(),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(path, "attachments/orders-2.csv");
-    let (_, path) = files
-        .add(
-            Some(&root),
-            "attachments",
-            "orders.csv",
-            b"3".to_vec(),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(path, "attachments/orders-3.csv");
-    let (_, path) = files
-        .add(None, "", ".env", b"3".to_vec(), None)
-        .await
-        .unwrap();
-    assert_eq!(path, ".env");
+    let tree = async |list: &[(&str, &str)]| {
+        let list = list
+            .iter()
+            .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()));
+        files.build(list.collect()).await.unwrap()
+    };
+    let from = tree(&[("a/same", "1"), ("a/x", "1"), ("b", "1"), ("gone/c", "1")]).await;
+    let to = tree(&[("a/same", "1"), ("a/x", "2"), ("b/in", "1"), ("new", "1")]).await;
+    let changed = async |from: &Option<String>, to: &Option<String>| {
+        let changed = files.changed(from.as_deref(), to.as_deref()).await.unwrap();
+        let said = changed.iter().map(|file| {
+            let said = (file.from.is_some(), file.to.is_some());
+            (file.path.clone(), said)
+        });
+        said.collect::<Vec<_>>()
+    };
+    let named = |list: &[(&str, (bool, bool))]| {
+        list.iter()
+            .map(|(path, said)| (path.to_string(), *said))
+            .collect::<Vec<_>>()
+    };
+    let wanted = [
+        ("a/x", (true, true)),
+        ("b", (true, false)),
+        ("b/in", (false, true)),
+        ("gone/c", (true, false)),
+        ("new", (false, true)),
+    ];
+    assert_eq!(changed(&from, &to).await, named(&wanted));
+    assert_eq!(changed(&from, &from).await, []);
+    assert_eq!(changed(&None, &to).await.len(), 4);
 }
 
 #[tokio::test]

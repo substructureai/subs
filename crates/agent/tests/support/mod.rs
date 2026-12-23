@@ -14,8 +14,8 @@ use axum::Router;
 use serde_json::{Value, json};
 use substructure_agent::{
     Agent, Catalog, Config, Contents, Delta, Error, FILES, Llm, MCP, Manifest, McpServer, Message,
-    ModelCall, Mount, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role,
-    Secret, Target, Tool, render,
+    ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
+    Target, Tool, Volume, render,
 };
 use substructure_host::Blob;
 use tokio::net::TcpListener;
@@ -91,8 +91,8 @@ impl Catalog for Changing {
         self.now().worker(tenant, name).await
     }
 
-    async fn mount(&self, tenant: &str, name: &str) -> Result<Option<Mount>, String> {
-        self.now().mount(tenant, name).await
+    async fn volume(&self, tenant: &str, name: &str) -> Result<Option<Volume>, String> {
+        self.now().volume(tenant, name).await
     }
 
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {
@@ -165,6 +165,17 @@ pub fn last_said(request: &Value) -> &str {
         .unwrap()
 }
 
+/// The system text a request to Anthropic has.
+pub fn system_of(request: &Value) -> String {
+    request["system"][0]["text"].as_str().unwrap().to_owned()
+}
+
+/// `text` with each snapshot's id as `REF`.
+pub fn masked(text: &str) -> String {
+    let refs = provider::refs(text).into_iter();
+    refs.fold(text.to_owned(), |text, id| text.replace(&id, "REF"))
+}
+
 /// A model block at `url`, with a key.
 pub fn llm(provider: Provider, url: &str) -> Llm {
     Llm {
@@ -206,10 +217,9 @@ pub fn config(provider: Provider) -> Config {
         max_tokens: (provider == Provider::Anthropic).then_some(64_000),
         cache_ttl: None,
         limits: Profile::default(),
-        workspace: None,
         attachments_dir: "attachments".into(),
         results_dir: "results".into(),
-        mounts: Vec::new(),
+        volumes: Vec::new(),
         send_files: false,
         max_attachment_in_context: None,
         max_result_in_context: None,
@@ -228,7 +238,7 @@ pub fn config(provider: Provider) -> Config {
 fn tool(name: &str) -> Tool {
     let schema = json!({"type": "object", "properties": {"path": {"type": "string"}}});
     Tool {
-        server: Some("files".into()),
+        server: Some("disk".into()),
         ..Tool::new(name, format!("{name} a path"), schema, MCP)
     }
 }
@@ -367,17 +377,21 @@ pub fn all_tools(request: &Value) -> Vec<&str> {
 
 /// The names of `tools`, but the file tools.
 pub fn named(tools: &[Tool]) -> Vec<&str> {
-    let tools = tools.iter().filter(|tool| tool.kind != FILES);
+    let tools = tools
+        .iter()
+        .filter(|tool| tool.server.as_deref() != Some(FILES));
     tools.map(|tool| tool.name.as_str()).collect()
 }
 
-pub const FILE_TOOLS: [&str; 8] = [
+pub const FILE_TOOLS: [&str; 10] = [
     "Grep",
     "file_copy",
     "file_delete",
+    "file_diff",
     "file_edit",
     "file_history",
     "file_list",
+    "file_merge",
     "file_read",
     "file_write",
 ];

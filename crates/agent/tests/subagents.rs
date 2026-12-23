@@ -11,7 +11,7 @@ use substructure_agent::{Agent, MODEL, Message, Subagent};
 use substructure_host::{Host, Update};
 use support::host::*;
 use support::provider::{Answer, serve};
-use support::{LEAD, RESEARCHER, assert_extends, manifest, sse, tools};
+use support::{LEAD, RESEARCHER, assert_extends, manifest, sse, system_of, tools};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -78,7 +78,7 @@ async fn a_lead_gets_a_fresh_researchers_answer_as_the_tool_result() {
         Or leave agent out, and a copy of you that knows this conversation does it.";
     assert_eq!(description, listed);
     assert_eq!(sent[1]["model"], RESEARCHER);
-    assert_eq!(sent[1]["system"][0]["text"], "You research.");
+    assert!(system_of(&sent[1]).starts_with("You research."));
     let task = &sent[1]["messages"];
     assert_eq!(task.as_array().unwrap().len(), 1);
     assert_eq!(task[0]["content"][0]["text"], "Find sources on caching.");
@@ -248,8 +248,6 @@ async fn a_copy_at_max_depth_keeps_its_callers_tools() {
         panic!("one update: {updates:?}")
     };
     assert_eq!(update["config"]["depth"], 1);
-    let shared = &update["config"]["workspace"];
-    assert_eq!(*shared, json!(config_of(&host, SESSION).await.workspace));
 }
 
 #[tokio::test(flavor = "multi_thread")]

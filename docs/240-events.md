@@ -35,7 +35,7 @@ Every call event carries the whole call:
 
 | Field | What it is |
 | --- | --- |
-| `kind` | What runs it: `model`, `mcp`, `files`, `branch`, `decide`, `interrupt`, `client`, or yours. |
+| `kind` | What runs it: `model`, `mcp`, `branch`, `decide`, `interrupt`, `client`, or yours. |
 | `branch` | The branch it works on. A `branch` call is a request to this branch. |
 | `maker` | The branch that made it, or `null` from outside. |
 | `parent` | The request it runs under. Closing the parent cancels it. |

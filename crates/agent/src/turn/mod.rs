@@ -184,6 +184,23 @@ impl Turn {
         &self.id
     }
 
+    /// The first call to close that answers each of `unanswered`. A model
+    /// may give one tool call id twice, so only calls that closed after its
+    /// last answer do.
+    pub fn answers(&self) -> Vec<&Closed> {
+        let mut open: Vec<&str> = self.unanswered.iter().map(String::as_str).collect();
+        let asked = self.finished.iter();
+        let asked = asked.rev().take_while(|closed| closed.call.kind != MODEL);
+        let since = self.finished.len() - asked.count();
+        let answers = self.finished[since..].iter().filter(|closed| {
+            let at = closed
+                .answers()
+                .and_then(|id| open.iter().position(|open| *open == id));
+            at.map(|at| open.remove(at)).is_some()
+        });
+        answers.collect()
+    }
+
     fn under(&self, call: &Call) -> bool {
         call.parent.as_ref() == Some(&self.id) && call.kind != DECIDE
     }

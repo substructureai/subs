@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::code::{CodeMode, codemode};
 use crate::profile;
 use crate::units::{duration, strict};
-use crate::{Mount, Profile, Provider, Subagent};
+use crate::{Profile, Provider, Subagent};
 
 /// Where a tenant's settings are looked up by name, when they are used.
 #[async_trait]
@@ -23,7 +23,7 @@ pub trait Catalog: Send + Sync {
     /// The profile of `model` on model block `llm`.
     async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String>;
     async fn worker(&self, tenant: &str, name: &str) -> Result<Option<RemoteWorker>, String>;
-    async fn mount(&self, tenant: &str, name: &str) -> Result<Option<Mount>, String>;
+    async fn volume(&self, tenant: &str, name: &str) -> Result<Option<Volume>, String>;
     /// The remote executor of calls of `kind`.
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String>;
 }
@@ -55,7 +55,7 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub results_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mounts: Option<Vec<String>>,
+    pub volumes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_files: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,6 +246,42 @@ fn mcp_timeout() -> Duration {
     Duration::from_secs(10)
 }
 
+/// Files a tenant's agents share, `[volume.NAME]`, copied from a URL.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Volume {
+    /// Where a gzipped tarball of its files is, with `{ref}` where a
+    /// branch, tag or commit goes, such as
+    /// `https://api.github.com/repos/OWNER/REPO/tarball/{ref}`.
+    pub url: String,
+    /// What a model is told it has.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Where its token is read from, sent as `authorization: Bearer TOKEN`.
+    #[serde(default)]
+    pub bearer_token: Option<SecretSource>,
+    #[serde(default)]
+    pub http_headers: BTreeMap<String, HttpHeader>,
+    /// What goes with every request, as read from `bearer_token` and
+    /// `http_headers`. Never read with the settings; whoever holds them
+    /// sets it.
+    #[serde(skip)]
+    pub headers: Headers,
+}
+
+impl Volume {
+    /// The files at `url`, with nothing else set.
+    pub fn new(url: &str) -> Self {
+        Self {
+            url: url.into(),
+            description: None,
+            bearer_token: None,
+            http_headers: BTreeMap::new(),
+            headers: Headers::default(),
+        }
+    }
+}
+
 /// A worker in another service, asked over HTTP.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -353,11 +389,11 @@ pub struct Manifest {
     pub llms: HashMap<String, Llm>,
     pub mcp: HashMap<String, McpServer>,
     pub workers: HashMap<String, RemoteWorker>,
-    pub mounts: HashMap<String, Mount>,
+    pub volumes: HashMap<String, Volume>,
     /// Remote executors, by the kind of call they run.
     pub executors: HashMap<String, RemoteExecutor>,
-    /// Why each model block or MCP server whose secret can't be read can't
-    /// be used, by `llm.NAME` or `mcp.NAME`.
+    /// Why each model block, MCP server or volume whose secret can't be
+    /// read can't be used, by `llm.NAME`, `mcp.NAME` or `volume.NAME`.
     pub unusable: HashMap<String, String>,
 }
 
@@ -397,8 +433,11 @@ impl Catalog for Manifest {
         Ok(self.workers.get(name).cloned())
     }
 
-    async fn mount(&self, _: &str, name: &str) -> Result<Option<Mount>, String> {
-        Ok(self.mounts.get(name).cloned())
+    async fn volume(&self, _: &str, name: &str) -> Result<Option<Volume>, String> {
+        if let Some(why) = self.unusable.get(&format!("volume.{name}")) {
+            return Err(why.clone());
+        }
+        Ok(self.volumes.get(name).cloned())
     }
 
     async fn executor(&self, _: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {

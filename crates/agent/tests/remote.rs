@@ -25,7 +25,7 @@ use substructure_agent::{
 use substructure_host::{Executor, Run, Update};
 use support::host::*;
 use support::provider::serve;
-use support::{Changing, assert_extends, listen, model};
+use support::{Changing, assert_extends, listen, masked, model, system_of};
 use tempfile::tempdir;
 use tokio::net::TcpListener;
 
@@ -65,7 +65,7 @@ impl Remote {
 /// A config patch, with `read_file` for the file tools in its tools.
 fn with_read_file(mut patch: Value) -> Value {
     let mut tools: Vec<Tool> = serde_json::from_value(patch["tools"].take()).unwrap();
-    tools.retain(|tool| tool.kind != FILES);
+    tools.retain(|tool| tool.server.as_deref() != Some(FILES));
     tools.push(read_file());
     tools.sort_by(|a, b| a.name.cmp(&b.name));
     patch["tools"] = json!(tools);
@@ -519,8 +519,8 @@ async fn a_remote_worker_on_the_default_names_big_files_and_reads_them_on_a_remo
         format!("<file id=\"{hash}\" name=\"notes.txt\"/> Too long to show. Use read_file.");
     assert_eq!(content.len(), 3);
     assert_eq!(content[1]["text"], named);
-    let added = "The file above is attachments/notes.txt.";
-    assert_eq!(content[2]["text"], added);
+    let added = "The file above is attachments/notes.txt, at ref REF.";
+    assert_eq!(masked(content[2]["text"].as_str().unwrap()), added);
     let result = &sent[1]["messages"][2]["content"][0];
     assert_eq!(result["content"][0]["text"], "line 00002\nline 00003");
     for asked in remote.asked() {
@@ -1097,7 +1097,7 @@ async fn a_remote_worker_on_the_default_keeps_its_own_state() {
     send(&host, SESSION, "again", json!("Hi.")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
 
-    assert_eq!(provider.sent()[0]["system"][0]["text"], "Changed system.");
+    assert!(system_of(&provider.sent()[0]).starts_with("Changed system."));
     let asked = asked.lock().unwrap();
     assert_eq!(asked[1]["branch"]["state"]["mine"], 1);
 }

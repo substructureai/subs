@@ -15,7 +15,7 @@ use support::provider::serve;
 use support::{LEAD, manifest, mcp};
 use tempfile::tempdir;
 
-/// The default worker, but each MCP tool call it makes is first an
+/// The default worker, but each MCP call it makes for the model is first an
 /// interrupt that asks about it, and is made once that closes `ok`.
 struct Asks(Worker, Mutex<HashMap<CallId, NewCall>>);
 
@@ -34,7 +34,7 @@ impl Asks {
         for action in &mut actions.list {
             if let Action::Call(call) = action
                 && call.kind == MCP
-                && call.body.get("method").is_none()
+                && call.body.get("tool_call_id").is_some()
             {
                 let asked = CallId(format!("ask-{}", call.id.0));
                 held.insert(asked.clone(), call.clone());
@@ -62,10 +62,10 @@ async fn an_interrupt_that_closes_ok_answers_nothing_and_one_that_fails_refuses_
     .await;
     let dir = tempdir().unwrap();
     let agent = Agent {
-        mcp: Some(vec!["files".into()]),
+        mcp: Some(vec!["disk".into()]),
         ..support::agent(LEAD)
     };
-    let files = vec![("files", McpServer::new(&mcp::serve().await))];
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
     let catalog = Arc::new(manifest(&provider.url, vec![("default", agent)], files));
     let worker = |toolbox| Arc::new(Asks(Worker(toolbox), Mutex::default())) as Arc<dyn Executor>;
     let host = host_with(dir.path(), catalog, worker, vec![]);

@@ -26,9 +26,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use grep::{Corpus, Doc, Found, Grep, Show, search};
+pub use grep::{Corpus, Doc, Found, Grep, Show};
 pub use text::{Slice, as_text, count_lines, replace, slice};
-pub use tree::{Files, Memory, clean, entries, glob};
+pub use tree::{Difference, Files, Memory, clean, entries, glob};
 
 /// Where blobs are kept, by their [`hash`].
 #[async_trait]

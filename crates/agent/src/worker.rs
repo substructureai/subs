@@ -5,12 +5,12 @@ use substructure::{BRANCH, Command, Outcome};
 use substructure_host::{Executor, Run};
 
 use crate::error::say;
+use crate::files::{self, FILES};
 use crate::mcp::mcp_tools;
-use crate::space::At;
 use crate::{
-    Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Part, Role, SUMMARISE, TOOLS_LIST,
-    Tool, Toolbox, Turn, call_tool, command, compacted, file_tools, fold, path, prompts,
-    subagent_tool, tool_search, unanswered, user,
+    Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Role, SUMMARISE, TOOLS_LIST, Tool,
+    Toolbox, Turn, call_tool, command, compacted, fold, path, prompts, subagent_tool, tool_search,
+    unanswered, user,
 };
 
 /// Why a request on a path with no config fails.
@@ -26,7 +26,7 @@ const TOOLED: [&str; 9] = [
     "limits",
     "subagents",
     "max_depth",
-    "mounts",
+    "volumes",
     "send_files",
 ];
 
@@ -36,8 +36,8 @@ const TOOLED: [&str; 9] = [
 /// tools of each of the config's MCP servers with `mcp` calls, all at
 /// once, and then also appends an update of `tools`, `deferred` and
 /// `servers` from them. Then it is a turn if it has a message, and
-/// otherwise finishes with the patch. A request whose `depth` or
-/// `workspace` the path's config has not, a subagent's, appends it. Nothing else changes a path's
+/// otherwise finishes with the patch. A request whose `depth` the path's
+/// config has not, a subagent's, appends it. Nothing else changes a path's
 /// config, so a catalog edit or an MCP server's new tools reach a path only
 /// when asked. It keeps no branch state: all it decides from is on the
 /// path.
@@ -71,8 +71,8 @@ impl Worker {
     }
 
     /// The config the turn's request runs with: the path's, or before its
-    /// model is first asked, the path's with the request's `config`,
-    /// `depth` and `workspace` over it, appended as a patch. A request whose `config` names
+    /// model is first asked, the path's with the request's `config` and
+    /// `depth` over it, appended as a patch. A request whose `config` names
     /// a field the tools are made from, or whose path has the tools of a
     /// server that needs a sign-in exactly when the owner can't use it,
     /// first lists each of its MCP servers' tools that the owner's
@@ -121,12 +121,6 @@ impl Worker {
             patch.insert("depth".into(), json!(depth));
             config = patched(&patch)?;
         }
-        let workspace = request.get("workspace").map(Option::<At>::deserialize);
-        let workspace = workspace.transpose().map_err(say)?.flatten();
-        if let Some(at) = workspace.filter(|at| config.workspace.as_ref() != Some(at)) {
-            patch.insert("workspace".into(), json!(at));
-            config = patched(&patch)?;
-        }
         config.check()?;
         let given = request.get("config").and_then(Value::as_object);
         let tooled = given.is_some_and(|given| TOOLED.iter().any(|key| given.contains_key(*key)));
@@ -169,8 +163,8 @@ impl Worker {
         }
         let update = match listing {
             true => {
-                let mounts = self.0.mounts(run, &config).await?;
-                Some(update(&config, &listed, &mounts)?)
+                let volumes = self.0.volumes(run, &config).await?;
+                Some(update(&config, &listed, &volumes)?)
             }
             false => None,
         };
@@ -191,15 +185,15 @@ impl Worker {
     /// and whenever the request is left idle, waits for a background
     /// subagent if the path ends with an answer, or else finishes with an
     /// answer that has no tool calls, or else asks the model again. A
-    /// request first answers the tool calls an earlier one left open. Each
-    /// message's files are added to the path's, as [`Toolbox::add`] says.
+    /// request first answers the tool calls an earlier one left open. A
+    /// message with files to save waits for them, as [`Toolbox::settle`]
+    /// says, and until the request's own is ready nothing is appended.
     ///
     /// It compacts the branch instead of asking the model when
     /// [`Config::compacts`] says so of the path, and when a call fails as
     /// too long, or else the request fails. Then it starts the branch
-    /// again from `config`, whole, with the files as they are, the summary,
-    /// a listing of the files, and the path's last message if it is a
-    /// user's.
+    /// again from `config`, whole, the summary, and the path's last message
+    /// if it is a user's.
     pub async fn turn(
         &self,
         run: &Run,
@@ -213,75 +207,88 @@ impl Worker {
         let call = &ModelCall {
             cache_key: Some(run.session.clone()),
         };
-        let tenant = &run.owner.tenant;
         let toolbox = &self.0;
-        let space = &mut toolbox.files(run, actions, config).await?;
         if !turn.model_asked() && !turn.compacted() {
+            let mut saving = Actions::new(turn);
+            let message = match user(request) {
+                Ok(Some(message)) => {
+                    let key = (&*turn.id().0, "attachment");
+                    let settled = toolbox.settle(run, turn, &mut saving, config, message, key);
+                    let Some(message) = settled.await? else {
+                        *actions = saving;
+                        return Ok(());
+                    };
+                    Some(message)
+                }
+                Ok(None) => None,
+                Err(reason) => {
+                    actions.fail(reason);
+                    None
+                }
+            };
             for id in &turn.unanswered {
                 actions.append(&Message::failed(id, prompts::REQUEST_ENDED))?;
             }
-            match user(request) {
-                Ok(Some(message)) => {
-                    toolbox
-                        .add(tenant, actions, config, space, message, "attachment")
-                        .await?
+            if let Some(message) = message {
+                actions.append(&message)?;
+            }
+        }
+        for closed in turn.answers() {
+            let Some(result) = closed.tool_result() else {
+                continue;
+            };
+            let settled = match closed.body["server"].as_str() {
+                // Its files are saved already.
+                Some(FILES) => Some(result),
+                _ => {
+                    let key = (&*closed.call.id.0, called(closed));
+                    let settled = toolbox.settle(run, turn, actions, config, result, key);
+                    settled.await?
                 }
-                Ok(None) => {}
-                Err(reason) => actions.fail(reason),
+            };
+            if let Some(result) = settled {
+                actions.append(&result)?;
             }
         }
         for closed in &turn.closed {
-            match (closed.answer(), closed.summary(), closed.tool_result()) {
-                (Some(Ok(answer)), ..) => {
-                    toolbox
-                        .follow(tenant, actions, &answer, config, space)
-                        .await?
-                }
-                (Some(Err(reason)), ..) if closed.overflowed() => {
+            match (closed.answer(), closed.summary()) {
+                (Some(Ok(answer)), _) => actions.follow(&answer, config)?,
+                (Some(Err(reason)), _) if closed.overflowed() => {
                     let nodes = actions.nodes(run, turn).await?;
                     match config.compacts(&nodes, true) {
                         Some(at) => actions.compact(SUMMARISE, at, config),
                         None => actions.fail(reason),
                     }
                 }
-                (Some(Err(reason)), ..) | (_, Some(Err(reason)), _) => actions.fail(reason),
-                (_, Some(Ok(summary)), _) => {
+                (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
+                (_, Some(Ok(summary))) => {
                     let cut = closed.call.from != turn.branch.tip;
-                    let mut summary = Message::user(prompts::summary(&summary, cut));
-                    if let Some(listed) = toolbox.listing(space).await? {
-                        let listed = prompts::files_kept(&listed);
-                        summary.content.push(Part::text(listed));
-                    }
+                    let summary = Message::user(prompts::summary(&summary, cut));
                     let (summary, last) = compacted(summary, &path(&turn.nodes)?);
                     actions.reset(None);
-                    actions.config(Config {
-                        workspace: space.at().cloned(),
-                        ..config.clone()
-                    })?;
+                    actions.config(config)?;
                     actions.append(&summary)?;
                     if let Some(last) = last {
                         actions.append(&last)?;
                     }
                 }
-                (_, _, Some(result)) => {
-                    toolbox
-                        .add(tenant, actions, config, space, result, called(closed))
-                        .await?
-                }
                 _ => {}
             }
         }
         if config.codemode.is_some() && turn.model_asked() && !actions.closed() {
-            toolbox
-                .run_scripts(run, turn, actions, config, space)
-                .await?;
+            toolbox.run_scripts(run, turn, actions, config).await?;
         }
         if actions.idle() {
             for closed in &turn.pending {
-                toolbox
-                    .add(tenant, actions, config, space, closed.heard(), "subagent")
-                    .await?;
+                let key = (&*closed.call.id.0, "subagent");
+                let heard = closed.heard();
+                let settled = toolbox.settle(run, turn, actions, config, heard, key);
+                if let Some(heard) = settled.await? {
+                    actions.append(&heard)?;
+                }
             }
+        }
+        if actions.idle() {
             let nodes = actions.nodes(run, turn).await?;
             let answer = nodes
                 .last()
@@ -312,14 +319,14 @@ fn called(closed: &Closed) -> &str {
 /// The update of `config`'s `tools`, `deferred` and `servers` that
 /// `listed`, its servers' closed `tools/list` calls, make, and `config`
 /// with it. It keeps a client's tools, adds each listed server's,
-/// deferred if `config` defers, and the section saying what each server
-/// and each of `mounts` is for, and offers the file tools, below `max_depth` the `subagent`
-/// tool, and with any deferred, `tool_search` and `call_tool`, all kept by
-/// name. Refused if two tools have one name.
+/// deferred if `config` defers, and the section saying what each server is
+/// for, with what `volumes` have, and offers the file tools, below
+/// `max_depth` the `subagent` tool, and with any deferred, `tool_search` and
+/// `call_tool`, all kept by name. Refused if two tools have one name.
 fn update(
     config: &Config,
     listed: &[&Closed],
-    mounts: &[(String, Option<String>)],
+    volumes: &[(String, Option<String>)],
 ) -> Result<(Value, Config), String> {
     let theirs = |tools: &[Tool]| {
         let tools = tools.iter().filter(|tool| tool.kind == CLIENT);
@@ -352,7 +359,7 @@ fn update(
         let said = said("description").or(said("instructions"));
         about.extend(said.map(|said| format!("- {server}: {}", said.trim())));
     }
-    for tool in file_tools(config.send_files) {
+    for tool in files::tools(config.send_files)? {
         offered.offer(tool, false)?;
     }
     if let Some(tool) = subagent_tool(&config.subagents).filter(|_| config.depth < config.max_depth)
@@ -364,10 +371,8 @@ fn update(
         offered.offer(call_tool(), false)?;
     }
     offered.sort_tools();
-    let servers = (!about.is_empty()).then(|| prompts::servers(&about));
-    let mounts = (!mounts.is_empty()).then(|| prompts::mounts(mounts));
-    let about: Vec<String> = servers.into_iter().chain(mounts).collect();
-    offered.servers = about.join("\n\n");
+    about.push(format!("- {FILES}: {}", files::about(volumes)));
+    offered.servers = prompts::servers(&about);
     let update = json!({
         "tools": offered.tools,
         "deferred": offered.deferred,

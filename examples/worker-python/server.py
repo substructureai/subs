@@ -23,9 +23,11 @@ GET_TIME = {
     "kind": "get_time",
 }
 
-# Tools the person is not asked about: the worker's own file reads. A
-# background subagent answers no tool call, so it is not asked about either.
-UNASKED = {"files", "interrupt"}
+# Calls the person is not asked about: questions, and those to the built-in
+# file tools. A background subagent answers no tool call, so it is not asked
+# about either.
+def unasked(action):
+    return action["kind"] == "interrupt" or action["body"].get("server") == "files"
 
 
 def decide(asked):
@@ -54,7 +56,7 @@ def decide(asked):
         # In code mode a script's call is proposed until it is made.
         if action.get("id") in made:
             continue
-        if action["type"] == "call" and isinstance(body, dict) and body.get("tool_call_id") and action["kind"] not in UNASKED:
+        if action["type"] == "call" and isinstance(body, dict) and body.get("tool_call_id") and not unasked(action):
             # The question is on this branch, even for a subagent's call to its own.
             ask = {**action, "id": f"ask-{action['id']}", "kind": "interrupt", "branch": asked["decision"]["branch"]}
             ask["body"] = {**body, "kind": action["kind"]}

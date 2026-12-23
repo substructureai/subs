@@ -19,7 +19,7 @@ use substructure_agent::{
 use substructure_host::{Executor, Host, Run, Update};
 use support::host::*;
 use support::provider::{Answer, serve, serve_live};
-use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, llm, sse};
+use support::{LEAD, RESEARCHER, TOO_LONG, agent, assert_extends, last_said, llm, masked, sse};
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -345,14 +345,14 @@ async fn a_copy_of_the_caller_compacts_from_its_inherited_path() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_compacted_path_lists_the_files_and_reads_them() {
+async fn a_compacted_path_reads_a_file_at_the_ref_its_summary_gives() {
     let dir = tempdir().unwrap();
     let notes = attach(dir.path(), NOTES, "text/plain", "notes.txt").await;
-    let read = json!({"path": "attachments/notes.txt"});
+    let read = json!({"ref": "$REF", "path": "attachments/notes.txt"});
     let provider = serve(vec![
         answer("Noted."),
         says("Fine.", 900),
-        answer("They shared notes.txt."),
+        answer("They shared attachments/notes.txt, at ref $REF."),
         asks(&[tool_use(0, "r1", "file_read", read)]),
         answer("Two."),
     ])
@@ -368,11 +368,10 @@ async fn a_compacted_path_lists_the_files_and_reads_them() {
 
     assert_eq!(ended(&mut updates, "again").await.0, Outcome::Ok);
     let path = path(&host, SESSION).await;
-    let start = Message::user(summary("They shared notes.txt."));
-    let listed = "The files so far:\nattachments/notes.txt (text/plain, 19 bytes, 4 lines)";
+    let start = summary("They shared attachments/notes.txt, at ref REF.");
     assert_eq!(
-        path[0].content,
-        [start.content[0].clone(), Part::text(listed)]
+        texts(&path[0]).into_iter().map(masked).collect::<Vec<_>>(),
+        [start]
     );
     assert_eq!(path[1], Message::user("What is line two?"));
     assert_eq!(texts(&path[3]), ["one\ntwo\nthree\nfour\n"]);
@@ -562,12 +561,7 @@ impl Compacts {
         for closed in &turn.closed {
             match (closed.answer(), closed.summary()) {
                 (Some(Ok(answer)), _) => {
-                    let tenant = &run.owner.tenant;
-                    let files = &mut self.0.files(run, &mut actions, &config).await?;
-
-                    self.0
-                        .follow(tenant, &mut actions, &answer, &config, files)
-                        .await?;
+                    actions.follow(&answer, &config)?;
                 }
                 (Some(Err(reason)), _) | (_, Some(Err(reason))) => actions.fail(reason),
                 (_, Some(Ok(summary))) => {

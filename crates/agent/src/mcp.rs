@@ -7,9 +7,10 @@ use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use rmcp::model::{
-    AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock,
-    ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability, ImageContent,
-    ProtocolVersion, ResourceContents, SubscriptionFilter, UrlElicitationCapability,
+    Annotations, AudioContent, CallToolRequestParams, CallToolResult, ClientInfo, ContentBlock,
+    ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability, EmbeddedResource,
+    ImageContent, ProtocolVersion, ResourceContents, Role, SubscriptionFilter,
+    UrlElicitationCapability,
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, ClientServiceExt, RequestContext, RoleClient,
@@ -27,7 +28,8 @@ use substructure_host::{Blobs, Executor, Owner, Run};
 use tokio::time::timeout;
 
 use crate::error::say;
-use crate::{Catalog, McpServer, Part, SignIns, Tool, close_with_parts};
+use crate::files::Files;
+use crate::{Catalog, FILES, McpServer, Part, SignIns, Tool, close_with_parts};
 
 /// Runs MCP tools, and lists them.
 pub const MCP: &str = "mcp";
@@ -59,11 +61,14 @@ const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 /// on a connection of the owner's own, and the sign-in is kept as failed
 /// if the token can't be refreshed or the server refuses it. When the
 /// server says it needs more scopes, the sign-in keeps them as wanted.
+///
+/// The server named [`FILES`] is `files`, in this process.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
     max_text_part: u64,
     sign_ins: Option<Arc<SignIns>>,
+    files: Files,
     servers: Mutex<HashMap<Key, Arc<Server>>>,
 }
 
@@ -188,12 +193,14 @@ impl McpExecutor {
         blobs: Arc<dyn Blobs>,
         max_text_part: u64,
         sign_ins: Option<Arc<SignIns>>,
+        files: Files,
     ) -> Self {
         Self {
             catalog,
             blobs,
             max_text_part,
             sign_ins,
+            files,
             servers: Mutex::default(),
         }
     }
@@ -283,20 +290,30 @@ impl McpExecutor {
     }
 
     /// The call's outcome and parts.
-    async fn call_tool(&self, owner: &Owner, body: &Value) -> Result<(Outcome, Vec<Part>), Failed> {
+    async fn call_tool(&self, run: &Run) -> Result<(Outcome, Vec<Part>), Failed> {
+        let (owner, body) = (&run.owner, &run.body);
         let name = body["name"].as_str().unwrap_or_default();
         let Some(server_name) = body["server"].as_str() else {
             return Err(format!("no server offers {name}").into());
         };
-        let mut params = CallToolRequestParams::new(name.to_owned());
-        params.arguments = body["arguments"].as_object().cloned();
-        let server = self.server(owner, server_name).await?;
-        let call = |session: Arc<Session>| {
-            let params = params.clone();
-            async move { session.call_tool(params).await }
+        let arguments = body["arguments"].as_object().cloned();
+        let result = match server_name {
+            FILES => {
+                let arguments = arguments.unwrap_or_default();
+                self.files.call(run, name, arguments).await?
+            }
+            server_name => {
+                let mut params = CallToolRequestParams::new(name.to_owned());
+                params.arguments = arguments;
+                let server = self.server(owner, server_name).await?;
+                let call = |session: Arc<Session>| {
+                    let params = params.clone();
+                    async move { session.call_tool(params).await }
+                };
+                let result = server.ask(call).await;
+                self.kept(owner, server_name, &server.auth, result).await?
+            }
         };
-        let result = server.ask(call).await;
-        let result = self.kept(owner, server_name, &server.auth, result).await?;
         let outcome = match result.is_error {
             Some(true) => Outcome::Error,
             _ => Outcome::Ok,
@@ -326,20 +343,35 @@ impl McpExecutor {
         result
     }
 
-    /// Text, and files put in `tenant`'s blobs with their types. What is
-    /// neither is its JSON, as the server sent it.
+    /// Text, and files put in `tenant`'s blobs with their types, shown
+    /// unless only for the person. What is neither is its JSON, as the
+    /// server sent it.
     async fn parts(&self, tenant: &str, result: CallToolResult) -> Result<Vec<Part>, String> {
         let mut parts = Vec::new();
         for block in result.content {
             parts.push(match block {
                 ContentBlock::Text(text) => Part::text(text.text),
                 ContentBlock::Image(ImageContent {
-                    data, mime_type, ..
+                    data,
+                    mime_type,
+                    annotations,
+                    ..
                 })
                 | ContentBlock::Audio(AudioContent {
-                    data, mime_type, ..
-                }) => self.blob(tenant, decode(&data)?, mime_type, None).await?,
-                ContentBlock::Resource(resource) => match resource.resource {
+                    data,
+                    mime_type,
+                    annotations,
+                    ..
+                }) => {
+                    let shown = for_model(&annotations);
+                    self.blob(tenant, decode(&data)?, mime_type, None, shown)
+                        .await?
+                }
+                ContentBlock::Resource(EmbeddedResource {
+                    resource,
+                    annotations,
+                    ..
+                }) => match resource {
                     ResourceContents::TextResourceContents {
                         uri,
                         mime_type,
@@ -347,7 +379,8 @@ impl McpExecutor {
                         ..
                     } => {
                         let mime = mime_type.unwrap_or_else(|| "text/plain".into());
-                        self.blob(tenant, text.into_bytes(), mime, file_name(&uri))
+                        let shown = for_model(&annotations);
+                        self.blob(tenant, text.into_bytes(), mime, file_name(&uri), shown)
                             .await?
                     }
                     ResourceContents::BlobResourceContents {
@@ -357,7 +390,8 @@ impl McpExecutor {
                         ..
                     } => {
                         let mime = mime_type.unwrap_or_else(|| "application/octet-stream".into());
-                        self.blob(tenant, decode(&blob)?, mime, file_name(&uri))
+                        let shown = for_model(&annotations);
+                        self.blob(tenant, decode(&blob)?, mime, file_name(&uri), shown)
                             .await?
                     }
                     other => json_text(&other)?,
@@ -374,6 +408,7 @@ impl McpExecutor {
         bytes: Vec<u8>,
         mime: String,
         name: Option<String>,
+        shown: bool,
     ) -> Result<Part, String> {
         let blob = self.blobs.put(tenant, bytes).await.map_err(say)?;
         Ok(Part::Blob {
@@ -381,7 +416,7 @@ impl McpExecutor {
             size: blob.size,
             mime,
             name,
-            shown: true,
+            shown,
         })
     }
 }
@@ -390,7 +425,7 @@ impl McpExecutor {
 impl Executor for McpExecutor {
     async fn run(&self, run: Run) -> Command {
         let (blobs, owner, max) = (&*self.blobs, &run.owner, self.max_text_part);
-        let (tenant, id, body) = (&owner.tenant, run.call.id, &run.body);
+        let (tenant, id, body) = (&owner.tenant, run.call.id.clone(), &run.body);
         let server = body["server"].as_str().unwrap_or_default();
         let close = match body.get("method").map(|method| method.as_str()) {
             Some(Some(TOOLS_LIST)) => match self.list(owner, server).await {
@@ -401,7 +436,7 @@ impl Executor for McpExecutor {
                 Err(failed) => failed.close(id),
             },
             Some(_) => Close::failed(id, format!("an mcp call's method is {TOOLS_LIST}"), None),
-            None => match self.call_tool(owner, body).await {
+            None => match self.call_tool(&run).await {
                 Ok((outcome, parts)) => {
                     close_with_parts(blobs, tenant, max, id, outcome, parts).await
                 }
@@ -519,6 +554,12 @@ pub fn mcp_tools(server: &str, listed: &Value) -> Result<Vec<Tool>, String> {
         }
     });
     Ok(tools.collect())
+}
+
+/// Not said to be for the person alone.
+fn for_model(annotations: &Option<Annotations>) -> bool {
+    let audience = annotations.as_ref().and_then(|it| it.audience.as_ref());
+    audience.is_none_or(|audience| audience.is_empty() || audience.contains(&Role::Assistant))
 }
 
 fn json_text(value: &impl Serialize) -> Result<Part, String> {

@@ -38,180 +38,51 @@ pub fn wrong_arguments(tool: &str, wrong: &[String]) -> String {
 
 pub const REQUEST_ENDED: &str = "The request ended before this call did.";
 
-pub const FILE_LIST: &str = "List the files and directories in a directory. With glob, list \
-    the files below it whose paths match.";
-pub const FILE_LIST_PATH: &str = "The directory. The top one if left out.";
-pub const FILE_LIST_GLOB: &str = "Which files, such as \"*.csv\" or \"**/*.md\": `*` matches \
-    within a name, and `**` across directories.";
-pub const FILE_READ: &str = "Read a text file, or some of its lines.";
-pub const GREP: &str = "Search the text of files with a regular expression, as ripgrep does.";
-pub const GREP_PATTERN: &str = "The regular expression to search for, in ripgrep's syntax.";
-pub const GREP_PATH: &str = "The file or directory to search. Everything if left out.";
-pub const GREP_GLOB: &str = "Which files, such as \"*.ts\", \"*.{js,tsx}\" or \"src/**\".";
-pub const GREP_OUTPUT: &str = "content shows the lines that match, files_with_matches the paths \
-    of the files, and count how many lines match in each. content if left out.";
-pub const GREP_MULTILINE: &str = "Let a match span lines, where . matches line breaks too.";
-pub const GREP_LIMIT: &str = "The most lines of output. 250 if left out, and 0 for no limit.";
-pub const FILE_PATH: &str = "The file's path, such as attachments/orders.csv.";
-pub const FILE_VERSION: &str = "As it was at this version, from file_history. Now if left out.";
-pub const START_LINE: &str = "The first line to read, from 1.";
-pub const END_LINE: &str = "The last line to read.";
-pub const FILE_WRITE: &str =
-    "Write a text file, in place of any file at the path. Its directories are made.";
-pub const FILE_WRITE_TEXT: &str = "The file's whole text.";
-pub const FILE_EDIT: &str = "Replace text in a text file. old_text must match the file exactly, \
-    once, unless replace_all is set.";
-pub const OLD_TEXT: &str = "The text to replace, exactly as it is in the file.";
-pub const NEW_TEXT: &str = "The text to put in its place.";
-pub const REPLACE_ALL: &str = "Replace every match of old_text.";
-
-pub const FILE_COPY: &str = "Copy a file or directory, in place of what is there. With version, \
-    it copies the old one: leave out to, and it is restored.";
-pub const FILE_COPY_FROM: &str = "The file or directory to copy.";
-pub const FILE_COPY_TO: &str = "Where the copy goes. The same path if left out.";
-pub const FILE_DELETE: &str = "Delete a file or directory.";
-pub const FILE_DELETE_PATH: &str = "The file or directory to delete.";
-pub const FILE_HISTORY: &str = "List the changes made to a file or directory, latest first, each \
-    with its version. Every change keeps the version before it.";
-pub const FILE_HISTORY_PATH: &str = "The file or directory. Every file if left out.";
-pub const FILE_SEND: &str = "Send a file to the person, attached to the conversation. They can't \
-    open your files themselves.";
-
-pub const COPY_WHERE: &str = "give to, version, or both";
-pub const NO_TEXT: &str = "the text is missing";
-pub const BACKWARDS: &str = "end_line is before start_line";
-pub const EMPTY_FILE: &str = "[The file is empty.]";
-
-/// A listing of `lines`, of `total` entries.
-pub fn listed(lines: &[String], total: usize) -> String {
-    match (lines.len(), total) {
-        (0, _) => "No files.".into(),
-        (shown, total) if shown < total => format!(
-            "{}\n[The first {shown} of {total}. List a directory below, or use a glob.]",
-            lines.join("\n")
-        ),
-        _ => lines.join("\n"),
-    }
-}
-
 /// The text after a file in a message: where it is.
-pub fn attached(path: &str) -> String {
-    format!("The file above is {path}.")
+pub fn attached(path: &str, at: &str) -> String {
+    format!("The file above is {path}, at ref {at}.")
 }
 
 /// The text in place of file `path`, not shown.
-pub fn not_shown(path: &str, entry: &Entry) -> String {
+pub fn not_shown(path: &str, entry: &Entry, at: &str) -> String {
     let described = entry.described(path);
     match (entry.size, entry.is_text()) {
         (0, _) => format!("{path} is empty."),
-        (_, true) => format!("{described} is not shown. Read it with file_read."),
-        (_, false) => format!("{described} is not shown."),
+        (_, true) => {
+            format!("{described}, at ref {at}, is not shown. Read it with file_read.")
+        }
+        (_, false) => format!("{described}, at ref {at}, is not shown."),
     }
 }
 
-pub fn not_text(path: &str, entry: &Entry) -> String {
-    match &entry.mime {
-        Some(mime) => format!("{path} is {mime}, not text"),
-        None => format!("{path} is not text"),
-    }
-}
-
-pub fn lines_read(from: u64, to: u64, total: u64) -> String {
-    match to < total {
-        true => format!(
-            "[Lines {from}-{to} of {total}. Read on from start_line {}.]",
-            to + 1
+pub fn no_volume(name: &str, volumes: &[String]) -> String {
+    match volumes {
+        [] => format!("no volume is named {name}. Leave volume out for your own files."),
+        volumes => format!(
+            "no volume is named {name}. There are: {}. Leave volume out for your own files.",
+            volumes.join(", ")
         ),
-        false => format!("[Lines {from}-{to} of {total}.]"),
     }
 }
 
-/// What the log keeps of a search.
-pub fn searched(pattern: &str, lines: usize) -> String {
-    format!("Searched for {pattern:?}: {lines} lines.")
-}
-
-/// What the log keeps of a read.
-pub fn read(path: &str, from: u64, to: u64, total: u64) -> String {
-    format!("Read lines {from}-{to} of {total} of {path}.")
-}
-
-pub fn too_much_for_script(path: &str, max: u64) -> String {
+/// What the file tools are, and what each of `volumes` has.
+pub fn files(about: &str, volumes: &[(String, Option<String>)]) -> String {
+    if volumes.is_empty() {
+        return about.to_owned();
+    }
+    let lines = volumes.iter().map(|(name, about)| match about {
+        Some(about) => format!("  - {name}: {}", about.trim()),
+        None => format!("  - {name}"),
+    });
+    let lines: Vec<String> = lines.collect();
     format!(
-        "{path} is more than a script reads at once, {max} bytes. Read fewer lines with \
-         start_line and end_line."
+        "{about} Besides your own files, there are volumes:\n{}",
+        lines.join("\n")
     )
-}
-
-pub fn wrote(described: &str) -> String {
-    format!("Wrote {described}.")
-}
-
-fn at(version: Option<u64>) -> String {
-    version.map_or(String::new(), |version| format!(" at version {version}"))
-}
-
-pub fn copied(from: &str, version: Option<u64>, to: &str) -> String {
-    match from == to {
-        true => format!("Restored {to} as it was{}.", at(version)),
-        false => format!("Copied {from}{} to {to}.", at(version)),
-    }
-}
-
-pub fn deleted(path: &str, kept: Option<u64>) -> String {
-    match kept {
-        Some(version) => format!("Deleted {path}. It is still in version {version}."),
-        None => format!("Deleted {path}."),
-    }
-}
-
-pub fn sent(described: &str) -> String {
-    format!("Sent {described}.")
-}
-
-pub fn history(lines: &[String], more: bool) -> String {
-    match (lines, more) {
-        ([], _) => "No changes.".into(),
-        (lines, false) => lines.join("\n"),
-        (lines, true) => format!("{}\n[Older ones are left out.]", lines.join("\n")),
-    }
-}
-
-pub fn edited(described: &str, n: usize) -> String {
-    match n {
-        1 => format!("Replaced 1 match. Now {described}."),
-        n => format!("Replaced {n} matches. Now {described}."),
-    }
-}
-
-pub fn no_match(path: &str) -> String {
-    format!(
-        "old_text is not in {path}. It must match the file exactly, spaces and line breaks \
-         included."
-    )
-}
-
-pub fn matches(path: &str, n: usize) -> String {
-    format!("old_text is in {path} {n} times. Give more of the text around it, or set replace_all.")
-}
-
-/// The text after a summary: the files kept, `listed`.
-pub fn files_kept(listed: &str) -> String {
-    format!("The files so far:\n{listed}")
 }
 
 pub fn servers(about: &[String]) -> String {
     format!("MCP servers:\n{}", about.join("\n"))
-}
-
-/// What the folder of each mount holds.
-pub fn mounts(mounts: &[(String, Option<String>)]) -> String {
-    let lines = mounts.iter().map(|(name, about)| match about {
-        Some(about) => format!("- {name}/: {}", about.trim()),
-        None => format!("- {name}/"),
-    });
-    let lines: Vec<String> = lines.collect();
-    format!("Read-only folders among your files:\n{}", lines.join("\n"))
 }
 
 pub fn subagent(subagents: &[Subagent]) -> String {
@@ -251,7 +122,8 @@ pub fn failed(handle: &str, reason: &str) -> String {
 
 pub const SUMMARISE: &str = "Summarise this conversation so far, so that the work can go on \
     from your summary alone. Give the current goal, the decisions made, the state of the work, \
-    the files and attachments that matter by name, and what comes next. Write only the summary.";
+    the files and attachments that matter, each by its path and ref, the latest ref of each volume \
+    you changed, and what comes next. Write only the summary.";
 
 /// The message a compacted branch starts from; `cut`, if the summary
 /// stops before the last steps.
