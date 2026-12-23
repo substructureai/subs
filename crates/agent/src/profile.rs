@@ -1,9 +1,13 @@
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::time::Duration;
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
+use tokio::sync::Mutex;
+use tokio::time::{Instant, timeout};
 
+use crate::error::say;
 use crate::units::some_size;
 use crate::{Llm, Provider, Usage};
 
@@ -91,20 +95,142 @@ pub fn or(profile: Profile, under: Profile) -> Profile {
     }
 }
 
-/// What is known of `model` on `llm` without asking: what models.dev says
-/// of it, if `llm`'s URL is a provider models.dev knows, over what `llm`'s
-/// API takes of any model.
-pub fn built_in(llm: &Llm, model: &str) -> Profile {
-    let known = provider(llm.url()).and_then(|provider| KNOWN.get(provider)?.get(model));
-    let known = known.map_or_else(Profile::default, from_models_dev);
-    with_defaults(llm.provider, model, known)
+const MODELS_DEV: &str = "https://models.dev/api.json";
+
+/// The providers of models.dev it keeps the models of.
+const PROVIDERS: [&str; 3] = ["anthropic", "openai", "openrouter"];
+
+/// How long after a refresh the next is due, or after one that failed.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// How long a refresh may take, and how long it is waited for.
+const TIMEOUT: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(5);
+
+type Known = Map<String, Value>;
+
+/// The copy of models.dev's data built in.
+static BUILT_IN: LazyLock<Arc<Known>> = LazyLock::new(|| {
+    let known = serde_json::from_str(include_str!("../models.json"));
+    Arc::new(known.unwrap_or_default())
+});
+
+/// What models.dev says of models: a copy built in, refreshed once a day
+/// as it is used, unless it is [`built_in`](Self::built_in) alone. Its
+/// clones are refreshed together.
+#[derive(Clone, Debug)]
+pub struct Models {
+    known: Arc<RwLock<Arc<Known>>>,
+    source: Option<Arc<Source>>,
 }
 
-/// A copy of models.dev's data on the providers `provider` names.
-static KNOWN: LazyLock<Value> = LazyLock::new(|| {
-    let known = serde_json::from_str(include_str!("../models.json"));
-    known.unwrap_or_default()
-});
+#[derive(Debug)]
+struct Source {
+    url: String,
+    /// When the next refresh is due: now, if there was none.
+    due: Mutex<Option<Instant>>,
+}
+
+impl Default for Models {
+    fn default() -> Self {
+        Self::from_url(MODELS_DEV)
+    }
+}
+
+impl Models {
+    /// Only the copy built in.
+    pub fn built_in() -> Self {
+        Self {
+            known: Arc::new(RwLock::new(BUILT_IN.clone())),
+            source: None,
+        }
+    }
+
+    /// Refreshed from `url`, which answers as models.dev does.
+    pub fn from_url(url: impl Into<String>) -> Self {
+        let source = Source {
+            url: url.into(),
+            due: Mutex::default(),
+        };
+        Self {
+            source: Some(Arc::new(source)),
+            ..Self::built_in()
+        }
+    }
+
+    /// Refreshes what is known, if that is due: a day after the last, or an
+    /// hour after one that failed. Waits 5 seconds at most, and a slower
+    /// one goes on.
+    pub async fn refresh(&self) {
+        let Some(source) = &self.source else { return };
+        let mut due = source.due.lock().await;
+        let now = Instant::now();
+        if due.is_some_and(|due| now < due) {
+            return;
+        }
+        *due = Some(now + HOUR);
+        let (models, url) = (self.clone(), source.url.clone());
+        let taking = tokio::spawn(async move { models.take(&url).await });
+        let why = match timeout(PATIENCE, taking).await {
+            Ok(Ok(Ok(()))) => {
+                *due = Some(now + DAY);
+                return;
+            }
+            Ok(Ok(Err(why))) => why,
+            Ok(Err(stopped)) => say(stopped),
+            Err(slow) => say(slow),
+        };
+        tracing::warn!(%why, "what is known of models is not refreshed yet");
+    }
+
+    /// The profile of `model` on `llm`: the block's own, over what
+    /// models.dev says of it, if the block's URL is a provider models.dev
+    /// knows, over what its API takes of any model.
+    pub fn profile(&self, llm: &Llm, model: &str) -> Profile {
+        let known = self.now();
+        let known = provider(llm.url()).and_then(|provider| known.get(provider)?.get(model));
+        let known = known.map_or_else(Profile::default, from_models_dev);
+        let own = llm.models.get(model).cloned().unwrap_or_default();
+        or(own, with_defaults(llm.provider, model, known))
+    }
+
+    /// Takes what `url` says of each model, as models.dev says it, over
+    /// what was known. A model it no longer lists stays known. If it lists
+    /// none of a provider's, nothing changes.
+    async fn take(&self, url: &str) -> Result<(), String> {
+        let http = reqwest::Client::builder().timeout(TIMEOUT).build();
+        let answer = http.map_err(say)?.get(url).send().await.map_err(say)?;
+        let answer = answer.error_for_status().map_err(say)?;
+        let mut listed: Known = answer.json().await.map_err(say)?;
+        let mut known = Known::clone(&self.now());
+        for provider in PROVIDERS {
+            let models = listed.get_mut(provider).map(|it| it["models"].take());
+            let Some(Value::Object(models)) = models.filter(|models| models != &json!({})) else {
+                return Err(format!("{url} lists no models of {provider}"));
+            };
+            let models = models.into_iter().map(|(id, model)| (id, kept(&model)));
+            match known.get_mut(provider).and_then(Value::as_object_mut) {
+                Some(known) => known.extend(models),
+                None => _ = known.insert(provider.into(), Value::Object(models.collect())),
+            }
+        }
+        *self.known.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(known);
+        Ok(())
+    }
+
+    fn now(&self) -> Arc<Known> {
+        self.known
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// What is read of a model of models.dev's.
+fn kept(model: &Value) -> Value {
+    json!({"limit": model["limit"], "modalities": model["modalities"], "cost": model["cost"]})
+}
 
 /// The provider models.dev knows at `url`.
 pub fn provider(url: &str) -> Option<&'static str> {
@@ -121,9 +247,11 @@ fn from_models_dev(known: &Value) -> Profile {
         let inputs = inputs.iter().map(Input::deserialize);
         inputs.filter_map(Result::ok).collect()
     });
+    // It says 0 of a limit it does not know.
+    let limit = |name| known["limit"][name].as_u64().filter(|limit| *limit > 0);
     Profile {
-        context: known["limit"]["context"].as_u64(),
-        max_output: known["limit"]["output"].as_u64(),
+        context: limit("context"),
+        max_output: limit("output"),
         inputs,
         price: Price::deserialize(&known["cost"]).ok(),
         ..Profile::default()

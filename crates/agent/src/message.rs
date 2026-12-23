@@ -19,6 +19,9 @@ pub struct Message {
     /// output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// An answer's: it was cut off at the output token limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     /// A background subagent's answer's: the id of the call it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
@@ -62,6 +65,33 @@ impl Message {
         calls.collect()
     }
 
+    /// The answer, cut off at the output token limit. If it ends in a tool
+    /// call, that call is not whole, and loses its arguments.
+    pub fn cut_off(mut self) -> Self {
+        self.truncated = true;
+        if let Some(Part::ToolCall { arguments, .. }) = self.content.last_mut() {
+            *arguments = "{}".into();
+        }
+        self
+    }
+
+    /// The id of the tool call the answer was cut off in, if it was.
+    pub fn cut_call(&self) -> Option<&str> {
+        match self.content.last() {
+            Some(Part::ToolCall { id, .. }) if self.truncated => Some(id),
+            _ => None,
+        }
+    }
+
+    /// It has neither text nor a tool call.
+    pub fn says_nothing(&self) -> bool {
+        self.content.iter().all(|part| match part {
+            Part::Reasoning { .. } => true,
+            Part::Text { text, .. } => text.trim().is_empty(),
+            _ => false,
+        })
+    }
+
     /// A tool result saying the call failed.
     pub fn failed(call_id: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
@@ -77,6 +107,7 @@ impl Message {
             tool_call_id: None,
             error: false,
             tokens: None,
+            truncated: false,
             call_id: None,
         }
     }

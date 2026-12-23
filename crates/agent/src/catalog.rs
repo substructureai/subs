@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::code::{CodeMode, codemode};
-use crate::profile;
+use crate::profile::provider;
 use crate::units::{duration, strict};
-use crate::{Profile, Provider, Subagent};
+use crate::{Models, Profile, Provider, Subagent};
 
 /// Where a tenant's settings are looked up by name, when they are used.
 #[async_trait]
@@ -124,7 +124,7 @@ pub struct Llm {
     /// whoever holds them sets it.
     #[serde(skip)]
     pub headers: Headers,
-    /// Profiles of its models, by id, over what is built in.
+    /// Profiles of its models, by id, over what models.dev says.
     #[serde(default, rename = "model", deserialize_with = "strict")]
     pub models: BTreeMap<String, Profile>,
     /// The provider's key, sent as it says, if the headers carry none.
@@ -169,12 +169,6 @@ impl Llm {
             Provider::Openai => "https://api.openai.com/v1",
         });
         url.trim_end_matches('/')
-    }
-
-    /// The profile of `model`: its own here, over what is built in.
-    pub fn profile(&self, model: &str) -> Profile {
-        let own = self.models.get(model).cloned().unwrap_or_default();
-        profile::or(own, profile::built_in(self, model))
     }
 }
 
@@ -385,6 +379,7 @@ impl fmt::Debug for Headers {
 /// Settings held as plain data, the same for every tenant.
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
+    pub models: Models,
     pub agents: HashMap<String, Agent>,
     pub llms: HashMap<String, Llm>,
     pub mcp: HashMap<String, McpServer>,
@@ -426,7 +421,10 @@ impl Catalog for Manifest {
     async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String> {
         let block = self.llm(tenant, llm).await?;
         let block = block.ok_or_else(|| format!("no llm is named {llm}"))?;
-        Ok(block.profile(model))
+        if provider(block.url()).is_some() {
+            self.models.refresh().await;
+        }
+        Ok(self.models.profile(&block, model))
     }
 
     async fn worker(&self, _: &str, name: &str) -> Result<Option<RemoteWorker>, String> {

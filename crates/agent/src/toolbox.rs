@@ -87,7 +87,8 @@ impl Toolbox {
     /// Runs the script of each `run_code` call of the last answer on the
     /// path, as `actions` leave it, that no result answers, given the
     /// results its calls have in `turn`, as [`code`] says: makes the calls
-    /// it asks for that are not made, and once it ends, appends its result.
+    /// it asks for that are not made, and once it ends, appends its result,
+    /// with the files it returned of those its calls gave it.
     /// One with no `code` fails. Its `Date` is when the model's answer
     /// came.
     pub async fn run_scripts(
@@ -129,24 +130,38 @@ impl Toolbox {
             let mut answered = Vec::new();
             let mut results = Vec::new();
             let mut searched = HashMap::new();
+            let mut given = HashMap::new();
             for (n, closed) in code::results(turn, id) {
                 answered.push(n);
                 match closed.call.kind.as_str() {
                     TOOL_SEARCH => _ = searched.insert(n, self.text(tenant, closed).await?),
-                    _ => results.push((n, self.value(tenant, closed).await)),
+                    _ => {
+                        for file in files(closed) {
+                            let saved = closed.body["server"] == FILES;
+                            given.extend(file.blob().cloned().map(|hash| (hash, (saved, file))));
+                        }
+                        results.push((n, self.value(tenant, closed).await));
+                    }
                 }
             }
             let script = code::script(config, turn.id(), id, code, now, results, searched);
             let ran = tokio::task::spawn_blocking(move || code::run(script)).await;
             let ran = ran.unwrap_or_else(|stopped| code::Ran {
                 asked: Vec::new(),
+                files: Vec::new(),
                 end: code::End::Failed(prompts::stopped(&stopped.to_string())),
             });
             let nodes = (Some(node.id.clone()), node.parent.clone());
-            if let Some(result) = code::act(actions, config, turn, id, nodes, &answered, ran)? {
+            let returned = ran.files.iter().filter_map(|hash| given.remove(hash));
+            let (saved, new): (Vec<_>, Vec<_>) = returned.partition(|(saved, _)| *saved);
+            if let Some(mut result) = code::act(actions, config, turn, id, nodes, &answered, ran)? {
                 let key = (&*format!("{}/{id}", turn.id().0), RUN_CODE);
+                result.content.extend(new.into_iter().map(|(_, file)| file));
                 let settled = self.settle(run, turn, actions, config, result, key);
-                if let Some(result) = settled.await? {
+                if let Some(mut result) = settled.await? {
+                    result
+                        .content
+                        .extend(saved.into_iter().map(|(_, file)| file));
                     actions.append(&result)?;
                 }
             }
@@ -155,13 +170,23 @@ impl Toolbox {
     }
 
     /// What a script's call that closed gives it: its result's text,
-    /// parsed when it is JSON; or if it failed, that text.
+    /// parsed when it is JSON, or its one file, or a list if it has more;
+    /// or if it failed, that text.
     async fn value(&self, tenant: &str, closed: &Closed) -> Result<Value, String> {
         let text = self.text(tenant, closed).await?;
-        match closed.outcome == Outcome::Ok {
-            true => Ok(serde_json::from_str(&text).unwrap_or(Value::String(text))),
-            false => Err(text),
+        if closed.outcome != Outcome::Ok {
+            return Err(text);
         }
+        let files = files(closed).into_iter().map(serde_json::to_value);
+        let mut files: Vec<Value> = files.collect::<Result<_, _>>().map_err(say)?;
+        if text.is_empty() && files.len() == 1 {
+            return Ok(files.remove(0));
+        }
+        let said = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        Ok(match files.is_empty() {
+            true => said,
+            false => std::iter::once(said).chain(files).collect(),
+        })
     }
 
     /// The text of a script's call's result, read from the blobs where
@@ -185,6 +210,14 @@ impl Toolbox {
         }
         Ok(text.join("\n"))
     }
+}
+
+/// The files of `closed`'s result that are for the model.
+fn files(closed: &Closed) -> Vec<Part> {
+    let result = closed.tool_result().filter(|result| !result.error);
+    let content = result.map(|result| result.content).unwrap_or_default();
+    let shown = |part: &Part| matches!(part, Part::Blob { shown: true, .. });
+    content.into_iter().filter(shown).collect()
 }
 
 /// The ref `closed`, a `file_save` call, saved at.

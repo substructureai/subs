@@ -9,7 +9,7 @@ use rmcp::model::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use substructure::Time;
 use substructure_host::{Blobs, Owner, Run};
 use substructure_volumes::{Caller, Can, Change, Connect, Error, MAIN, Metadata, Reach, Volumes};
@@ -20,7 +20,7 @@ use substructure_volumes_mcp::{
 use crate::blob::stored;
 use crate::error::say;
 use crate::source::Sources;
-use crate::{Catalog, Config, Tool, fold, mcp_tools, nodes, prompts};
+use crate::{Catalog, Config, File, Tool, fold, mcp_tools, nodes, prompts};
 
 /// The MCP server of files, which runs in this process.
 pub const FILES: &str = "files";
@@ -111,12 +111,21 @@ impl Files {
             run,
             config: fold(&nodes(run, run.call.from.as_ref()).await?)?,
         };
-        Ok(match name {
-            FILE_SEND => answered::<_, Send>(session, arguments).await,
-            FILE_SAVE => answered::<_, Save>(session, arguments).await,
+        let path = arguments.get("path").and_then(Value::as_str);
+        let path = path.unwrap_or_default().to_owned();
+        let answered = match name {
+            FILE_SEND => return Ok(answered::<_, Send>(session, arguments).await),
+            FILE_SAVE => return Ok(answered::<_, Save>(session, arguments).await),
             name => shared::call(session, name, arguments)
                 .await
                 .ok_or_else(|| prompts::no_tool(name))?,
+        };
+        Ok(match session.refuses(&answered) {
+            Some(why) => {
+                let said = prompts::cannot_read(&path, &why);
+                CallToolResult::error(vec![ContentBlock::text(said)])
+            }
+            None => answered,
         })
     }
 
@@ -183,6 +192,25 @@ pub fn person(owner: &Owner) -> String {
 /// owner's.
 fn keeper(tenant: &str) -> String {
     json!(["subs.volumes", tenant]).to_string()
+}
+
+impl Session<'_> {
+    /// Why the caller's model can't be sent an image `answered` has.
+    fn refuses(&self, answered: &CallToolResult) -> Option<String> {
+        let config = self.config.as_ref()?;
+        answered.content.iter().find_map(|block| {
+            let ContentBlock::Image(image) = block else {
+                return None;
+            };
+            let bytes = STANDARD.decode(&image.data).ok()?;
+            config.refuses(&File {
+                hash: "",
+                mime: &image.mime_type,
+                name: None,
+                bytes: &bytes,
+            })
+        })
+    }
 }
 
 #[async_trait]

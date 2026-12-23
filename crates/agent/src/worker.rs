@@ -9,8 +9,8 @@ use crate::files::{self, FILES};
 use crate::mcp::mcp_tools;
 use crate::{
     Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Role, SUMMARISE, TOOLS_LIST, Tool,
-    Toolbox, Turn, call_tool, command, compacted, fold, path, prompts, subagent_tool, tool_search,
-    unanswered, user,
+    Toolbox, Turn, call_tool, command, compacted, fold, over_limit, path, prompts, subagent_tool,
+    tool_search, unanswered, user,
 };
 
 /// Why a request on a path with no config fails.
@@ -252,6 +252,7 @@ impl Worker {
         }
         for closed in &turn.closed {
             match (closed.answer(), closed.summary()) {
+                (Some(Ok(_)), _) if turn.cut_again() => actions.fail(over_limit(config.max_tokens)),
                 (Some(Ok(answer)), _) => actions.follow(&answer, config)?,
                 (Some(Err(reason)), _) if closed.overflowed() => {
                     let nodes = actions.nodes(run, turn).await?;

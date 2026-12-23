@@ -137,6 +137,11 @@ fn a_last_block_that_is_not_an_object_takes_no_breakpoint() {
 
 #[test]
 fn a_streamed_reply_renders_back_as_the_next_assistant_turn() {
+    let read = |arguments: &str| Delta::ToolCall {
+        id: "toolu_01".into(),
+        name: "read".into(),
+        arguments: arguments.into(),
+    };
     let (deltas, reply) =
         parse(Provider::Anthropic, include_str!("streams/anthropic.sse")).unwrap();
     assert_eq!(
@@ -146,6 +151,9 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_turn() {
             Delta::Reasoning("the file.".into()),
             Delta::Text("I'll read ".into()),
             Delta::Text("it.".into()),
+            read(""),
+            read("{\"path\": \"src/"),
+            read("lib.rs\"}"),
         ]
     );
     assert_eq!(reply.stop, Stop::ToolUse);

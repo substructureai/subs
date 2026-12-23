@@ -164,8 +164,9 @@ async fn cancelling_the_leads_turn_cancels_the_researchers_model_call() {
     let host = host(dir.path(), &provider.url, lead_and_researcher());
     let mut updates = turn_in(&host, SESSION, "lead", json!("Research.")).await;
     loop {
-        if let Update::Progress { body, .. } = next(&mut updates).await {
-            assert_eq!(body, json!({"text": "Searching"}));
+        if let Update::Progress { body, .. } = next(&mut updates).await
+            && body == json!({"text": "Searching"})
+        {
             break;
         }
     }

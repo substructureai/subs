@@ -13,6 +13,16 @@ Each kind of call retries in its own way. When retries run out, the call closes
 | Remote executor | A connection error or 5xx | 3 more, after 0.2, 0.4 and 0.8 s | `timeout`, 10 minutes unless set, or the call's deadline if sooner |
 | MCP | A dropped connection is opened again | | `timeout` for connecting and listing, 10 s unless set |
 
+A model call that answers with nothing is tried once more. One that is cut off
+is not, as the same request would likely be again:
+
+| The model | What happens |
+| --- | --- |
+| Uses `max_tokens` before it says anything | The call fails with `code` `output_limit`, and the turn with it. |
+| Is cut off in its text | The answer is kept, with `truncated: true`. |
+| Is cut off in a tool call | The call does not run, and the model is told. If its next answer is cut off in a call too, the turn fails. |
+| Is stopped by the provider's safety filter | The call fails, and the turn with it. |
+
 A model call waits as long as the provider asks, up to `max_retry_wait`, or else
 backs off from 0.5 s, doubling.
 

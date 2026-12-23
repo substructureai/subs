@@ -52,7 +52,8 @@ return issues.map((issue) => issue.title);
 - A call returns the tool's result. Text that is JSON is parsed.
 - A call that fails throws an `Error` with the tool's message. A script can
   catch it.
-- Files in a result are left out. The script sees only text.
+- A file in a result, such as an image, is an object. The result is that file, or
+  a list of its text and files. The model sees the files the script returns.
 
 The model reads what the script printed and returned:
 

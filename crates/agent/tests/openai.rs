@@ -11,6 +11,11 @@ fn request(path: &[Message], settings: &Config) -> Value {
 
 #[test]
 fn a_streamed_reply_renders_back_as_the_next_assistant_message() {
+    let read = |arguments: &str| Delta::ToolCall {
+        id: "call_01".into(),
+        name: "read".into(),
+        arguments: arguments.into(),
+    };
     let (deltas, reply) = parse(Provider::Openai, include_str!("streams/openai.sse")).unwrap();
     assert_eq!(
         deltas,
@@ -18,6 +23,9 @@ fn a_streamed_reply_renders_back_as_the_next_assistant_message() {
             Delta::Reasoning("Needs the file.".into()),
             Delta::Text("I'll read ".into()),
             Delta::Text("it.".into()),
+            read(""),
+            read("{\"path\":\"src/"),
+            read("lib.rs\"}"),
         ]
     );
     assert_eq!(reply.stop, Stop::ToolUse);

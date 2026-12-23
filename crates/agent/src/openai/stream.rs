@@ -13,6 +13,7 @@ pub struct Stream {
     calls: BTreeMap<usize, Call>,
     stop: Option<Stop>,
     usage: Option<Usage>,
+    cost: Option<f64>,
 }
 
 #[derive(Default)]
@@ -64,6 +65,17 @@ struct Counts {
     #[serde(default)]
     completion_tokens: u64,
     prompt_tokens_details: Option<Details>,
+    /// OpenRouter's: what it charged, and if it called the provider with
+    /// the account's own key, what the provider charged besides.
+    cost: Option<f64>,
+    #[serde(default)]
+    is_byok: bool,
+    cost_details: Option<CostDetails>,
+}
+
+#[derive(Deserialize)]
+struct CostDetails {
+    upstream_inference_cost: Option<f64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -94,6 +106,9 @@ impl Stream {
             });
         }
         if let Some(counts) = chunk.usage {
+            let upstream = counts.cost_details.filter(|_| counts.is_byok);
+            let upstream = upstream.and_then(|it| it.upstream_inference_cost);
+            self.cost = counts.cost.map(|cost| cost + upstream.unwrap_or_default());
             let details = counts.prompt_tokens_details.unwrap_or_default();
             let (read, write) = (details.cached_tokens, details.cache_write_tokens);
             self.usage = Some(Usage {
@@ -115,6 +130,7 @@ impl Stream {
                     "stop" => Stop::End,
                     "tool_calls" => Stop::ToolUse,
                     "length" => Stop::MaxTokens,
+                    "content_filter" => Stop::Refusal,
                     _ => Stop::Other(reason),
                 });
             }
@@ -140,8 +156,13 @@ impl Stream {
             if let Some(name) = function.name {
                 call.name = name;
             }
-            call.arguments
-                .push_str(&function.arguments.unwrap_or_default());
+            let more = function.arguments.unwrap_or_default();
+            call.arguments.push_str(&more);
+            deltas.push(Delta::ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: more,
+            });
         }
     }
 
@@ -163,6 +184,7 @@ impl Stream {
             },
             stop,
             usage,
+            cost: self.cost,
             input_transformations: Vec::new(),
         })
     }

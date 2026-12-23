@@ -23,6 +23,11 @@ at the same version.
 - Add a Dockerfile, and a container image for each release.
 - Add files with history. Each session has a volume, and an agent's `volumes` name others, such as a repository's code from a `[volume.NAME]` with a `url`. Every agent has file tools, as if from an MCP server named `files`: `file_list`, `file_read`, `Grep`, `file_history`, `file_diff`, `file_write`, `file_edit`, `file_copy`, `file_delete` and `file_merge`, and with `send_files`, `file_send`. Each takes the `ref` to work at, a snapshot or a branch, and an edit gives a new one. A user's files are saved under `attachments_dir`, and a tool's files and long results under `results_dir`. They replace `read_attachment`, and `max_attachment_in_context` and `max_result_in_context` replace `max_inline`.
 - Add the `substructure-files`, `substructure-volumes` and `substructure-volumes-mcp` crates. The last is also a program, `files`, which serves volumes over MCP to any agent, imports git repositories and shows published pages.
+- A model call that uses its output limit before it answers fails with `code` `output_limit`, and one that returns nothing is tried once more. An answer cut off in its text is kept, with `truncated: true`. A tool call cut off does not run, and the model is told.
+- What subs knows of models is refreshed from models.dev once a day as it is used, unless `refresh_models = false`.
+- A model call's `cost` is what the provider says it charged, if it does, as OpenRouter does.
+- A file the model is not shown says why, as when the model takes no images. A script gets the files of a result, and the model sees those it returns.
+- A model's tool call arguments stream as `progress`, as its text does.
 - Add code mode: with `codemode`, the model has one tool, `run_code`, whose JavaScript calls the other tools. Scripts run in PsychoScript and survive restarts.
 
 ### Changed

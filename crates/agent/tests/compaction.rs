@@ -662,13 +662,22 @@ async fn a_path_over_compact_at_since_a_summary_compacts_again_once_grown_by_a_q
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_summary_with_no_text_fails_and_keeps_the_branch() {
-    let cases = [(
-        reply(json!({"input_tokens": 10}), &[text(0, " ")], "end_turn"),
-        "the summary has no text",
-    )];
-    for (summary, reason) in cases {
-        let provider = serve(vec![answer("Hello."), says("Hi.", 900), summary]).await;
+async fn a_summary_with_no_text_or_cut_off_fails_and_keeps_the_branch() {
+    let summary = |said, stop| reply(json!({"input_tokens": 10}), &[text(0, said)], stop);
+    let cases = [
+        (
+            [summary(" ", "end_turn"), summary(" ", "end_turn")],
+            "the model returned an empty response",
+        ),
+        (
+            [summary("They", "max_tokens"), answer("Unasked.")],
+            "the summary was cut off at the output token limit",
+        ),
+    ];
+    for (summaries, reason) in cases {
+        let mut answers = vec![answer("Hello."), says("Hi.", 900)];
+        answers.extend(summaries);
+        let provider = serve(answers).await;
         let dir = tempdir().unwrap();
         let host = host(dir.path(), &provider.url);
         let mut updates = turn_in(&host, SESSION, "lead", json!("My name is Ada.")).await;

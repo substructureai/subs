@@ -58,6 +58,7 @@ it is:
 
 ```
 attachments/orders.csv (text/csv, 120412 bytes, 1403 lines), at ref 4f0b8d31, is not shown. Read it with file_read.
+attachments/shot.png (image/png, 229748 bytes), at ref 4f0b8d31, is not shown: this model does not support image input. Inform the user.
 ```
 
 A file is text if it is valid UTF-8 with no null bytes, whatever its `mime`.

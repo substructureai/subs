@@ -1,6 +1,6 @@
 use substructure::{Node, NodeId};
 
-use crate::{Config, File, Input, Kind};
+use crate::{Config, File, Input, Kind, prompts};
 
 impl Config {
     /// Where the path `nodes` is compacted before the model is asked again,
@@ -35,17 +35,31 @@ impl Config {
     /// that is empty.
     pub fn shows(&self, file: &File, limit: Option<u64>) -> bool {
         let size = file.bytes.len() as u64;
-        let fits = |input, max: Option<u64>| {
-            self.limits.takes(input)
-                && max.is_none_or(|max| size.div_ceil(3) * 4 <= max)
-                && file.looks_right()
-        };
         match Kind::of(file.mime) {
             _ if size == 0 => false,
             Some(Kind::Text) => limit.is_none_or(|max| size <= max),
-            Some(Kind::Image) => fits(Input::Image, self.limits.max_image),
-            Some(Kind::Pdf) => fits(Input::Pdf, self.limits.max_pdf),
+            Some(Kind::Image | Kind::Pdf) => self.refuses(file).is_none(),
             None => false,
+        }
+    }
+
+    /// Why the model can't be sent `file`, an image or a PDF. None for any
+    /// other file.
+    pub fn refuses(&self, file: &File) -> Option<String> {
+        let (input, max, named) = match Kind::of(file.mime)? {
+            Kind::Image => (Input::Image, self.limits.max_image, "image"),
+            Kind::Pdf => (Input::Pdf, self.limits.max_pdf, "PDF"),
+            Kind::Text => return None,
+        };
+        let size = file.bytes.len() as u64;
+        if !self.limits.takes(input) {
+            Some(prompts::no_input(named))
+        } else if max.is_some_and(|max| size.div_ceil(3) * 4 > max) {
+            Some(prompts::TOO_LARGE.into())
+        } else if !file.looks_right() {
+            Some(prompts::not_a(file.mime))
+        } else {
+            None
         }
     }
 }

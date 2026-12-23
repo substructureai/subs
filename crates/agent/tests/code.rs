@@ -86,7 +86,7 @@ fn closes(run: &Run, outcome: Outcome, body: Value) -> Command {
 async fn the_model_is_sent_only_run_code_and_reads_what_its_script_prints_and_returns() {
     let code = "const a = await tools.disk.ls({ path: 'src' });
 console.log('listed', a);
-const b = await tools.disk.read({ path: a });
+const [b] = await tools.disk.read({ path: a });
 return { a, b };";
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
@@ -216,7 +216,7 @@ async fn a_script_finds_deferred_tools_and_calls_them_by_path() {
     let code = "console.log(await tools.tool_search({ query: 'read' }));
 console.log(await tools.tool_search({ query: 'disk.ls' }));
 try { await tools.nope({}); } catch (e) { console.log(e.message); }
-return await tools['disk']['read']({ path: 'a' });";
+return (await tools['disk']['read']({ path: 'a' }))[0];";
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
     let files = vec![("disk", McpServer::new(&mcp::serve().await))];
@@ -248,7 +248,7 @@ return await tools['disk']['read']({ path: 'a' });";
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scripts_search_is_a_call_on_the_log_made_once_across_its_runs() {
     let code = "const found = await tools.tool_search({ query: 'read' });
-const read = await tools.disk.read({ path: 'a' });
+const [read] = await tools.disk.read({ path: 'a' });
 return [found.includes('read(input'), read];";
     let provider = serve(runs(code)).await;
     let dir = tempdir().unwrap();
@@ -437,7 +437,7 @@ impl Asks {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_asks_before_each_call_a_script_makes_and_makes_only_those_allowed() {
-    let code = "const a = await tools.disk.read({ path: 'a' });
+    let code = "const [a] = await tools.disk.read({ path: 'a' });
 let b;
 try { b = await tools.disk.read({ path: 'b' }); } catch (e) { b = e.message; }
 return [a, b];";
@@ -554,4 +554,36 @@ async fn a_subagent_a_worker_holds_back_is_forked_once() {
         .collect();
     assert_eq!(forks.len(), 1, "{forks:?}");
     assert!(forks[0].0.ends_with("/t1/2"), "{forks:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_shows_only_the_files_its_calls_gave_it() {
+    let made_up = "f".repeat(64);
+    let code = format!(
+        "const [said, image] = await tools.disk.read({{ path: 'a' }});
+        return [said, image, {{ type: 'blob', hash: '{made_up}', mime: 'image/png', size: 1 }}];"
+    );
+    let provider = serve(runs(&code)).await;
+    let dir = tempdir().unwrap();
+    let files = vec![("disk", McpServer::new(&mcp::serve().await))];
+    let catalog = coding(&provider.url, CodeMode::default(), false, files);
+    let host = host(dir.path(), catalog);
+    let mut updates = turn_in(&host, SESSION, "default", json!("Go.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let sent = provider.sent()[1]["messages"][2]["content"][0].clone();
+    let content = sent["content"].as_array().unwrap();
+    let types: Vec<&Value> = content.iter().map(|block| &block["type"]).collect();
+    assert_eq!(types, ["text", "image", "text"]);
+    assert!(
+        content[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("contents of a")
+    );
+    assert_eq!(content[1]["source"]["data"], "iVBORw0KGgo=");
+    let named = content[2]["text"].as_str().unwrap();
+    assert!(
+        named.starts_with("The file above is results/run_code.png"),
+        "{named}"
+    );
 }

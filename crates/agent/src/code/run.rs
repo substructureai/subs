@@ -56,10 +56,11 @@ pub enum End {
     Waits,
 }
 
-/// What a run of a script did: the calls it made, in order, and how it
-/// ended.
+/// What a run of a script did: the calls it made, in order, the hashes of
+/// the files it returned, and how it ended.
 pub struct Ran {
     pub asked: Vec<Asked>,
+    pub files: Vec<String>,
     pub end: End,
 }
 
@@ -126,8 +127,14 @@ pub fn run(script: Script) -> Ran {
         waiting.into_iter().for_each(Waker::wake);
         ended = advance();
     }
+    let mut files = Vec::new();
     let end = match ended {
-        Some(Ok(outcome)) => end(&outcome, limits.max_output),
+        Some(Ok(outcome)) => {
+            if let Ok(returned) = outcome.json() {
+                hashes(&returned, &mut files);
+            }
+            end(&outcome, limits.max_output)
+        }
         Some(Err(interrupted)) => {
             let interrupted = Err(format!("{interrupted:?}"));
             End::Failed(prompts::script_ended(&[], interrupted, None))
@@ -135,7 +142,7 @@ pub fn run(script: Script) -> Ran {
         None => End::Waits,
     };
     let asked = std::mem::take(&mut lock(&state).asked);
-    Ran { asked, end }
+    Ran { asked, files, end }
 }
 
 /// The `tools` namespace: each path a tool's, and `tool_search`.
@@ -227,6 +234,20 @@ fn tools(
         .into()
     };
     Namespace::new(keys, resolve)
+}
+
+/// Adds the hash of each file in `value` to `found`, once.
+fn hashes(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(file) if file.get("type").is_some_and(|it| it == "blob") => {
+            let hash = file.get("hash").and_then(Value::as_str);
+            let hash = hash.filter(|hash| !found.iter().any(|it| it == hash));
+            found.extend(hash.map(str::to_owned));
+        }
+        Value::Object(fields) => fields.values().for_each(|value| hashes(value, found)),
+        Value::Array(values) => values.iter().for_each(|value| hashes(value, found)),
+        _ => {}
+    }
 }
 
 /// What a script that ended with `outcome` says.

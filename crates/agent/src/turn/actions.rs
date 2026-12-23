@@ -153,7 +153,8 @@ impl Actions {
     /// result if there is none. A `call_tool` runs as
     /// [`Self::call_tool`] says, and a `tool_search` is answered with
     /// [`search`]. A call whose arguments, or a `call_tool`'s for the tool
-    /// it names, fail [`check`] runs nothing, and its result says why. A
+    /// it names, fail [`check`] runs nothing, and its result says why. Nor
+    /// does the call the answer was cut off in. A
     /// forked subagent starts at the node before the answer. An answer with
     /// no tool calls finishes the request, unless it
     /// [`waits`](Self::waits) for a background subagent.
@@ -164,14 +165,18 @@ impl Actions {
         if tool_calls.is_empty() && !self.waits() {
             self.finish(answer)?;
         }
-        if config.codemode.is_some() {
-            let direct = tool_calls.iter().filter(|(_, name, _)| *name != RUN_CODE);
-            for (id, name, _) in direct {
-                self.append(&Message::failed(*id, code::direct(name, config)))?;
-            }
-            return Ok(());
-        }
+        let cut = answer.cut_call();
         for (id, name, arguments) in tool_calls {
+            if cut == Some(id) {
+                self.append(&Message::failed(id, prompts::CALL_CUT_OFF))?;
+                continue;
+            }
+            if config.codemode.is_some() {
+                if name != RUN_CODE {
+                    self.append(&Message::failed(id, code::direct(name, config)))?;
+                }
+                continue;
+            }
             let Some(tool) = config.tool(name) else {
                 self.append(&Message::failed(id, prompts::no_tool(name)))?;
                 continue;

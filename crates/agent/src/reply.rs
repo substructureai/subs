@@ -9,19 +9,22 @@ pub struct Reply {
     pub message: Message,
     pub stop: Stop,
     pub usage: Usage,
+    /// What the provider says it charged, in dollars.
+    pub cost: Option<f64>,
     /// What the provider changed of the request before the model read it,
     /// as Anthropic reports reasoning it dropped.
     pub input_transformations: Vec<Value>,
 }
 
-/// Why the model stopped: `end`, `tool_use`, `max_tokens`, or the
-/// provider's own reason.
+/// Why the model stopped: `end`, `tool_use`, `max_tokens`, `refusal`, for
+/// safety, or the provider's own reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum Stop {
     End,
     ToolUse,
     MaxTokens,
+    Refusal,
     Other(String),
 }
 
@@ -31,6 +34,7 @@ impl From<String> for Stop {
             "end" => Self::End,
             "tool_use" => Self::ToolUse,
             "max_tokens" => Self::MaxTokens,
+            "refusal" => Self::Refusal,
             _ => Self::Other(reason),
         }
     }
@@ -42,6 +46,7 @@ impl From<Stop> for String {
             Stop::End => "end".into(),
             Stop::ToolUse => "tool_use".into(),
             Stop::MaxTokens => "max_tokens".into(),
+            Stop::Refusal => "refusal".into(),
             Stop::Other(reason) => reason,
         }
     }
@@ -65,12 +70,18 @@ impl Usage {
     }
 }
 
-/// Text as it streams in.
+/// What the model writes, as it streams in.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delta {
     Text(String),
     Reasoning(String),
+    /// More of a tool call's `arguments`.
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: String,
+    },
 }
 
 /// Reads a streamed response one SSE line at a time.

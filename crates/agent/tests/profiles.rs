@@ -2,13 +2,16 @@ mod support;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use substructure::{BRANCH, Outcome};
-use substructure_agent::{Agent, Catalog, Input, Llm, Manifest, Price, Profile, Provider, Usage};
+use substructure_agent::{
+    Agent, Catalog, Input, Llm, Manifest, Models, Price, Profile, Provider, Usage,
+};
 use support::host::{SESSION, closed, host, model_closed, reply, send, text, turn_in};
 use support::provider::{Answer, serve};
-use support::{Changing, FILE_TOOLS, all_tools, assert_extends, llm, tools};
+use support::{Changing, FILE_TOOLS, all_tools, assert_extends, listen, llm, tools};
 use tempfile::tempdir;
 
 use Input::*;
@@ -31,6 +34,7 @@ fn manifest(llms: Vec<(&str, Llm)>) -> Manifest {
     let llms = llms.into_iter().map(|(name, llm)| (name.into(), llm));
     Manifest {
         llms: llms.collect(),
+        models: Models::built_in(),
         ..Manifest::default()
     }
 }
@@ -347,4 +351,102 @@ async fn a_path_keeps_its_configs_limits_until_it_names_its_preset_again() {
     assert_eq!(tools(&sent[3]), Vec::<&str>::new());
     assert_eq!(tools(&sent[4]), Vec::<&str>::new());
     assert_eq!(tools(&sent[5]), Vec::<&str>::new());
+}
+
+/// A server that answers with `body`, and how often it was asked.
+async fn says(body: Value) -> (String, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (body, count) = (axum::Json(body), asked.clone());
+    let answer = move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(body.clone())
+    };
+    let app = axum::Router::new().fallback(answer);
+    (listen(app).await, asked)
+}
+
+#[tokio::test]
+async fn models_are_refreshed_once_as_they_are_used_and_none_is_forgotten() {
+    let new = json!({
+        "limit": {"context": 1000, "output": 0},
+        "modalities": {"input": ["text", "image", "video"], "output": ["text"]},
+        "cost": {"input": 1, "output": 2, "cache_read": 0.5},
+    });
+    let listing = |model: &str| json!({"name": "A", "models": {model: new}});
+    let mut listed = json!({
+        "anthropic": listing("claude-next"),
+        "openai": listing("gpt-5.1"),
+        "openrouter": listing("a/b"),
+        "other": listing("c"),
+    });
+    let from = |models| Manifest {
+        models,
+        ..manifest(vec![
+            ("claude", block(Provider::Anthropic, None)),
+            ("gpt", block(Provider::Openai, None)),
+            ("local", block(Provider::Openai, Some("http://127.0.0.1:1"))),
+        ])
+    };
+    let opus = "claude-opus-5-5";
+    let (url, asked) = says(listed.clone()).await;
+    let manifest = from(Models::from_url(url));
+    let profile = async |llm, model| manifest.model("t", llm, model).await.unwrap();
+
+    assert_eq!(profile("local", "m").await, Profile::default());
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    let next = profile("claude", "claude-next").await;
+    assert_eq!((next.context, next.max_output), (Some(1000), Some(64_000)));
+    assert_eq!(next.inputs, Some(vec![Text, Image]));
+    let updated = profile("gpt", "gpt-5.1").await;
+    assert_eq!((updated.context, updated.max_output), (Some(1000), None));
+    assert_eq!(updated.price, price(1.0, 2.0, 0.5, None));
+    let built_in = from(Models::built_in()).model("t", "claude", opus).await;
+    assert_eq!(Ok(profile("claude", opus).await), built_in);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+    listed["openrouter"]["models"] = json!({});
+    let (url, asked) = says(listed).await;
+    let manifest = from(Models::from_url(url));
+    for _ in 0..2 {
+        let next = manifest.model("t", "claude", "claude-next").await.unwrap();
+        assert_eq!(next.context, None);
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_costs_what_the_provider_says_it_charged_or_else_its_price() {
+    let usage = |more: Value| {
+        let mut usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 0});
+        usage
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        Answer::Stream(support::sse(&[
+            json!({"choices": [{"delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
+            json!({"choices": [], "usage": usage}),
+        ]))
+    };
+    let details = json!({"upstream_inference_cost": 2.0});
+    let charged = json!({"cost": 0.25, "is_byok": false, "cost_details": details});
+    let own_key = json!({"cost": 0.25, "is_byok": true, "cost_details": details});
+    let answers = vec![usage(json!({})), usage(charged), usage(own_key)];
+    let provider = serve(answers).await;
+    let priced = Profile {
+        price: price(3.0, 1.0, 0.1, None),
+        ..Profile::default()
+    };
+    let llm = saying(llm(Provider::Openai, &provider.url), "m", priced);
+    let mut manifest = manifest(vec![("router", llm)]);
+    manifest
+        .agents
+        .insert("default".into(), Agent::new("router", "m"));
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), Arc::new(manifest));
+    let mut updates = turn_in(&host, SESSION, "default", json!("One.")).await;
+    assert_eq!(model_closed(&mut updates).await["cost"], 3.0);
+    for (id, cost) in [("two", 0.25), ("three", 2.25)] {
+        send(&host, SESSION, id, json!("Again.")).await;
+        assert_eq!(model_closed(&mut updates).await["cost"], cost);
+    }
 }

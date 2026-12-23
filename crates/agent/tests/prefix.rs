@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Outcome};
 use substructure_agent::{
-    Agent, Config, Error, Llm, McpServer, Message, ModelCall, Profile, Provider, Role, Subagent,
-    Target, render,
+    Agent, Config, Error, Llm, McpServer, Message, ModelCall, Models, Profile, Provider, Role,
+    Subagent, Target, render,
 };
 use substructure_host::{Host, Updates};
 use support::host::{
@@ -455,7 +455,7 @@ async fn what_the_provider_changed_of_a_request_is_in_the_calls_close() {
 fn rendered(llm: &Llm, model: &str, path: &[Message]) -> Result<Value, Error> {
     let config = Config {
         model: model.into(),
-        limits: llm.profile(model),
+        limits: Models::built_in().profile(llm, model),
         ..config(llm.provider)
     };
     let target = Target::new(llm, &config).unwrap();

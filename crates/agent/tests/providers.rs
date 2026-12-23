@@ -109,7 +109,8 @@ fn a_stop_is_one_string_and_reads_back() {
         (Stop::End, "end"),
         (Stop::ToolUse, "tool_use"),
         (Stop::MaxTokens, "max_tokens"),
-        (Stop::Other("refusal".into()), "refusal"),
+        (Stop::Refusal, "refusal"),
+        (Stop::Other("pause_turn".into()), "pause_turn"),
     ];
     for (stop, text) in stops {
         let written = serde_json::to_value(&stop).unwrap();

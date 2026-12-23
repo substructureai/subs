@@ -310,6 +310,8 @@ async fn a_busy_overloaded_or_cut_off_provider_is_sent_the_same_request_again() 
         }
     }
     let restarted = [
+        json!({"restart": true}),
+        json!({"restart": true}),
         json!({"text": "Hel"}),
         json!({"restart": true}),
         json!({"text": "Hello."}),
@@ -793,11 +795,17 @@ async fn a_file_is_shown_as_the_model_takes_it_and_otherwise_named() {
                  file_read."
             ),
             json!("attachments/empty.txt is empty."),
-            json!("attachments/fake.png (image/png, 7 bytes), at ref REF, is not shown."),
-            json!("attachments/big.png (image/png, 108 bytes), at ref REF, is not shown."),
             json!(
-                "attachments/spec.pdf (application/pdf, 8 bytes, 1 line), at ref REF, is not shown. Read it \
-                 with file_read."
+                "attachments/fake.png (image/png, 7 bytes), at ref REF, is not shown: it is not a valid \
+                 image/png file."
+            ),
+            json!(
+                "attachments/big.png (image/png, 108 bytes), at ref REF, is not shown: it is too large for \
+                 this model. Inform the user."
+            ),
+            json!(
+                "attachments/spec.pdf (application/pdf, 8 bytes, 1 line), at ref REF, is not shown: this \
+                 model does not support PDF input. Inform the user."
             ),
             json!("attachments/song.mp3 (audio/mpeg, 4 bytes), at ref REF, is not shown."),
         ]

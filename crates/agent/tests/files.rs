@@ -3,9 +3,11 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Event, Fork, NewCall, Outcome, Position, Reset};
-use substructure_agent::{Agent, CodeMode, FILES, Manifest, RUN_CODE, Subagent, person};
+use substructure_agent::{
+    Agent, CodeMode, FILES, Input, Manifest, Profile, RUN_CODE, Subagent, person,
+};
 use substructure_host::Host;
 use substructure_volumes::{Caller, MAIN};
 use support::host::*;
@@ -475,4 +477,64 @@ async fn a_script_gets_a_big_file_whole_or_in_parts_but_never_cut() {
     for wanted in wanted {
         assert!(told.contains(wanted), "{wanted} is not in: {told}");
     }
+}
+
+/// Asks about an attached picture with a model that takes `inputs`, in
+/// code mode or not, and gives the model's next request once it has read
+/// the picture, by `asked`.
+async fn looked(inputs: Vec<Input>, codemode: bool, asked: Answer) -> Value {
+    let provider = serve(vec![asked, answer("Done.")]).await;
+    let dir = tempdir().unwrap();
+    let agent = Agent {
+        codemode: codemode.then(CodeMode::default),
+        ..support::agent(LEAD)
+    };
+    let mut manifest = manifest(&provider.url, vec![("default", agent)], vec![]);
+    let profile = Profile {
+        inputs: Some(inputs),
+        ..Profile::default()
+    };
+    let claude = manifest.llms.get_mut("claude").unwrap();
+    claude.models.insert(LEAD.into(), profile);
+    let host = host(dir.path(), Arc::new(manifest));
+    let picture = attach(dir.path(), b"\x89PNG\r\n\x1a\n", "image/png", "cat.png").await;
+    let asked = asking("Look.", vec![picture]);
+    let mut updates = turn_in(&host, SESSION, "default", asked).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let calls = file_calls(&host).await;
+    let saves = calls.iter().filter(|(_, name, _)| name == "file_save");
+    assert_eq!(saves.count(), 1);
+    let messages = provider.sent()[1]["messages"].take();
+    messages.as_array().unwrap().last().unwrap()["content"][0].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_takes_no_images_is_told_so_when_it_reads_one() {
+    let picture = json!({"ref": "$REF", "path": "attachments/cat.png"});
+    let read = asks(&[tool_use(0, "t1", "file_read", picture)]);
+    let result = looked(vec![Input::Text], false, read).await;
+    assert_eq!(result["is_error"], true);
+    let why = "Cannot read attachments/cat.png: this model does not support image input. Inform \
+               the user.";
+    assert_eq!(result["content"][0]["text"], why);
+
+    let code = "return await tools.files.file_read({ ref: '$REF', path: 'attachments/cat.png' });";
+    let run = asks(&[tool_use(0, "t1", RUN_CODE, json!({ "code": code }))]);
+    let result = looked(vec![Input::Text], true, run).await;
+    assert_eq!(result["is_error"], true);
+    assert!(result.to_string().contains(why), "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_sees_a_picture_its_script_returns() {
+    let code =
+        "const picture = await tools.files.file_read({ ref: '$REF', path: 'attachments/cat.png' });
+        return { kind: picture.mime, picture };";
+    let run = asks(&[tool_use(0, "t1", RUN_CODE, json!({ "code": code }))]);
+    let result = looked(vec![Input::Text, Input::Image], true, run).await;
+    let content = result["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{result}");
+    let said = content[0]["text"].as_str().unwrap();
+    assert!(said.contains(r#""kind":"image/png""#), "{said}");
+    assert_eq!(content[1]["source"]["data"], "iVBORw0KGgo=");
 }

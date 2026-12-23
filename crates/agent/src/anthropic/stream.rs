@@ -182,11 +182,15 @@ impl Stream {
                         None
                     }
                     (
-                        Some(Block::ToolUse { json, .. }),
+                        Some(Block::ToolUse { id, name, json }),
                         BlockDelta::InputJsonDelta { partial_json },
                     ) => {
                         json.push_str(&partial_json);
-                        None
+                        Some(Delta::ToolCall {
+                            id: id.clone(),
+                            name: name.clone(),
+                            arguments: partial_json,
+                        })
                     }
                     _ => None,
                 }
@@ -202,6 +206,7 @@ impl Stream {
                     "end_turn" | "stop_sequence" => Stop::End,
                     "tool_use" => Stop::ToolUse,
                     "max_tokens" => Stop::MaxTokens,
+                    "refusal" => Stop::Refusal,
                     _ => Stop::Other(reason),
                 });
                 None
@@ -236,8 +241,11 @@ impl Stream {
         }
     }
 
+    /// Thinking cut off has no signature, and the API takes none back
+    /// without one.
     pub fn finish(self) -> Result<Reply, Error> {
         let stop = self.stop.ok_or_else(ended)?;
+        let cut = stop == Stop::MaxTokens;
         let reasoning = |block| Part::Reasoning {
             provider: Provider::Anthropic,
             block,
@@ -248,6 +256,7 @@ impl Stream {
             .into_iter()
             .filter_map(|block| match block {
                 Block::Text(text) => Some(Part::text(text)),
+                Block::Thinking { signature, .. } if cut && signature.is_empty() => None,
                 Block::Thinking {
                     thinking,
                     signature,
@@ -272,6 +281,7 @@ impl Stream {
             },
             stop,
             usage: self.usage,
+            cost: None,
             input_transformations: self.transformations,
         })
     }

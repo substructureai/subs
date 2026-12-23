@@ -10,7 +10,7 @@ use substructure::{
 use substructure_host::Run;
 
 use crate::error::say;
-use crate::{CONTEXT_OVERFLOW, INTERRUPT, MODEL, Message, Part, Role, Usage, prompts};
+use crate::{CONTEXT_OVERFLOW, INTERRUPT, MODEL, Message, Part, Role, Stop, Usage, prompts};
 
 /// What a decision is about: its branch, its request, and the calls under
 /// the request that closed in the decision's range.
@@ -201,6 +201,13 @@ impl Turn {
         answers.collect()
     }
 
+    /// The model's last two answers were each cut off in a tool call.
+    pub fn cut_again(&self) -> bool {
+        let answers = self.finished.iter().rev().filter_map(Closed::answer);
+        let cut = |answer: &Result<Message, _>| matches!(answer, Ok(answer) if answer.cut_call().is_some());
+        answers.take(2).filter(cut).count() == 2
+    }
+
     fn under(&self, call: &Call) -> bool {
         call.parent.as_ref() == Some(&self.id) && call.kind != DECIDE
     }
@@ -250,6 +257,10 @@ impl Closed {
     pub fn heard(&self) -> Message {
         let handle = &self.call.branch;
         let text = match self.outcome {
+            Outcome::Ok if self.truncated() => {
+                let said = format!("{}\n{}", said(&self.result), prompts::ANSWER_CUT_OFF);
+                prompts::answered(&handle.0, &said)
+            }
             Outcome::Ok => prompts::answered(&handle.0, &said(&self.result)),
             _ => prompts::failed(&handle.0, &self.reason()),
         };
@@ -270,9 +281,22 @@ impl Closed {
         }
         let answer = Message::deserialize(&self.result).map(|answer| Message {
             tokens: self.usage().map(|usage| usage.total()),
-            ..answer
+            ..match self.stop() {
+                Some(Stop::MaxTokens) => answer.cut_off(),
+                _ => answer,
+            }
         });
         Some(answer.map_err(|_| "the model's answer is unreadable".into()))
+    }
+
+    /// Why a model call's model stopped.
+    fn stop(&self) -> Option<Stop> {
+        Stop::deserialize(&self.attributes.as_ref()?["stop"]).ok()
+    }
+
+    /// A subagent's answer was cut off at the output token limit.
+    fn truncated(&self) -> bool {
+        self.call.kind == BRANCH && self.result["truncated"] == true
     }
 
     /// A model call's token counts.
@@ -290,14 +314,19 @@ impl Closed {
     }
 
     /// A summary's text, as [`Actions::compact`] asks for one, or why
-    /// there is none: the request failed, or its answer has no text. None
-    /// for any other call.
+    /// there is none: the request failed, or its answer has no text or was
+    /// cut off. None for any other call.
     pub fn summary(&self) -> Option<Result<String, String>> {
         if !summarises(&self.call, &self.body) {
             return None;
         }
         if self.outcome != Outcome::Ok {
             return Some(Err(self.reason()));
+        }
+        if self.truncated() {
+            return Some(Err(
+                "the summary was cut off at the output token limit".into()
+            ));
         }
         let summary = said(&self.result);
         if summary.trim().is_empty() {
@@ -318,13 +347,14 @@ impl Closed {
     /// A tool call's result, answering the tool call it [`answers`]: a
     /// failure's `message`, or else the close body as [`content`] reads
     /// it, which holds only text and files, or else fails naming the part
-    /// that is neither. None for a call that answers none.
+    /// that is neither. A subagent's says if it was cut off. None for a
+    /// call that answers none.
     ///
     /// [`answers`]: Self::answers
     pub fn tool_result(&self) -> Option<Message> {
         let id = self.answers()?;
         let failed = self.outcome != Outcome::Ok;
-        let content = match self.result["message"].as_str() {
+        let mut content = match self.result["message"].as_str() {
             Some(message) if failed => vec![Part::text(message)],
             _ => content(&self.result),
         };
@@ -333,6 +363,9 @@ impl Closed {
             let kind = kind["type"].as_str().unwrap_or_default();
             let refused = format!("a tool result holds only text and files, not {kind}");
             return Some(Message::failed(id, refused));
+        }
+        if self.truncated() {
+            content.push(Part::text(prompts::ANSWER_CUT_OFF));
         }
         Some(Message {
             content,

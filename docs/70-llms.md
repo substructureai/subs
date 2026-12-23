@@ -56,8 +56,10 @@ why, such as `the llm gpt needs OPENAI_API_KEY set`.
 
 ## Model profiles
 
-subs knows each model's context window, most output, inputs and price, from a
-copy of [models.dev](https://models.dev) built into it. It knows the models of
+subs knows each model's context window, most output, inputs and price, from
+[models.dev](https://models.dev). It has a copy built in, and refreshes it
+once a day as it is used, unless `refresh_models = false`. A new session starts
+with what is known then, and keeps it. It knows the models of
 `api.anthropic.com`, `api.openai.com` and `openrouter.ai`. A model on any other
 URL is known only by what you write:
 
@@ -82,7 +84,7 @@ price = { input = 0, output = 0 }
 | `system_messages` | Whether it takes system messages mid-conversation. |
 | `price` | Dollars per million tokens: `input`, `output`, `cache_read`, `cache_write`. |
 
-A price here replaces the built-in one. The profile decides the defaults: the
+Each field you write is over what models.dev says, a price as a whole. The profile decides the defaults: the
 most `max_tokens`, when to [compact](./85-compaction.md), and which files the
 model is sent.
 
@@ -95,12 +97,15 @@ Each model call closes with its token counts and cost, in its attributes:
 ```
 
 `input` counts only tokens neither read from nor written to the cache, so each
-token is priced once. `cost` is in dollars, at the price when the call ran. It is
-there only when the price covers every count.
+token is priced once. `cost` is in dollars: what the provider says it charged, as
+OpenRouter does, or else the price when the call ran, if it covers every count.
 
 A failed call closes `error` with `{message, code?}`. `code` is
 `context_overflow` when the request was too long for the model, which the
-default worker answers by [compacting](./85-compaction.md).
+default worker answers by [compacting](./85-compaction.md), and `output_limit`
+when the model used all of `max_tokens` before it answered. If it got a reply,
+its attributes are there too. See [Retries](./210-retries.md) for answers that
+are cut off.
 
 ## Caching and rendering
 

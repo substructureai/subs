@@ -73,6 +73,7 @@ pub async fn attach(
                     bytes: &bytes,
                 };
                 let shown = config.shows(&file, limit);
+                let why = config.refuses(&file);
                 let named = file_name(name.as_deref(), &mime, called);
                 let entry = Entry::file(&named, &bytes, Some(mime.clone()));
                 let path = files.save(&named, &hash, &mime);
@@ -85,7 +86,7 @@ pub async fn attach(
                 });
                 content.push(Part::text(match shown {
                     true => prompts::attached(&path, at),
-                    false => prompts::not_shown(&path, &entry, at),
+                    false => prompts::not_shown(&path, &entry, at, why.as_deref()),
                 }));
             }
             Part::Text {
@@ -125,7 +126,7 @@ pub async fn attach(
                     size,
                     shown: false,
                 });
-                content.push(Part::text(prompts::not_shown(&path, &entry, at)));
+                content.push(Part::text(prompts::not_shown(&path, &entry, at, None)));
             }
             part => content.push(part),
         }

@@ -36,6 +36,12 @@ pub fn wrong_arguments(tool: &str, wrong: &[String]) -> String {
     format!("{tool}'s arguments are wrong: {}", wrong.join("; "))
 }
 
+pub const CALL_CUT_OFF: &str = "This call was cut off at the output token limit, so it did not \
+    run. Call again with less, in more than one call if need be.";
+
+/// The text after an answer cut off at the output token limit.
+pub const ANSWER_CUT_OFF: &str = "[The answer was cut off at the output token limit.]";
+
 pub const REQUEST_ENDED: &str = "The request ended before this call did.";
 
 /// The text after a file in a message: where it is.
@@ -43,15 +49,31 @@ pub fn attached(path: &str, at: &str) -> String {
     format!("The file above is {path}, at ref {at}.")
 }
 
-/// The text in place of file `path`, not shown.
-pub fn not_shown(path: &str, entry: &Entry, at: &str) -> String {
+pub fn no_input(kind: &str) -> String {
+    format!("this model does not support {kind} input. Inform the user.")
+}
+
+pub const TOO_LARGE: &str = "it is too large for this model. Inform the user.";
+
+pub fn not_a(mime: &str) -> String {
+    format!("it is not a valid {mime} file.")
+}
+
+pub fn cannot_read(path: &str, why: &str) -> String {
+    format!("Cannot read {path}: {why}")
+}
+
+/// The text in place of file `path`, not shown, and `why`, if it is a file
+/// models are shown.
+pub fn not_shown(path: &str, entry: &Entry, at: &str, why: Option<&str>) -> String {
     let described = entry.described(path);
-    match (entry.size, entry.is_text()) {
-        (0, _) => format!("{path} is empty."),
-        (_, true) => {
+    match (entry.size, why, entry.is_text()) {
+        (0, ..) => format!("{path} is empty."),
+        (_, Some(why), _) => format!("{described}, at ref {at}, is not shown: {why}"),
+        (_, None, true) => {
             format!("{described}, at ref {at}, is not shown. Read it with file_read.")
         }
-        (_, false) => format!("{described}, at ref {at}, is not shown."),
+        (_, None, false) => format!("{described}, at ref {at}, is not shown."),
     }
 }
 
@@ -155,6 +177,8 @@ pick out what you need from large results before you read them.
 `await tools.NAME(input)`, and an MCP server's `await tools.SERVER.NAME(input)`. Write \
 `tools[\"NAME\"]` for a name that is not an identifier. A call returns the tool's result, parsed \
 when it is JSON. A call that fails throws an `Error` with the tool's message.
+- A file in a result, such as an image, is an object: the result is the file, or a list of its \
+text and files. Return a file to look at it.
 - One call: `const issue = await tools.get_issue({ id: 7 }); return issue.title;`
 - Calls at once: `const [a, b] = await Promise.all([tools.get_issue({ id: 1 }), \
 tools.get_issue({ id: 2 })]);`. Use `Promise.allSettled` so that one failure does not lose the \

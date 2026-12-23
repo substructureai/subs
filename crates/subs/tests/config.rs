@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 use subs::Config;
 use substructure_agent::{
-    Catalog, CodeMode, HttpHeader, Input, Price, Profile, Provider, SecretSource, Subagent,
+    Catalog, CodeMode, HttpHeader, Input, Models, Price, Profile, Provider, SecretSource, Subagent,
 };
 
 const EXAMPLE: &str = r#"
@@ -203,7 +203,8 @@ fn the_example_parses() {
         ..Price::default()
     };
     assert_eq!(local.models["qwen3-coder"].price, Some(free));
-    assert_eq!(local.profile("qwen3-coder"), local.models["qwen3-coder"]);
+    let known = Models::built_in().profile(local, "qwen3-coder");
+    assert_eq!(known, local.models["qwen3-coder"]);
     let bytes = Config::parse(&EXAMPLE.replacen("\"1MB\"", "1048576", 1)).unwrap();
     assert_eq!(bytes.llm["claude"].models["claude-opus-5-5"], *opus);
 }
@@ -368,7 +369,8 @@ fn a_presets_compaction_is_a_config_patch_on_a_defined_llm() {
 
 #[tokio::test]
 async fn every_block_is_in_the_manifest_and_one_without_a_key_says_what_it_needs() {
-    let (_dir, config) = example();
+    let (_dir, mut config) = example();
+    config.refresh_models = false;
     let manifest = config.manifest(env).unwrap();
 
     assert_eq!(

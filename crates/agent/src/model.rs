@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use crate::blob::{shown, stored};
 use crate::error::say;
 use crate::{
-    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Price, Provider, Reply,
+    Catalog, Contents, Error, Llm, Message, ModelCall, Parser, Part, Price, Provider, Reply, Stop,
     Target, anthropic, fold, nodes, path, render,
 };
 
@@ -24,14 +24,18 @@ pub const MODEL: &str = "model";
 /// for the model's context.
 pub const CONTEXT_OVERFLOW: &str = "context_overflow";
 
+/// The code of a model call whose output token limit was used before it
+/// answered.
+pub const OUTPUT_LIMIT: &str = "output_limit";
+
 /// Anthropic's API version.
 const VERSION: &str = "2023-06-01";
 
 /// Runs `model` calls with the config of the path each is made from, on
 /// the model block it names, as the catalog has it, with the files on the
 /// path from the blobs.
-/// A call closes with its token counts, and its cost at its model's price,
-/// if the price covers them, or fails with `{message, code?}`, `code` for
+/// A call closes with its token counts, and its cost as the provider says,
+/// or else at its model's price, if the price covers them, or fails with `{message, code?}`, `code` for
 /// a failure a worker may act on. OpenAI's API also serves OpenRouter.
 pub struct ModelExecutor {
     http: reqwest::Client,
@@ -45,17 +49,18 @@ struct Request {
     body: Vec<u8>,
     price: Option<Price>,
     target: Target,
+    max_tokens: Option<u64>,
 }
 
 /// Why a try failed, its code if it has one, whether another could
-/// succeed, how long the provider asked us to wait first, and whether
-/// progress was sent, so another restarts it.
+/// succeed, how long the provider asked us to wait first, and the
+/// attributes of the reply it got, if it got one.
 struct Failed {
     reason: String,
     code: Option<&'static str>,
     retry: bool,
     after: Option<Duration>,
-    restart: bool,
+    attributes: Option<Value>,
 }
 
 impl Failed {
@@ -65,7 +70,7 @@ impl Failed {
             code: None,
             retry,
             after: None,
-            restart: false,
+            attributes: None,
         }
     }
 }
@@ -110,36 +115,59 @@ impl ModelExecutor {
             body,
             price: profile.price,
             target,
+            max_tokens: config.max_tokens,
         })
     }
 
-    /// Sends the call's request until it is answered, or fails for good,
-    /// and what the answer cost, if its price is known. Its reasoning is
-    /// bound to the request's system and tools.
-    async fn call(&self, run: &Run) -> Result<(Reply, Option<f64>), Failed> {
+    /// Sends the call's request until it is answered, or fails for good:
+    /// the answer's message, and its attributes, whose cost, if its price is
+    /// known, counts an empty response before it. Its reasoning is bound to
+    /// the request's system and tools.
+    async fn call(&self, run: &Run) -> Result<(Message, Value), Failed> {
         let request = self.request(run).await;
         let request = request.map_err(|reason| Failed::new(reason, false))?;
         let llm = &request.llm;
         let mut tried = 0;
+        let mut emptied = None;
         loop {
             tried += 1;
             let failed = match self.try_once(run, &request).await {
                 Ok(mut reply) => {
+                    // OpenRouter gives a tool call cut off as a whole one.
+                    let used = |max| reply.usage.output >= max;
+                    if reply.stop != Stop::Refusal && request.max_tokens.is_some_and(used) {
+                        reply.stop = Stop::MaxTokens;
+                    }
                     for part in &mut reply.message.content {
                         if let Part::Reasoning { binding, .. } = part {
                             *binding = Some(request.target.binding.clone());
                         }
                     }
-                    let cost = request.price.and_then(|price| price.cost(&reply.usage));
-                    return Ok((reply, cost));
+                    let priced = || request.price.and_then(|price| price.cost(&reply.usage));
+                    let cost = reply
+                        .cost
+                        .or_else(priced)
+                        .map(|cost| cost + emptied.unwrap_or_default());
+                    let attributes = attributes(&run.call.id, &reply, cost);
+                    let attributes = attributes.map_err(|error| Failed::new(error, false))?;
+                    let Some(failed) = no_answer(&reply, request.max_tokens) else {
+                        return Ok((reply.message, attributes));
+                    };
+                    let retry = failed.retry && emptied.is_none();
+                    emptied = Some(cost.unwrap_or_default());
+                    Failed {
+                        retry,
+                        attributes: Some(attributes),
+                        ..failed
+                    }
                 }
-                Err(failed) if failed.retry && tried <= llm.retries => failed,
-                Err(failed) => return Err(failed),
+                Err(failed) => failed,
             };
-            if failed.restart {
-                let restart = json!({"restart": true});
-                run.host.progress(&run.session, &run.call.id, restart);
+            if !failed.retry || tried > llm.retries {
+                return Err(failed);
             }
+            let restart = json!({"restart": true});
+            run.host.progress(&run.session, &run.call.id, restart);
             let backoff = Duration::from_millis(500).saturating_mul(2u32.saturating_pow(tried - 1));
             let wait = failed.after.unwrap_or(backoff).min(llm.max_retry_wait);
             tokio::time::sleep(wait).await;
@@ -168,40 +196,31 @@ impl ModelExecutor {
             return Err(failure(response).await);
         }
 
-        let mut streamed = false;
-        let read = async {
-            let mut parser = Parser::new(llm.provider);
-            let mut line = |line: &[u8]| -> Result<(), Failed> {
-                let line = String::from_utf8_lossy(line);
-                for delta in parser.line(line.trim_end_matches(['\r', '\n']))? {
-                    let delta = serde_json::to_value(delta).map_err(|e| Failed::new(e, false))?;
-                    run.host.progress(&run.session, &run.call.id, delta);
-                    streamed = true;
-                }
-                Ok(())
-            };
-            let mut stream = response.bytes_stream();
-            let mut buffer = Vec::new();
-            while let Some(chunk) = timeout(llm.stream_timeout, stream.next())
-                .await
-                .map_err(|_| silent(llm))?
-            {
-                let chunk = chunk.map_err(|error| Failed::new(error.without_url(), true))?;
-                buffer.extend_from_slice(&chunk);
-                while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-                    let rest = buffer.split_off(end + 1);
-                    line(&buffer)?;
-                    buffer = rest;
-                }
+        let mut parser = Parser::new(llm.provider);
+        let mut line = |line: &[u8]| -> Result<(), Failed> {
+            let line = String::from_utf8_lossy(line);
+            for delta in parser.line(line.trim_end_matches(['\r', '\n']))? {
+                let delta = serde_json::to_value(delta).map_err(|e| Failed::new(e, false))?;
+                run.host.progress(&run.session, &run.call.id, delta);
             }
-            line(&buffer)?;
-            parser.finish().map_err(Failed::from)
+            Ok(())
         };
-        let read = read.await;
-        read.map_err(|failed| Failed {
-            restart: streamed,
-            ..failed
-        })
+        let mut stream = response.bytes_stream();
+        let mut buffer = Vec::new();
+        while let Some(chunk) = timeout(llm.stream_timeout, stream.next())
+            .await
+            .map_err(|_| silent(llm))?
+        {
+            let chunk = chunk.map_err(|error| Failed::new(error.without_url(), true))?;
+            buffer.extend_from_slice(&chunk);
+            while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                let rest = buffer.split_off(end + 1);
+                line(&buffer)?;
+                buffer = rest;
+            }
+        }
+        line(&buffer)?;
+        parser.finish().map_err(Failed::from)
     }
 
     async fn send(
@@ -248,8 +267,10 @@ impl ModelExecutor {
 #[async_trait]
 impl Executor for ModelExecutor {
     async fn run(&self, run: Run) -> Command {
-        let answered = self.call(&run).await.and_then(|(reply, cost)| {
-            answer(&run.call.id, reply, cost).map_err(|error| Failed::new(error, false))
+        let answered = self.call(&run).await.and_then(|(message, attributes)| {
+            let body = serde_json::to_value(message);
+            let body = body.map_err(|error| Failed::new(error, false))?;
+            Ok((body, attributes))
         });
         let close = match answered {
             Ok((body, attributes)) => Close {
@@ -257,34 +278,55 @@ impl Executor for ModelExecutor {
                 attributes: Some(attributes),
                 ..Close::new(run.call.id, Outcome::Ok)
             },
-            Err(Failed { reason, code, .. }) => Close::failed(run.call.id, reason, code),
+            Err(failed) => Close {
+                attributes: failed.attributes,
+                ..Close::failed(run.call.id, failed.reason, failed.code)
+            },
         };
         Command::Act(Action::Close(close))
     }
 }
 
-/// A reply's message, and its usage, stop and cost as attributes.
-fn answer(
-    call: &CallId,
-    Reply {
-        message,
-        stop,
-        usage,
-        input_transformations,
-    }: Reply,
-    cost: Option<f64>,
-) -> serde_json::Result<(Value, Value)> {
-    let mut attributes = serde_json::to_value(usage)?;
-    attributes["stop"] = serde_json::to_value(stop)?;
+/// Why `reply` is no answer, if it is none: the provider refused, or it
+/// says nothing, which only another try could mend, unless it used the
+/// `max_tokens` it had.
+fn no_answer(reply: &Reply, max_tokens: Option<u64>) -> Option<Failed> {
+    match reply.stop {
+        Stop::Refusal => Some(Failed::new("response stopped due to safety reasons", false)),
+        _ if !reply.message.says_nothing() => None,
+        Stop::MaxTokens => Some(Failed {
+            code: Some(OUTPUT_LIMIT),
+            ..Failed::new(over_limit(max_tokens), false)
+        }),
+        _ => Some(Failed::new("the model returned an empty response", true)),
+    }
+}
+
+/// Says a response was more than `max_tokens`.
+pub fn over_limit(max_tokens: Option<u64>) -> String {
+    let limit = max_tokens.map(|limit| {
+        let digits = limit.to_string();
+        let groups = digits.as_bytes().rchunks(3).rev();
+        let groups: Vec<_> = groups.map(String::from_utf8_lossy).collect();
+        format!("{} ", groups.join(","))
+    });
+    let limit = limit.unwrap_or_default();
+    format!("response exceeded the {limit}output token maximum")
+}
+
+/// A reply's usage, stop and cost.
+fn attributes(call: &CallId, reply: &Reply, cost: Option<f64>) -> serde_json::Result<Value> {
+    let mut attributes = serde_json::to_value(reply.usage)?;
+    attributes["stop"] = serde_json::to_value(&reply.stop)?;
     if let Some(cost) = cost {
         attributes["cost"] = Value::from(cost);
     }
-    if !input_transformations.is_empty() {
-        let changed = json!(input_transformations);
+    if !reply.input_transformations.is_empty() {
+        let changed = json!(reply.input_transformations);
         tracing::warn!(%call, %changed, "the provider changed the request");
         attributes["input_transformations"] = changed;
     }
-    Ok((serde_json::to_value(message)?, attributes))
+    Ok(attributes)
 }
 
 /// The provider sent nothing for the block's `stream_timeout`.

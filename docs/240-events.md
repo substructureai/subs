@@ -74,6 +74,7 @@ data: {"call":"c1","body":{"text":"It is "}}
 | --- | --- |
 | `{"text": …}` | Text the model wrote. |
 | `{"reasoning": …}` | Reasoning the provider shows. |
+| `{"tool_call": {"id", "name", "arguments"}}` | More of the text of a tool call's arguments. |
 | `{"restart": true}` | The call is being tried again. Drop what it streamed. |
 
 An executor's progress is whatever it sends.
