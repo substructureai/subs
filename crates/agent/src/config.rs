@@ -63,6 +63,14 @@ pub struct Config {
     /// is not sent whole.
     #[serde(default = "results_dir")]
     pub results_dir: String,
+    /// The mounts it reads, by name: each is a folder of that
+    /// name among the path's files, in place of any there.
+    #[serde(default)]
+    pub mounts: Vec<String>,
+    /// Its model can send files, with `file_send`: its clients show a file
+    /// a `files` call closed with.
+    #[serde(default)]
+    pub send_files: bool,
     /// The largest text file of a user's sent whole, in bytes: by default a
     /// tenth of the model's context at about 4 bytes a token, and with no
     /// context known, any. A larger one is named, to read with `file_read`.
@@ -217,7 +225,8 @@ impl Config {
 
     /// Refused if `compact_at` is not 0, or above 0 and at most 1, or the model
     /// writes less than `max_tokens`, or takes no `cache_ttl` of this one, or
-    /// a subagent names neither an agent nor a config, or in code mode, a
+    /// a subagent names neither an agent nor a config, or files are added to
+    /// a mount, or in code mode, a
     /// limit is 0, or a tool not a server's has a server's name.
     pub fn check(&self) -> Result<(), String> {
         if let Some(codemode) = &self.codemode {
@@ -236,6 +245,13 @@ impl Config {
             {
                 return Err(format!("tool {} has the name of a server", tool.name));
             }
+        }
+        let kept = [&self.attachments_dir, &self.results_dir];
+        let mut kept = kept
+            .iter()
+            .filter_map(|dir| dir.trim_matches('/').split('/').next());
+        if let Some(dir) = kept.find(|dir| self.mounts.iter().any(|mount| mount == dir)) {
+            return Err(format!("{dir} is both a mount and where files are added"));
         }
         let mut subagents = self.subagents.iter();
         if let Some(sub) = subagents.find(|sub| sub.agent.is_none() && sub.config.is_none()) {

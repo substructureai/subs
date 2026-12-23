@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -26,12 +26,7 @@ impl<S: Store> Files<S> {
         let Some(dir) = dir else {
             return Ok(Vec::new());
         };
-        let bytes = self.bytes(dir).await?;
-        let corrupt = |why: String| Error::Corrupt(dir.to_owned(), why);
-        let text = std::str::from_utf8(&bytes).map_err(|error| corrupt(error.to_string()))?;
-        let lines = text.lines().map(serde_json::from_str);
-        let entries: Result<Vec<Entry>, _> = lines.collect();
-        entries.map_err(|error| corrupt(error.to_string()))
+        entries(dir, &self.bytes(dir).await?)
     }
 
     /// The entry at `path`, if there is one. The root has none.
@@ -68,9 +63,7 @@ impl<S: Store> Files<S> {
         path: &str,
         glob: &str,
     ) -> Result<Vec<(String, Entry)>, Error> {
-        let bad = |error: globset::Error| Error::BadGlob(glob.to_owned(), error.kind().to_string());
-        let glob = GlobBuilder::new(glob).literal_separator(true).build();
-        let matcher = glob.map_err(bad)?.compile_matcher();
+        let matches = self::glob(glob)?;
         let mut found = Vec::new();
         let mut dirs = vec![(String::new(), self.dir(root, path).await?)];
         while let Some((at, dir)) = dirs.pop() {
@@ -81,7 +74,7 @@ impl<S: Store> Files<S> {
                 };
                 match entry.kind {
                     Kind::Dir => dirs.push((below, Some(entry.hash))),
-                    Kind::File if matcher.is_match(&below) => found.push((below, entry)),
+                    Kind::File if matches(&below) => found.push((below, entry)),
                     Kind::File => {}
                 }
             }
@@ -121,6 +114,38 @@ impl<S: Store> Files<S> {
                 ..entry
             },
         ))
+    }
+
+    /// The root of a tree of just `files`, paths and bytes; none if there
+    /// are none.
+    pub async fn build(&self, files: Vec<(String, Vec<u8>)>) -> Result<Option<String>, Error> {
+        let mut dirs: BTreeMap<Vec<String>, BTreeMap<String, Entry>> = BTreeMap::new();
+        let mut blobs = Vec::with_capacity(files.len());
+        for (path, bytes) in files {
+            let mut at: Vec<String> = names(&path)?.into_iter().map(str::to_owned).collect();
+            let name = at.pop().ok_or(Error::BadPath(path))?;
+            let entry = Entry::file(&name, &bytes, None);
+            dirs.entry(at).or_default().insert(name, entry);
+            blobs.push(bytes);
+        }
+        let mut root = None;
+        // The last is never above another, so each is whole when its turn comes.
+        while let Some((mut at, entries)) = dirs.pop_last() {
+            let bytes = dir_bytes(entries.values())?;
+            let digest = hash(&bytes);
+            blobs.push(bytes);
+            let Some(name) = at.pop() else {
+                root = Some(digest);
+                break;
+            };
+            let dir = Entry::dir(&name, digest);
+            let path = at.iter().chain([&name]).cloned().collect::<Vec<_>>();
+            if dirs.entry(at).or_default().insert(name, dir).is_some() {
+                return Err(Error::NotDir(path.join("/")));
+            }
+        }
+        self.store.put_all(blobs).await?;
+        Ok(root)
     }
 
     /// The root with `bytes` added to directory `dir` as file `name`, or
@@ -263,13 +288,7 @@ impl<S: Store> Files<S> {
     }
 
     async fn put_dir(&self, entries: &[Entry]) -> Result<String, Error> {
-        let mut bytes = Vec::new();
-        for entry in entries {
-            let line =
-                serde_json::to_string(entry).map_err(|error| Error::Store(error.to_string()));
-            bytes.extend(line?.into_bytes());
-            bytes.push(b'\n');
-        }
+        let bytes = dir_bytes(entries)?;
         let digest = hash(&bytes);
         self.store.put(bytes).await?;
         Ok(digest)
@@ -279,6 +298,14 @@ impl<S: Store> Files<S> {
         let bytes = self.store.get(hash).await?;
         bytes.ok_or_else(|| Error::Missing(hash.to_owned()))
     }
+}
+
+/// Whether a path matches `glob`, as [`Files::glob`] has it.
+pub fn glob(glob: &str) -> Result<impl Fn(&str) -> bool + use<>, Error> {
+    let bad = |error: globset::Error| Error::BadGlob(glob.to_owned(), error.kind().to_string());
+    let glob = GlobBuilder::new(glob).literal_separator(true).build();
+    let matcher = glob.map_err(bad)?.compile_matcher();
+    Ok(move |path: &str| matcher.is_match(path))
 }
 
 /// `path` as the tree reads it: its names joined by `/`, `""` for the
@@ -330,4 +357,24 @@ impl Store for Memory {
         kept.insert(hash(&bytes), bytes);
         Ok(())
     }
+}
+
+/// The directory blob of `entries`, which are in order.
+fn dir_bytes<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    for entry in entries {
+        let line = serde_json::to_string(entry).map_err(|error| Error::Store(error.to_string()));
+        bytes.extend(line?.into_bytes());
+        bytes.push(b'\n');
+    }
+    Ok(bytes)
+}
+
+/// The entries of directory blob `dir`, whose bytes are `bytes`.
+pub fn entries(dir: &str, bytes: &[u8]) -> Result<Vec<Entry>, Error> {
+    let corrupt = |why: String| Error::Corrupt(dir.to_owned(), why);
+    let text = std::str::from_utf8(bytes).map_err(|error| corrupt(error.to_string()))?;
+    let lines = text.lines().map(serde_json::from_str);
+    let entries: Result<Vec<Entry>, _> = lines.collect();
+    entries.map_err(|error| corrupt(error.to_string()))
 }

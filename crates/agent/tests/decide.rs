@@ -26,7 +26,7 @@ async fn decide(context: &[Event], new: &[Event], tip: &str) -> Vec<Action> {
     let connections = Arc::new(Connections::new(catalog, 1 << 20, None).unwrap());
     let worker = Worker(Toolbox::new(
         blobs(dir.path()),
-        Spaces::new(workspaces(dir.path())),
+        Spaces::new(workspaces(dir.path()), Arc::new(Manifest::default())),
         connections,
     ));
     let host = host(dir.path(), Arc::new(Manifest::default()));
@@ -80,7 +80,7 @@ fn chained<'a>(events: impl Iterator<Item = &'a Event>) -> Vec<Event> {
 /// The path's config, with a subagent `helper`.
 fn offered() -> Config {
     let mut config = config(Provider::Anthropic);
-    for tool in file_tools() {
+    for tool in file_tools(false) {
         config.offer(tool, false).unwrap();
     }
     let helper = Subagent {

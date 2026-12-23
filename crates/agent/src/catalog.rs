@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::code::{CodeMode, codemode};
 use crate::profile;
 use crate::units::{duration, strict};
-use crate::{Profile, Provider, Subagent};
+use crate::{Mount, Profile, Provider, Subagent};
 
 /// Where a tenant's settings are looked up by name, when they are used.
 #[async_trait]
@@ -23,6 +23,7 @@ pub trait Catalog: Send + Sync {
     /// The profile of `model` on model block `llm`.
     async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String>;
     async fn worker(&self, tenant: &str, name: &str) -> Result<Option<RemoteWorker>, String>;
+    async fn mount(&self, tenant: &str, name: &str) -> Result<Option<Mount>, String>;
     /// The remote executor of calls of `kind`.
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String>;
 }
@@ -53,6 +54,10 @@ pub struct Agent {
     pub attachments_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub results_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mounts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_files: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attachment_in_context: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -348,6 +353,7 @@ pub struct Manifest {
     pub llms: HashMap<String, Llm>,
     pub mcp: HashMap<String, McpServer>,
     pub workers: HashMap<String, RemoteWorker>,
+    pub mounts: HashMap<String, Mount>,
     /// Remote executors, by the kind of call they run.
     pub executors: HashMap<String, RemoteExecutor>,
     /// Why each model block or MCP server whose secret can't be read can't
@@ -389,6 +395,10 @@ impl Catalog for Manifest {
 
     async fn worker(&self, _: &str, name: &str) -> Result<Option<RemoteWorker>, String> {
         Ok(self.workers.get(name).cloned())
+    }
+
+    async fn mount(&self, _: &str, name: &str) -> Result<Option<Mount>, String> {
+        Ok(self.mounts.get(name).cloned())
     }
 
     async fn executor(&self, _: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {

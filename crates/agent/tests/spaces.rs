@@ -3,14 +3,22 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use substructure::{Call, DECIDE};
 use substructure_agent::{
-    At, FILE_EDIT, FILE_WRITE, Manifest, Reads, Shelf, Space, Spaces, answer,
+    At, FILE_COPY, FILE_DELETE, FILE_EDIT, FILE_HISTORY, FILE_READ, FILE_WRITE, Manifest, Outbox,
+    Reads, Shelf, Space, Spaces, answer,
 };
 use substructure_host::{Owner, Run};
 use support::host::*;
 use tempfile::tempdir;
+
+fn outbox(dir: &Path) -> Outbox {
+    Outbox {
+        blobs: blobs(dir),
+        tenant: owner().tenant,
+    }
+}
 
 /// The files at `at` for decision `step` of `branch`, for `request`.
 async fn open(dir: &Path, at: &Option<At>, request: &str, branch: &str, step: &str) -> Space {
@@ -45,25 +53,30 @@ async fn open_as(
         body: Value::Null,
         attempt: 1,
     };
-    let spaces = Spaces::new(workspaces(dir));
-    spaces.open(&run, at.clone()).await
+    let spaces = Spaces::new(workspaces(dir), Arc::new(Manifest::default()));
+    spaces.open(&run, at.clone(), &[]).await
+}
+
+/// What file tool `name` answers.
+async fn says(space: &mut Space, name: &str, input: Value) -> Result<String, String> {
+    let dir = tempdir().unwrap();
+    let answered = answer(space, &outbox(dir.path()), name, &input, Reads::Script).await;
+    answered.map(|answer| answer.text)
 }
 
 async fn write(space: &mut Space, text: &str) -> Option<At> {
-    let input = serde_json::json!({"path": "a.txt", "text": text});
-    let wrote = answer(space, FILE_WRITE, &input, Reads::Script).await;
-    wrote.map_err(|reason| panic!("{reason}")).ok();
+    let input = json!({"path": "a.txt", "text": text});
+    says(space, FILE_WRITE, input).await.unwrap();
     space.at().cloned()
 }
 
 async fn edit(space: &mut Space, old: &str, new: &str) -> Result<String, String> {
-    let input = serde_json::json!({"path": "a.txt", "old_text": old, "new_text": new});
-    let edited = answer(space, FILE_EDIT, &input, Reads::Script).await;
-    edited.map(|answer| answer.text)
+    let input = json!({"path": "a.txt", "old_text": old, "new_text": new});
+    says(space, FILE_EDIT, input).await
 }
 
 async fn text(space: &Space) -> String {
-    String::from_utf8(space.read("a.txt").await.unwrap().1).unwrap()
+    String::from_utf8(space.read("a.txt", None).await.unwrap().1).unwrap()
 }
 
 #[tokio::test]
@@ -162,4 +175,61 @@ async fn an_owner_never_opens_anothers_files() {
         let missing = format!("{} does not exist", at.as_ref().unwrap().id);
         assert_eq!(opened.err(), Some(missing));
     }
+}
+
+#[tokio::test]
+async fn a_copy_and_a_delete_run_again_do_nothing_twice() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    let at = write(&mut open(dir, &None, "r1", "main", "d1").await, "one").await;
+    let at = write(&mut open(dir, &at, "r1", "main", "d2").await, "two").await;
+    let third = async || {
+        let mut space = open(dir, &at, "r1", "main", "d3").await;
+        let deleted = says(&mut space, FILE_DELETE, json!({"path": "a.txt"})).await;
+        let restore = json!({"from": "a.txt", "version": 1});
+        let restored = says(&mut space, FILE_COPY, restore).await;
+        (deleted, restored, text(&space).await, space.at().cloned())
+    };
+    let made = third().await;
+    assert_eq!(
+        made.0.as_ref().unwrap(),
+        "Deleted a.txt. It is still in version 2."
+    );
+    assert_eq!(
+        made.1.as_ref().unwrap(),
+        "Restored a.txt as it was at version 1."
+    );
+    assert_eq!(made.2, "one");
+    assert_eq!(third().await, made);
+}
+
+#[tokio::test]
+async fn a_path_sees_the_versions_before_its_own_through_a_fork_and_none_after() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    let one = write(&mut open(dir, &None, "r1", "main", "d1").await, "one").await;
+    let two = write(&mut open(dir, &one, "r1", "main", "d2").await, "two").await;
+    write(&mut open(dir, &two, "r1", "main", "d3").await, "three").await;
+
+    let mut fork = open(dir, &two, "r2", "main", "d4").await;
+    assert_ne!(fork.at().unwrap().id, two.unwrap().id);
+    write(&mut fork, "four").await;
+    let history = says(&mut fork, FILE_HISTORY, json!({"path": "a.txt"})).await;
+    let history = history.unwrap();
+    let versions: Vec<&str> = history
+        .lines()
+        .map(|line| line.split(',').next().unwrap())
+        .collect();
+    assert_eq!(versions, ["version 3", "version 2", "version 1"]);
+    let read = async |space: &mut Space, version: u64| {
+        says(
+            space,
+            FILE_READ,
+            json!({"path": "a.txt", "version": version}),
+        )
+        .await
+    };
+    assert_eq!(read(&mut fork, 1).await.unwrap(), "one");
+    assert_eq!(read(&mut fork, 3).await.unwrap(), "four");
+    assert!(read(&mut fork, 4).await.is_err());
 }

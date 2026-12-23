@@ -12,8 +12,8 @@ use axum::response::Redirect;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
-    Agent, Catalog, FILES, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part,
-    Profile, Provider, RemoteExecutor, RemoteWorker, Role, Secret, Worker,
+    Agent, Catalog, FILES, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Mount,
+    Part, Profile, Provider, RemoteExecutor, RemoteWorker, Role, Secret, Worker,
 };
 use substructure_host::{Blob, Executor, Host, Owner, Run, Update, Updates};
 use support::host::*;
@@ -401,6 +401,10 @@ impl Catalog for Tenants {
 
     async fn worker(&self, tenant: &str, name: &str) -> Result<Option<RemoteWorker>, String> {
         self.of(tenant)?.worker(tenant, name).await
+    }
+
+    async fn mount(&self, tenant: &str, name: &str) -> Result<Option<Mount>, String> {
+        self.of(tenant)?.mount(tenant, name).await
     }
 
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {
@@ -1025,7 +1029,7 @@ async fn model_calls_render_their_paths_config_and_share_the_cache() {
     assert!(bodies[0].to_string().len() < 1024, "{}", bodies[0]);
     assert_eq!(bodies[0]["cache_key"], SESSION);
     let config = config_of(&host, SESSION).await;
-    assert_eq!((config.system.len(), config.tools.len()), (20_000, 56));
+    assert_eq!((config.system.len(), config.tools.len()), (20_000, 60));
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_extends(&requests[1], &requests[0]);

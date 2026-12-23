@@ -14,8 +14,8 @@ use axum::Router;
 use serde_json::{Value, json};
 use substructure_agent::{
     Agent, Catalog, Config, Contents, Delta, Error, FILES, Llm, MCP, Manifest, McpServer, Message,
-    ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
-    Target, Tool, render,
+    ModelCall, Mount, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role,
+    Secret, Target, Tool, render,
 };
 use substructure_host::Blob;
 use tokio::net::TcpListener;
@@ -89,6 +89,10 @@ impl Catalog for Changing {
             self.hold.go.notified().await;
         }
         self.now().worker(tenant, name).await
+    }
+
+    async fn mount(&self, tenant: &str, name: &str) -> Result<Option<Mount>, String> {
+        self.now().mount(tenant, name).await
     }
 
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {
@@ -205,6 +209,8 @@ pub fn config(provider: Provider) -> Config {
         workspace: None,
         attachments_dir: "attachments".into(),
         results_dir: "results".into(),
+        mounts: Vec::new(),
+        send_files: false,
         max_attachment_in_context: None,
         max_result_in_context: None,
         depth: 0,
@@ -365,7 +371,16 @@ pub fn named(tools: &[Tool]) -> Vec<&str> {
     tools.map(|tool| tool.name.as_str()).collect()
 }
 
-pub const FILE_TOOLS: [&str; 4] = ["file_edit", "file_list", "file_read", "file_write"];
+pub const FILE_TOOLS: [&str; 8] = [
+    "Grep",
+    "file_copy",
+    "file_delete",
+    "file_edit",
+    "file_history",
+    "file_list",
+    "file_read",
+    "file_write",
+];
 
 /// A stream of SSE data lines.
 pub fn sse(events: &[Value]) -> String {
@@ -438,4 +453,11 @@ fn extends(later: &Value, earlier: &Value) -> bool {
         }
         _ => later == earlier,
     }
+}
+
+/// The text of each tool result of `message`, in order.
+pub fn results(message: &Value) -> Vec<String> {
+    let results = message["content"].as_array().unwrap().iter();
+    let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
+    results.map(text).collect()
 }

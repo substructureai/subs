@@ -1,3 +1,5 @@
+use std::fmt;
+
 use rusqlite::{OptionalExtension, Row, Transaction, named_params, params};
 use substructure_files::{Entry, Files};
 
@@ -5,6 +7,7 @@ use crate::access::{Acting, HELD, REACHED, access, acting, find, is_admin};
 use crate::accounts::{account, belongs_to};
 use crate::connection::reach_created;
 use crate::db::{Blobs, Db, id, now};
+use crate::git::COMMIT;
 use crate::view::put;
 use crate::{Caller, Can, Error, Metadata, View, Workspaces};
 
@@ -35,6 +38,24 @@ pub struct Version {
     /// The person who made it, or whom the agent acted for.
     pub person: Option<String>,
     pub metadata: Metadata,
+}
+
+/// `version 3, 2026-12-22 05:40 UTC, by claude: edit notes.md`, or for an
+/// import, `version 3, 2026-12-22 05:40 UTC: commit b88813a85d6f`
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let by = self.agent.as_deref().unwrap_or("a person");
+        let (number, at, op) = (self.number, utc(self.at), &self.op);
+        if let Some(commit) = self.metadata.get(COMMIT) {
+            let commit = commit.get(..12).unwrap_or(commit);
+            return write!(f, "version {number}, {at}: commit {commit}");
+        }
+        let path = match self.path.as_str() {
+            "" => "/",
+            path => path,
+        };
+        write!(f, "version {number}, {at}, by {by}: {op} {path}")
+    }
 }
 
 /// A file as read, and the version it was read at.
@@ -86,8 +107,9 @@ impl Workspaces {
         self.db.run(work).await
     }
 
-    /// Makes a workspace that starts as `workspace` was at `version`, or
-    /// is. It has the same owner, none of the views or the metadata, and
+    /// Makes a workspace that goes on from `workspace` as it was at
+    /// `version`, or is, with the versions up to it, by the same numbers.
+    /// It has the same owner, none of the views or the metadata, and
     /// shares every file.
     pub async fn fork(
         &self,
@@ -258,29 +280,32 @@ impl Workspaces {
         self.db.run(work).await
     }
 
-    /// The versions that changed `path`, latest first, at most `most`.
+    /// The versions that changed `path`, up to `version` if given, latest
+    /// first, at most `most`.
     pub async fn history(
         &self,
         caller: &Caller,
         workspace: &str,
         path: &str,
+        version: Option<u64>,
         most: usize,
     ) -> Result<Vec<Version>, Error> {
-        let tree = self.open_at(caller, workspace, path, None).await?;
+        let tree = self.open_at(caller, workspace, path, version).await?;
+        let owner = tree.owner.clone();
         let whole = substructure_files::clean(path)?.is_empty();
         let of = workspace.to_owned();
         let work = move |db: &Transaction| {
             let mut query = db.prepare(&format!(
                 "SELECT {VERSION}, root FROM versions
-                 WHERE workspace = ?1 ORDER BY number DESC"
+                 WHERE workspace = ?1 AND number <= ?2 ORDER BY number DESC"
             ))?;
-            let versions = query.query_map([of], |row| {
-                Ok((version(row)?, row.get::<_, Option<String>>("root")?))
+            let versions = query.query_map(params![of, tree.number], |row| {
+                Ok((self::version(row)?, row.get::<_, Option<String>>("root")?))
             })?;
             Ok(versions.collect::<Result<Vec<_>, _>>()?)
         };
         let versions = self.db.run(work).await?;
-        let files = files_of(&self.db, &tree.owner);
+        let files = files_of(&self.db, &owner);
         let mut changed = Vec::new();
         let mut versions = versions.into_iter().peekable();
         while let Some((version, root)) = versions.next() {
@@ -421,7 +446,7 @@ pub fn tree(
 
 /// Makes a workspace of `owner`'s, for `acting` to manage, or if it is a
 /// group, for its bot to manage and it to edit.
-fn make(
+pub fn make(
     db: &Transaction,
     acting: &Acting,
     name: &str,
@@ -440,7 +465,7 @@ fn make(
         id: id("ws")?,
         name: name.to_owned(),
         owner: owner.to_owned(),
-        version: 0,
+        version: from.as_ref().map_or(0, |(_, tree)| tree.number),
         forked_from: from
             .as_ref()
             .map(|(from, tree)| (from.to_string(), tree.number)),
@@ -449,8 +474,16 @@ fn make(
     let (source, at) = made.forked_from.clone().unzip();
     db.execute(
         "INSERT INTO workspaces (id, name, owner, head, forked_from, forked_at, metadata)
-         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
-        params![made.id, made.name, made.owner, source, at, made.metadata],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            made.id,
+            made.name,
+            made.owner,
+            made.version,
+            source,
+            at,
+            made.metadata
+        ],
     )?;
     let own = view(owner, Can::Manage, None)?;
     put(db, &made.id, &own)?;
@@ -467,17 +500,17 @@ fn make(
         put(db, &made.id, &view(holder, can, Some(&own.id))?)?;
     }
     reach_created(db, acting, &made.id)?;
-    let Some((_, tree)) = from.filter(|(_, tree)| tree.root.is_some()) else {
-        return Ok(made);
-    };
-    let forked = New {
-        root: tree.root.as_deref(),
-        op: "fork",
-        path: "",
-        metadata: &Metadata::default(),
-    };
-    let version = keep(db, acting, &made.id, 0, forked)?;
-    Ok(Workspace { version, ..made })
+    if let Some((from, tree)) = from {
+        db.execute(
+            &format!(
+                "INSERT INTO versions (workspace, root, {VERSION})
+                 SELECT ?1, root, {VERSION} FROM versions
+                 WHERE workspace = ?2 AND number <= ?3"
+            ),
+            params![made.id, from, tree.number],
+        )?;
+    }
+    Ok(made)
 }
 
 /// A version to keep: the tree `op` on `path` made.
@@ -530,4 +563,43 @@ fn view(holder: &str, can: Can, made_from: Option<&str>) -> Result<View, Error> 
         made_by: None,
         expires: None,
     })
+}
+
+/// `at`, in ms since the epoch, as `2026-12-22 05:40 UTC`.
+fn utc(at: u64) -> String {
+    let minutes = at / 60_000;
+    let (days, minute) = (minutes / 1440, minutes % 1440);
+    // Days since 0000-03-01, in 400-year eras of 146,097 days.
+    let days = days + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let date = day - (153 * month + 2) / 5 + 1;
+    let (month, next) = match month {
+        0..=9 => (month + 3, 0),
+        _ => (month - 9, 1),
+    };
+    let year = year + era * 400 + next;
+    let (hour, minute) = (minute / 60, minute % 60);
+    format!("{year:04}-{month:02}-{date:02} {hour:02}:{minute:02} UTC")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc;
+
+    #[test]
+    fn a_time_reads_as_its_date() {
+        let dates = [
+            (0, "1970-01-01 00:00 UTC"),
+            (951_782_340_000, "2000-02-28 23:59 UTC"),
+            (951_782_400_000, "2000-02-29 00:00 UTC"),
+            (1_797_917_591_675, "2026-12-22 05:33 UTC"),
+            (4_107_542_400_000, "2100-03-01 00:00 UTC"),
+        ];
+        for (at, date) in dates {
+            assert_eq!(utc(at), date);
+        }
+    }
 }

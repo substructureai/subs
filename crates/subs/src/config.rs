@@ -8,7 +8,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use substructure_agent::{
     Agent, BUILT_IN, Config as AgentConfig, DEFAULT, Headers, HttpHeader, Llm, Manifest, McpServer,
-    Provider, RemoteExecutor, RemoteWorker, Secret, SecretSource, size,
+    Mount, Provider, RemoteExecutor, RemoteWorker, Secret, SecretSource, size,
 };
 use url::Url;
 
@@ -45,6 +45,9 @@ pub struct Config {
     pub mcp: BTreeMap<String, McpServer>,
     #[serde(default)]
     pub worker: BTreeMap<String, RemoteWorker>,
+    /// Folders agents read. A path is from the config file.
+    #[serde(default)]
+    pub mount: BTreeMap<String, Mount>,
     /// Remote executors, by the kind of call they run.
     #[serde(default)]
     pub executor: BTreeMap<String, RemoteExecutor>,
@@ -100,7 +103,7 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if a preset names an llm, mcp server, worker or agent it
+    /// Refused if a preset names an llm, mcp server, mount, worker or agent it
     /// does not define, or gives two subagents one name, or a subagent
     /// neither an agent nor a config, or a config with a field a config
     /// does not have, or has both `system` and `system_file`; or it
@@ -122,6 +125,10 @@ impl Config {
             let mut mcp = agent.mcp.iter().flatten();
             if let Some(mcp) = mcp.find(|mcp| !config.mcp.contains_key(*mcp)) {
                 bail!("agent {name} uses mcp {mcp}, which is not defined");
+            }
+            let mut mounts = agent.mounts.iter().flatten();
+            if let Some(mount) = mounts.find(|mount| !config.mount.contains_key(*mount)) {
+                bail!("agent {name} uses mount {mount}, which is not defined");
             }
             let subagents = agent.subagents.as_deref().unwrap_or_default();
             for (at, subagent) in subagents.iter().enumerate() {
@@ -173,6 +180,12 @@ impl Config {
             .find(|kind| BUILT_IN.contains(&kind.as_str()))
         {
             bail!("executor {kind} is built in, so it can't be remote");
+        }
+        let mut mounts = config.mount.keys();
+        if let Some(name) = mounts
+            .find(|name| name.is_empty() || name.contains(['/', '\0']) || name.starts_with('.'))
+        {
+            bail!("mount {name:?} is not a folder's name");
         }
         if config.worker.contains_key(DEFAULT) {
             bail!("worker default is built in, so it can't be remote");
@@ -315,6 +328,10 @@ impl Config {
                 ..worker.clone()
             };
             manifest.workers.insert(name.clone(), worker);
+        }
+        for (name, mount) in &self.mount {
+            let mount = mount.clone().beside(&self.dir);
+            manifest.mounts.insert(name.clone(), mount);
         }
         for (kind, executor) in &self.executor {
             let token = executor.bearer_token.as_ref();

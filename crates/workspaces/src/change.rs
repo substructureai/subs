@@ -2,6 +2,7 @@ use rusqlite::Transaction;
 use substructure_files::{Entry, Files, Kind, as_text, clean, replace};
 
 use crate::access::{Acting, access, acting};
+use crate::artifact::is_artifact;
 use crate::db::Blobs;
 use crate::workspace::{New, Tree, files_of, keep, tree};
 use crate::{Caller, Can, Error, Metadata, Workspaces};
@@ -37,6 +38,12 @@ pub enum Change {
     },
     /// Deletes the file or directory `path`.
     Delete { path: String },
+    /// Makes directory `to` hold `files`, by their paths below it, and
+    /// nothing else.
+    Import {
+        to: String,
+        files: Vec<(String, Vec<u8>)>,
+    },
 }
 
 /// `old` for `new`, where `old` must match once, or with `all`, at every
@@ -219,6 +226,28 @@ impl Workspaces {
                 let path = clean(path)?;
                 Ok((files.remove(root, &path).await?, path))
             }
+            Change::Import { to, files: new } => {
+                let to = clean(to)?;
+                for (path, bytes) in new {
+                    self.fits(path, bytes)?;
+                }
+                let built = files.build(new.clone()).await?;
+                if to.is_empty() {
+                    return Ok((built, to));
+                }
+                let there = files.find(root, &to).await?;
+                Ok(match (built, there) {
+                    (_, Some(entry)) if entry.kind == Kind::File => {
+                        return Err(substructure_files::Error::NotDir(to).into());
+                    }
+                    (Some(built), _) => {
+                        let dir = Entry::dir("", built);
+                        (Some(files.set(root, &to, dir).await?), to)
+                    }
+                    (None, Some(_)) => (files.remove(root, &to).await?, to),
+                    (None, None) => (head.root.clone(), to),
+                })
+            }
         }
     }
 
@@ -254,6 +283,9 @@ fn permitted(
         access(db, acting, workspace, source, Can::Read)?;
     }
     let access = access(db, acting, workspace, target, Can::Edit)?;
+    if is_artifact(db, workspace)? {
+        return Err(Error::Refused("only publishing changes a published page"));
+    }
     tree(db, &access.owner, workspace, None)
 }
 
@@ -265,6 +297,7 @@ impl Change {
             Change::Add { .. } => "add",
             Change::Copy { .. } => "copy",
             Change::Delete { .. } => "delete",
+            Change::Import { .. } => "import",
         }
     }
 
@@ -275,7 +308,7 @@ impl Change {
                 path
             }
             Change::Add { dir, .. } => dir,
-            Change::Copy { to, .. } => to,
+            Change::Copy { to, .. } | Change::Import { to, .. } => to,
         })?)
     }
 

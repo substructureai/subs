@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use substructure::{Action, BRANCH, Event, Fork, NewCall, Outcome, Position, Reset};
 use substructure_agent::{
     Agent, At, CodeMode, FILES, Manifest, McpServer, RUN_CODE, Subagent, person,
@@ -13,7 +13,7 @@ use substructure_host::Host;
 use substructure_workspaces::{Caller, Change, Metadata};
 use support::host::*;
 use support::provider::serve;
-use support::{FILE_TOOLS, LEAD, all_tools, last_said, manifest, mcp};
+use support::{FILE_TOOLS, LEAD, all_tools, last_said, manifest, mcp, results};
 use tempfile::tempdir;
 
 const ORDERS: &[u8] = b"id,total\nA1,10\nA2,20\n";
@@ -37,13 +37,6 @@ async fn text(dir: &Path, at: &At, path: &str) -> String {
     let owner = Caller::Person(all.person(&person(&owner())).await.unwrap());
     let read = all.read(&owner, &at.id, path, Some(at.version)).await;
     String::from_utf8(read.unwrap().bytes).unwrap()
-}
-
-/// The text of each tool result of `message`, in order.
-fn results(message: &Value) -> Vec<String> {
-    let results = message["content"].as_array().unwrap().iter();
-    let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
-    results.map(text).collect()
 }
 
 /// The file calls on the log: each one's tool call id, name and outcome.
@@ -147,6 +140,19 @@ async fn a_model_writes_and_lists_files_and_a_failed_edit_says_why() {
             tool_use(2, "t4", "file_edit", edit),
             tool_use(3, "t5", "file_edit", twice),
             tool_use(4, "t6", "file_read", json!({"path": "nope.txt"})),
+            tool_use(
+                5,
+                "t7",
+                "Grep",
+                json!({"pattern": "good", "-i": true, "-C": 1}),
+            ),
+            tool_use(
+                6,
+                "t8",
+                "Grep",
+                json!({"pattern": "o", "output_mode": "count"}),
+            ),
+            tool_use(7, "t9", "Grep", json!({"pattern": "(", "path": "out"})),
         ]),
         answer("Written."),
     ])
@@ -159,8 +165,10 @@ async fn a_model_writes_and_lists_files_and_a_failed_edit_says_why() {
     let sent = provider.sent();
     let wrote = "Wrote out/summary.md (16 bytes, 2 lines).";
     assert_eq!(results(&sent[1]["messages"][2]), [wrote]);
+    let mut said = results(&sent[2]["messages"][4]);
+    assert!(said.remove(7).starts_with("the pattern is not valid"));
     assert_eq!(
-        results(&sent[2]["messages"][4]),
+        said,
         [
             "out/",
             "out/summary.md (16 bytes, 2 lines)",
@@ -169,11 +177,13 @@ async fn a_model_writes_and_lists_files_and_a_failed_edit_says_why() {
             "old_text is in out/summary.md 2 times. Give more of the text around it, or set \
              replace_all.",
             "nope.txt does not exist",
+            "out/summary.md-1-# Sum\nout/summary.md:2:All good.",
+            "out/summary.md:1",
         ]
     );
     let outcomes: Vec<Outcome> = file_calls(&host).await.into_iter().map(|c| c.2).collect();
     use Outcome::{Error, Ok};
-    assert_eq!(outcomes, [Ok, Ok, Ok, Error, Error, Error]);
+    assert_eq!(outcomes, [Ok, Ok, Ok, Error, Error, Error, Ok, Ok, Error]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -256,6 +266,137 @@ async fn a_script_edits_an_attachment_and_each_run_reads_what_it_wrote() {
         ],
         "each file call is on the log once, though the script ran twice"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_finds_an_old_version_restores_it_and_sends_it() {
+    let dir = tempdir().unwrap();
+    let orders = attach(dir.path(), ORDERS, "text/csv", "orders.csv").await;
+    let path = "attachments/orders.csv";
+    let write = json!({"path": path, "text": "gone"});
+    let provider = serve(vec![
+        asks(&[tool_use(0, "t1", "file_write", write)]),
+        asks(&[
+            tool_use(0, "t2", "file_history", json!({ "path": path })),
+            tool_use(1, "t3", "file_copy", json!({"from": path, "version": 1})),
+            tool_use(
+                2,
+                "t4",
+                "file_copy",
+                json!({"from": "attachments", "to": "kept"}),
+            ),
+            tool_use(3, "t5", "file_delete", json!({ "path": path })),
+            tool_use(
+                4,
+                "t6",
+                "file_copy",
+                json!({"from": "kept", "to": "./kept"}),
+            ),
+            tool_use(5, "t7", "file_send", json!({"path": "kept/orders.csv"})),
+        ]),
+        answer("Here it is."),
+    ])
+    .await;
+    let agent = Agent {
+        send_files: Some(true),
+        ..support::agent(LEAD)
+    };
+    let host = host(dir.path(), agent_at(&provider.url, agent));
+
+    let asked = asking("Undo that, and send it.", vec![orders]);
+    let mut updates = turn_in(&host, SESSION, "default", asked).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let sent = provider.sent();
+    assert!(all_tools(&sent[0]).contains(&"file_send"));
+    let said = results(&sent[2]["messages"][4]);
+    let changes: Vec<&str> = said[0]
+        .lines()
+        .map(|l| l.split(": ").nth(1).unwrap())
+        .collect();
+    assert_eq!(changes, [format!("write {path}"), format!("add {path}")]);
+    assert_eq!(
+        said[1..],
+        [
+            format!("Restored {path} as it was at version 1."),
+            "Copied attachments to kept.".into(),
+            format!("Deleted {path}. It is still in version 4."),
+            "give to, version, or both".into(),
+            "Sent kept/orders.csv (text/csv, 21 bytes, 3 lines).".into(),
+        ]
+    );
+    let events = host.events(SESSION, 0, Position::MAX, None).await.unwrap();
+    let file = events.iter().find_map(|event| match event {
+        Event::CallClosed { call, body, .. } if call.kind == FILES => {
+            let parts = body.as_ref()?.as_array()?;
+            parts.iter().find(|part| part["type"] == "blob").cloned()
+        }
+        _ => None,
+    });
+    let file = file.expect("the log has the file sent");
+    assert_eq!(
+        (&file["name"], &file["mime"]),
+        (&json!("orders.csv"), &json!("text/csv"))
+    );
+    let hash = file["hash"].as_str().unwrap();
+    let kept = blobs(dir.path()).get(&owner().tenant, hash).await.unwrap();
+    assert_eq!(kept.as_deref(), Some(ORDERS));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_copies_deletes_and_sends_and_each_run_sees_it() {
+    let code = "const text = (path) => tools.file_read({ path });
+        const missing = (path) => text(path).then(() => false, () => true);
+        await tools.file_write({ path: 'd/a.txt', text: 'one' });
+        await tools.file_copy({ from: 'attachments', to: 'd/old' });
+        await tools.file_delete({ path: 'attachments/orders.csv' });
+        await tools.file_copy({ from: 'd', to: 'e' });
+        await tools.file_delete({ path: 'd' });
+        await tools.files.read({ path: 'a' });
+        await tools.file_send({ path: 'e/a.txt' });
+        const gone = [await missing('attachments/orders.csv'), await missing('d/a.txt')];
+        const old = await tools.file_read({ path: 'attachments/orders.csv', version: 1 });
+        const left = await tools.file_list({ glob: '**' });
+        const found = await tools.Grep({ pattern: 'one|^A2', '-i': true });
+        return JSON.stringify([gone, old === await text('e/old/orders.csv'), left, found]);";
+    let dir = tempdir().unwrap();
+    let orders = attach(dir.path(), ORDERS, "text/csv", "orders.csv").await;
+    let run = tool_use(0, "t1", RUN_CODE, json!({ "code": code }));
+    let provider = serve(vec![asks(&[run]), answer("Done.")]).await;
+    let agent = Agent {
+        mcp: Some(vec!["files".into()]),
+        codemode: Some(CodeMode::default()),
+        send_files: Some(true),
+        ..support::agent(LEAD)
+    };
+    let servers = vec![("files", McpServer::new(&mcp::serve().await))];
+    let manifest = manifest(&provider.url, vec![("default", agent)], servers);
+    let host = host(dir.path(), Arc::new(manifest));
+
+    let asked = asking("Move them.", vec![orders]);
+    let mut updates = turn_in(&host, SESSION, "default", asked).await;
+
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let told = last_said(provider.sent().last().unwrap()).to_owned();
+    let left = "e/a.txt (3 bytes, 1 line)\\ne/old/orders.csv (text/csv, 21 bytes, 3 lines)";
+    let found = "e/a.txt:1:one\\ne/old/orders.csv:3:A2,20";
+    let expected =
+        format!("Script finished.\nReturned:\n[[true,true],true,\"{left}\",\"{found}\"]");
+    assert_eq!(told, expected);
+    let at = moves(&host).await.pop().unwrap();
+    assert_eq!(text(dir.path(), &at, "e/a.txt").await, "one");
+    assert_eq!(
+        text(dir.path(), &at, "e/old/orders.csv").await.as_bytes(),
+        ORDERS
+    );
+    let all = workspaces(dir.path());
+    let owner = Caller::Person(all.person(&person(&owner())).await.unwrap());
+    let kept = all
+        .files_in(&owner, &at.id, "", Some("**"), None)
+        .await
+        .unwrap();
+    let kept: Vec<String> = kept.into_iter().map(|(path, _)| path).collect();
+    assert_eq!(kept, ["e/a.txt", "e/old/orders.csv"]);
 }
 
 /// An edit of `a.txt` as tool call `id`.

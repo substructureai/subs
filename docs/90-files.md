@@ -76,14 +76,19 @@ blob rather than in the log. This changes nothing the model is sent.
 
 ## The file tools
 
-Every agent has four tools on its session's files:
+Every agent has these tools on its session's files:
 
 | Tool | Input | Answer |
 |---|---|---|
-| `file_list` | `path?`, `glob?` | A directory's entries, one a line; with `glob`, the files below it that match, such as `**/*.csv`. At most 1,000. |
-| `file_read` | `path`, `start_line?`, `end_line?` | The text, exactly. The model reads at most 2,000 lines and `max_result_in_context` bytes at once; a note says which lines when not all. |
+| `file_list` | `path?`, `glob?`, `version?` | A directory's entries, one a line; with `glob`, the files below it that match, such as `**/*.csv`. At most 1,000. |
+| `file_read` | `path`, `start_line?`, `end_line?`, `version?` | The text, exactly. The model reads at most 2,000 lines and `max_result_in_context` bytes at once; a note says which lines when not all. |
+| `Grep` | `pattern`, `path?`, `glob?`, `output_mode?`, `-A?`, `-B?`, `-C?`, `-i?`, `multiline?`, `head_limit?`, `offset?`, `version?` | Searches text files as ripgrep does, and answers as it does: `path:line:text`. `output_mode` may be `files_with_matches` or `count`. At most 250 lines unless `head_limit` says. |
 | `file_write` | `path`, `text` | Writes a text file, in place of any file there. Its directories are made. |
 | `file_edit` | `path`, `old_text`, `new_text`, `replace_all?` | Replaces `old_text`, which must match exactly once unless `replace_all`. |
+| `file_copy` | `from`, `to?`, `version?` | Copies a file or directory, in place of what is there. With `version` and no `to`, it restores the old one. |
+| `file_delete` | `path` | Deletes a file or directory. The versions before keep it. |
+| `file_history` | `path?` | The last 50 changes to a file or directory, each with its version. |
+| `file_send` | `path` | Sends a file to the person. Only with `send_files = true`. |
 
 The worker answers each call itself, at once. Each is still a call on the log,
 of kind `files`, so a trace shows it as a step. A read's log entry says which
@@ -92,6 +97,43 @@ lines it read, not the text.
 In code mode a script calls the same tools, `await tools.file_read({ path })`,
 and gets the same text without the note. A script reads at most 1 MB at once.
 Its file calls are answered at once, so they never make the script run again.
+
+## Mounts
+
+An agent can read files from outside, such as a git repository's, as a folder
+beside its session's files:
+
+```toml
+[mount.shop]
+type = "git"
+path = "/data/repos/shop"
+description = "The shop: a Rails app, and its mobile app in mobile/."
+
+[agent.support]
+mounts = ["shop"]
+```
+
+Its model searches and reads `shop/` with the file tools. It can't change it, but
+can copy a file out of it.
+
+subs looks at the source again when a session asks and a minute has passed, and
+keeps a version for each change it finds: `file_history` of `shop` lists them. If
+the source can't be read, sessions keep what it last had. Files over 8 MB are left
+out.
+
+A search is of text in memory, with no index. The first after a restart loads the
+folder.
+
+Every session of the tenant whose config names a mount can read it.
+
+### `git`
+
+A repository on the same machine. subs reads the committed files, not the working
+tree, and runs nothing in the repository. It never fetches: something else does,
+such as `git pull` on a timer. Each version is a commit.
+
+Submodules that are checked out are read too, at the commit the repository pins.
+Links are left out.
 
 ## How files are kept
 
@@ -120,4 +162,18 @@ agents.
 
 `GET /blobs/{hash}` gives the bytes of a file a message names, as a download. A
 worker or executor reads what a user sent this way. Files the model wrote or
-edited are in the workspace, which has no HTTP API yet.
+edited are in the workspace, which has no HTTP API yet: the model gives one to
+the person with `file_send`.
+
+## Sending a file
+
+Set `send_files = true` on an agent whose client shows files. Its model gets
+`file_send`, a call of kind `files`. The call closes with a list of parts, the
+file among them:
+
+```json
+{"type": "blob", "hash": "…", "size": 1204, "mime": "text/csv", "name": "orders.csv"}
+```
+
+The client reads it with `GET /blobs/{hash}`. It is the file as it was when it
+was sent, whatever changes later.

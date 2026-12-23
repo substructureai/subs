@@ -55,9 +55,10 @@ CREATE TABLE workspaces (
 
 CREATE INDEX workspaces_of ON workspaces (owner);
 
--- The tree after each change. `path` is what `op` changed. `agent` is the
--- name of the connection that made it, none if a person did it
--- themselves, and `person` whom it acted for.
+-- The tree after each change. A fork starts with copies of those before
+-- it. `path` is what `op` changed. `agent` is the name of the connection
+-- that made it, none if a person did it themselves, and `person` whom it
+-- acted for.
 -- `metadata`, a JSON object of text, is what the caller said of it.
 CREATE TABLE versions (
     workspace TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,

@@ -25,16 +25,20 @@
 
 mod access;
 mod accounts;
+mod artifact;
 mod change;
 mod connection;
 mod db;
+pub mod git;
 mod metadata;
+mod search;
 mod view;
 mod workspace;
 
 use std::path::Path;
 
 pub use access::{Caller, Can};
+pub use artifact::{Artifact, Audience, Page};
 pub use change::{Change, Changed, Edit};
 pub use connection::{Connect, Reach, Secret};
 pub use metadata::Metadata;
@@ -42,12 +46,14 @@ pub use view::View;
 pub use workspace::{AdminOpen, Read, Version, Workspace};
 
 use db::Db;
+use search::Cache;
 
 /// Every workspace, account and view, in one SQLite file.
 #[derive(Clone)]
 pub struct Workspaces {
     db: Db,
     max: u64,
+    cache: Cache,
 }
 
 impl Workspaces {
@@ -57,6 +63,7 @@ impl Workspaces {
         Ok(Self {
             db: Db::open(path.as_ref())?,
             max,
+            cache: Cache::default(),
         })
     }
 }
@@ -89,6 +96,8 @@ pub enum Error {
     Files(#[from] substructure_files::Error),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+    #[error("git: {0}")]
+    Git(String),
     #[error("{0}")]
     Stopped(String),
 }

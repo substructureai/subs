@@ -30,7 +30,10 @@ async fn each_change_makes_a_version_that_says_who_did_what() {
     assert_eq!(same.await.unwrap().version, 2, "it changed nothing");
     acme.write(&acme.ana, &notes.id, "b.md", "b").await;
 
-    let seen = acme.all.history(&acme.ana, &notes.id, "a.csv", 9).await;
+    let seen = acme
+        .all
+        .history(&acme.ana, &notes.id, "a.csv", None, 9)
+        .await;
     let seen = seen.unwrap();
     let ana = Some(id(&acme.ana));
     let seen: Vec<_> = seen
@@ -51,7 +54,11 @@ async fn each_change_makes_a_version_that_says_who_did_what() {
             (1, "write", None, ana)
         ]
     );
-    let all = acme.all.history(&acme.ana, &notes.id, "", 2).await.unwrap();
+    let all = acme
+        .all
+        .history(&acme.ana, &notes.id, "", None, 2)
+        .await
+        .unwrap();
     assert_eq!(all.iter().map(|v| v.number).collect::<Vec<_>>(), [3, 2]);
     let then = acme.text_at(&acme.ana, &notes.id, "a.csv", Some(1)).await;
     assert_eq!(then.unwrap(), "a,1\n");
@@ -189,6 +196,21 @@ async fn a_fork_starts_at_a_version_is_private_and_goes_its_own_way() {
         .unwrap();
     assert_eq!(acme.text(ana, &plan, "a.md").await.unwrap(), "two");
     assert_eq!(acme.text(ben, &fork.id, "a.md").await.unwrap(), "three");
+    let numbers = async |by, id: &str| {
+        let seen = all.history(by, id, "a.md", None, 9).await.unwrap();
+        seen.iter()
+            .map(|version| version.number)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        numbers(ben, &fork.id).await,
+        [2, 1],
+        "it keeps what was before"
+    );
+    let old = acme.text_at(ben, &fork.id, "a.md", Some(1)).await;
+    assert_eq!(old.unwrap(), "one");
+    let as_of = all.history(ana, &plan, "a.md", Some(1), 9).await.unwrap();
+    assert_eq!(as_of.len(), 1);
 }
 
 #[tokio::test]
@@ -354,4 +376,51 @@ async fn a_name_from_another_system_is_always_the_same_person() {
     let gus = acme.all.person("chat:U9").await.unwrap();
     assert_eq!(acme.all.person("chat:U9").await.unwrap(), gus);
     assert_eq!(acme.all.person("slack:U1").await.unwrap(), id(&acme.ana));
+}
+
+#[tokio::test]
+async fn an_import_leaves_a_folder_with_just_its_files() {
+    let acme = acme().await;
+    let (ana, notes) = (&acme.ana, acme.anas("notes").await);
+    let import = async |to: &str, files: &[(&str, &str)]| {
+        let files = files.iter();
+        let files = files.map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()));
+        let import = Change::Import {
+            to: to.into(),
+            files: files.collect(),
+        };
+        acme.all.change(ana, &notes, import, none(), None).await
+    };
+    let all = async || {
+        let all = acme.all.files_in(ana, &notes, "", Some("**"), None);
+        let paths = all.await.unwrap().into_iter().map(|(path, _)| path);
+        paths.collect::<Vec<_>>()
+    };
+    acme.write(ana, &notes, "mine", "kept").await;
+    let two = [("a/b/c", "1"), ("a-b", "2"), ("a/d", "3")];
+    assert_eq!(import("code", &two).await.unwrap().version, 2);
+    assert_eq!(all().await, ["code/a-b", "code/a/b/c", "code/a/d", "mine"]);
+    assert_eq!(acme.text(ana, &notes, "code/a/b/c").await.unwrap(), "1");
+    assert_eq!(import("code", &two).await.unwrap().version, 2);
+    assert_eq!(
+        import("code", &[("a", "now a file")])
+            .await
+            .unwrap()
+            .version,
+        3
+    );
+    assert_eq!(all().await, ["code/a", "mine"]);
+    assert!(import("mine", &two).await.is_err());
+    assert!(import("code", &[("x", "1"), ("x/y", "2")]).await.is_err());
+    assert!(import("code", &[("../mine", "1")]).await.is_err());
+    assert_eq!(import("code", &[]).await.unwrap().version, 4);
+    assert_eq!(all().await, ["mine"]);
+    import("", &two).await.unwrap();
+    assert_eq!(all().await, ["a-b", "a/b/c", "a/d"]);
+    let ben = Change::Import {
+        to: "".into(),
+        files: Vec::new(),
+    };
+    let ben = acme.all.change(&acme.ben, &notes, ben, none(), None).await;
+    assert!(gone(&ben, &notes));
 }

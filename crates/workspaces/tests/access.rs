@@ -107,8 +107,11 @@ async fn a_view_of_a_folder_opens_only_that_folder() {
         &acme.all.fork(ben, &plan, None, "mine", none()).await,
         &plan
     ));
-    assert!(gone(&acme.all.history(ben, &plan, "", 9).await, &plan));
-    let seen = acme.all.history(ben, &plan, "open", 9).await.unwrap();
+    assert!(gone(
+        &acme.all.history(ben, &plan, "", None, 9).await,
+        &plan
+    ));
+    let seen = acme.all.history(ben, &plan, "open", None, 9).await.unwrap();
     let seen: Vec<&str> = seen.iter().map(|version| version.path.as_str()).collect();
     assert_eq!(seen, ["open/a.md"]);
 

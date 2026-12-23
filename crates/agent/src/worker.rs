@@ -18,7 +18,7 @@ const NO_CONFIG: &str = "a path with no config starts with an agent or a config"
 
 /// The fields of a config its tools are made from. A request whose
 /// `config` names one lists its servers again.
-const TOOLED: [&str; 7] = [
+const TOOLED: [&str; 9] = [
     "tools",
     "deferred",
     "mcp",
@@ -26,6 +26,8 @@ const TOOLED: [&str; 7] = [
     "limits",
     "subagents",
     "max_depth",
+    "mounts",
+    "send_files",
 ];
 
 /// The default worker. Each decision runs with the config of its branch's
@@ -165,7 +167,13 @@ impl Worker {
         if listed.len() < made {
             return Ok(None);
         }
-        let update = listing.then(|| update(&config, &listed)).transpose()?;
+        let update = match listing {
+            true => {
+                let mounts = self.0.mounts(run, &config).await?;
+                Some(update(&config, &listed, &mounts)?)
+            }
+            false => None,
+        };
         if !patch.is_empty() {
             actions.config(&patch)?;
         }
@@ -305,10 +313,14 @@ fn called(closed: &Closed) -> &str {
 /// `listed`, its servers' closed `tools/list` calls, make, and `config`
 /// with it. It keeps a client's tools, adds each listed server's,
 /// deferred if `config` defers, and the section saying what each server
-/// is for, and offers the file tools, below `max_depth` the `subagent`
+/// and each of `mounts` is for, and offers the file tools, below `max_depth` the `subagent`
 /// tool, and with any deferred, `tool_search` and `call_tool`, all kept by
 /// name. Refused if two tools have one name.
-fn update(config: &Config, listed: &[&Closed]) -> Result<(Value, Config), String> {
+fn update(
+    config: &Config,
+    listed: &[&Closed],
+    mounts: &[(String, Option<String>)],
+) -> Result<(Value, Config), String> {
     let theirs = |tools: &[Tool]| {
         let tools = tools.iter().filter(|tool| tool.kind == CLIENT);
         tools.cloned().collect()
@@ -340,7 +352,7 @@ fn update(config: &Config, listed: &[&Closed]) -> Result<(Value, Config), String
         let said = said("description").or(said("instructions"));
         about.extend(said.map(|said| format!("- {server}: {}", said.trim())));
     }
-    for tool in file_tools() {
+    for tool in file_tools(config.send_files) {
         offered.offer(tool, false)?;
     }
     if let Some(tool) = subagent_tool(&config.subagents).filter(|_| config.depth < config.max_depth)
@@ -352,10 +364,10 @@ fn update(config: &Config, listed: &[&Closed]) -> Result<(Value, Config), String
         offered.offer(call_tool(), false)?;
     }
     offered.sort_tools();
-    offered.servers = match about.is_empty() {
-        true => String::new(),
-        false => prompts::servers(&about),
-    };
+    let servers = (!about.is_empty()).then(|| prompts::servers(&about));
+    let mounts = (!mounts.is_empty()).then(|| prompts::mounts(mounts));
+    let about: Vec<String> = servers.into_iter().chain(mounts).collect();
+    offered.servers = about.join("\n\n");
     let update = json!({
         "tools": offered.tools,
         "deferred": offered.deferred,

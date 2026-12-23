@@ -18,6 +18,7 @@
     )
 )]
 
+mod grep;
 mod text;
 mod tree;
 
@@ -25,14 +26,22 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use grep::{Corpus, Doc, Found, Grep, Show, search};
 pub use text::{Slice, as_text, count_lines, replace, slice};
-pub use tree::{Files, Memory, clean};
+pub use tree::{Files, Memory, clean, entries, glob};
 
 /// Where blobs are kept, by their [`hash`].
 #[async_trait]
 pub trait Store: Send + Sync {
     async fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, Error>;
     async fn put(&self, bytes: Vec<u8>) -> Result<(), Error>;
+
+    async fn put_all(&self, blobs: Vec<Vec<u8>>) -> Result<(), Error> {
+        for bytes in blobs {
+            self.put(bytes).await?;
+        }
+        Ok(())
+    }
 }
 
 /// The name of `bytes`: their SHA-256, in hex.
@@ -90,6 +99,22 @@ impl Entry {
     pub fn is_text(&self) -> bool {
         self.lines.is_some()
     }
+
+    /// It at `path`: `path (mime, size bytes, lines lines)`, or for a
+    /// directory, `path/`.
+    pub fn described(&self, path: &str) -> String {
+        if self.kind == Kind::Dir {
+            return format!("{path}/");
+        }
+        let mut about: Vec<String> = self.mime.iter().cloned().collect();
+        about.push(format!("{} bytes", self.size));
+        match self.lines {
+            Some(1) => about.push("1 line".into()),
+            Some(lines) => about.push(format!("{lines} lines")),
+            None => {}
+        }
+        format!("{path} ({})", about.join(", "))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -106,6 +131,10 @@ pub enum Error {
     BadPath(String),
     #[error("{0:?} is not a glob: {1}")]
     BadGlob(String, String),
+    #[error("there are no text files at {0}")]
+    NoText(String),
+    #[error("the pattern is not valid: {0}")]
+    BadPattern(String),
     #[error("the file has {0} lines")]
     PastEnd(u64),
     #[error("line {1} is before line {0}")]

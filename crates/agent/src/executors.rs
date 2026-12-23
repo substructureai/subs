@@ -61,7 +61,8 @@ pub fn executors(
     let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);
     let client = Client::new(max_reply)?;
     let connections = Arc::new(Connections::new(catalog.clone(), max_reply, sign_ins)?);
-    let toolbox = Toolbox::new(blobs.clone(), Spaces::new(workspaces), connections.clone());
+    let spaces = Spaces::new(workspaces, catalog.clone());
+    let toolbox = Toolbox::new(blobs.clone(), spaces, connections.clone());
     let decide = DecideExecutor {
         default: worker(toolbox),
         catalog: catalog.clone(),

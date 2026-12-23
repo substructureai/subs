@@ -33,4 +33,4 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 rmcp = { version = "3.1.2", features = ["transport-streamable-http-server"] }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }

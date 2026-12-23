@@ -273,6 +273,28 @@ fn a_name_that_is_not_defined_is_refused() {
         "agent default uses mcp web, which is not defined"
     );
     assert_eq!(
+        refused("mcp = [\"files\"]", "mounts = [\"shop\"]"),
+        "agent default uses mount shop, which is not defined"
+    );
+    let named = EXAMPLE.to_owned() + "\n[mount.\"a/b\"]\ntype = \"git\"\npath = \"shop\"\n";
+    let named = Config::parse(&named).err().unwrap().to_string();
+    let mount = |settings: &str| {
+        let text = EXAMPLE.to_owned() + "\n[mount.shop]\n" + settings;
+        Config::parse(&text).map_err(|error| error.to_string())
+    };
+    let git = "type = \"git\"\npath = \"shop\"\ndescription = \"The shop.\"\n";
+    assert!(mount(git).is_ok());
+    let wrong = [
+        ("path = \"shop\"\n".to_owned(), "missing field `type`"),
+        (git.replace("git", "ftp"), "unknown variant `ftp`"),
+        (git.replace("path", "file"), "unknown field `file`"),
+    ];
+    for (settings, why) in wrong {
+        let refused = mount(&settings).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    assert_eq!(named, "mount \"a/b\" is not a folder's name");
+    assert_eq!(
         refused("worker = \"files\"", "worker = \"web\""),
         "agent researcher uses worker web, which is not defined"
     );

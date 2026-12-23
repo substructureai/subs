@@ -52,8 +52,10 @@ mod files;
 mod mcp;
 mod message;
 mod model;
+mod mount;
 mod openai;
 mod output;
+mod over;
 mod profile;
 mod prompts;
 mod remote;
@@ -84,13 +86,15 @@ pub use entry::{DEFAULT, enter, expand};
 pub use error::Error;
 pub use executors::{AgentExecutors, BUILT_IN, TIMER, executors};
 pub use files::{
-    Answer, FILE_EDIT, FILE_LIST, FILE_READ, FILE_WRITE, FILES, Reads, ScriptFiles, Shelf, answer,
-    file_tools,
+    Answer, FILE_COPY, FILE_DELETE, FILE_EDIT, FILE_HISTORY, FILE_LIST, FILE_READ, FILE_SEND,
+    FILE_WRITE, FILES, GREP, Outbox, Reads, Shelf, answer, file_tools,
 };
 pub use mcp::{MCP, McpExecutor, TOOLS_LIST, mcp_tools};
 pub use message::{Message, Part, Role};
 pub use model::{CONTEXT_OVERFLOW, MODEL, ModelExecutor};
+pub use mount::{Git, Mount, Mounts, Source};
 pub use output::close_with_parts;
+pub use over::ScriptFiles;
 pub use profile::{Input, Price, Profile};
 pub use prompts::SUMMARISE;
 pub use render::{Target, render};

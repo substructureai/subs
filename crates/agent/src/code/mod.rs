@@ -294,7 +294,7 @@ pub fn script(
             let found = searched.get(&n).cloned();
             let found = found.unwrap_or_else(|| search(query, &tools));
             return Ok(Answered {
-                logged: found.clone(),
+                logged: vec![Part::text(&found)],
                 value: found,
             });
         }
@@ -373,11 +373,8 @@ pub fn act(
                 Some(tool) => (*tool).clone(),
                 None => tool_search(),
             };
-            let logged = answer.map(|answer| [Part::text(answer.logged)]);
-            let logged = logged
-                .as_ref()
-                .map(|parts| &parts[..])
-                .map_err(String::as_str);
+            let logged = answer.as_ref().map(|answer| &answer.logged[..]);
+            let logged = logged.map_err(String::as_str);
             let from = from.clone();
             actions.answered_tool_as(call, &tool, &answers, &asked.input, from, logged)?;
             continue;

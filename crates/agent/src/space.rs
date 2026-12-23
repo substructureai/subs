@@ -4,14 +4,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use substructure::Time;
-use substructure_files::{Entry, Error as Files};
+use substructure_files::{Corpus, Entry, Error as Files, Found, Grep, clean, glob, search};
 use substructure_host::{Owner, Run};
 use substructure_workspaces::{
     Caller, Can, Change, Changed, Connect, Error, Metadata, Reach, Version, Workspaces,
 };
 
+use crate::Catalog;
 use crate::error::say;
 use crate::files::Shelf;
+use crate::mount::{Mounts, owner};
 
 /// What each version a session makes is marked with: its session, the
 /// request from outside it was made for, and the branch and the step that
@@ -25,6 +27,8 @@ const STEP: &str = "subs.step";
 /// made, in ms.
 const LASTS: u64 = 24 * 60 * 60 * 1000;
 const RENEWED: u64 = 60 * 60 * 1000;
+
+const READ_ONLY: Error = Error::Refused("a mounted folder's files can't be changed");
 
 /// A workspace at a version, as a path's config keeps it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,14 +44,24 @@ pub struct Spaces {
     all: Workspaces,
     /// Each owner's connection, and when it ends.
     agents: Arc<Mutex<HashMap<String, (Caller, u64)>>>,
+    mounts: Mounts,
 }
 
-/// A workspace as it was at a version, or with none, no files.
+/// A workspace as it was at a version, or with none, no files; and beside
+/// them, read only, the mounts' folders.
 #[derive(Clone)]
 pub struct Snapshot {
     all: Workspaces,
     agent: Caller,
     at: Option<At>,
+    mounts: Arc<Vec<Folder>>,
+}
+
+/// A mounted folder.
+struct Folder {
+    name: String,
+    /// Its files, or why they can't be read.
+    files: Result<Snapshot, String>,
 }
 
 /// The files one decision works on: its path's workspace, which it makes
@@ -69,21 +83,40 @@ pub struct Space {
 }
 
 impl Spaces {
-    pub fn new(all: Workspaces) -> Self {
+    pub fn new(all: Workspaces, catalog: Arc<dyn Catalog>) -> Self {
         Self {
+            mounts: Mounts::new(all.clone(), catalog),
             all,
             agents: Arc::default(),
         }
     }
 
+    pub fn mounts(&self) -> &Mounts {
+        &self.mounts
+    }
+
     /// The files at `at` for the decision `run` asks for, as they are now:
-    /// see [`Space::sync`].
-    pub async fn open(&self, run: &Run, at: Option<At>) -> Result<Space, String> {
+    /// see [`Space::sync`]; with the folders of `mounts`.
+    pub async fn open(
+        &self,
+        run: &Run,
+        at: Option<At>,
+        mounts: &[String],
+    ) -> Result<Space, String> {
+        let mut folders = Vec::new();
+        for name in mounts {
+            folders.push(Folder {
+                name: name.clone(),
+                files: self.folder(&run.owner.tenant, name).await,
+            });
+        }
+        let agent = self.agent(person(&run.owner), Can::Manage).await;
         let mut space = Space {
             now: Snapshot {
                 all: self.all.clone(),
-                agent: self.agent(&run.owner).await.map_err(say)?,
+                agent: agent.map_err(say)?,
                 at,
+                mounts: Arc::new(folders),
             },
             session: run.session.clone(),
             request: run.call.root.0.clone(),
@@ -96,9 +129,20 @@ impl Spaces {
         Ok(space)
     }
 
-    /// An agent with the access of `owner`.
-    async fn agent(&self, owner: &Owner) -> Result<Caller, Error> {
-        let name = person(owner);
+    /// The files of `tenant`'s mount `name`.
+    async fn folder(&self, tenant: &str, name: &str) -> Result<Snapshot, String> {
+        let at = self.mounts.at(tenant, name).await?;
+        let agent = self.agent(owner(tenant), Can::Read).await;
+        Ok(Snapshot {
+            all: self.all.clone(),
+            agent: agent.map_err(say)?,
+            at: Some(at),
+            mounts: Arc::default(),
+        })
+    }
+
+    /// An agent that `can` do what the person named `name` can.
+    async fn agent(&self, name: String, can: Can) -> Result<Caller, Error> {
         let now = Time::now().0;
         let known = {
             let agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
@@ -113,7 +157,7 @@ impl Spaces {
             name: "subs".into(),
             acts_as: person.clone(),
             person: None,
-            can: Can::Manage,
+            can,
             reach: Reach::Everything,
             expires: Some(ends),
         };
@@ -131,14 +175,73 @@ pub fn person(owner: &Owner) -> String {
 }
 
 impl Snapshot {
+    /// The version it is at: 0 for none.
+    pub fn version(&self) -> u64 {
+        self.at.as_ref().map_or(0, |at| at.version)
+    }
+
+    /// The mount `path` is in, and the path in it.
+    fn folder(&self, path: &str) -> Result<Option<(&Folder, String)>, Error> {
+        let path = clean(path)?;
+        let (first, rest) = path.split_once('/').unwrap_or((&path, ""));
+        let found = self.mounts.iter().find(|folder| folder.name == first);
+        Ok(found.map(|folder| (folder, rest.to_owned())))
+    }
+
+    /// Whether `path` is in a mount.
+    pub fn is_read_only(&self, path: &str) -> bool {
+        matches!(self.folder(path), Ok(Some(_)))
+    }
+
+    /// Refused if `path` is in a mount.
+    pub fn check_changes(&self, path: &str) -> Result<(), Error> {
+        match self.is_read_only(path) {
+            true => Err(READ_ONLY),
+            false => Ok(()),
+        }
+    }
+
     pub async fn list(
         &self,
         path: &str,
         glob: Option<&str>,
+        version: Option<u64>,
+    ) -> Result<Vec<(String, Entry)>, Error> {
+        if let Some((folder, rest)) = self.folder(path)? {
+            let listed = folder.files()?.kept(&rest, glob, version).await;
+            return listed.map_err(|error| folder.at(error));
+        }
+        let mut listed = self.kept(path, glob, version).await?;
+        if self.mounts.is_empty() || version.is_some() || !clean(path)?.is_empty() {
+            return Ok(listed);
+        }
+        listed.retain(|(name, _)| !self.is_read_only(name));
+        for folder in self.mounts.iter() {
+            let name = &folder.name;
+            let Some(pattern) = glob else {
+                listed.push((name.clone(), Entry::dir(name, String::new())));
+                continue;
+            };
+            let matches = self::glob(pattern)?;
+            let all = folder.files()?.kept("", Some("**"), None).await?;
+            let all = all.into_iter();
+            let all = all.map(|(path, entry)| (format!("{name}/{path}"), entry));
+            listed.extend(all.filter(|(path, _)| matches(path)));
+        }
+        listed.sort_by(|(one, _), (other, _)| one.cmp(other));
+        Ok(listed)
+    }
+
+    /// [`Snapshot::list`], but for mounts.
+    async fn kept(
+        &self,
+        path: &str,
+        glob: Option<&str>,
+        version: Option<u64>,
     ) -> Result<Vec<(String, Entry)>, Error> {
         match &self.at {
             Some(at) => {
-                let version = Some(at.version);
+                let version = Some(before(at, version)?);
                 let listed = self.all.files_in(&self.agent, &at.id, path, glob, version);
                 listed.await
             }
@@ -147,27 +250,138 @@ impl Snapshot {
         }
     }
 
-    pub async fn read(&self, path: &str) -> Result<(Entry, Vec<u8>), Error> {
+    pub async fn read(&self, path: &str, version: Option<u64>) -> Result<(Entry, Vec<u8>), Error> {
+        if let Some((folder, rest)) = self.folder(path)? {
+            if rest.is_empty() {
+                return Err(Files::IsDir(folder.name.clone()).into());
+            }
+            let read = Box::pin(folder.files()?.read(&rest, version)).await;
+            return read.map_err(|error| folder.at(error));
+        }
         let Some(at) = &self.at else {
             return Err(Files::NotFound(path.to_owned()).into());
         };
-        let version = Some(at.version);
+        let version = Some(before(at, version)?);
         let read = self.all.read(&self.agent, &at.id, path, version).await?;
         Ok((read.entry, read.bytes))
     }
 
+    pub async fn grep(&self, grep: Grep, version: Option<u64>) -> Result<Found, Error> {
+        let whole = clean(&grep.path)?.is_empty();
+        if self.is_read_only(&grep.path) || whole && version.is_none() && !self.mounts.is_empty() {
+            return self.search(self.corpus().await?, grep, version).await;
+        }
+        let Some(at) = &self.at else {
+            return Ok(Corpus::default().grep(&grep)?);
+        };
+        let version = Some(before(at, version)?);
+        self.all.grep(&self.agent, &at.id, grep, version).await
+    }
+
+    /// [`Snapshot::grep`], with `kept` for its text files, but for
+    /// mounts.
+    pub async fn search(
+        &self,
+        kept: Arc<Corpus>,
+        grep: Grep,
+        version: Option<u64>,
+    ) -> Result<Found, Error> {
+        let mut parts = Vec::new();
+        match self.folder(&grep.path)? {
+            Some((folder, _)) => parts.push((folder, folder.files()?.corpus_at(version).await?)),
+            None if clean(&grep.path)?.is_empty() => {
+                for folder in self.mounts.iter() {
+                    parts.push((folder, folder.files()?.corpus_at(None).await?));
+                }
+            }
+            None => {}
+        }
+        let parts = parts.into_iter();
+        let mut parts: Vec<_> = parts
+            .map(|(folder, corpus)| (folder.name.clone(), corpus))
+            .collect();
+        if !self.is_read_only(&grep.path) {
+            parts.insert(0, (String::new(), kept));
+        }
+        let found = tokio::task::spawn_blocking(move || {
+            let parts = parts.iter();
+            let parts: Vec<_> = parts
+                .map(|(dir, corpus)| (dir.as_str(), &**corpus))
+                .collect();
+            search(&parts, &grep)
+        });
+        Ok(found
+            .await
+            .map_err(|error| Error::Stopped(error.to_string()))??)
+    }
+
+    /// Its text files, but for mounts'.
+    pub async fn corpus(&self) -> Result<Arc<Corpus>, Error> {
+        self.corpus_at(None).await
+    }
+
+    async fn corpus_at(&self, version: Option<u64>) -> Result<Arc<Corpus>, Error> {
+        match &self.at {
+            Some(at) => {
+                let version = Some(before(at, version)?);
+                self.all.corpus(&self.agent, &at.id, version).await
+            }
+            None => Ok(Arc::default()),
+        }
+    }
+
+    /// The versions up to its own that changed `path`, latest first, at
+    /// most `most`.
+    pub async fn history(&self, path: &str, most: usize) -> Result<Vec<Version>, Error> {
+        if let Some((folder, rest)) = self.folder(path)? {
+            let history = Box::pin(folder.files()?.history(&rest, most)).await;
+            return history.map_err(|error| folder.at(error));
+        }
+        let Some(at) = &self.at else {
+            return Ok(Vec::new());
+        };
+        let version = Some(at.version);
+        let history = self.all.history(&self.agent, &at.id, path, version, most);
+        history.await
+    }
+
     /// The file at `path`, if there is one.
-    pub async fn find(&self, path: &str) -> Result<Option<(Entry, Vec<u8>)>, Error> {
-        match self.read(path).await {
+    pub async fn find(
+        &self,
+        path: &str,
+        version: Option<u64>,
+    ) -> Result<Option<(Entry, Vec<u8>)>, Error> {
+        match self.read(path, version).await {
             Ok(found) => Ok(Some(found)),
             Err(Error::Files(Files::NotFound(_))) => Ok(None),
             Err(error) => Err(error),
         }
     }
+}
 
-    fn version(&self, version: u64) -> Self {
-        let at = self.at.clone().map(|at| At { version, ..at });
-        Self { at, ..self.clone() }
+impl Folder {
+    fn files(&self) -> Result<&Snapshot, Error> {
+        let files = self.files.as_ref();
+        files.map_err(|why| Error::Stopped(format!("{}/ can't be read now: {why}", self.name)))
+    }
+
+    /// `error`, on a path in it, as on that path from the top.
+    fn at(&self, error: Error) -> Error {
+        let at = |path: String| format!("{}/{path}", self.name);
+        match error {
+            Error::Files(Files::NotFound(path)) => Files::NotFound(at(path)).into(),
+            Error::Files(Files::IsDir(path)) => Files::IsDir(at(path)).into(),
+            Error::Files(Files::NotDir(path)) => Files::NotDir(at(path)).into(),
+            error => error,
+        }
+    }
+}
+
+/// `version` of the workspace, if it is not after `at`, or else `at`'s.
+fn before(at: &At, version: Option<u64>) -> Result<u64, Error> {
+    match version {
+        Some(version) if version > at.version => Err(Error::NoVersion(version)),
+        version => Ok(version.unwrap_or(at.version)),
     }
 }
 
@@ -175,6 +389,11 @@ impl Space {
     /// The workspace, and its version now.
     pub fn at(&self) -> Option<&At> {
         self.now.at.as_ref()
+    }
+
+    /// Every file, but for those of mounts.
+    pub async fn kept(&self) -> Result<Vec<(String, Entry)>, Error> {
+        self.now.kept("", Some("**"), None).await
     }
 
     /// The files as they were at `at`.
@@ -205,19 +424,71 @@ impl Space {
         mime: &str,
     ) -> Result<String, Error> {
         self.make().await?;
+        let add = Change::Add {
+            dir: dir.to_owned(),
+            name: name.to_owned(),
+            bytes,
+            mime: Some(mime.to_owned()),
+        };
+        Ok(self.apply(add).await?.0)
+    }
+
+    /// Writes file `path`, in place of any there.
+    pub async fn write(
+        &mut self,
+        path: &str,
+        bytes: Vec<u8>,
+        mime: Option<String>,
+    ) -> Result<(), Error> {
+        self.put(path, mime, |_| Ok((bytes.clone(), ()))).await?;
+        Ok(())
+    }
+
+    /// Makes `change` to the latest version. The path it changed, and the
+    /// version it made.
+    async fn apply(&mut self, change: Change) -> Result<(String, u64), Error> {
         let step = self.step();
         if let Some(done) = self.done(&step) {
-            return Ok(done.path.clone());
+            return Ok((done.path.clone(), done.number));
         }
         loop {
-            let add = Change::Add {
-                dir: dir.to_owned(),
-                name: name.to_owned(),
-                bytes: bytes.clone(),
-                mime: Some(mime.to_owned()),
+            if let Some(changed) = self.change(change.clone(), &step).await? {
+                return Ok((changed.path, changed.version));
+            }
+        }
+    }
+
+    /// [`Shelf::update`], where the file's type is `mime`, or its own.
+    async fn put<T: Send>(
+        &mut self,
+        path: &str,
+        mime: Option<String>,
+        make: impl Fn(Option<&(Entry, Vec<u8>)>) -> Result<(Vec<u8>, T), Error> + Send + Sync,
+    ) -> Result<(Entry, T), Error> {
+        self.now.check_changes(path)?;
+        if self.now.at.is_none() {
+            make(None)?;
+            self.make().await?;
+        }
+        let step = self.step();
+        if let Some(done) = self.done(&step).map(|done| done.number) {
+            let before = self.now.find(path, Some(done - 1)).await?;
+            let (_, made) = make(before.as_ref())?;
+            let (entry, _) = self.now.read(path, Some(done)).await?;
+            return Ok((entry, made));
+        }
+        loop {
+            let there = self.now.find(path, None).await?;
+            let (bytes, made) = make(there.as_ref())?;
+            let write = Change::Write {
+                path: path.to_owned(),
+                bytes,
+                mime: mime.clone(),
+                if_version: self.at().map(|at| at.version),
             };
-            if let Some(added) = self.change(add, &step).await? {
-                return Ok(added.path);
+            if let Some(changed) = self.change(write, &step).await? {
+                let missing = || Files::NotFound(path.to_owned());
+                return Ok((changed.entry.ok_or_else(missing)?, made));
             }
         }
     }
@@ -258,7 +529,7 @@ impl Space {
     }
 
     /// The workspace step `step` makes, empty or a fork of `from`, or made
-    /// before a crash, at its start.
+    /// before a crash, at the version it started at.
     async fn make_as(&self, step: &str, from: Option<&At>) -> Result<At, Error> {
         let (all, agent) = (&self.now.all, &self.now.agent);
         let mark = Metadata::from([(SESSION, self.session.as_str()), (STEP, step)]);
@@ -277,7 +548,7 @@ impl Space {
         };
         Ok(At {
             id: made.id,
-            version: 0,
+            version: from.map_or(0, |at| at.version),
         })
     }
 
@@ -322,12 +593,25 @@ impl Space {
 }
 
 impl Shelf for Space {
-    async fn list(&self, path: &str, glob: Option<&str>) -> Result<Vec<(String, Entry)>, Error> {
-        self.now.list(path, glob).await
+    async fn list(
+        &self,
+        path: &str,
+        glob: Option<&str>,
+        version: Option<u64>,
+    ) -> Result<Vec<(String, Entry)>, Error> {
+        self.now.list(path, glob, version).await
     }
 
-    async fn read(&self, path: &str) -> Result<(Entry, Vec<u8>), Error> {
-        self.now.read(path).await
+    async fn read(&self, path: &str, version: Option<u64>) -> Result<(Entry, Vec<u8>), Error> {
+        self.now.read(path, version).await
+    }
+
+    async fn grep(&self, grep: Grep, version: Option<u64>) -> Result<Found, Error> {
+        self.now.grep(grep, version).await
+    }
+
+    async fn history(&self, path: &str, most: usize) -> Result<Vec<Version>, Error> {
+        self.now.history(path, most).await
     }
 
     async fn update<T: Send>(
@@ -335,30 +619,35 @@ impl Shelf for Space {
         path: &str,
         make: impl Fn(Option<&(Entry, Vec<u8>)>) -> Result<(Vec<u8>, T), Error> + Send + Sync,
     ) -> Result<(Entry, T), Error> {
-        if self.now.at.is_none() {
-            make(None)?;
-            self.make().await?;
+        self.put(path, None, make).await
+    }
+
+    async fn copy(&mut self, from: &str, version: Option<u64>, to: &str) -> Result<(), Error> {
+        self.now.check_changes(to)?;
+        if self.now.is_read_only(from) {
+            let (entry, bytes) = self.now.read(from, version).await?;
+            return self.write(to, bytes, entry.mime).await;
         }
-        let step = self.step();
-        if let Some(done) = self.done(&step).map(|done| done.number) {
-            let before = self.now.version(done - 1).find(path).await?;
-            let (_, made) = make(before.as_ref())?;
-            let (entry, _) = self.now.version(done).read(path).await?;
-            return Ok((entry, made));
+        let Some(at) = self.at() else {
+            return Err(Files::NotFound(from.to_owned()).into());
+        };
+        let copy = Change::Copy {
+            version: version
+                .map(|version| before(at, Some(version)))
+                .transpose()?,
+            from: from.to_owned(),
+            to: to.to_owned(),
+        };
+        self.apply(copy).await.map(drop)
+    }
+
+    async fn delete(&mut self, path: &str) -> Result<Option<u64>, Error> {
+        self.now.check_changes(path)?;
+        if self.at().is_none() {
+            return Err(Files::NotFound(path.to_owned()).into());
         }
-        loop {
-            let there = self.now.find(path).await?;
-            let (bytes, made) = make(there.as_ref())?;
-            let write = Change::Write {
-                path: path.to_owned(),
-                bytes,
-                mime: None,
-                if_version: self.at().map(|at| at.version),
-            };
-            if let Some(changed) = self.change(write, &step).await? {
-                let missing = || Files::NotFound(path.to_owned());
-                return Ok((changed.entry.ok_or_else(missing)?, made));
-            }
-        }
+        let path = path.to_owned();
+        let (_, made) = self.apply(Change::Delete { path }).await?;
+        Ok(Some(made - 1))
     }
 }

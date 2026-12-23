@@ -11,7 +11,7 @@ use psychoscript::{
 use serde_json::Value;
 
 use super::CodeMode;
-use crate::prompts;
+use crate::{Part, prompts};
 
 /// A script, and what it runs with.
 pub struct Script {
@@ -43,7 +43,7 @@ pub type Answer = Arc<dyn Fn(&[String], usize, &Value) -> Result<Answered, Strin
 /// A call's answer: what the script gets, and what the log keeps.
 pub struct Answered {
     pub value: String,
-    pub logged: String,
+    pub logged: Vec<Part>,
 }
 
 /// A call a script made: its place among its calls, from 1, the tool's
@@ -168,7 +168,7 @@ fn tools(
         let path: Vec<String> = path.iter().map(text).collect();
         if here.contains(&path) {
             let (state, answer) = (state.clone(), answer.clone());
-            return HostFunction::new(move |args, _: &_| -> HostResult {
+            let call = move |args: &[HostValue]| -> HostResult {
                 let input = args.first().and_then(HostValue::to_json);
                 let input = input.unwrap_or_else(|| Value::Object(Default::default()));
                 let n = {
@@ -195,8 +195,8 @@ fn tools(
                     asked.answer = Some(answered);
                 }
                 value
-            })
-            .into();
+            };
+            return HostFunction::new_async(move |args, _| std::future::ready(call(&args))).into();
         }
         if !paths.contains(&path) {
             let named = format!("tools.{}", path.join("."));

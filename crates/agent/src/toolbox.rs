@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use substructure::{BRANCH, Outcome};
 use substructure_host::{Blobs, Run};
 
@@ -10,7 +10,8 @@ use crate::attachment::attach;
 use crate::blob::stored;
 use crate::code;
 use crate::error::say;
-use crate::files::{self, FILE_LIST, Reads, ScriptFiles, Shelf};
+use crate::files::{self, Outbox, Reads};
+use crate::over::ScriptFiles;
 use crate::space::{Space, Spaces};
 use crate::{
     Actions, CALL_TOOL, Closed, Config, Connections, FILES, Message, Part, RUN_CODE, TOOL_SEARCH,
@@ -43,7 +44,8 @@ impl Toolbox {
         actions: &mut Actions,
         config: &Config,
     ) -> Result<Space, String> {
-        let space = self.spaces.open(run, config.workspace.clone()).await?;
+        let at = config.workspace.clone();
+        let space = self.spaces.open(run, at, &config.mounts).await?;
         actions.had_files_at(config.workspace.as_ref());
         actions.files_at(space.at())?;
         Ok(space)
@@ -66,14 +68,32 @@ impl Toolbox {
         actions.append(&message)
     }
 
-    /// Every file of `space`, as `file_list` lists them, if it has any.
-    pub async fn listing(&self, space: &mut Space) -> Result<Option<String>, String> {
-        if space.list("", None).await.map_err(say)?.is_empty() {
-            return Ok(None);
+    /// Every file of `space`, as `file_list` lists them, if it has any, but
+    /// for those of mounts.
+    pub async fn listing(&self, space: &Space) -> Result<Option<String>, String> {
+        let kept = space.kept().await.map_err(say)?;
+        Ok((!kept.is_empty()).then(|| files::listing("", &kept)))
+    }
+
+    /// Each mount of `config`, and what it is.
+    pub async fn mounts(
+        &self,
+        run: &Run,
+        config: &Config,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        let mut mounts = Vec::new();
+        for name in &config.mounts {
+            let mount = self.spaces.mounts().mount(&run.owner.tenant, name).await?;
+            mounts.push((name.clone(), mount.description));
         }
-        let all = json!({"glob": "**"});
-        let listed = files::answer(space, FILE_LIST, &all, Reads::Script).await?;
-        Ok(Some(listed.text))
+        Ok(mounts)
+    }
+
+    fn outbox(&self, tenant: &str) -> Outbox {
+        Outbox {
+            blobs: self.blobs.clone(),
+            tenant: tenant.to_owned(),
+        }
     }
 
     /// `run`'s owner's connections, as [`Connections::of`] has them.
@@ -100,7 +120,7 @@ impl Toolbox {
         config: &Config,
         space: &mut Space,
     ) -> Result<(), String> {
-        let before = actions.tip();
+        let (before, outbox) = (actions.tip(), self.outbox(tenant));
         actions.append(answer)?;
         let tool_calls = answer.tool_calls();
         if tool_calls.is_empty() && !actions.waits() {
@@ -146,9 +166,8 @@ impl Toolbox {
                 }
                 FILES => {
                     let reads = Reads::Model(config.result_limit());
-                    let answered = files::answer(space, name, &arguments, reads).await;
-                    let logged = answered.as_ref().map(|answer| [Part::text(&answer.logged)]);
-                    let logged = logged.as_ref().map(|parts| &parts[..]);
+                    let answered = files::answer(space, &outbox, name, &arguments, reads).await;
+                    let logged = answered.as_ref().map(|answer| &answer.logged[..]);
                     actions.answered_tool(
                         tool,
                         id,
@@ -224,7 +243,10 @@ impl Toolbox {
                     _ => results.push((n, self.value(tenant, closed).await)),
                 }
             }
-            let files = Arc::new(ScriptFiles::new(space.snapshot(then.clone())));
+            let files = Arc::new(ScriptFiles::new(
+                space.snapshot(then.clone()),
+                self.outbox(tenant),
+            ));
             let theirs = files.clone();
             let theirs: code::Files = Arc::new(move |name, input| theirs.answer(name, input));
             let script = code::script(config, turn.id(), id, code, now, results, searched, theirs);

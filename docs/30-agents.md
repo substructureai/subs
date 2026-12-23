@@ -31,6 +31,7 @@ config, with `agent`, `config` or both:
 | `llm`, `model` | The `[llm.NAME]` block and the model on it. Give both or neither. |
 | `system` or `system_file` | The system text, or a file holding it, beside `subs.toml`. |
 | `mcp` | The [MCP servers](./40-mcp.md) whose tools it has. |
+| `mounts` | The folders from outside it can search and read, such as git repositories. See [Mounts](./90-files.md#mounts). |
 | `defer` | `true` sends none of their tools, and offers [tool search](./65-deferred-tools.md). |
 | `codemode` | `true` gives the model one tool, `run_code`, whose scripts call the rest. See [Code mode](./67-code-mode.md). |
 | `effort` | The provider's reasoning effort, such as `low` or `high`, sent as written. |
@@ -40,6 +41,7 @@ config, with `agent`, `config` or both:
 | `worker` | The worker that decides for it. `default` unless given. See [Workers](./50-workers.md). |
 | `max_attachment_in_context`, `max_result_in_context` | A user's text file, or a tool's result, larger than this, in bytes, is named, not shown, to read with `file_read`. See [Files](./90-files.md). |
 | `attachments_dir`, `results_dir` | Where files are added to the session's file tree. See [Files](./90-files.md). |
+| `send_files` | `true` lets the model send the person a file. See [Files](./90-files.md#sending-a-file). |
 | `max_depth` | How deep subagents may nest. 2 unless given. |
 | `compact_at`, `compaction` | When and how to [compact](./85-compaction.md). |
 
