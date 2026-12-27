@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use substructure::{Action, BRANCH, BranchName, CallId, Close, Command, Event, Outcome};
 use substructure_agent::{
-    Actions, Agent, CLIENT, CodeMode, INTERRUPT, MCP, Manifest, McpServer, Message, RUN_CODE,
-    Subagent, Turn, Worker, command,
+    Actions, Agent, CLIENT, CodeMode, Config, INTERRUPT, MCP, Manifest, McpServer, Message,
+    RUN_CODE, Subagent, Turn, Worker, command,
 };
 use substructure_host::{Executor, Host, Run};
 use support::host::*;
@@ -585,5 +585,67 @@ async fn a_script_shows_only_the_files_its_calls_gave_it() {
     assert!(
         named.starts_with("The file above is results/run_code.png"),
         "{named}"
+    );
+}
+
+#[test]
+fn tools_are_declared_in_a_tenth_of_the_models_context_and_named_past_it() {
+    let tools: Vec<Value> = (100..200)
+        .map(|n| {
+            json!({
+                "name": format!("t{n}"), "description": "x".repeat(400), "kind": CLIENT,
+                "input_schema": {"type": "object"},
+            })
+        })
+        .collect();
+    let named = |limits: Value| {
+        let patch = json!({
+            "llm": "claude", "model": LEAD, "codemode": {}, "tools": tools, "limits": limits,
+        });
+        let config = Config::from_patch(&patch).unwrap();
+        config.offered()[0].description.matches("tools.t1").count()
+    };
+    assert_eq!(named(json!({"context": 1_000_000})), 0);
+    let (small, unknown) = (named(json!({"context": 50_000})), named(json!({})));
+    assert!(
+        0 < small && small < unknown && unknown < 100,
+        "{small} {unknown}"
+    );
+}
+
+#[test]
+fn a_tool_with_no_room_is_named_and_the_smaller_ones_after_it_are_declared() {
+    let tool = |name: &str, size: usize| {
+        json!({
+            "name": name, "description": "x".repeat(size), "kind": CLIENT,
+            "input_schema": {"type": "object"},
+        })
+    };
+    let patch = json!({
+        "llm": "claude", "model": LEAD, "codemode": {}, "limits": {"context": 10_000},
+        "tools": [tool("a", 10), tool("b", 5_000), tool("c", 10)],
+    });
+    let config = Config::from_patch(&patch).unwrap();
+    let description = config.offered()[0].description.clone();
+    assert!(description.contains("  c(input: "), "{description}");
+    assert!(!description.contains("  b(input: "), "{description}");
+    assert!(
+        description.ends_with("never guess their input: tools.b."),
+        "{description}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_finds_tools_by_name_without_their_server() {
+    let code = "return await tools.tool_search({ query: 'read, disk.ls' });";
+    let said = ran(code, CodeMode::default()).await;
+    assert!(
+        said.contains(" read(input") && said.contains(" ls(input"),
+        "{said}"
+    );
+    let said = ran(&code.replace(", disk.ls", ""), CodeMode::default()).await;
+    assert!(
+        said.contains(" read(input") && !said.contains(" ls(input"),
+        "{said}"
     );
 }

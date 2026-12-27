@@ -300,7 +300,7 @@ impl Config {
     }
 
     /// A tenth of the model's context, in bytes at about 4 a token.
-    fn tenth(&self) -> Option<u64> {
+    pub(crate) fn tenth(&self) -> Option<u64> {
         self.limits.context.map(|tokens| tokens / 10 * 4)
     }
 

@@ -74,22 +74,28 @@ pub struct Keys {
     pub token_key: Option<[u8; 32]>,
 }
 
-/// A preset, whose system text may be in a file.
+/// A preset, whose system text may be in files, joined in order.
 #[derive(Debug)]
 pub struct AgentBlock {
     pub agent: Agent,
-    pub system_file: Option<PathBuf>,
+    pub system_files: Vec<PathBuf>,
 }
 
 impl<'de> Deserialize<'de> for AgentBlock {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut table = toml::Table::deserialize(deserializer)?;
-        let system_file = table.remove("system_file").map(toml::Value::try_into);
-        let system_file = system_file.transpose().map_err(D::Error::custom)?;
+        let system_files = match table.remove("system_file") {
+            None => Vec::new(),
+            Some(file @ toml::Value::String(_)) => vec![file.try_into().map_err(D::Error::custom)?],
+            Some(files) => files.try_into().map_err(D::Error::custom)?,
+        };
         let agent = toml::Value::Table(table)
             .try_into()
             .map_err(D::Error::custom)?;
-        Ok(Self { agent, system_file })
+        Ok(Self {
+            agent,
+            system_files,
+        })
     }
 }
 
@@ -115,7 +121,11 @@ impl Config {
     /// the other, or `return_to` without them, or a URL not on HTTP.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
-        for (name, AgentBlock { agent, system_file }) in &config.agent {
+        for (name, block) in &config.agent {
+            let AgentBlock {
+                agent,
+                system_files,
+            } = block;
             if let Some(llm) = agent
                 .llm
                 .as_ref()
@@ -171,7 +181,7 @@ impl Config {
             {
                 bail!("agent {name} uses worker {worker}, which is not defined");
             }
-            if system_file.is_some() && agent.system.is_some() {
+            if !system_files.is_empty() && agent.system.is_some() {
                 bail!("agent {name} has both system and system_file");
             }
         }
@@ -367,13 +377,17 @@ impl Config {
             };
             manifest.executors.insert(kind.clone(), executor);
         }
-        for (name, AgentBlock { agent, system_file }) in &self.agent {
-            let mut agent = agent.clone();
-            if let Some(file) = system_file {
+        for (name, block) in &self.agent {
+            let mut agent = block.agent.clone();
+            let mut texts = Vec::new();
+            for file in &block.system_files {
                 let path = self.dir.join(file);
-                let system = std::fs::read_to_string(&path)
+                let text = std::fs::read_to_string(&path)
                     .with_context(|| format!("could not read {}", path.display()))?;
-                agent.system = Some(system);
+                texts.push(text.trim_end().to_owned());
+            }
+            if !texts.is_empty() {
+                agent.system = Some(texts.join("\n\n"));
             }
             manifest.agents.insert(name.clone(), agent);
         }

@@ -96,7 +96,7 @@ A preset: config defaults, read when a request names it.
 | --- | --- | --- |
 | `llm`, `model` | | The block and model. Both or neither. |
 | `system` | none | The system text. |
-| `system_file` | none | A file beside `subs.toml` holding the system text. Not with `system`. |
+| `system_file` | none | A file beside `subs.toml` holding the system text, or a list of files, joined in order. Not with `system`. |
 | `effort` | none | Reasoning effort, sent to the provider as written. |
 | `max_tokens` | the model's most | The most it writes in one answer. |
 | `cache_ttl` | the provider's | The prompt cache's lifetime: `"5m"`, `"1h"`. |

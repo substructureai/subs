@@ -29,7 +29,7 @@ config, with `agent`, `config` or both:
 | Field | What it is |
 | --- | --- |
 | `llm`, `model` | The `[llm.NAME]` block and the model on it. Give both or neither. |
-| `system` or `system_file` | The system text, or a file holding it, beside `subs.toml`. |
+| `system` or `system_file` | The system text, or a file holding it, beside `subs.toml`. A list of files is joined in order. |
 | `mcp` | The [MCP servers](./40-mcp.md) whose tools it has. |
 | `volumes` | The volumes from outside it can use, such as a repository's code. See [Volumes](./90-files.md#volumes-from-outside). |
 | `defer` | `true` sends none of their tools, and offers [tool search](./65-deferred-tools.md). |

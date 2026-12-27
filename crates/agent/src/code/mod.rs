@@ -27,8 +27,9 @@ use typescript::{Types, key};
 /// sent.
 pub const RUN_CODE: &str = "run_code";
 
-/// The most bytes of declarations in `run_code`'s description, or in a
-/// search's answer. Past it, tools are named.
+/// The most bytes of declarations in a search's answer, or in `run_code`'s
+/// description when the model's context is not known. Past it, tools are
+/// named.
 const DECLARED: usize = 12 << 10;
 
 /// The most tools one search finds.
@@ -118,12 +119,15 @@ fn written(path: &[String]) -> String {
 }
 
 /// The `run_code` tool of `config`: its description says how to write a
-/// script, and declares the tools sent, as many as fit.
+/// script, and declares the tools sent, as many as fit in a tenth of the
+/// model's context.
 pub fn tool(config: &Config) -> Tool {
     let sent = callable(config)
         .into_iter()
         .filter(|tool| config.tools.contains(tool));
-    let (declared, rest) = declare(&sorted(sent.collect()), false);
+    let tenth = config.tenth().and_then(|bytes| bytes.try_into().ok());
+    let room = tenth.unwrap_or(DECLARED);
+    let (declared, rest) = declare(&sorted(sent.collect()), false, room);
     let named: Vec<String> = rest.iter().map(|tool| written(&path(tool))).collect();
     let description = prompts::run_code(&declared, &named);
     let schema = json!({
@@ -141,10 +145,10 @@ fn sorted(mut tools: Vec<&Tool>) -> Vec<&Tool> {
     tools
 }
 
-/// The declaration of `tools`, as many as fit in [`DECLARED`] and at least
+/// The declaration of `tools`, as many as fit in `room` bytes and at least
 /// one, and those that do not fit. Each has its description's first line
 /// over it, or with `whole`, its description.
-fn declare<'a>(tools: &[&'a Tool], whole: bool) -> (String, Vec<&'a Tool>) {
+fn declare<'a>(tools: &[&'a Tool], whole: bool, room: usize) -> (String, Vec<&'a Tool>) {
     let mut taken = HashSet::new();
     let mut types = Vec::new();
     let mut top = vec![
@@ -152,8 +156,8 @@ fn declare<'a>(tools: &[&'a Tool], whole: bool) -> (String, Vec<&'a Tool>) {
         format!("{TOOL_SEARCH}(input: {{ query: string }}): Promise<string>;"),
     ];
     let mut servers: Vec<(String, Vec<String>)> = Vec::new();
-    let mut used = 0;
-    for (at, tool) in tools.iter().enumerate() {
+    let (mut used, mut rest) = (0, Vec::new());
+    for &tool in tools {
         let mut named = Types::new(&tool.input_schema, &tool.name, &mut taken);
         let input = named.of(&tool.input_schema);
         let new = named.types;
@@ -170,8 +174,9 @@ fn declare<'a>(tools: &[&'a Tool], whole: bool) -> (String, Vec<&'a Tool>) {
             key(&tool.name)
         ));
         let size: usize = lines.iter().chain(&new).map(|line| line.len() + 1).sum();
-        if at > 0 && used + size > DECLARED {
-            return (assemble(types, top, servers), tools[at..].to_vec());
+        if used > 0 && used + size > room {
+            rest.push(tool);
+            continue;
         }
         used += size;
         types.extend(new);
@@ -183,7 +188,7 @@ fn declare<'a>(tools: &[&'a Tool], whole: bool) -> (String, Vec<&'a Tool>) {
             },
         }
     }
-    (assemble(types, top, servers), Vec::new())
+    (assemble(types, top, servers), rest)
 }
 
 /// `declare const tools`, with `top`'s lines and each server's object,
@@ -215,9 +220,10 @@ fn assemble(types: Vec<String>, top: Vec<String>, servers: Vec<(String, Vec<Stri
 }
 
 /// What `tools.tool_search` answers `query` with: the declarations of the
-/// tools it names exactly, as `github.get_issue, local_time`, or else of
-/// the 5 that have the most of its words in their names and descriptions,
-/// each with its whole description.
+/// tools it names exactly, with or without their servers, as
+/// `github.get_issue, local_time`, or else of the 5 that have the most of
+/// its words in their names and descriptions, each with its whole
+/// description.
 fn search(query: &str, tools: &[Tool]) -> String {
     let dotted = |tool: &Tool| path(tool).join(".");
     let names: Vec<&str> = query.split(',').map(|name| name.trim()).collect();
@@ -227,7 +233,10 @@ fn search(query: &str, tools: &[Tool]) -> String {
         .collect();
     let exact: Vec<&Tool> = names
         .iter()
-        .filter_map(|name| tools.iter().find(|tool| dotted(tool) == *name))
+        .filter_map(|name| {
+            let mut tools = tools.iter();
+            tools.find(|tool| tool.name == *name || dotted(tool) == *name)
+        })
         .collect();
     let found = match exact.len() == names.len() {
         true => exact,
@@ -236,7 +245,7 @@ fn search(query: &str, tools: &[Tool]) -> String {
     if found.is_empty() {
         return prompts::NO_SCRIPT_MATCHES.into();
     }
-    let (declared, rest) = declare(&sorted(found), true);
+    let (declared, rest) = declare(&sorted(found), true, DECLARED);
     let named: Vec<String> = rest.iter().map(|tool| dotted(tool)).collect();
     prompts::script_search(&declared, &named)
 }

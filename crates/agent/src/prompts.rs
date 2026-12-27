@@ -178,7 +178,10 @@ pub fn run_code(declared: &str, undeclared: &[String]) -> String {
     let mut description = format!("{RUN_CODE_INTRO}\n\n```ts\n{declared}\n```");
     if !undeclared.is_empty() {
         let named = undeclared.join(", ");
-        description.push_str(&format!("\n\nNot declared here, for room: {named}."));
+        description.push_str(&format!(
+            "\n\nThere is no room to declare these. Search for them by name before you call them, \
+             and never guess their input: {named}."
+        ));
     }
     description
 }

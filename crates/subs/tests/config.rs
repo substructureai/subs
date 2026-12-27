@@ -606,3 +606,22 @@ async fn a_server_signs_in_as_its_app_whose_secret_is_read_when_used() {
     let unread = unread.mcp("local", "github").await.err().unwrap();
     assert_eq!(unread, "the mcp server github needs GITHUB_SECRET set");
 }
+
+#[test]
+fn an_agents_system_text_may_be_in_several_files() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("shared.md"), "Be brief.\n").unwrap();
+    std::fs::write(dir.path().join("prompt.md"), "You help.\n").unwrap();
+    let system = |files: &str| {
+        let text = format!("{MINIMAL}system_file = {files}\n");
+        let mut config = Config::parse(&text).unwrap();
+        config.dir = dir.path().to_owned();
+        let manifest = config.manifest(|_| Some("v1".into()));
+        manifest.map(|manifest| manifest.agents["default"].system.clone())
+    };
+    let both = system("[\"shared.md\", \"prompt.md\"]").unwrap();
+    assert_eq!(both.as_deref(), Some("Be brief.\n\nYou help."));
+    let one = system("\"prompt.md\"").unwrap();
+    assert_eq!(one.as_deref(), Some("You help."));
+    assert!(system("[\"shared.md\", \"missing.md\"]").is_err());
+}

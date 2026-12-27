@@ -35,7 +35,8 @@ declare const tools: {
 
 - A tool is `tools.NAME`. An MCP tool is `tools.SERVER.NAME`.
 - A name that is not an identifier is in brackets: `tools["my-server"]["create-issue"]`.
-- Declarations stop at 12 KiB. The tools past that are named, not declared.
+- Declarations take at most a tenth of the model's context, or 12 KiB if its context
+  is not known. The tools that do not fit are named, not declared.
 - With `defer`, MCP tools are not declared. The script finds them.
 
 ## A script
@@ -80,8 +81,8 @@ Printed:
 `tools.tool_search({query})` answers with declarations, as text. It finds the
 5 tools with the most of the query's words in their name, their server's name
 or their description. A query of exact names, such as
-`"github.get_issue, get_time"`, gives just those. The model prints the answer,
-and calls the tools in its next script.
+`"github.get_issue, get_time"`, gives just those. The server's name may be
+left out. The model prints the answer, and calls the tools in its next script.
 
 A search is one of the script's calls, and counts toward `max_tool_calls`. subs
 answers it at once, without waiting for a decision, and puts it on the log as a
