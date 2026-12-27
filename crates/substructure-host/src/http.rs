@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use substructure::{Action, BranchName, CallId, Event, Node, NodeId, Position};
 
-use crate::{ActError, Blob, BlobError, Blobs, Caller, Error, Host, Owner, Update};
+use crate::{ActError, Blob, BlobError, Blobs, Caller, Error, Host, Owner, Summary, Update};
 
 /// The sessions and blobs over HTTP, taking uploads of at most `max_blob`
 /// bytes. It has no auth: whoever mounts it puts a [`Caller`] in each
@@ -27,6 +27,7 @@ pub fn router(host: Arc<Host>, blobs: Arc<dyn Blobs>, max_blob: u64) -> Router {
         .route("/blobs/{hash}", get(download))
         .with_state(blobs);
     Router::new()
+        .route("/sessions", get(sessions))
         .route("/sessions/{session}", get(session).post(act))
         .route("/sessions/{session}/events", get(events))
         .route("/sessions/{session}/nodes", get(nodes))
@@ -134,6 +135,31 @@ struct Progress {
 
 fn parse<T: DeserializeOwned>(posted: Value) -> Result<T, (StatusCode, String)> {
     serde_json::from_value(posted).map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionsQuery {
+    owner: Option<String>,
+    status: Option<String>,
+    limit: Option<usize>,
+}
+
+/// The sessions the caller reaches that were last active, the latest
+/// first, 50 unless `limit` says.
+async fn sessions(
+    State(host): State<Arc<Host>>,
+    Extension(caller): Extension<Caller>,
+    Query(query): Query<SessionsQuery>,
+) -> Result<Json<Vec<Summary>>, StatusCode> {
+    let owner = match (&caller, query.owner) {
+        (Caller::Owner(owner), Some(named)) if named != owner.id => return Ok(Json(Vec::new())),
+        (Caller::Owner(owner), _) => Some(owner.id.clone()),
+        (Caller::Tenant(_), named) => named,
+    };
+    let limit = query.limit.unwrap_or(50);
+    let sessions = host.sessions(caller.tenant(), owner, query.status, limit);
+    Ok(Json(sessions.await.map_err(failed)?))
 }
 
 /// Whose it is, where its next event will go, and its branches.

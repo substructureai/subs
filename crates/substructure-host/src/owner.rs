@@ -1,10 +1,23 @@
 use serde::Serialize;
+use substructure::Time;
 
 /// Whose a session is. Opaque to the host, which only compares them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Owner {
     pub tenant: String,
     pub id: String,
+}
+
+/// A session, as a list of them shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Summary {
+    pub session: String,
+    pub owner: String,
+    /// When its last event was.
+    pub at: Time,
+    /// `running` while it has an open call, else how its last request from
+    /// outside closed, or `None` if it had none.
+    pub status: Option<String>,
 }
 
 /// Who sent a request, as the embedder's auth decides. The router reads it

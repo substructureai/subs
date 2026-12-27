@@ -75,7 +75,7 @@ Or chat from a terminal with [`examples/chat.mjs`](./examples/chat.mjs).
 | [`substructure`](./crates/substructure) | Actors: history, branches, calls, decisions and the log. Knows nothing of AI. |
 | [`substructure-host`](./crates/substructure-host) | Runs actors on SQLite, and serves them over HTTP. |
 | [`substructure-agent`](./crates/agent) | AI agents as actors: models, MCP, sign-ins, the default worker. |
-| [`subs`](./crates/subs) | The CLI: `subs serve` and `subs connect`. |
+| [`subs`](./crates/subs) | The CLI: `subs serve`, `subs connect` and `subs session`. |
 
 ## Run it
 

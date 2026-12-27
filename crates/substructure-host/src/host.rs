@@ -18,7 +18,7 @@ use tokio::task::AbortHandle;
 
 use crate::store::blocking;
 use crate::stream::{PAGE, Subscribers, numbered};
-use crate::{Database, Owner, Registry, Run, StoreError, Update, Updates};
+use crate::{Database, Owner, Registry, Run, StoreError, Summary, Update, Updates};
 
 pub type Error = substructure::Error<StoreError>;
 
@@ -152,6 +152,20 @@ impl Host {
     pub async fn owner(&self, session: &str) -> Result<Option<Owner>, StoreError> {
         let session = session.to_owned();
         self.read(move |db| db.owner(&session)).await
+    }
+
+    /// The `limit` sessions of `tenant` last active, the latest first: of
+    /// `owner` and with `status`, if given.
+    pub async fn sessions(
+        &self,
+        tenant: &str,
+        owner: Option<String>,
+        status: Option<String>,
+        limit: usize,
+    ) -> Result<Vec<Summary>, StoreError> {
+        let tenant = tenant.to_owned();
+        self.read(move |db| db.sessions(&tenant, owner.as_deref(), status.as_deref(), limit))
+            .await
     }
 
     /// Where the session's next event will go.

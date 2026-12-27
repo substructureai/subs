@@ -13,7 +13,7 @@ use thiserror::Error;
 use tokio::runtime::{Handle, TryCurrentError};
 use tokio::task::JoinError;
 
-use crate::Owner;
+use crate::{Owner, Summary};
 
 /// One SQLite file that holds every session.
 pub struct Database(Connection);
@@ -116,6 +116,28 @@ impl Database {
             },
         );
         Ok(found.optional()?)
+    }
+
+    /// The `limit` sessions of `tenant` last active, the latest first: of
+    /// `owner` and with `status`, if given.
+    pub fn sessions(
+        &self,
+        tenant: &str,
+        owner: Option<&str>,
+        status: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Summary>, StoreError> {
+        let mut query = self.0.prepare(include_str!("sessions.sql"))?;
+        let limit = sql_integer(limit);
+        let rows = query.query_map(params![tenant, owner, status, limit], |row| {
+            Ok(Summary {
+                session: row.get(0)?,
+                owner: row.get(1)?,
+                at: Time(row.get(2)?),
+                status: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Makes `session` `owner`'s, unless it is someone's already.

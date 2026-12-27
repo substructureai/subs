@@ -24,7 +24,7 @@ pub use blobs::{Blob, BlobError, Blobs, SqliteBlobs};
 pub use executor::{Executor, Executors, Registry, Run};
 pub use host::{ActError, Error, Host};
 pub use http::router;
-pub use owner::{Caller, Owner};
+pub use owner::{Caller, Owner, Summary};
 pub use store::{Database, SessionStore, StoreError};
 pub use stream::{Update, Updates};
 pub use timer::Timer;

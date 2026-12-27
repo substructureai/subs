@@ -4,6 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
 
 use crate::Config;
+use crate::api::{Api, answered};
 
 /// How often it asks whether the sign-in is done.
 const POLL: Duration = Duration::from_secs(1);
@@ -19,29 +20,16 @@ pub async fn connect(
     name: &str,
     show: impl FnOnce(&str),
 ) -> Result<String> {
-    let url = config.public_url.as_ref().ok_or_else(|| {
-        anyhow!("subs connect needs the config's public_url, where it signs in through subs")
-    })?;
-    let api_key = config.api_key(env)?;
-    let mut url = url.clone();
-    if let Ok(mut segments) = url.path_segments_mut() {
-        segments.pop_if_empty().push("connections");
+    if config.public_url.is_none() {
+        bail!("subs connect needs the config's public_url, where it signs in through subs");
     }
-    url.query_pairs_mut().append_pair("owner", owner);
-    let client = reqwest::Client::new();
+    let api = Api::of(config, env)?;
     let connection = async || {
-        let asked = client.get(url.clone());
-        let asked = match &api_key {
-            Some(key) => asked.bearer_auth(&key.0),
-            None => asked,
-        };
-        let answer = asked.send().await?;
-        let status = answer.status();
-        if !status.is_success() {
-            let said = answer.text().await.unwrap_or_default();
-            bail!("subs at {url} answered {status}: {said}");
-        }
-        let mut connections: Map<String, Value> = answer.json().await?;
+        let answer = api
+            .get(&["connections"], &[("owner", owner)])
+            .send()
+            .await?;
+        let mut connections: Map<String, Value> = answered(answer).await?.json().await?;
         connections
             .remove(name)
             .ok_or_else(|| anyhow!("no mcp server is named {name}"))

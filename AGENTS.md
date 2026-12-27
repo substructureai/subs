@@ -3,7 +3,7 @@
 crates/substructure      → Actors: history, branches, calls, decisions, the log
 crates/substructure-host → Runs actors on one SQLite file, and serves them over HTTP
 crates/agent             → AI agents as actors: turns, tools, MCP, workers, sign-ins
-crates/subs              → The `subs` CLI: serve and connect
+crates/subs              → The `subs` CLI: serve, connect and session
 ```
 
 ### TypeScript packages

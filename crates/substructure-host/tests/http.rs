@@ -334,3 +334,59 @@ async fn a_tenant_starts_a_session_for_the_owner_it_names_and_none_without_one()
     let session: Value = read(&ana, "/sessions/session").await;
     assert_eq!(session["owner"], "ana");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_are_listed_latest_first_with_how_each_stands_to_who_reaches_them() {
+    let dir = tempdir().unwrap();
+    let host = start(dir.path(), Executors::new());
+    let acts = async |session: &str, by: &str, actions: Vec<Action>| {
+        host.own(session, &owner(by)).await.unwrap();
+        for action in actions {
+            host.act(session, action).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    let ask = || vec![fork("main"), Action::Send(call(BRANCH))];
+    let ends = |outcome| vec![Action::Close(Close::new(BRANCH.into(), outcome))];
+    acts("asked", "alex", ask()).await;
+    acts("failed", "alex", [ask(), ends(Outcome::Error)].concat()).await;
+    acts("quiet", "sam", vec![fork("main")]).await;
+    acts("asked", "alex", ends(Outcome::Ok)).await;
+    acts("running", "sam", ask()).await;
+    host.own("empty", &owner("sam")).await.unwrap();
+    let routes = routes(dir.path(), host.clone());
+    let list = async |caller: Caller, query: &str| -> Vec<(String, String, Value)> {
+        let app = routes.clone().layer(Extension(caller));
+        let sessions: Vec<Value> = read(&app, &format!("/sessions{query}")).await;
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let each = sessions.iter();
+        each.map(|s| (text(&s["session"]), text(&s["owner"]), s["status"].clone()))
+            .collect()
+    };
+    let names = |listed: Vec<(String, String, Value)>| -> Vec<String> {
+        listed.into_iter().map(|(session, ..)| session).collect()
+    };
+    let tenant = || Caller::Tenant("tenant".into());
+
+    let all = list(tenant(), "").await;
+    let failed = names(list(tenant(), "?status=error").await);
+    let sams = names(list(tenant(), "?owner=sam&limit=1").await);
+    let own = names(list(Caller::Owner(owner("alex")), "").await);
+    let others = names(list(Caller::Owner(owner("alex")), "?owner=sam").await);
+    let elsewhere = names(list(Caller::Tenant("elsewhere".into()), "").await);
+
+    let row = |session: &str, owner: &str, status| (session.into(), owner.into(), status);
+    assert_eq!(
+        all,
+        [
+            row("running", "sam", json!("running")),
+            row("asked", "alex", json!("ok")),
+            row("quiet", "sam", Value::Null),
+            row("failed", "alex", json!("error")),
+        ]
+    );
+    assert_eq!(failed, ["failed"]);
+    assert_eq!(sams, ["running"]);
+    assert_eq!(own, ["asked", "failed"]);
+    assert!(others.is_empty() && elsewhere.is_empty());
+}
