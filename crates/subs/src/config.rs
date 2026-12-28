@@ -7,8 +7,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use substructure_agent::{
-    Agent, BUILT_IN, Config as AgentConfig, DEFAULT, FILES, Headers, HttpHeader, Llm, Manifest,
-    McpServer, Provider, REF, RemoteExecutor, RemoteWorker, Secret, SecretSource, Volume, size,
+    Agent, BUILT_IN, BUILT_IN_SERVERS, Config as AgentConfig, DEFAULT, Headers, HttpHeader, Llm,
+    Manifest, McpServer, Provider, REF, RemoteExecutor, RemoteWorker, Secret, SecretSource,
+    Toolset, Volume, size,
 };
 use url::Url;
 
@@ -31,6 +32,8 @@ pub struct Config {
     /// Where a person is sent once signed in, with `server`, and `error`
     /// if it failed.
     pub return_to: Option<Url>,
+    /// Who logs in to toolsets, and how. Needs `api_key` and `public_url`.
+    pub login: Option<LoginSettings>,
     /// The largest text part a tool's result keeps in the log, in bytes. A
     /// larger one is kept as a blob.
     #[serde(default = "max_text_part", deserialize_with = "size")]
@@ -40,6 +43,7 @@ pub struct Config {
     pub max_blob: u64,
     #[serde(default)]
     pub llm: BTreeMap<String, Llm>,
+    #[serde(default)]
     pub agent: BTreeMap<String, AgentBlock>,
     #[serde(default)]
     pub mcp: BTreeMap<String, McpServer>,
@@ -48,12 +52,43 @@ pub struct Config {
     /// Files agents share, copied from a URL.
     #[serde(default)]
     pub volume: BTreeMap<String, Volume>,
+    /// Tools and volumes under one name, for agents and MCP clients.
+    #[serde(default)]
+    pub toolset: BTreeMap<String, Toolset>,
     /// Remote executors, by the kind of call they run.
     #[serde(default)]
     pub executor: BTreeMap<String, RemoteExecutor>,
     /// Where `system_file`s are read from: beside the config file.
     #[serde(skip)]
     pub dir: PathBuf,
+}
+
+/// How people log in to toolsets: subs is client `client_id` of the OpenID
+/// provider `issuer`, which says who a person is.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginSettings {
+    pub issuer: Url,
+    pub client_id: String,
+    pub client_secret: SecretSource,
+    /// The emails of those who may log in.
+    #[serde(deserialize_with = "emails")]
+    pub allow: Vec<String>,
+    /// Where clients not on the person's own machine take their codes.
+    #[serde(default)]
+    pub redirect_uris: Vec<Url>,
+}
+
+/// Emails, in lower case.
+fn emails<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let emails = Vec::<String>::deserialize(deserializer)?;
+    Ok(emails.iter().map(|email| email.to_lowercase()).collect())
+}
+
+/// Whether `url` is over HTTP on the machine that opens it.
+pub fn loopback(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    url.scheme() == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(&host)
 }
 
 fn host() -> String {
@@ -72,6 +107,8 @@ fn max_blob() -> u64 {
 pub struct Keys {
     pub api_key: Option<Secret>,
     pub token_key: Option<[u8; 32]>,
+    /// The `client_secret` of `[login]`.
+    pub client_secret: Option<Secret>,
 }
 
 /// A preset, whose system text may be in files, joined in order.
@@ -109,8 +146,8 @@ impl Config {
         Ok(config)
     }
 
-    /// Refused if a preset names an llm, mcp server, volume, worker or agent it
-    /// does not define, or gives two subagents one name, or a subagent
+    /// Refused if a preset names an llm, mcp server, volume, toolset, worker or
+    /// agent it does not define, or a toolset an mcp server or volume, or gives two subagents one name, or a subagent
     /// neither an agent nor a config, or a config with a field a config
     /// does not have, or has both `system` and `system_file`; or it
     /// defines a remote executor of a built-in kind or a remote worker
@@ -118,7 +155,9 @@ impl Config {
     /// `file`; or a block's `http_headers` set `authorization` and it has a
     /// `bearer_token`; or it defines an MCP server named `files`, or a
     /// volume whose `url` has no `{ref}`; or it has one of `public_url` and `token_key` and not
-    /// the other, or `return_to` without them, or a URL not on HTTP.
+    /// the other, or `return_to` without them, or a URL not on HTTP, or a
+    /// `[login]` without `api_key` and a `public_url` with no path, or one
+    /// whose `issuer` or `redirect_uris` are not on HTTPS.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
         for (name, block) in &config.agent {
@@ -140,6 +179,10 @@ impl Config {
             let mut volumes = agent.volumes.iter().flatten();
             if let Some(volume) = volumes.find(|name| !config.volume.contains_key(*name)) {
                 bail!("agent {name} uses volume {volume}, which is not defined");
+            }
+            let mut toolsets = agent.toolsets.iter().flatten();
+            if let Some(toolset) = toolsets.find(|name| !config.toolset.contains_key(*name)) {
+                bail!("agent {name} uses toolset {toolset}, which is not defined");
             }
             let subagents = agent.subagents.as_deref().unwrap_or_default();
             for (at, subagent) in subagents.iter().enumerate() {
@@ -185,6 +228,16 @@ impl Config {
                 bail!("agent {name} has both system and system_file");
             }
         }
+        for (name, toolset) in &config.toolset {
+            let mut mcp = toolset.mcp.iter();
+            if let Some(mcp) = mcp.find(|mcp| !config.mcp.contains_key(*mcp)) {
+                bail!("toolset {name} uses mcp {mcp}, which is not defined");
+            }
+            let mut volumes = toolset.volumes.iter();
+            if let Some(volume) = volumes.find(|name| !config.volume.contains_key(*name)) {
+                bail!("toolset {name} uses volume {volume}, which is not defined");
+            }
+        }
         if let Some(kind) = config
             .executor
             .keys()
@@ -192,8 +245,11 @@ impl Config {
         {
             bail!("executor {kind} is built in, so it can't be remote");
         }
-        if config.mcp.contains_key(FILES) {
-            bail!("mcp {FILES} is built in");
+        if let Some(name) = BUILT_IN_SERVERS
+            .iter()
+            .find(|name| config.mcp.contains_key(**name))
+        {
+            bail!("mcp {name} is built in");
         }
         for (name, volume) in &config.volume {
             if !volume.url.contains(REF) {
@@ -235,6 +291,24 @@ impl Config {
                 && !["http", "https"].contains(&url.scheme())
             {
                 bail!("the config's {field} is an http or https URL");
+            }
+        }
+        if let Some(login) = &config.login {
+            let secret = Some(("client_secret", &login.client_secret));
+            secrets("login", secret, &BTreeMap::new(), &[])?;
+            let public = config.public_url.as_ref();
+            if config.api_key.is_none() || public.is_none_or(|url| url.path() != "/") {
+                bail!("login needs api_key, and a public_url with no path");
+            }
+            if login.issuer.scheme() != "https" && !loopback(&login.issuer) {
+                bail!("login's issuer is an https URL");
+            }
+            if let Some(uri) = login
+                .redirect_uris
+                .iter()
+                .find(|uri| uri.scheme() != "https")
+            {
+                bail!("login's redirect_uris are https URLs, not {uri}");
             }
         }
         for (name, mcp) in &config.mcp {
@@ -377,6 +451,9 @@ impl Config {
             };
             manifest.executors.insert(kind.clone(), executor);
         }
+        for (name, toolset) in &self.toolset {
+            manifest.toolsets.insert(name.clone(), toolset.clone());
+        }
         for (name, block) in &self.agent {
             let mut agent = block.agent.clone();
             let mut texts = Vec::new();
@@ -394,8 +471,8 @@ impl Config {
         Ok(manifest)
     }
 
-    /// `api_key` and `token_key`, read from `env` or their files; refused
-    /// if one can't be, or `token_key` is not 32 bytes in base64.
+    /// `api_key`, `token_key` and `[login]`'s `client_secret`, read from `env`
+    /// or their files; refused if one can't be, or `token_key` is not 32 bytes in base64.
     pub fn keys(&self, env: impl Fn(&str) -> Option<String>) -> Result<Keys> {
         let api_key = self.api_key(&env)?;
         let token_key = self.key("token_key", &self.token_key, &env)?;
@@ -410,8 +487,11 @@ impl Config {
                 )
             })
         });
+        let login = self.login.as_ref().map(|login| login.client_secret.clone());
+        let client_secret = self.key("login's client_secret", &login, &env)?;
         Ok(Keys {
             api_key,
+            client_secret: client_secret.map(Secret),
             token_key: token_key.transpose()?,
         })
     }

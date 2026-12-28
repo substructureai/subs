@@ -6,7 +6,7 @@ use substructure_host::Blob;
 use crate::code::{self, CodeMode, codemode};
 use crate::error::say;
 use crate::units::strict;
-use crate::{FILES, Profile, Subagent, Tool};
+use crate::{BUILT_IN_SERVERS, FILES, Profile, Subagent, Tool};
 
 /// The kind of a tool a client offers. No executor runs it: the client
 /// closes its calls.
@@ -100,6 +100,9 @@ pub struct Config {
     /// The MCP servers whose tools it offers, by name.
     #[serde(default)]
     pub mcp: Vec<String>,
+    /// The toolsets it has besides `mcp` and `volumes`, by name.
+    #[serde(default)]
+    pub toolsets: Vec<String>,
     /// Its MCP servers' tools are deferred, found with `tool_search`.
     #[serde(default)]
     pub defer: bool,
@@ -228,11 +231,12 @@ impl Config {
     /// 0 and at most 1, or the model
     /// writes less than `max_tokens`, or takes no `cache_ttl` of this one, or
     /// a subagent names neither an agent nor a config, or a server has the
-    /// name of the one of files, or in code mode, a limit is 0, or a tool not
+    /// name of one built in, or in code mode, a limit is 0, or a tool not
     /// a server's has a server's name.
     pub fn check(&self) -> Result<(), String> {
-        if self.mcp.iter().any(|name| name == FILES) {
-            return Err(format!("the mcp server {FILES} is built in"));
+        let mut built_in = BUILT_IN_SERVERS.iter();
+        if let Some(name) = built_in.find(|name| self.mcp.iter().any(|it| it == *name)) {
+            return Err(format!("the mcp server {name} is built in"));
         }
         if let Some(codemode) = &self.codemode {
             let limits = [
@@ -244,8 +248,10 @@ impl Config {
             if let Some((limit, _)) = limits.iter().find(|(_, value)| *value == 0) {
                 return Err(format!("codemode's {limit} is more than 0"));
             }
-            let mut own = self.tools.iter().chain(&self.deferred);
-            let server = |name: &String| name == FILES || self.mcp.contains(name);
+            let tools = || self.tools.iter().chain(&self.deferred);
+            let offers = |name| tools().any(|tool| tool.server.as_ref() == Some(name));
+            let server = |name| name == FILES || self.mcp.contains(name) || offers(name);
+            let mut own = tools();
             if let Some(tool) = own.find(|tool| tool.server.is_none() && server(&tool.name)) {
                 return Err(format!("tool {} has the name of a server", tool.name));
             }

@@ -12,7 +12,7 @@ use crate::code;
 use crate::error::say;
 use crate::{
     Actions, Catalog, Closed, Config, Connections, FILE_SAVE, FILES, Message, Part, RUN_CODE,
-    TOOL_SEARCH, Tool, Turn, prompts, said, unanswered,
+    Reach, TOOL_SEARCH, Tool, Turn, prompts, said, unanswered,
 };
 
 /// What workers are built from: the catalog, the blobs, and the owner's
@@ -71,12 +71,17 @@ impl Toolbox {
         config: &Config,
     ) -> Result<Vec<(String, Option<String>)>, String> {
         let mut volumes = Vec::new();
-        for name in &config.volumes {
-            let volume = self.catalog.volume(&run.owner.tenant, name).await?;
+        for name in self.reach(run, config).await?.volumes {
+            let volume = self.catalog.volume(&run.owner.tenant, &name).await?;
             let volume = volume.ok_or_else(|| format!("no volume is named {name}"))?;
-            volumes.push((name.clone(), volume.description));
+            volumes.push((name, volume.description));
         }
         Ok(volumes)
+    }
+
+    /// What `config` reaches.
+    pub async fn reach(&self, run: &Run, config: &Config) -> Result<Reach, String> {
+        Reach::of(&*self.catalog, &run.owner.tenant, config).await
     }
 
     /// `run`'s owner's connections, as [`Connections::of`] has them.

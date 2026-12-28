@@ -2,45 +2,14 @@ mod support;
 
 use std::sync::Arc;
 
-use axum::Router;
-use axum::extract::Path;
-use axum::http::StatusCode;
-use axum::routing::get;
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use serde_json::json;
 use substructure::{BRANCH, Outcome};
 use substructure_agent::{Agent, Manifest, Volume};
 use support::host::*;
 use support::provider::serve;
-use support::{LEAD, listen, manifest, masked, results};
+use support::volumes::*;
+use support::{LEAD, manifest, masked, results};
 use tempfile::tempdir;
-
-/// A tarball of a shop whose README says `about`.
-fn shop(about: &str) -> Vec<u8> {
-    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
-    let readme = format!("# {about}\n");
-    for (path, text) in [
-        ("shop-1/README.md", &*readme),
-        ("shop-1/src/cart.rs", "fn total() {}\nfn tax() {}\n"),
-    ] {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(text.len() as u64);
-        tar.append_data(&mut header, path, text.as_bytes()).unwrap();
-    }
-    tar.into_inner().unwrap().finish().unwrap()
-}
-
-/// The URL of a server with the shop at two branches.
-async fn shops() -> String {
-    let tarball = async |Path(at): Path<String>| match &*at {
-        "main" => Ok(shop("Shop")),
-        "feat/new" => Ok(shop("New")),
-        _ => Err(StatusCode::NOT_FOUND),
-    };
-    let app = Router::new().route("/shop/{at}", get(tarball));
-    format!("{}/shop/{{ref}}", listen(app).await)
-}
 
 /// Agent `default`, which reaches volume `shop` of two.
 async fn reaching(url: &str) -> Arc<Manifest> {

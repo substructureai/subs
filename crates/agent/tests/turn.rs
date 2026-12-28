@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use substructure::{Action, BRANCH, Close, Command, Event, Outcome, Position};
 use substructure_agent::{
     Agent, Catalog, Headers, Input, Llm, MCP, MODEL, Manifest, McpServer, Message, Part, Profile,
-    Provider, RemoteExecutor, RemoteWorker, Role, Secret, Volume, Worker,
+    Provider, RemoteExecutor, RemoteWorker, Role, Secret, Toolset, Volume, Worker,
 };
 use substructure_host::{Blob, Executor, Host, Owner, Run, Update, Updates};
 use support::host::*;
@@ -407,6 +407,10 @@ impl Catalog for Tenants {
 
     async fn volume(&self, tenant: &str, name: &str) -> Result<Option<Volume>, String> {
         self.of(tenant)?.volume(tenant, name).await
+    }
+
+    async fn toolset(&self, tenant: &str, name: &str) -> Result<Option<Toolset>, String> {
+        self.of(tenant)?.toolset(tenant, name).await
     }
 
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {

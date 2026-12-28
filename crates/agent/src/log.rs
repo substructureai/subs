@@ -96,20 +96,34 @@ impl Log {
 
     /// Every request, each followed by its calls.
     pub fn show(&self, now: Time) -> String {
-        let mut shown = String::new();
-        for request in self.steps.iter().filter(|step| step.is_request()) {
-            if !shown.is_empty() {
-                shown.push('\n');
+        let mut all = String::new();
+        for (request, shown) in self.shown(now) {
+            if !all.is_empty() && request.call.kind == BRANCH {
+                all.push('\n');
             }
-            shown += &self.step(request, now);
+            all += &shown;
+        }
+        all
+    }
+
+    /// Each request, followed by its calls, and where it opened.
+    pub fn requests(&self, now: Time) -> Vec<(Position, String)> {
+        let shown = self.shown(now);
+        shown.map(|(step, shown)| (step.position, shown)).collect()
+    }
+
+    fn shown(&self, now: Time) -> impl Iterator<Item = (&Step, String)> {
+        let requests = self.steps.iter().filter(|step| step.is_request());
+        requests.map(move |request| {
+            let mut shown = self.step(request, now);
             let calls = self.steps.iter().filter(|step| {
                 step.call.root == request.call.id && !step.is_request() && step.shows()
             });
             for call in calls {
                 shown += &self.step(call, now);
             }
-        }
-        shown
+            (request, shown)
+        })
     }
 
     /// Where the last request opened.
@@ -215,9 +229,10 @@ impl Log {
 }
 
 impl Step {
-    /// Whether it is a request with calls of its own, and under no other.
+    /// Whether it was sent on its own, under no other call: a request, or a
+    /// toolset's call.
     fn is_request(&self) -> bool {
-        self.call.kind == BRANCH && self.call.parent.is_none()
+        self.call.parent.is_none()
     }
 
     /// Whether it waits for a person.

@@ -316,7 +316,7 @@ impl Subs {
     /// Where `owner` is sent once the sign-in server sends them back with
     /// `back`.
     async fn signs_in(&self, owner: &Owner, back: &str) -> Url {
-        let opened = self.open(&self.sign_ins.link(owner, "github")).await;
+        let opened = self.open(&self.sign_ins.link(owner, "github", None)).await;
         let state = query(&location(&opened))["state"].clone();
         let back = format!("{back}&state={state}");
         location(&self.back(&back, Some(&state)).await)
@@ -376,7 +376,7 @@ async fn signing_host(server: &SignInServer, answers: Vec<Answer>) -> (Subs, Arc
 async fn a_link_signs_its_owner_in_and_the_tokens_are_kept_for_them() {
     let server = SignInServer::serve(false).await;
     let subs = Subs::of(server.mcp(), None).await;
-    let link = subs.sign_ins.link(&owner(), "github");
+    let link = subs.sign_ins.link(&owner(), "github", None);
 
     let opened = subs.open(&link).await;
     let to = location(&opened);
@@ -454,12 +454,12 @@ async fn a_link_that_was_changed_or_names_another_server_and_a_callback_from_ano
  {
     let server = SignInServer::serve(false).await;
     let subs = Subs::of(server.mcp(), None).await;
-    let link = subs.sign_ins.link(&owner(), "github");
+    let link = subs.sign_ins.link(&owner(), "github", None);
     let bo = Owner {
         id: "bo".into(),
         ..owner()
     };
-    let other = subs.sign_ins.link(&bo, "github");
+    let other = subs.sign_ins.link(&bo, "github", None);
     let end = if link.ends_with('A') { "BB" } else { "AA" };
     let changed = format!("{}{end}", &link[..link.len() - 2]);
     let (claims, tag) = (
@@ -541,7 +541,9 @@ async fn subs_signs_in_as_the_configured_app_else_by_its_metadata_document_else_
     };
     let client_id = async |server: McpServer, public_url: Option<&str>| {
         let subs = Subs::of(server, public_url).await;
-        let opened = subs.open(&subs.sign_ins.link(&owner(), "github")).await;
+        let opened = subs
+            .open(&subs.sign_ins.link(&owner(), "github", None))
+            .await;
         (query(&location(&opened))["client_id"].clone(), subs)
     };
 
@@ -685,7 +687,9 @@ async fn a_server_that_wants_more_scopes_has_them_kept_and_the_next_sign_in_asks
     let mut updates = turn_in(&host, SESSION, "default", json!("Search?")).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let github = subs.github().await;
-    let opened = subs.open(&subs.sign_ins.link(&owner(), "github")).await;
+    let opened = subs
+        .open(&subs.sign_ins.link(&owner(), "github", None))
+        .await;
 
     assert_eq!(github["scopes"], json!(["read", "openid"]));
     assert_eq!(github["scopes_wanted"], json!(["read", "openid", "write"]));
@@ -901,7 +905,9 @@ async fn a_registration_subs_cant_sign_in_with_is_refused_with_why() {
     let subs = Subs::of(server.mcp(), None).await;
     let refused = async |status: StatusCode, client: Value| {
         *server.registers.lock().unwrap() = (status, client);
-        let opened = subs.open(&subs.sign_ins.link(&owner(), "github")).await;
+        let opened = subs
+            .open(&subs.sign_ins.link(&owner(), "github", None))
+            .await;
         (opened.status(), opened.text().await.unwrap())
     };
 

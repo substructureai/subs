@@ -69,13 +69,27 @@ struct Client {
 }
 
 /// A sign-in waiting for its callback, by its `state`, and the id of the
-/// app subs registered that it signs in as, if one.
+/// app subs registered that it signs in as, if one, and where the person
+/// goes once done, if the link said.
 struct Started {
     owner: Owner,
     server: String,
     session: AuthorizationSession,
     registered: Option<String>,
+    back: Option<Url>,
     at: Instant,
+}
+
+/// What a link says: the tenant, the owner, the server, when it expires, in
+/// seconds, and where to come back to.
+type Claims = (String, String, String, u64, Option<String>);
+
+/// How a sign-in went: the server it was to, its error, if it failed, and
+/// where the person goes next, if anywhere.
+struct Finished {
+    server: String,
+    error: Option<String>,
+    to: Option<Url>,
 }
 
 /// What an owner's connection to a server keeps: the app subs registered
@@ -207,10 +221,12 @@ impl SignIns {
             .with_state(self.clone())
     }
 
-    /// A link that starts `owner`'s sign-in to `server`, for a day.
-    pub fn link(&self, owner: &Owner, server: &str) -> String {
+    /// A link that starts `owner`'s sign-in to `server`, for a day, and
+    /// comes back to `back`, if given, rather than `return_to`.
+    pub fn link(&self, owner: &Owner, server: &str, back: Option<&Url>) -> String {
         let expires = Time::now().0 / 1000 + LINK.as_secs();
-        let claims = json!([owner.tenant, owner.id, server, expires]).to_string();
+        let back = back.map(Url::as_str);
+        let claims = json!([owner.tenant, owner.id, server, expires, back]).to_string();
         let tag = self.links.clone().chain_update(&claims).finalize();
         let claims = URL_SAFE_NO_PAD.encode(claims);
         let tag = URL_SAFE_NO_PAD.encode(tag.into_bytes());
@@ -225,7 +241,7 @@ impl SignIns {
     /// scopes granted, whether it can be refreshed, and until when; and
     /// why the last attempt to sign in failed, until one succeeds.
     pub async fn shown(&self, owner: &Owner, server: &str) -> Map<String, Value> {
-        let mut shown = Map::from_iter([("connect".into(), json!(self.link(owner, server)))]);
+        let mut shown = Map::from_iter([("connect".into(), json!(self.link(owner, server, None)))]);
         match read(&*self.tokens, owner, server).await {
             Ok(connection) => {
                 shown.extend(connection.login.iter().flat_map(Login::shown));
@@ -460,24 +476,25 @@ impl SignIns {
         }
     }
 
-    /// Whose sign-in to `server` `token` starts, if a link of this key
-    /// made it and it has not expired.
-    fn whose(&self, server: &str, token: &str) -> Option<Owner> {
+    /// Whose sign-in to `server` `token` starts, and where it comes back to,
+    /// if a link of this key made it and it has not expired.
+    fn whose(&self, server: &str, token: &str) -> Option<(Owner, Option<Url>)> {
         let (claims, tag) = token.split_once('.')?;
         let claims = URL_SAFE_NO_PAD.decode(claims).ok()?;
         let tag = URL_SAFE_NO_PAD.decode(tag).ok()?;
         let links = self.links.clone().chain_update(&claims);
         links.verify_slice(&tag).ok()?;
-        let claims = serde_json::from_slice(&claims);
-        let (tenant, id, linked, expires): (String, String, String, u64) = claims.ok()?;
+        let claims: Claims = serde_json::from_slice(&claims).ok()?;
+        let (tenant, id, linked, expires, back) = claims;
         let live = linked == server && Time::now().0 / 1000 < expires;
-        live.then_some(Owner { tenant, id })
+        let back = back.and_then(|back| Url::parse(&back).ok());
+        live.then_some((Owner { tenant, id }, back))
     }
 
     /// Where to send the person `token`'s link signs in to `server`, and
     /// the sign-in's `state`.
     async fn start(&self, server: &str, token: &str) -> Result<(String, String), Refused> {
-        let owner = self.whose(server, token).ok_or(Refused::Link)?;
+        let (owner, back) = self.whose(server, token).ok_or(Refused::Link)?;
         let settings = self.catalog.mcp(&owner.tenant, server).await;
         let settings = settings.map_err(Refused::Unavailable)?;
         let settings = settings.ok_or_else(|| Refused::NoServer(server.into()))?;
@@ -572,6 +589,7 @@ impl SignIns {
             server: server.into(),
             session,
             registered: registered_id,
+            back,
             at: Instant::now(),
         };
         let mut waiting = self.started();
@@ -580,16 +598,11 @@ impl SignIns {
         Ok((to, state))
     }
 
-    /// The server the callback's sign-in was to, and its error, if it
-    /// failed. A sign-in that failed as an app subs registered, at the
-    /// token endpoint or as `unauthorized_client`, has the next register
-    /// again. Refused unless it is a sign-in this browser started, in the
+    /// How the callback's sign-in went. A sign-in that failed as an app subs
+    /// registered, at the token endpoint or as `unauthorized_client`, has the
+    /// next register again. Refused unless it is a sign-in this browser started, in the
     /// last 10 minutes, and has not come back before.
-    async fn finish(
-        &self,
-        callback: Callback,
-        cookie: Option<&str>,
-    ) -> Result<(String, Option<String>), Refused> {
+    async fn finish(&self, callback: Callback, cookie: Option<&str>) -> Result<Finished, Refused> {
         let state = callback.state.ok_or(Refused::SignIn)?;
         let started = self.started().remove(&state);
         let started = started
@@ -599,8 +612,14 @@ impl SignIns {
             server,
             session,
             registered,
+            back,
             ..
         } = started.ok_or(Refused::SignIn)?;
+        let finished = |error| Finished {
+            server: server.clone(),
+            error,
+            to: back.clone().or_else(|| self.return_to.clone()),
+        };
         let register_again = async || {
             self.change(&owner, &server, |connection| {
                 let kept = connection.registered.as_ref();
@@ -617,7 +636,7 @@ impl SignIns {
                 connection.failed_sign_in = Some(FailedSignIn { error, at });
             })
             .await;
-            Ok((server.clone(), Some(error)))
+            Ok(finished(Some(error)))
         };
         let code = match (callback.error, callback.code) {
             (Some(error), _) => {
@@ -637,7 +656,7 @@ impl SignIns {
             register_again().await;
             return failed("sign_in_failed".into()).await;
         }
-        Ok((server, None))
+        Ok(finished(None))
     }
 
     /// Registers subs with the sign-in server of `metadata` (RFC 7591), as
@@ -1045,8 +1064,8 @@ async fn connect(
     }
 }
 
-/// Sends the person to `return_to` with `server`, and `error` if it
-/// failed; or, with none, says how it went.
+/// Sends the person where the sign-in goes back to, with `server`, and
+/// `error` if it failed; or, with nowhere to go, says how it went.
 async fn callback(
     State(sign_ins): State<Arc<SignIns>>,
     headers: HeaderMap,
@@ -1059,18 +1078,17 @@ async fn callback(
     let cookie = cookies.find_map(|cookie| cookie.trim().strip_prefix(COOKIE)?.strip_prefix('='));
     let finished = sign_ins.finish(callback, cookie).await;
     let forget = [(header::SET_COOKIE, sign_ins.cookie("", Duration::ZERO))];
-    let (server, error) = match finished {
+    let Finished { server, error, to } = match finished {
         Ok(finished) => finished,
         Err(refused) => return (forget, refused).into_response(),
     };
-    let Some(to) = &sign_ins.return_to else {
+    let Some(mut to) = to else {
         let said = match error {
             None => format!("Signed in to {server}. You can close this page."),
             Some(error) => format!("Could not sign in to {server}: {error}."),
         };
         return (forget, said).into_response();
     };
-    let mut to = to.clone();
     to.query_pairs_mut().append_pair("server", &server);
     if let Some(error) = error {
         to.query_pairs_mut().append_pair("error", &error);

@@ -13,16 +13,17 @@
 mod api;
 mod config;
 mod connect;
-mod log;
+mod login;
+mod page;
 mod serve;
 mod session;
 
 pub use api::Api;
-pub use config::{Config, Keys};
+pub use config::{Config, Keys, LoginSettings};
 pub use connect::connect;
-pub use log::Log;
 pub use serve::{guard, serve};
 pub use session::{Summary, events, sessions, watch};
+pub use substructure_agent::Log;
 
 /// The tenant every request is from.
 const LOCAL: &str = "local";

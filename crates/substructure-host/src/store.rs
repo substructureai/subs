@@ -51,12 +51,13 @@ pub async fn blocking<T: Send + 'static>(
 
 /// The schema's versions, oldest first. `PRAGMA user_version` counts those
 /// applied.
-const VERSIONS: [&str; 5] = [
+const VERSIONS: [&str; 6] = [
     include_str!("schema.sql"),
     include_str!("blobs.sql"),
     include_str!("owners.sql"),
     include_str!("tenant_blobs.sql"),
     include_str!("tokens.sql"),
+    include_str!("logins.sql"),
 ];
 
 /// How long a connection waits for another's lock.
@@ -189,6 +190,35 @@ impl Database {
             "INSERT OR REPLACE INTO tokens (tenant, owner, server, sealed) VALUES (?1, ?2, ?3, ?4)",
             params![owner.tenant, owner.id, server, sealed],
         )?;
+        Ok(())
+    }
+
+    /// The turn of login `id`, and since when.
+    pub fn login(&self, id: &str) -> Result<Option<(u64, Time)>, StoreError> {
+        let found = self
+            .0
+            .query_row("SELECT turn, at FROM logins WHERE id = ?1", [id], |row| {
+                Ok((row.get(0)?, Time(row.get(1)?)))
+            });
+        Ok(found.optional()?)
+    }
+
+    pub fn put_login(&self, id: &str, turn: u64, at: Time) -> Result<(), StoreError> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO logins (id, turn, at) VALUES (?1, ?2, ?3)",
+            params![id, turn, at.0],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_login(&self, id: &str) -> Result<(), StoreError> {
+        self.0.execute("DELETE FROM logins WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Deletes the logins last used before `at`.
+    pub fn delete_logins(&self, at: Time) -> Result<(), StoreError> {
+        self.0.execute("DELETE FROM logins WHERE at < ?1", [at.0])?;
         Ok(())
     }
 

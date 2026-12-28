@@ -10,7 +10,8 @@ use crate::decide::DecideExecutor;
 use crate::files::Files;
 use crate::remote::{Client, Remote};
 use crate::{
-    Catalog, Connections, DEFAULT, MCP, MODEL, McpExecutor, ModelExecutor, SignIns, Toolbox, enter,
+    Catalog, Connections, DEFAULT, MCP, MODEL, McpExecutor, ModelExecutor, SignIns, Toolbox,
+    Toolsets, enter,
 };
 
 pub const TIMER: &str = "timer";
@@ -31,6 +32,7 @@ pub struct AgentExecutors {
     max_text_part: u64,
     client: Client,
     connections: Arc<Connections>,
+    toolsets: Arc<Toolsets>,
 }
 
 /// The executors of timers; of model and MCP calls on `catalog` and
@@ -59,6 +61,7 @@ pub fn executors(
         sign_ins.clone(),
         Files::new(volumes, catalog.clone(), blobs.clone())?,
     ));
+    let toolsets = Arc::new(Toolsets::new(catalog.clone(), blobs.clone(), mcp.clone()));
     let model = ModelExecutor::new(catalog.clone(), blobs.clone(), http);
     let client = Client::new(max_reply)?;
     let connections = Arc::new(Connections::new(catalog.clone(), max_reply, sign_ins)?);
@@ -82,6 +85,7 @@ pub fn executors(
         max_text_part,
         client,
         connections,
+        toolsets,
     })
 }
 
@@ -89,6 +93,11 @@ impl AgentExecutors {
     /// What each server takes, for each owner.
     pub fn connections(&self) -> Arc<Connections> {
         self.connections.clone()
+    }
+
+    /// The toolsets, for MCP clients.
+    pub fn toolsets(&self) -> Arc<Toolsets> {
+        self.toolsets.clone()
     }
 }
 

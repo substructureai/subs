@@ -159,6 +159,40 @@ fn what_was_said_is_shown_only_when_asked_for() {
 }
 
 #[test]
+fn a_log_shows_calls_sent_on_their_own() {
+    let find = json!({"toolset": "crm", "server": "crm", "name": "find"});
+    let events = json!([
+        opened(0, call("a", "mcp", None), find.clone()),
+        closed(
+            1_500,
+            call("a", "mcp", None),
+            "ok",
+            text("Ana"),
+            Value::Null
+        ),
+        opened(3_000, call("b", "mcp", None), find),
+        closed(
+            3_100,
+            call("b", "mcp", None),
+            "error",
+            json!({"message": "no"}),
+            Value::Null
+        ),
+    ]);
+    let events: Vec<Event> = serde_json::from_value(events).unwrap();
+    let mut log = Log::new(utc, true);
+    for event in events {
+        log.add(event, Time(START));
+    }
+
+    assert_eq!(
+        log.show(Time(START)),
+        "     0  2026-12-27 05:32:00  crm.find  1.5s  ok\n     \
+         2  2026-12-27 05:32:03  crm.find  0.1s  error  no\n"
+    );
+}
+
+#[test]
 fn a_log_followed_shows_calls_as_they_close_and_requests_and_questions_as_they_open() {
     let (_, shown) = read(true);
 

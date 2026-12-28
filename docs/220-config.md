@@ -88,6 +88,29 @@ Files from outside, which agents use as volume `NAME`. See
 | `bearer_token` | none | Sent as `Authorization: Bearer`. |
 | `http_headers` | none | Headers for every request. |
 
+## `[toolset.NAME]`
+
+Tools and volumes under one name, for agents and MCP clients. See
+[Toolsets](./95-toolsets.md).
+
+| Key | Default | What it is |
+| --- | --- | --- |
+| `mcp` | `[]` | MCP servers whose tools it has. |
+| `volumes` | `[]` | Volumes from outside it can read. |
+| `sessions` | `[]` | Owners whose sessions it can read, given a session's id. |
+| `allow_destructive` | `false` | It has the servers' destructive tools too. |
+
+## `[login]`
+
+Who logs in to toolsets, and how. See [Logging in](./195-login.md).
+
+| Key | Default | What it is |
+| --- | --- | --- |
+| `issuer` | required | The OpenID provider that says who a person is. |
+| `client_id`, `client_secret` | required | The app subs is to it. The secret is `{ env }` or `{ file }`. |
+| `allow` | required | The emails of those who may log in. |
+| `redirect_uris` | `[]` | Where clients on the web take their answer. |
+
 ## `[agent.NAME]`
 
 A preset: config defaults, read when a request names it.
@@ -102,6 +125,7 @@ A preset: config defaults, read when a request names it.
 | `cache_ttl` | the provider's | The prompt cache's lifetime: `"5m"`, `"1h"`. |
 | `mcp` | `[]` | MCP servers whose tools it has. |
 | `volumes` | `[]` | Volumes from outside it can use. |
+| `toolsets` | `[]` | [Toolsets](./95-toolsets.md) it has besides `mcp` and `volumes`. |
 | `defer` | `false` | Send no MCP tools; offer [tool search](./65-deferred-tools.md). |
 | `codemode` | `false` | `true`, or its limits: the model gets one tool, `run_code`. See [Code mode](./67-code-mode.md). |
 | `subagents` | `[]` | `{ name, description, agent?, config? }`. See [Subagents](./80-subagents.md). |
@@ -145,5 +169,5 @@ with why.
 
 ## Logs
 
-`RUST_LOG` sets what is logged to stderr, `info` unless set, such as
+`RUST_LOG` sets what is logged to stderr, `info,rmcp=warn` unless set, such as
 `RUST_LOG=subs=debug,info`.

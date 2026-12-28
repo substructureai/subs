@@ -24,6 +24,7 @@ pub trait Catalog: Send + Sync {
     async fn model(&self, tenant: &str, llm: &str, model: &str) -> Result<Profile, String>;
     async fn worker(&self, tenant: &str, name: &str) -> Result<Option<RemoteWorker>, String>;
     async fn volume(&self, tenant: &str, name: &str) -> Result<Option<Volume>, String>;
+    async fn toolset(&self, tenant: &str, name: &str) -> Result<Option<Toolset>, String>;
     /// The remote executor of calls of `kind`.
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String>;
 }
@@ -48,6 +49,8 @@ pub struct Agent {
     pub cache_ttl: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolsets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defer: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +281,25 @@ impl Volume {
     }
 }
 
+/// Tools and volumes under one name, `[toolset.NAME]`, for agents and MCP
+/// clients.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Toolset {
+    /// The MCP servers whose tools it has, by name.
+    #[serde(default)]
+    pub mcp: Vec<String>,
+    /// The volumes it can read, by name.
+    #[serde(default)]
+    pub volumes: Vec<String>,
+    /// The owners whose sessions it can read, given a session's id.
+    #[serde(default)]
+    pub sessions: Vec<String>,
+    /// It has its servers' destructive tools too.
+    #[serde(default)]
+    pub allow_destructive: bool,
+}
+
 /// A worker in another service, asked over HTTP.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -387,6 +409,7 @@ pub struct Manifest {
     pub mcp: HashMap<String, McpServer>,
     pub workers: HashMap<String, RemoteWorker>,
     pub volumes: HashMap<String, Volume>,
+    pub toolsets: HashMap<String, Toolset>,
     /// Remote executors, by the kind of call they run.
     pub executors: HashMap<String, RemoteExecutor>,
     /// Why each model block, MCP server or volume whose secret can't be
@@ -438,6 +461,10 @@ impl Catalog for Manifest {
             return Err(why.clone());
         }
         Ok(self.volumes.get(name).cloned())
+    }
+
+    async fn toolset(&self, _: &str, name: &str) -> Result<Option<Toolset>, String> {
+        Ok(self.toolsets.get(name).cloned())
     }
 
     async fn executor(&self, _: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {

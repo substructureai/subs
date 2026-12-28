@@ -31,6 +31,9 @@ at the same version.
 - Add `max_model_calls`, the most times one request asks the model. The last can call no tool, and answers with what it has.
 - Compaction keeps the user's latest messages, word for word, beside the summary.
 - A model's tool call arguments stream as `progress`, as its text does.
+- Add toolsets. A `[toolset.NAME]` names MCP servers and volumes, without destructive tools unless `allow_destructive` is set. An agent uses it with `toolsets`, and an MCP client, such as Claude Code, at `/toolsets/NAME/mcp`.
+- A toolset's `sessions` names owners whose sessions can be read with `session_read`, a tool of the built-in server `sessions`, given a session's id.
+- Add `[login]`. People log in to toolsets from an MCP client, with an OpenID provider such as Google, and each has their own sign-ins.
 - Add code mode: with `codemode`, the model has one tool, `run_code`, whose JavaScript calls the other tools. Scripts run in PsychoScript and survive restarts.
 
 ### Changed

@@ -221,14 +221,14 @@ fn covers(resource: &str, url: &Url) -> bool {
 }
 
 #[derive(Deserialize)]
-struct Named {
+pub(crate) struct Named {
     owner: Option<String>,
 }
 
-type Refused = (StatusCode, String);
+pub(crate) type Refused = (StatusCode, String);
 
 /// The owner `caller` names, or is.
-fn named(caller: Caller, named: Named) -> Result<Owner, Refused> {
+pub(crate) fn named(caller: Caller, named: Named) -> Result<Owner, Refused> {
     match (caller, named.owner) {
         (Caller::Owner(owner), Some(id)) if id != owner.id => {
             Err((StatusCode::NOT_FOUND, String::new()))

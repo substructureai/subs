@@ -87,6 +87,9 @@ A tool keeps the `annotations` its server gave, such as `readOnlyHint` and
 [worker](./50-workers.md) reads them, such as to ask a person before a tool
 that changes things runs.
 
+To give an agent only the tools that are not destructive, use a
+[toolset](./95-toolsets.md).
+
 ## Tool results
 
 A tool's result is everything the server sent: text, and images, audio and

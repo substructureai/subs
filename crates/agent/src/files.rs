@@ -20,7 +20,7 @@ use substructure_volumes_mcp::{
 use crate::blob::stored;
 use crate::error::say;
 use crate::source::Sources;
-use crate::{Catalog, Config, File, Tool, fold, mcp_tools, nodes, prompts};
+use crate::{Catalog, Config, File, Reach as Reached, Tool, fold, mcp_tools, nodes, prompts};
 
 /// The MCP server of files, which runs in this process.
 pub const FILES: &str = "files";
@@ -75,6 +75,27 @@ pub fn tools(send: bool) -> Result<Vec<Tool>, String> {
         tools.push(tool::<Session, Send>());
     }
     mcp_tools(FILES, &json!({ "tools": tools }))
+}
+
+/// The tools that read `volumes`, each asked which, for a client with no
+/// files of its own.
+pub fn reading(volumes: &[String]) -> Vec<rmcp::model::Tool> {
+    let mut tools = shared::tools::<Session>();
+    tools.retain(|tool| {
+        let hints = tool.annotations.as_ref();
+        hints.is_some_and(|hints| hints.read_only_hint == Some(true))
+    });
+    for tool in &mut tools {
+        let schema = Arc::make_mut(&mut tool.input_schema);
+        let volume = json!({"type": "string", "enum": volumes, "description": prompts::VOLUME});
+        if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+            properties.insert("volume".into(), volume);
+        }
+        if let Some(Value::Array(required)) = schema.get_mut("required") {
+            required.push(json!("volume"));
+        }
+    }
+    tools
 }
 
 /// What a model is told of the tools, and of `volumes`, each with what it
@@ -226,10 +247,9 @@ impl Host for Session<'_> {
                 (agent, own.map_err(say)?.id)
             }
             Some(name) => {
-                let volumes = config.as_ref().map(|config| &config.volumes[..]);
-                let volumes = volumes.unwrap_or_default();
-                if !volumes.iter().any(|volume| volume == name) {
-                    return Err(prompts::no_volume(name, volumes));
+                let reach = Reached::of_call(&*files.catalog, run, config.as_ref()).await?;
+                if !reach.volumes.iter().any(|volume| volume == name) {
+                    return Err(prompts::no_volume(name, &reach.volumes));
                 }
                 files.volume(&run.owner.tenant, name, refs).await?
             }

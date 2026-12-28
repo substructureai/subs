@@ -90,7 +90,7 @@ WantedBy=multi-user.target
 - On `SIGTERM` or Ctrl-C, subs stops taking requests, lets those in flight
   finish for up to 5 seconds, and exits. Calls still running, such as a model
   call, run again when it starts. See [Durability](./200-durability.md).
-- Logs go to stderr. `RUST_LOG` sets the level, `info` unless set.
+- Logs go to stderr. `RUST_LOG` sets the level, `info,rmcp=warn` unless set.
 
 ## Proxies
 

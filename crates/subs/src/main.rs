@@ -29,6 +29,9 @@ use tracing_subscriber::EnvFilter;
 /// Calls still running are run again on the next start.
 const GRACE: Duration = Duration::from_secs(5);
 
+/// What is logged unless `RUST_LOG` says. rmcp logs each request at `info`.
+const LOGGED: &str = "info,rmcp=warn";
+
 #[derive(Parser)]
 #[command(version, about = "Serve agents")]
 enum Cli {
@@ -114,7 +117,7 @@ fn main() -> Result<()> {
 async fn run(cli: Cli) -> Result<()> {
     match cli {
         Cli::Serve { config } => {
-            let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+            let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| LOGGED.into());
             let logs = tracing_subscriber::fmt().with_env_filter(filter);
             logs.with_writer(std::io::stderr).init();
             let config = Config::read(&config)?;

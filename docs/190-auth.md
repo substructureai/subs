@@ -39,7 +39,8 @@ subs only compares owners. What an owner id means is yours: `u1`,
 
 ## Your users
 
-subs does not know your users. Put your backend in front: it checks who the
+People can [log in](./195-login.md) to toolsets. For all else, subs does not know
+your users. Put your backend in front: it checks who the
 person is, picks the owner, and calls subs with the key. A browser that streams
 events goes through your backend too, which forwards the stream.
 
@@ -52,6 +53,9 @@ one that doesn't exist.
 ## What takes no key
 
 - `GET /health`.
+- With [`[login]`](./195-login.md): `/login/…`, and the documents at
+  `/.well-known/oauth-authorization-server` and
+  `/.well-known/oauth-protected-resource/toolsets/{toolset}/mcp`.
 - The sign-in routes: `/connect/{server}`, `/oauth/callback` and
   `/oauth/client.json`. A connect link is signed by subs, lasts 24 hours, and is
   bound to its owner and server.

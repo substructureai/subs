@@ -2961,9 +2961,11 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "hmac",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "substructure",
  "substructure-agent",
  "substructure-host",
@@ -2976,6 +2978,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2995,6 +2998,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "chrono",
  "flate2",
  "form_urlencoded",
  "futures-util",

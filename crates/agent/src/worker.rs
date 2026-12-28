@@ -7,10 +7,11 @@ use substructure_host::{Executor, Run};
 use crate::error::say;
 use crate::files::{self, FILES};
 use crate::mcp::mcp_tools;
+use crate::session;
 use crate::{
-    Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Role, SUMMARISE, TOOLS_LIST, Tool,
-    Toolbox, Turn, call_tool, command, compacted, fold, over_limit, path, prompts, subagent_tool,
-    tool_search, unanswered, user,
+    Actions, CLIENT, Closed, Config, MCP, Message, ModelCall, Reach, Role, SUMMARISE, TOOLS_LIST,
+    Tool, Toolbox, Turn, call_tool, command, compacted, fold, over_limit, path, prompts,
+    subagent_tool, tool_search, unanswered, user,
 };
 
 /// Why a request on a path with no config fails.
@@ -18,10 +19,11 @@ const NO_CONFIG: &str = "a path with no config starts with an agent or a config"
 
 /// The fields of a config its tools are made from. A request whose
 /// `config` names one lists its servers again.
-const TOOLED: [&str; 9] = [
+const TOOLED: [&str; 10] = [
     "tools",
     "deferred",
     "mcp",
+    "toolsets",
     "defer",
     "limits",
     "subagents",
@@ -130,25 +132,24 @@ impl Worker {
         let listed = turn.finished.iter();
         let listed = listed.filter(|closed| lists_tools(&closed.call.kind, &closed.body));
         let listed: Vec<&Closed> = listed.collect();
-        let mut servers = config.mcp.clone();
-        servers.sort();
-        servers.dedup();
+        let reach = self.0.reach(run, &config).await?;
+        let mut servers: Vec<&String> = reach.servers.keys().collect();
         let mut listing = tooled || made > 0;
         if made == 0 && !servers.is_empty() {
             let connections = self.0.connections(run).await?;
-            let offers = |server: &String| {
+            let offers = |server: &str| {
                 let tools = config.tools.iter().chain(&config.deferred);
                 tools
                     .into_iter()
-                    .any(|tool| tool.server.as_ref() == Some(server))
+                    .any(|tool| tool.server.as_deref() == Some(server))
             };
-            let changed = |server: &String| {
-                connections.get(server).is_some_and(|connection| {
+            let changed = |server: &&String| {
+                connections.get(*server).is_some_and(|connection| {
                     connection["auth"] == "oauth" && usable(connection) != offers(server)
                 })
             };
             listing |= servers.iter().any(changed);
-            servers.retain(|server| connections.get(server).is_some_and(usable));
+            servers.retain(|server| connections.get(*server).is_some_and(usable));
             if listing {
                 for server in &servers {
                     actions.call(MCP, json!({"server": server, "method": TOOLS_LIST}));
@@ -164,7 +165,7 @@ impl Worker {
         let update = match listing {
             true => {
                 let volumes = self.0.volumes(run, &config).await?;
-                Some(update(&config, &listed, &volumes)?)
+                Some(update(&config, &reach, &listed, &volumes)?)
             }
             false => None,
         };
@@ -334,13 +335,16 @@ fn called(closed: &Closed) -> &str {
 
 /// The update of `config`'s `tools`, `deferred` and `servers` that
 /// `listed`, its servers' closed `tools/list` calls, make, and `config`
-/// with it. It keeps a client's tools, adds each listed server's,
-/// deferred if `config` defers, and the section saying what each server is
-/// for, with what `volumes` have, and offers the file tools, below
+/// with it. It keeps a client's tools, adds each listed server's that
+/// `reach` has, deferred if `config` defers, and the section saying what each server is
+/// for, with what `volumes` have, and offers the file tools, with sessions the
+/// tool that reads them, below
 /// `max_depth` the `subagent` tool, and with any deferred, `tool_search` and
-/// `call_tool`, all kept by name. Refused if two tools have one name.
+/// `call_tool`, all kept by name. Refused if two tools have one name, or it
+/// fails [`Config::check`].
 fn update(
     config: &Config,
+    reach: &Reach,
     listed: &[&Closed],
     volumes: &[(String, Option<String>)],
 ) -> Result<(Value, Config), String> {
@@ -368,7 +372,10 @@ fn update(
                 continue;
             }
         };
-        for tool in tools {
+        for tool in tools
+            .into_iter()
+            .filter(|tool| reach.has(server, tool.annotations.as_ref()))
+        {
             offered.offer(tool, config.defer)?;
         }
         let said = |key: &str| closed.result[key].as_str().map(str::to_owned);
@@ -377,6 +384,11 @@ fn update(
     }
     for tool in files::tools(config.send_files)? {
         offered.offer(tool, false)?;
+    }
+    if !reach.sessions.is_empty() {
+        for tool in session::tools()? {
+            offered.offer(tool, false)?;
+        }
     }
     if let Some(tool) = subagent_tool(&config.subagents).filter(|_| config.depth < config.max_depth)
     {
@@ -389,6 +401,7 @@ fn update(
     offered.sort_tools();
     about.push(format!("- {FILES}: {}", files::about(volumes)));
     offered.servers = prompts::servers(&about);
+    offered.check()?;
     let update = json!({
         "tools": offered.tools,
         "deferred": offered.deferred,

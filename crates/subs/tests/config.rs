@@ -607,6 +607,51 @@ async fn a_server_signs_in_as_its_app_whose_secret_is_read_when_used() {
     assert_eq!(unread, "the mcp server github needs GITHUB_SECRET set");
 }
 
+#[tokio::test]
+async fn a_toolset_names_defined_servers_and_volumes_and_allows_destructive_tools_if_it_says_so() {
+    let text = |docs: &str, agent: &str| {
+        format!(
+            "database = \"s.db\"\nport = 1\n[mcp.fs]\nurl = \"http://fs\"\n[volume.shop]\n\
+             url = \"http://shop/{{ref}}\"\n[toolset.docs]\n{docs}\n[agent.a]\n{agent}"
+        )
+    };
+    let docs = "mcp = [\"fs\"]\nvolumes = [\"shop\"]";
+    let config = Config::parse(&text(docs, "toolsets = [\"docs\"]")).unwrap();
+
+    let manifest = config.manifest(|_| None).unwrap();
+    let toolset = manifest.toolset("local", "docs").await.unwrap().unwrap();
+    let agent = manifest.agent("local", "a").await.unwrap().unwrap();
+
+    assert_eq!(
+        (&toolset.mcp[..], &toolset.volumes[..]),
+        (&["fs".into()][..], &["shop".into()][..])
+    );
+    assert!(!toolset.allow_destructive);
+    assert_eq!(agent.toolsets, Some(vec!["docs".into()]));
+    let alone = "database = \"s.db\"\nport = 1\n[toolset.docs]";
+    assert!(Config::parse(alone).is_ok());
+    for (docs, agent, why) in [
+        (
+            "mcp = [\"x\"]",
+            "",
+            "toolset docs uses mcp x, which is not defined",
+        ),
+        (
+            "volumes = [\"x\"]",
+            "",
+            "toolset docs uses volume x, which is not defined",
+        ),
+        (
+            "",
+            "toolsets = [\"x\"]",
+            "agent a uses toolset x, which is not defined",
+        ),
+    ] {
+        let refused = Config::parse(&text(docs, agent)).unwrap_err();
+        assert_eq!(refused.to_string(), why);
+    }
+}
+
 #[test]
 fn an_agents_system_text_may_be_in_several_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -624,4 +669,46 @@ fn an_agents_system_text_may_be_in_several_files() {
     let one = system("\"prompt.md\"").unwrap();
     assert_eq!(one.as_deref(), Some("You help."));
     assert!(system("[\"shared.md\", \"missing.md\"]").is_err());
+}
+
+#[test]
+fn a_login_needs_the_api_key_and_a_public_url_and_is_over_https() {
+    let config = |top: &str, issuer: &str, uri: &str| {
+        Config::parse(&format!(
+            r#"database = "s.db"
+port = 1
+{top}
+[login]
+issuer = "{issuer}"
+client_id = "id"
+client_secret = {{ env = "SECRET" }}
+allow = ["Ana@Acme.dev"]
+redirect_uris = ["{uri}"]
+"#
+        ))
+    };
+    let why = |config: anyhow::Result<Config>| config.unwrap_err().to_string();
+    let (issuer, uri) = (
+        "https://accounts.example.com",
+        "https://claude.example/callback",
+    );
+    let url = "public_url = \"https://subs.example.com\"\ntoken_key = { env = \"T\" }\n";
+    let key = "api_key = { env = \"K\" }\n";
+    let whole = format!("{url}{key}");
+
+    let login = config(&whole, issuer, uri).unwrap().login.unwrap();
+    assert_eq!(login.allow, ["ana@acme.dev"]);
+    let needs = "login needs api_key, and a public_url with no path";
+    let under = whole.replace(".com", ".com/subs");
+    for top in [url, key, &under] {
+        assert_eq!(why(config(top, issuer, uri)), needs);
+    }
+    assert_eq!(
+        why(config(&whole, "http://accounts.example.com", uri)),
+        "login's issuer is an https URL"
+    );
+    assert_eq!(
+        why(config(&whole, issuer, "http://claude.example/callback")),
+        "login's redirect_uris are https URLs, not http://claude.example/callback"
+    );
 }

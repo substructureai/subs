@@ -44,7 +44,7 @@ pub fn sign_in() -> serde_json::Value {
 /// `ls`, marked read-only, and `read`; reading `missing` is an error, reading `all` gives one
 /// block of each kind and a resource whose URI ends in `/`, reading `big`
 /// gives `big()`, reading `locked` fails `-32042` with `sign_in()`, and
-/// reading `elsewhere` asks the client to visit a URL, and once answered,
+/// reading `never` does not end, and reading `elsewhere` asks the client to visit a URL, and once answered,
 /// gives whether it takes URL elicitation and its answer.
 #[derive(Clone)]
 struct Files {
@@ -68,6 +68,9 @@ impl Files {
         if path == "missing" {
             let missing = vec![ContentBlock::text("no such file")];
             return Ok(CallToolResult::error(missing).into());
+        }
+        if path == "never" {
+            std::future::pending::<()>().await;
         }
         if path == "big" {
             return Ok(CallToolResult::success(vec![ContentBlock::text(big())]).into());

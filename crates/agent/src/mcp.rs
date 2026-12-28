@@ -29,7 +29,7 @@ use tokio::time::timeout;
 
 use crate::error::say;
 use crate::files::Files;
-use crate::{Catalog, FILES, McpServer, Part, SignIns, Tool, close_with_parts};
+use crate::{Catalog, FILES, McpServer, Part, SESSIONS, SignIns, Tool, close_with_parts, session};
 
 /// Runs MCP tools, and lists them.
 pub const MCP: &str = "mcp";
@@ -62,7 +62,8 @@ const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 /// if the token can't be refreshed or the server refuses it. When the
 /// server says it needs more scopes, the sign-in keeps them as wanted.
 ///
-/// The server named [`FILES`] is `files`, in this process.
+/// The servers named [`FILES`], which is `files`, and [`SESSIONS`] are in
+/// this process.
 pub struct McpExecutor {
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
@@ -90,8 +91,8 @@ type Session = RunningService<RoleClient, Client>;
 /// Why a call to a server failed: what to say, an MCP error's `{code,
 /// data}`, as the server sent them, and whether the server refused the
 /// token, or wanted more scopes.
-struct Failed {
-    message: String,
+pub(crate) struct Failed {
+    pub(crate) message: String,
     mcp: Option<Value>,
     refused: Option<Refused>,
 }
@@ -207,7 +208,7 @@ impl McpExecutor {
 
     /// `owner`'s server `name`'s tools, with what it and its settings say
     /// of it.
-    async fn list(&self, owner: &Owner, name: &str) -> Result<Value, Failed> {
+    pub(crate) async fn list(&self, owner: &Owner, name: &str) -> Result<Value, Failed> {
         let server = self.server(owner, name).await?;
         let wait = server.settings.timeout;
         let listed = server.ask(|session| async move {
@@ -301,6 +302,10 @@ impl McpExecutor {
             FILES => {
                 let arguments = arguments.unwrap_or_default();
                 self.files.call(run, name, arguments).await?
+            }
+            SESSIONS => {
+                let arguments = arguments.unwrap_or_default();
+                session::call(run, &*self.catalog, &*self.blobs, name, arguments).await?
             }
             server_name => {
                 let mut params = CallToolRequestParams::new(name.to_owned());
@@ -555,6 +560,9 @@ pub fn mcp_tools(server: &str, listed: &Value) -> Result<Vec<Tool>, String> {
     });
     Ok(tools.collect())
 }
+
+/// The names of the servers built in.
+pub const BUILT_IN_SERVERS: [&str; 2] = [FILES, SESSIONS];
 
 /// Not said to be for the person alone.
 fn for_model(annotations: &Option<Annotations>) -> bool {

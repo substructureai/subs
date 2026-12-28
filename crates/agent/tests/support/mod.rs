@@ -3,6 +3,7 @@
 pub mod host;
 pub mod mcp;
 pub mod provider;
+pub mod volumes;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use substructure_agent::{
     Agent, Catalog, Config, Contents, Delta, Error, FILES, Llm, MCP, Manifest, McpServer, Message,
     ModelCall, Parser, Part, Profile, Provider, RemoteExecutor, RemoteWorker, Reply, Role, Secret,
-    Target, Tool, Volume, render,
+    Target, Tool, Toolset, Volume, render,
 };
 use substructure_host::Blob;
 use tokio::net::TcpListener;
@@ -93,6 +94,10 @@ impl Catalog for Changing {
 
     async fn volume(&self, tenant: &str, name: &str) -> Result<Option<Volume>, String> {
         self.now().volume(tenant, name).await
+    }
+
+    async fn toolset(&self, tenant: &str, name: &str) -> Result<Option<Toolset>, String> {
+        self.now().toolset(tenant, name).await
     }
 
     async fn executor(&self, tenant: &str, kind: &str) -> Result<Option<RemoteExecutor>, String> {
@@ -230,6 +235,7 @@ pub fn config(provider: Provider) -> Config {
         compaction: Default::default(),
         subagents: Vec::new(),
         mcp: Vec::new(),
+        toolsets: Vec::new(),
         defer: false,
         worker: None,
         codemode: None,
