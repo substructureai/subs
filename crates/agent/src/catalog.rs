@@ -286,6 +286,8 @@ impl Volume {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Toolset {
+    /// What an MCP client is told of it first.
+    pub description: Option<String>,
     /// The MCP servers whose tools it has, by name.
     #[serde(default)]
     pub mcp: Vec<String>,

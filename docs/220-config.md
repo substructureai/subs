@@ -95,6 +95,7 @@ Tools and volumes under one name, for agents and MCP clients. See
 
 | Key | Default | What it is |
 | --- | --- | --- |
+| `description` | none | What an MCP client is told of it first. |
 | `mcp` | `[]` | MCP servers whose tools it has. |
 | `volumes` | `[]` | Volumes from outside it can read. |
 | `sessions` | `[]` | Owners whose sessions it can read, given a session's id. |

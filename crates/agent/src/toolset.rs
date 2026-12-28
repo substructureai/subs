@@ -53,6 +53,7 @@ impl Reach {
     /// volumes, and its toolsets.
     pub async fn of(catalog: &dyn Catalog, tenant: &str, config: &Config) -> Result<Self, String> {
         let mut reach = Self::from(Toolset {
+            description: None,
             mcp: config.mcp.clone(),
             volumes: config.volumes.clone(),
             sessions: Vec::new(),
@@ -140,10 +141,39 @@ struct Server {
     about: String,
 }
 
-/// A tool a toolset has, and its server.
+/// A tool a toolset has, under the name its client knows it by, with its
+/// server, and its name there.
 struct Offered {
     server: String,
+    name: String,
     tool: rmcp::model::Tool,
+}
+
+impl Offered {
+    /// `tool` of `server`, a server built in, under its own name.
+    fn built_in(server: &str, tool: rmcp::model::Tool) -> Self {
+        Self {
+            server: server.into(),
+            name: tool.name.to_string(),
+            tool,
+        }
+    }
+
+    /// `tool` of `server`, under a name no other server's has.
+    fn of(server: &str, mut tool: rmcp::model::Tool) -> Self {
+        let name = tool.name.to_string();
+        tool.name = format!("{}{name}", prefix(server)).into();
+        Self {
+            server: server.into(),
+            name,
+            tool,
+        }
+    }
+}
+
+/// What the names of `server`'s tools start with in a toolset.
+fn prefix(server: &str) -> String {
+    format!("{server}_")
 }
 
 impl Toolsets {
@@ -178,10 +208,15 @@ impl Toolsets {
             .with_state(mounted)
     }
 
-    /// What a client is told of `reach`'s servers and volumes: their
-    /// descriptions.
-    async fn about(&self, tenant: &str, reach: &Reach) -> Result<String, String> {
-        let mut about = Vec::new();
+    /// What a client is told of a toolset: its `description`, and those of
+    /// `reach`'s servers and volumes.
+    async fn about(
+        &self,
+        tenant: &str,
+        description: Option<String>,
+        reach: &Reach,
+    ) -> Result<String, String> {
+        let mut about = Vec::from_iter(description.map(|said| said.trim().to_owned()));
         for name in reach.servers.keys() {
             let server = self.catalog.mcp(tenant, name).await?;
             let said = server.and_then(|server| server.description);
@@ -267,8 +302,10 @@ async fn serve(
     let unread = |error| (StatusCode::SERVICE_UNAVAILABLE, error);
     let toolset = toolsets.catalog.toolset(&owner.tenant, &name).await;
     let none = || (StatusCode::NOT_FOUND, format!("no toolset is named {name}"));
-    let reach = Reach::from(toolset.map_err(unread)?.ok_or_else(none)?);
-    let about = toolsets.about(&owner.tenant, &reach).await;
+    let mut toolset = toolset.map_err(unread)?.ok_or_else(none)?;
+    let description = toolset.description.take();
+    let reach = Reach::from(toolset);
+    let about = toolsets.about(&owner.tenant, description, &reach).await;
     let server = Server {
         about: about.map_err(unread)?,
         toolsets,
@@ -283,10 +320,13 @@ async fn serve(
 }
 
 impl Server {
-    /// The tools it has now. A server whose tools can't be listed is left
-    /// out. Refused if two tools have one name.
-    async fn tools(&self) -> Result<Vec<Offered>, String> {
+    /// The tools it has now, or with `named`, those of the servers that can
+    /// have a tool of that name. A server whose tools can't be listed is
+    /// left out. Refused if two tools have one name.
+    async fn tools(&self, named: Option<&str>) -> Result<Vec<Offered>, String> {
         let servers = self.reach.servers.keys();
+        let servers =
+            servers.filter(|server| named.is_none_or(|name| name.starts_with(&prefix(server))));
         let lists = servers.map(async |server| {
             let listed = self.toolsets.mcp.list(&self.owner, server).await;
             (server, listed)
@@ -307,21 +347,16 @@ impl Server {
                     let mut tool = rmcp::model::Tool::deserialize(tool).map_err(say)?;
                     // The log keeps a result's content, not its structure.
                     tool.output_schema = None;
-                    let server = server.clone();
-                    offered.push(Offered { server, tool });
+                    offered.push(Offered::of(server, tool));
                 }
             }
         }
         if !self.reach.volumes.is_empty() {
             let reading = files::reading(&self.reach.volumes).into_iter();
-            offered.extend(reading.map(|tool| Offered {
-                server: FILES.into(),
-                tool,
-            }));
+            offered.extend(reading.map(|tool| Offered::built_in(FILES, tool)));
         }
         if !self.reach.sessions.is_empty() {
-            let (server, tool) = (SESSIONS.into(), session::listed());
-            offered.push(Offered { server, tool });
+            offered.push(Offered::built_in(SESSIONS, session::listed()));
         }
         let mut names = HashSet::new();
         if let Some(twice) = offered.iter().find(|it| !names.insert(&it.tool.name)) {
@@ -395,14 +430,14 @@ impl Server {
         offered: Offered,
         cancelled: impl Future<Output = ()>,
     ) -> Result<CallToolResult, String> {
-        let Offered { server, tool } = offered;
+        let Offered { server, name, tool } = offered;
         let arguments = Value::Object(asked.arguments.unwrap_or_default());
         let schema = Value::Object((*tool.input_schema).clone());
         check(&Tool::new(&tool.name, "", schema, MCP), &arguments)?;
         let body = json!({
             "toolset": self.name,
             "server": server,
-            "name": tool.name,
+            "name": name,
             "arguments": arguments,
         });
         let (outcome, body) = self.run(body, cancelled).await?;
@@ -437,7 +472,7 @@ impl ServerHandler for Server {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let offered = self.tools().await.map_err(internal)?;
+        let offered = self.tools(None).await.map_err(internal)?;
         let tools = offered.into_iter().map(|offered| offered.tool);
         Ok(ListToolsResult::with_all_items(tools.collect()))
     }
@@ -447,7 +482,8 @@ impl ServerHandler for Server {
         asked: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let mut offered = self.tools().await.map_err(internal)?.into_iter();
+        let offered = self.tools(Some(&asked.name)).await;
+        let mut offered = offered.map_err(internal)?.into_iter();
         let offered = offered.find(|offered| offered.tool.name == asked.name);
         let none = || ErrorData::invalid_params(prompts::no_tool(&asked.name), None);
         let offered = offered.ok_or_else(none)?;

@@ -16,6 +16,7 @@ url = "https://api.github.com/repos/acme/shop/tarball/{ref}"
 bearer_token = { env = "GITHUB_TOKEN" }
 
 [toolset.support]
+description = "Look an order up before answering about it."
 mcp = ["crm"]
 volumes = ["shop"]
 
@@ -55,13 +56,15 @@ claude mcp add --transport http support \
   --header "Authorization: Bearer $SUBS_API_KEY"
 ```
 
-The client has the servers' tools, under their own names, and `file_list`,
+The client has the servers' tools, each under its server's name and its own, such as
+`crm_find_customer`, so two servers can have tools of one name. It has `file_list`,
 `file_read`, `Grep`, `file_history` and `file_diff` for the volumes, each call of
 which names its `volume`. It can't edit a volume. Its instructions are the
-`description` of each server and volume.
+`description` of the toolset, then of each server and volume. Claude Code reads the
+first 4,096 characters of them.
 
 A server whose tools can't be listed, such as one the owner has not signed in to,
-is left out, and subs logs why. Two tools with one name fail the list.
+is left out, and subs logs why.
 
 The key is the deployment's: whoever holds it acts for every owner. For people to
 use a toolset with no key, and no `owner`, let them [log in](./195-login.md). See

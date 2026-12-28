@@ -35,6 +35,7 @@ async fn docs(agents: Vec<(&str, Agent)>, url: &str) -> Manifest {
     manifest.volumes.insert("other".into(), volume.clone());
     manifest.volumes.insert("shop".into(), volume);
     let docs = Toolset {
+        description: Some("Look here before you answer.".into()),
         mcp: vec!["fs".into()],
         volumes: vec!["shop".into()],
         sessions: vec![],
@@ -111,17 +112,20 @@ async fn a_toolset_has_its_servers_tools_that_are_not_destructive_and_reads_its_
         "file_history",
         "file_diff",
     ];
-    assert_eq!(names(&some).await, [&["ls"], &reading[..]].concat());
-    assert_eq!(names(&all).await, [&["ls", "read"], &reading[..]].concat());
+    assert_eq!(names(&some).await, [&["fs_ls"], &reading[..]].concat());
+    assert_eq!(
+        names(&all).await,
+        [&["fs_ls", "fs_read"], &reading[..]].concat()
+    );
     let info = some.peer_info().unwrap();
     assert_eq!(
         info.instructions.as_deref(),
         Some(
-            "fs: The documents.\n\nVolumes of files, read with the file tools at a ref: a branch, \
+            "Look here before you answer.\n\nfs: The documents.\n\nVolumes of files, read with the file tools at a ref: a branch, \
              tag or commit, such as main:\n  - shop: The shop's code."
         )
     );
-    let refused = some.call_tool(asked("read", json!({"path": "a"}))).await;
+    let refused = some.call_tool(asked("fs_read", json!({"path": "a"}))).await;
     let edits = json!({"volume": "shop", "ref": "main", "paths": ["README.md"]});
     let edited = all.call_tool(asked("file_delete", edits)).await;
     assert!(refused.is_err() && edited.is_err());
@@ -134,7 +138,9 @@ async fn a_result_comes_back_as_the_server_gave_it_and_is_on_the_owners_log() {
     let (host, url) = mounted(dir.path(), catalog, Caller::Owner(owner())).await;
     let client = connect(format!("{url}/docs_admin/mcp")).await;
     let read = async |path| {
-        let read = client.call_tool(asked("read", json!({"path": path}))).await;
+        let read = client
+            .call_tool(asked("fs_read", json!({"path": path})))
+            .await;
         read.unwrap()
     };
 
@@ -214,7 +220,7 @@ async fn a_call_whose_client_leaves_is_cancelled() {
         .header("accept", "application/json, text/event-stream")
         .json(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "read", "arguments": {"path": "never"}},
+            "params": {"name": "fs_read", "arguments": {"path": "never"}},
         }));
     let session = SESSION_OF.replace("docs", "docs_admin");
     host.own(&session, &owner()).await.unwrap();
@@ -310,6 +316,7 @@ async fn talk(dir: &Path) -> (Arc<Host>, String) {
     let agents = vec![("bot", using("docs_admin")), ("checker", using("reviews"))];
     let mut catalog = docs(agents, &provider.url).await;
     let reviews = Toolset {
+        description: None,
         mcp: vec![],
         volumes: vec![],
         sessions: vec!["bot".into()],
@@ -400,4 +407,33 @@ async fn reading_a_session_is_a_call_on_the_log_of_a_client_or_an_agent() {
         });
         assert!(answered, "{session}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn servers_whose_tools_have_one_name_are_told_apart() {
+    let dir = tempdir().unwrap();
+    let mut catalog = docs(vec![], "http://unused").await;
+    let more = McpServer::new(&mcp::serve().await);
+    catalog.mcp.insert("fs_old".into(), more);
+    let docs = catalog.toolsets.get_mut("docs").unwrap();
+    (docs.mcp, docs.volumes) = (vec!["fs".into(), "fs_old".into()], vec![]);
+    let (host, url) = mounted(dir.path(), catalog, Caller::Owner(owner())).await;
+    let client = connect(format!("{url}/docs/mcp")).await;
+
+    assert_eq!(names(&client).await, ["fs_ls", "fs_old_ls"]);
+    let called = client
+        .call_tool(asked("fs_old_ls", json!({"path": "b"})))
+        .await;
+    assert_eq!(called.unwrap().is_error, Some(false));
+
+    let events = host.events(SESSION_OF, 0, Position::MAX, None).await;
+    let sent = events.unwrap().into_iter().find_map(|event| match event {
+        Event::CallOpened { body, .. } => Some(body),
+        _ => None,
+    });
+    let sent = sent.unwrap();
+    assert_eq!(
+        (&sent["server"], &sent["name"]),
+        (&json!("fs_old"), &json!("ls"))
+    );
 }
