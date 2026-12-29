@@ -164,11 +164,7 @@ async fn a_message_waits_for_its_files_and_its_config_goes_on_the_path_once() {
         text(dir.path(), at, "inbox/today/a-2.txt").await.unwrap(),
         "two"
     );
-    assert_eq!(
-        configs(&host, SESSION).await.len(),
-        2,
-        "the patch, and its tools"
-    );
+    assert_eq!(configs(&host, SESSION).await.len(), 1);
     assert_eq!(path(&host, SESSION).await.len(), 4);
 }
 

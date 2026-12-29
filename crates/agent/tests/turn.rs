@@ -501,7 +501,7 @@ async fn a_config_request_changes_the_agent_from_the_next_turn_on() {
     assert_eq!(gone, "a config that names llm or model names both");
     let configs = configs(&host, SESSION).await;
     let whole: Vec<bool> = configs.iter().map(whole).collect();
-    assert_eq!(whole, [true, false, false, false, false, false, false]);
+    assert_eq!(whole, [true, false, false, false]);
     assert_eq!(
         asked_for(&provider),
         [

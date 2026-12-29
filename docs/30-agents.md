@@ -48,13 +48,30 @@ config, with `agent`, `config` or both:
 
 ## The config is on the path
 
-A request's config is expanded and appended to the branch as a node. Later
-model calls read it from the path, and nothing else:
+A request's config is expanded, and what it changes is appended to the branch as
+a node. Later model calls read it from the path, and nothing else:
 
 - A preset edited in `subs.toml` changes no running session until a request
   names it again.
 - A restart changes nothing.
 - The same config gives the same request bytes, so the prompt cache holds.
+
+## Naming an agent again
+
+A request that names an agent gets it as it is now: the preset replaces the
+session's config, and its servers' tools are listed again. If nothing changed,
+nothing is appended.
+
+So a client chooses when its sessions follow `subs.toml`. Name the agent in
+every request, and an edit reaches a session with its next message. Name it only
+in the first, and the session stays as it started.
+
+- A request already running keeps the config it started with.
+- A `config` given earlier in the session, a client's tools included, is dropped.
+  To keep it, give it again beside `agent`.
+- A session keeps the `worker` it started with.
+- A model reads the whole conversation again after `system` or the tools change,
+  at its full price if its cache was still warm.
 
 ## Changing a config
 

@@ -169,6 +169,23 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
     }
 }
 
+/// The merge patch that makes `from` `to`. None if they are equal.
+fn difference(from: &Value, to: &Value) -> Option<Value> {
+    if from == to {
+        return None;
+    }
+    let (Value::Object(from), Value::Object(to)) = (from, to) else {
+        return Some(to.clone());
+    };
+    let gone = from.keys().filter(|key| !to.contains_key(*key));
+    let gone = gone.map(|key| (key.clone(), Value::Null));
+    let changed = to.iter().filter_map(|(key, to)| {
+        let from = from.get(key).unwrap_or(&Value::Null);
+        Some((key.clone(), difference(from, to)?))
+    });
+    Some(Value::Object(gone.chain(changed).collect()))
+}
+
 impl Config {
     /// Adds `tool`, to `deferred` if `defer`, else to `tools`, unless a
     /// tool has its name.
@@ -225,6 +242,12 @@ impl Config {
         let mut config = serde_json::to_value(self).map_err(say)?;
         merge_patch(&mut config, patch);
         strict(config).map_err(|error| format!("config: {error}"))
+    }
+
+    /// The patch that makes this `to`. None if they are the same.
+    pub fn change(&self, to: &Self) -> Result<Option<Value>, String> {
+        let from = serde_json::to_value(self).map_err(say)?;
+        Ok(difference(&from, &serde_json::to_value(to).map_err(say)?))
     }
 
     /// Refused if `max_model_calls` is 0, or `compact_at` is not 0, or above

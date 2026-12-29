@@ -33,16 +33,16 @@ const TOOLED: [&str; 10] = [
 ];
 
 /// The default worker. Each decision runs with the config of its branch's
-/// path. A request with a `config`, as its entry made it, appends it as a
-/// patch; if it names a field the tools are made from, first it lists the
-/// tools of each of the config's MCP servers with `mcp` calls, all at
-/// once, and then also appends an update of `tools`, `deferred` and
-/// `servers` from them. Then it is a turn if it has a message, and
-/// otherwise finishes with the patch. A request whose `depth` the path's
-/// config has not, a subagent's, appends it. Nothing else changes a path's
-/// config, so a catalog edit or an MCP server's new tools reach a path only
-/// when asked. It keeps no branch state: all it decides from is on the
-/// path.
+/// path. A request's `config`, as its entry made it, replaces the path's if
+/// it names an agent, and else patches it; if it names a field the tools
+/// are made from, first it lists the tools of each of the config's MCP
+/// servers with `mcp` calls, all at once, and makes `tools`, `deferred` and
+/// `servers` from them. What that changes, with a subagent's `depth`, is
+/// appended as one patch, and nothing if it changes nothing. Then it is a
+/// turn if it has a message, and otherwise finishes with its `config`.
+/// Nothing else changes a path's config, so a catalog edit or an MCP
+/// server's new tools reach a path only when asked. It keeps no branch
+/// state: all it decides from is on the path.
 pub struct Worker(pub Toolbox);
 
 impl Worker {
@@ -73,15 +73,14 @@ impl Worker {
     }
 
     /// The config the turn's request runs with: the path's, or before its
-    /// model is first asked, the path's with the request's `config` and
-    /// `depth` over it, appended as a patch. A request whose `config` names
+    /// model is first asked, the request's `config`, over the path's unless
+    /// it names an agent, with its `depth`. A request whose `config` names
     /// a field the tools are made from, or whose path has the tools of a
     /// server that needs a sign-in exactly when the owner can't use it,
     /// first lists each of its MCP servers' tools that the owner's
     /// connections say it can use, and is none until every list has
-    /// closed; then it appends the patch and the update the lists make, at
-    /// once. A server whose list failed is left out, as is one that needs
-    /// a sign-in.
+    /// closed; then it appends what they and the request change. A server
+    /// whose list failed is left out, as is one that needs a sign-in.
     ///
     /// Refused, with nothing appended, if the path has no config and the
     /// request gives none, or the patch makes no config, or a tool it
@@ -112,7 +111,8 @@ impl Worker {
                 return Err(format!("tool {} is not a client's", tool.name));
             }
         }
-        let patched = |patch: &Map<String, Value>| match &path {
+        let base = path.as_ref().filter(|_| request.get("agent").is_none());
+        let patched = |patch: &Map<String, Value>| match base {
             Some(path) => path.patch(&Value::Object(patch.clone())),
             None if patch.is_empty() => Err(NO_CONFIG.into()),
             None => Config::from_patch(&Value::Object(patch.clone())),
@@ -162,19 +162,17 @@ impl Worker {
         if listed.len() < made {
             return Ok(None);
         }
-        let update = match listing {
-            true => {
-                let volumes = self.0.volumes(run, &config).await?;
-                Some(update(&config, &reach, &listed, &volumes)?)
-            }
-            false => None,
-        };
-        if !patch.is_empty() {
-            actions.config(&patch)?;
+        if listing {
+            let volumes = self.0.volumes(run, &config).await?;
+            config = offering(&config, &reach, &listed, &volumes)?;
         }
-        if let Some((update, updated)) = update {
-            actions.config(&update)?;
-            config = updated;
+        match &path {
+            Some(path) => {
+                if let Some(change) = path.change(&config)? {
+                    actions.config(change)?;
+                }
+            }
+            None => actions.config(&config)?,
         }
         Ok(Some(config))
     }
@@ -333,21 +331,20 @@ fn called(closed: &Closed) -> &str {
     }
 }
 
-/// The update of `config`'s `tools`, `deferred` and `servers` that
-/// `listed`, its servers' closed `tools/list` calls, make, and `config`
-/// with it. It keeps a client's tools, adds each listed server's that
-/// `reach` has, deferred if `config` defers, and the section saying what each server is
-/// for, with what `volumes` have, and offers the file tools, with sessions the
-/// tool that reads them, below
+/// `config` with the `tools`, `deferred` and `servers` that `listed`, its
+/// servers' closed `tools/list` calls, make. It keeps a client's tools, adds
+/// each listed server's that `reach` has, deferred if `config` defers, and
+/// the section saying what each server is for, with what `volumes` have, and
+/// offers the file tools, with sessions the tool that reads them, below
 /// `max_depth` the `subagent` tool, and with any deferred, `tool_search` and
 /// `call_tool`, all kept by name. Refused if two tools have one name, or it
 /// fails [`Config::check`].
-fn update(
+fn offering(
     config: &Config,
     reach: &Reach,
     listed: &[&Closed],
     volumes: &[(String, Option<String>)],
-) -> Result<(Value, Config), String> {
+) -> Result<Config, String> {
     let theirs = |tools: &[Tool]| {
         let tools = tools.iter().filter(|tool| tool.kind == CLIENT);
         tools.cloned().collect()
@@ -402,12 +399,7 @@ fn update(
     about.push(format!("- {FILES}: {}", files::about(volumes)));
     offered.servers = prompts::servers(&about);
     offered.check()?;
-    let update = json!({
-        "tools": offered.tools,
-        "deferred": offered.deferred,
-        "servers": offered.servers,
-    });
-    Ok((update, offered))
+    Ok(offered)
 }
 
 /// A server the owner can use: one that takes no sign-in, or that the owner

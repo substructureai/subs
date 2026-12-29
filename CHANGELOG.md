@@ -34,6 +34,8 @@ at the same version.
 - Add toolsets. A `[toolset.NAME]` names MCP servers and volumes, without destructive tools unless `allow_destructive` is set. An agent uses it with `toolsets`, and an MCP client, such as Claude Code, at `/toolsets/NAME/mcp`, where each tool has its server's name before its own, and the toolset's `description` comes first in the instructions.
 - A toolset's `sessions` names owners whose sessions can be read with `session_read`, a tool of the built-in server `sessions`, given a session's id.
 - Add `[login]`. People log in to toolsets from an MCP client, with an OpenID provider such as Google, and each has their own sign-ins.
+- A request that names an agent gives its session the agent as it is now. If nothing changed, the session's config stays as it was.
+- When an MCP server can't be listed, its last list is used.
 - Add code mode: with `codemode`, the model has one tool, `run_code`, whose JavaScript calls the other tools. Scripts run in PsychoScript and survive restarts.
 
 ### Changed

@@ -60,14 +60,16 @@ server gave when it connected. A server with neither is left out.
 
 The tools are listed when a request gives a config that names the tools: the
 first request, or one with `agent`, `mcp` or `defer`. They are kept on the path
-from then on. A server's new tools reach a session only through such a request,
-so the prompt stays the same between turns.
+from then on. A server's new tools reach a session only through such a request:
+a client that [names the agent](./30-agents.md#naming-an-agent-again) in every
+request gets them with its next one.
 
 subs lists through a cache. It keeps a list for the `ttlMs` the server sent with
 it, and drops it when the server says the list changed.
 
-A server whose list fails is left out of that request's tools, and the session
-goes on without it.
+When a server can't be listed, subs uses the last list it had from it since it
+started. With none, or if the server refused its key or sign-in, the server is
+left out of that request's tools, and the session goes on without it.
 
 ## Settings
 

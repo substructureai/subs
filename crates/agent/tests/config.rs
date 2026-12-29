@@ -88,7 +88,57 @@ async fn a_paths_patches_fold_and_a_fork_inherits_them() {
     let inherited = config_at(&host, SESSION, child.as_ref()).await;
     assert_eq!(inherited, Some(config));
     let whole: Vec<bool> = configs(&host, SESSION).await.iter().map(whole).collect();
-    assert_eq!(whole, [true, false, false, false]);
+    assert_eq!(whole, [true, false, false]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_named_again_is_as_it_is_now_and_changes_nothing_if_it_is_the_same() {
+    let provider = serve(["One.", "Two.", "Three.", "Four."].map(answer).into()).await;
+    let server = listing(None);
+    let mut first = manifest(&provider.url, Some(server.serve().await));
+    let compaction = json!({"effort": "low", "max_tokens": 100});
+    first.agents.get_mut("default").unwrap().compaction = compaction.as_object().cloned();
+    let catalog = Changing::new(first);
+    let dir = tempdir().unwrap();
+    let host = host(dir.path(), catalog.clone());
+    let mut updates = turn_in(&host, SESSION, "default", json!("One?")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+    let started = configs(&host, SESSION).await;
+
+    let two = with_agent("default", json!("Two?"));
+    assert_eq!(ask(&host, SESSION, "two", two).await, Outcome::Ok);
+    assert_eq!(configs(&host, SESSION).await, started);
+
+    let own = json!({"config": {"effort": "low"}});
+    assert_eq!(ask(&host, SESSION, "own", own).await, Outcome::Ok);
+    {
+        let mut manifest = catalog.manifest.lock().unwrap();
+        let agent = manifest.agents.get_mut("default").unwrap();
+        agent.system = Some("Edited.".into());
+        agent.compaction = json!({"effort": "high"}).as_object().cloned();
+    }
+    server.change(&["b"]).await;
+    assert_eq!(
+        ask(&host, SESSION, "three", json!("Three?")).await,
+        Outcome::Ok
+    );
+    let four = with_agent("default", json!("Four?"));
+    assert_eq!(ask(&host, SESSION, "four", four).await, Outcome::Ok);
+
+    let sent = provider.sent();
+    for key in ["system", "tools"] {
+        assert_eq!(sent[1][key].to_string(), sent[0][key].to_string());
+        assert_eq!(sent[2][key].to_string(), sent[0][key].to_string());
+    }
+    assert!(sent[3]["system"].to_string().contains("Edited."));
+    assert_eq!(tools(&sent[3]), ["b"]);
+    let config = config_of(&host, SESSION).await;
+    assert_eq!(config.effort, None);
+    assert_eq!(json!(config.compaction), json!({"effort": "high"}));
+    let changed = configs(&host, SESSION).await;
+    let changed = changed.last().unwrap()["config"].as_object().unwrap();
+    let changed: Vec<&str> = changed.keys().map(String::as_str).collect();
+    assert_eq!(changed, ["compaction", "effort", "system", "tools"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -505,7 +555,7 @@ async fn a_clients_tools_replace_only_the_clients_tools() {
     assert_eq!(tools[0], [&usual[..], &["shot"]].concat());
     assert_eq!(tools[1], [&["clip"], &usual[..]].concat());
     assert_eq!(tools[2], tools[1]);
-    assert_eq!(configs(&host, SESSION).await.len(), 4);
+    assert_eq!(configs(&host, SESSION).await.len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -612,7 +662,7 @@ async fn a_failed_config_request_appends_nothing_and_a_refused_one_never_enters(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_server_is_listed_and_a_gone_servers_list_is_kept() {
-    for ttl_ms in [None, Some(100)] {
+    for (ttl_ms, restarts) in [(None, true), (None, false), (Some(100), false)] {
         let server = listing(ttl_ms);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -626,11 +676,11 @@ async fn a_restarted_server_is_listed_and_a_gone_servers_list_is_kept() {
         serving.abort();
         let _ = serving.await;
         tokio::time::sleep(Duration::from_millis(200)).await;
-        if ttl_ms.is_none() {
+        if restarts {
             let listener = tokio::net::TcpListener::bind(address).await.unwrap();
             server.serve_on(listener);
         }
         let tools = tools_of(&host, "b").await;
-        assert_eq!(tools, ["a"], "{ttl_ms:?}");
+        assert_eq!(tools, ["a"], "{ttl_ms:?} {restarts}");
     }
 }

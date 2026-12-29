@@ -124,14 +124,7 @@ async fn an_answer_over_compact_at_compacts_before_the_next_ask_after_a_restart(
         .collect();
     assert_eq!(
         tokens,
-        [
-            json!(null),
-            json!(null),
-            json!(null),
-            json!(15),
-            json!(null),
-            json!(905)
-        ]
+        [json!(null), json!(null), json!(15), json!(null), json!(905)]
     );
 
     let host = host(dir.path(), &provider.url);

@@ -49,8 +49,9 @@ const LEGACY: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 /// connects to a tenant's server when it is first used, and again when its
 /// settings in the catalog change. It lists through the connection's
 /// cache, which keeps a list for the `ttlMs` the server sent with it, none
-/// without, and drops it on `tools/list_changed`. A list past its TTL that
-/// can't be listed again is used as it was, with a warning. An MCP error
+/// without, and drops it on `tools/list_changed`. When a server can't be
+/// listed again, its last list is used, with a warning, unless it refused
+/// the token. An MCP error
 /// closes the call with `{message, mcp: {code, data}}`, as the server sent
 /// them. It says it takes URL elicitation, so a server can fail a call
 /// with a URL a person must visit, but cancels each one asked during a
@@ -84,7 +85,12 @@ struct Server {
     connected_at: Option<u64>,
     auth: Option<AuthClient<reqwest::Client>>,
     session: Mutex<Arc<Session>>,
+    /// Its last list.
+    listed: Mutex<Option<Listed>>,
 }
+
+/// A server's tools and `instructions`.
+type Listed = (Vec<rmcp::model::Tool>, Option<String>);
 
 type Session = RunningService<RoleClient, Client>;
 
@@ -220,7 +226,7 @@ impl McpExecutor {
             Ok((tools, said))
         });
         let listed = self.kept(owner, name, &server.auth, listed.await).await;
-        let (tools, instructions) = listed.map_err(|failed| Failed {
+        let (tools, instructions) = server.last(listed).map_err(|failed| Failed {
             message: format!("server {name}: {}", failed.message),
             ..failed
         })?;
@@ -284,6 +290,7 @@ impl McpExecutor {
             connected_at,
             auth,
             session: Mutex::new(Arc::new(session)),
+            listed: Mutex::default(),
         });
         let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
         servers.insert(key(connected_at.map(|_| &owner.id)), server.clone());
@@ -475,6 +482,21 @@ impl Server {
                 Ok(ask(self.reopen().await?).await?)
             }
             result => Ok(result?),
+        }
+    }
+
+    /// `listed`, kept as its last list, or if it failed, the last one, unless
+    /// the server refused the token.
+    fn last(&self, listed: Result<Listed, Failed>) -> Result<Listed, Failed> {
+        let mut last = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        match (listed, &*last) {
+            (Ok(listed), _) => Ok(last.insert(listed).clone()),
+            (Err(failed), Some(last)) if failed.refused.is_none() => {
+                let (url, error) = (&self.settings.url, failed.message);
+                tracing::warn!(%error, %url, "used a server's last list");
+                Ok(last.clone())
+            }
+            (Err(failed), _) => Err(failed),
         }
     }
 

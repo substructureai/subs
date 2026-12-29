@@ -41,9 +41,9 @@ pub async fn enter(
     Ok(actions)
 }
 
-/// `request` as it enters a session: its `agent`, a preset's name, and
-/// its `config`, a patch, made one patch: the preset's fields, then
-/// `config` over them, a whole config when it names a preset; then, if it
+/// `request` as it enters a session: its `config`, a patch, and if it
+/// names a preset as its `agent`, `config` over the preset's fields, a
+/// whole config, which replaces the path's; then, if it
 /// names a model, that model's profile as `limits`, but its price, and
 /// unless given, `max_tokens` as the model's most. Any other request is
 /// as it was.
@@ -55,7 +55,7 @@ pub async fn expand(catalog: &dyn Catalog, tenant: &str, request: Value) -> Resu
     let Value::Object(mut request) = request else {
         return Ok(request);
     };
-    let agent = request.remove("agent");
+    let agent = request.get("agent").cloned();
     let config = request.remove("config");
     if agent.is_none() && config.is_none() {
         return Ok(Value::Object(request));
