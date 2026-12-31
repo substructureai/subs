@@ -14,6 +14,7 @@
     )
 )]
 
+mod pdf;
 mod read;
 mod tool;
 mod write;

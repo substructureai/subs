@@ -859,13 +859,9 @@ async fn a_big_text_attachment_is_saved_and_read_with_file_read() {
         reads(
             0,
             "t1",
-            json!({"path": notes_path, "start_line": 2, "end_line": 3}),
+            json!({"path": notes_path, "offset": 2, "limit": 2}),
         ),
-        reads(
-            1,
-            "t2",
-            json!({"path": notes_path, "start_line": 3, "end_line": 2}),
-        ),
+        reads(1, "t2", json!({"path": notes_path, "offset": 5})),
         reads(2, "t3", json!({"path": "attachments/cat.png"})),
     ]);
     let provider = serve(vec![asks, answer("Two and three.")]).await;
@@ -900,7 +896,7 @@ async fn a_big_text_attachment_is_saved_and_read_with_file_read() {
             ("t1".into(), vec![json!("two\nthree\n")], Value::Null),
             (
                 "t2".into(),
-                vec![json!("end_line is before start_line")],
+                vec![json!("attachments/notes.txt: the file has 4 lines")],
                 json!(true)
             ),
             ("t3".into(), vec![Value::Null], Value::Null),
@@ -974,11 +970,7 @@ async fn a_big_tool_result_is_saved_and_read_with_file_read() {
     let hash = Blob::new(big.as_bytes()).hash;
     let path = "results/read.txt";
     let read = asks(&[
-        reads(
-            0,
-            "t2",
-            json!({"path": path, "start_line": 2, "end_line": 3}),
-        ),
+        reads(0, "t2", json!({"path": path, "offset": 2, "limit": 2})),
         reads(1, "t3", json!({"path": path})),
     ]);
     let provider = serve(vec![asks_to_read("big"), read, answer("Done.")]).await;
@@ -1008,7 +1000,7 @@ async fn a_big_tool_result_is_saved_and_read_with_file_read() {
     let lines: Vec<&str> = big.lines().collect();
     let two = format!("{}\n", lines[1..3].join("\n"));
     let most = format!(
-        "{}\n[Lines 1-40 of 2048. Read on from start_line 41.]",
+        "{}\n[Lines 1-40 of 2048. Read on from offset 41.]",
         lines[..40].join("\n")
     );
     assert_eq!(

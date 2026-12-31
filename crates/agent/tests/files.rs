@@ -450,7 +450,7 @@ async fn a_script_gets_a_big_file_whole_or_in_parts_but_never_cut() {
         ]) {
             try { await get(); } catch (error) { said.push(error.message); }
         }
-        const half = await files.file_read({ ref, path: 'big.txt', end_line: 7500 });
+        const half = await files.file_read({ ref, path: 'big.txt', limit: 7500 });
         return [...said, half.length].join('\\n');";
     let dir = tempdir().unwrap();
     let run = tool_use(0, "t1", RUN_CODE, json!({ "code": code }));
@@ -475,10 +475,17 @@ async fn a_script_gets_a_big_file_whole_or_in_parts_but_never_cut() {
     }
 }
 
-/// Asks about an attached picture with a model that takes `inputs`, in
-/// code mode or not, and gives the model's next request once it has read
-/// the picture, by `asked`.
-async fn looked(inputs: Vec<Input>, codemode: bool, asked: Answer) -> Value {
+const PICTURE: (&[u8], &str, &str) = (b"\x89PNG\r\n\x1a\n", "image/png", "cat.png");
+
+/// Asks about an attached `file`, its bytes, type and name, with a model
+/// that takes `inputs`, in code mode or not, and gives the model's next
+/// request once it has read the file, by `asked`.
+async fn looked(
+    file: (&[u8], &str, &str),
+    inputs: Vec<Input>,
+    codemode: bool,
+    asked: Answer,
+) -> Value {
     let provider = serve(vec![asked, answer("Done.")]).await;
     let dir = tempdir().unwrap();
     let agent = Agent {
@@ -493,8 +500,8 @@ async fn looked(inputs: Vec<Input>, codemode: bool, asked: Answer) -> Value {
     let claude = manifest.llms.get_mut("claude").unwrap();
     claude.models.insert(LEAD.into(), profile);
     let host = host(dir.path(), Arc::new(manifest));
-    let picture = attach(dir.path(), b"\x89PNG\r\n\x1a\n", "image/png", "cat.png").await;
-    let asked = asking("Look.", vec![picture]);
+    let file = attach(dir.path(), file.0, file.1, file.2).await;
+    let asked = asking("Look.", vec![file]);
     let mut updates = turn_in(&host, SESSION, "default", asked).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     let calls = file_calls(&host).await;
@@ -508,7 +515,7 @@ async fn looked(inputs: Vec<Input>, codemode: bool, asked: Answer) -> Value {
 async fn a_model_that_takes_no_images_is_told_so_when_it_reads_one() {
     let picture = json!({"ref": "$REF", "path": "attachments/cat.png"});
     let read = asks(&[tool_use(0, "t1", "file_read", picture)]);
-    let result = looked(vec![Input::Text], false, read).await;
+    let result = looked(PICTURE, vec![Input::Text], false, read).await;
     assert_eq!(result["is_error"], true);
     let why = "Cannot read attachments/cat.png: this model does not support image input. Inform \
                the user.";
@@ -516,7 +523,7 @@ async fn a_model_that_takes_no_images_is_told_so_when_it_reads_one() {
 
     let code = "return await tools.files.file_read({ ref: '$REF', path: 'attachments/cat.png' });";
     let run = asks(&[tool_use(0, "t1", RUN_CODE, json!({ "code": code }))]);
-    let result = looked(vec![Input::Text], true, run).await;
+    let result = looked(PICTURE, vec![Input::Text], true, run).await;
     assert_eq!(result["is_error"], true);
     assert!(result.to_string().contains(why), "{result}");
 }
@@ -527,10 +534,30 @@ async fn a_model_sees_a_picture_its_script_returns() {
         "const picture = await tools.files.file_read({ ref: '$REF', path: 'attachments/cat.png' });
         return { kind: picture.mime, picture };";
     let run = asks(&[tool_use(0, "t1", RUN_CODE, json!({ "code": code }))]);
-    let result = looked(vec![Input::Text, Input::Image], true, run).await;
+    let result = looked(PICTURE, vec![Input::Text, Input::Image], true, run).await;
     let content = result["content"].as_array().unwrap();
     assert_eq!(content.len(), 2, "{result}");
     let said = content[0]["text"].as_str().unwrap();
     assert!(said.contains(r#""kind":"image/png""#), "{said}");
     assert_eq!(content[1]["source"]["data"], "iVBORw0KGgo=");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_reads_a_pdf_only_if_it_takes_pdfs() {
+    let spec = (&b"%PDF-1.7\xff"[..], "application/pdf", "spec.pdf");
+    let read = || {
+        let read = json!({"ref": "$REF", "path": "attachments/spec.pdf"});
+        asks(&[tool_use(0, "t1", "file_read", read)])
+    };
+
+    let result = looked(spec, vec![Input::Text, Input::Pdf], false, read()).await;
+    let document = &result["content"][0];
+    assert_eq!(document["type"], "document", "{result}");
+    assert_eq!(document["source"]["media_type"], "application/pdf");
+
+    let result = looked(spec, vec![Input::Text, Input::Image], false, read()).await;
+    assert_eq!(result["is_error"], true);
+    let why = "Cannot read attachments/spec.pdf: this model does not support PDF input. Inform \
+               the user.";
+    assert_eq!(result["content"][0]["text"], why);
 }

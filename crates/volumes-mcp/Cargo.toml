@@ -15,6 +15,7 @@ async-trait = "0.1.89"
 axum = "0.8"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
+flate2 = "1"
 mime_guess = "2"
 percent-encoding = "2"
 rmcp = { version = "3.1.2", default-features = false, features = ["server", "transport-io"] }

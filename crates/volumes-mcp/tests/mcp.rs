@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientInfo, Implementation};
 use rmcp::service::RunningService;
 use rmcp::transport::TokioChildProcess;
@@ -158,6 +160,9 @@ async fn what_fails_says_why_and_changes_nothing() {
     assert_eq!(unknown, wanted);
     let unknown = fails("file_list", json!({ "ref": "main", "volume": "beans" })).await;
     assert_eq!(unknown, "no volume is named beans. There are: files");
+    let old = json!({ "ref": at, "path": "a.txt", "start_line": 2 });
+    let old = fails("file_read", old).await;
+    assert!(old.contains("unknown field `start_line`"), "{old}");
     let wrong = fails("file_list", json!({})).await;
     assert_eq!(
         wrong,
@@ -178,11 +183,89 @@ async fn a_long_file_is_read_in_parts() {
     let lines: String = (1..=2500).map(|n| format!("{n}\n")).collect();
     let at = agent.write("a", &lines).await;
     let read = agent.text(&at, "a").await;
-    assert!(read.ends_with("\n2000\n[Lines 1-2000 of 2500. Read on from start_line 2001.]"));
-    let rest = json!({ "ref": at, "path": "a", "start_line": 2499 });
+    assert!(read.ends_with("\n2000\n[Lines 1-2000 of 2500. Read on from offset 2001.]"));
+    let rest = json!({ "ref": at, "path": "a", "offset": 2499 });
     assert_eq!(agent.says("file_read", rest).await, "2499\n2500\n");
-    let some = json!({ "ref": at, "path": "a", "start_line": 2, "end_line": 3 });
+    let some = json!({ "ref": at, "path": "a", "offset": 2, "limit": 2 });
     assert_eq!(agent.says("file_read", some).await, "2\n3\n");
+}
+
+#[tokio::test]
+async fn a_long_line_is_cut_and_says_so() {
+    let dir = tempdir().unwrap();
+    let agent = Agent::start(dir.path(), "claude", "files").await;
+    let long = "x".repeat(60_000);
+    let at = agent.write("one", &long).await;
+    let read = agent.text(&at, "one").await;
+    let cut = "x\n[Line 1 is cut: these are the first 50000 of its 60000 bytes.]";
+    assert!(read.ends_with(cut), "{}", &read[49_990..]);
+    let at = agent.write("two", &format!("{long}\nend\n")).await;
+    let read = agent.text(&at, "two").await;
+    let cut =
+        "[Line 1 is cut: these are the first 50000 of its 60001 bytes. Read on from offset 2.]";
+    assert!(read.ends_with(cut), "{}", &read[49_990..]);
+}
+
+/// A PDF of `count` pages, each wider than the one before, from 61.
+fn pdf(count: usize) -> String {
+    let kids: String = (0..count).map(|n| format!("{} 0 R ", n + 3)).collect();
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        format!("<</Type/Pages/Count {count}/Kids[{kids}]>>"),
+    ];
+    let page = |n| format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 {} 80]>>", 60 + n);
+    objects.extend((1..=count).map(page));
+    let mut pdf = "%PDF-1.7\n".to_owned();
+    let mut table = String::new();
+    for (n, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", pdf.len());
+        pdf += &format!("{} 0 obj\n{object}\nendobj\n", n + 1);
+    }
+    let (size, at) = (objects.len() + 1, pdf.len());
+    pdf + &format!(
+        "xref\n0 {size}\n0000000000 65535 f \n{table}trailer\n<</Size {size}/Root 1 0 R>>\n\
+         startxref\n{at}\n%%EOF"
+    )
+}
+
+#[tokio::test]
+async fn a_pdf_is_read_whole_or_some_of_its_pages() {
+    let dir = tempdir().unwrap();
+    let agent = Agent::start(dir.path(), "claude", "files").await;
+    let whole = pdf(12);
+    let at = agent.write("docs/a.pdf", &whole).await;
+    let read = async |mut part: Value| {
+        (part["ref"], part["path"]) = (json!(at), json!("docs/a.pdf"));
+        let read = CallToolRequestParams::new("file_read")
+            .with_arguments(part.as_object().unwrap().clone());
+        let read = agent.0.call_tool(read).await.unwrap();
+        let read = serde_json::to_value(&read.content[0]).unwrap()["resource"].take();
+        assert_eq!(read["mimeType"], "application/pdf");
+        assert_eq!(read["uri"], "a.pdf");
+        STANDARD.decode(read["blob"].as_str().unwrap()).unwrap()
+    };
+    // The width of each page kept, in order.
+    let widths = |pdf: &[u8]| {
+        let pdf = String::from_utf8(pdf.to_vec()).unwrap();
+        let boxes = pdf.split("/MediaBox [0 0 ").skip(1);
+        let widths = boxes.map(|rest| rest.split(' ').next().unwrap().parse().unwrap());
+        widths.collect::<Vec<u32>>()
+    };
+    assert_eq!(read(json!({})).await, whole.as_bytes());
+    let some = read(json!({ "offset": 2, "limit": 2 })).await;
+    assert_eq!(widths(&some), [62, 63]);
+    let rest = read(json!({ "offset": 11 })).await;
+    assert_eq!(widths(&rest), [71, 72]);
+    let first = read(json!({ "limit": 1 })).await;
+    assert_eq!(widths(&first), [61]);
+
+    let past = json!({ "ref": at, "path": "docs/a.pdf", "offset": 13 });
+    let past = agent.call("file_read", past).await.unwrap_err();
+    assert_eq!(past, "Cannot read docs/a.pdf: it has 12 pages.");
+    let at = agent.write("bad.pdf", "%PDF-1.7 nonsense").await;
+    let bad = json!({ "ref": at, "path": "bad.pdf", "offset": 1 });
+    let bad = agent.call("file_read", bad).await.unwrap_err();
+    assert_eq!(bad, "Cannot read bad.pdf: it is not a valid PDF.");
 }
 
 #[tokio::test]

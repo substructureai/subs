@@ -82,8 +82,9 @@ mcp = ["crm"]
 sessions = ["support-bot"]
 ```
 
-`session_read` shows a session's requests, what was said and the calls made, and any
-call in full. It takes a session's id, and nothing lists them, so **whoever has a
+`session_read` shows a session's requests, what was said, the calls made, the files
+saved, and any call in full. The file tools read those files, with the session's id as
+`volume`. It takes a session's id, and nothing lists them, so **whoever has a
 session's id can read it**. Show an id only to those who may.
 
 It is a tool like any other, of a server built in named `sessions`: an agent with

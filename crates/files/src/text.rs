@@ -19,11 +19,13 @@ pub struct Slice<'a> {
     pub from: u64,
     pub to: u64,
     pub total: u64,
+    /// How many bytes line `from` has, if it is cut.
+    pub cut: Option<usize>,
 }
 
 impl Slice<'_> {
     pub fn is_whole(&self) -> bool {
-        self.from <= 1 && self.to == self.total
+        self.from <= 1 && self.to == self.total && self.cut.is_none()
     }
 }
 
@@ -53,6 +55,7 @@ pub fn slice(
     let at = |line: u64| starts.get(line as usize - 1).copied().unwrap_or(text.len());
     let start = at(from);
     let mut end = if to < from { start } else { at(to + 1) };
+    let mut cut = None;
     if let Some(most) = max_bytes.map(|most| most as usize)
         && end - start > most
     {
@@ -60,6 +63,7 @@ pub fn slice(
         match lines.into_iter().find(|(_, end)| end - start <= most) {
             Some((line, fits)) => (to, end) = (line, fits),
             None => {
+                cut = Some(at(from + 1) - start);
                 (to, end) = (from, start + most);
                 while !text.is_char_boundary(end) {
                     end -= 1;
@@ -72,6 +76,7 @@ pub fn slice(
         from,
         to,
         total,
+        cut,
     })
 }
 
@@ -141,6 +146,9 @@ mod tests {
     fn a_first_line_over_the_bytes_is_cut_at_a_character() {
         let read = slice("ééé\nx", 1, None, None, Some(3)).unwrap();
         assert_eq!((read.text, read.from, read.to), ("é", 1, 1));
+        assert_eq!(read.cut, Some(7));
+        let read = slice("ééé", 1, None, None, Some(3)).unwrap();
+        assert!(!read.is_whole());
     }
 
     #[test]

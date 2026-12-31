@@ -20,7 +20,9 @@ use substructure_volumes_mcp::{
 use crate::blob::stored;
 use crate::error::say;
 use crate::source::Sources;
-use crate::{Catalog, Config, File, Reach as Reached, Tool, fold, mcp_tools, nodes, prompts};
+use crate::{
+    Catalog, Config, File, Reach as Reached, Tool, fold, mcp_tools, nodes, prompts, session,
+};
 
 /// The MCP server of files, which runs in this process.
 pub const FILES: &str = "files";
@@ -48,18 +50,20 @@ const VOLUME: &str = "subs.volume";
 const LASTS: u64 = 24 * 60 * 60 * 1000;
 const RENEWED: u64 = 60 * 60 * 1000;
 
-/// Files with history: each session's own, its owner's, and the volumes of
-/// the catalog, each tenant's. The one part of the agent that knows where
-/// they are.
+/// Files with history: each session's own, its owner's, in a volume named by
+/// the session's id, and the volumes of the catalog, each tenant's. The one
+/// part of the agent that knows where they are.
 #[derive(Clone)]
 pub struct Files {
     all: Volumes,
     catalog: Arc<dyn Catalog>,
     blobs: Arc<dyn Blobs>,
     sources: Sources,
-    /// Each owner's connection, and when it ends.
-    agents: Arc<Mutex<HashMap<String, (Caller, u64)>>>,
+    agents: Arc<Mutex<Agents>>,
 }
+
+/// Each owner's connections, and when each ends.
+type Agents = HashMap<(String, Can), (Caller, u64)>;
 
 /// The files one call works on.
 struct Session<'a> {
@@ -77,9 +81,9 @@ pub fn tools(send: bool) -> Result<Vec<Tool>, String> {
     mcp_tools(FILES, &json!({ "tools": tools }))
 }
 
-/// The tools that read `volumes`, each asked which, for a client with no
-/// files of its own.
-pub fn reading(volumes: &[String]) -> Vec<rmcp::model::Tool> {
+/// The tools that read `volumes`, and with `sessions`, a session's files,
+/// each asked which, for a client with no files of its own.
+pub fn reading(volumes: &[String], sessions: bool) -> Vec<rmcp::model::Tool> {
     let mut tools = shared::tools::<Session>();
     tools.retain(|tool| {
         let hints = tool.annotations.as_ref();
@@ -87,7 +91,11 @@ pub fn reading(volumes: &[String]) -> Vec<rmcp::model::Tool> {
     });
     for tool in &mut tools {
         let schema = Arc::make_mut(&mut tool.input_schema);
-        let volume = json!({"type": "string", "enum": volumes, "description": prompts::VOLUME});
+        let volume = match sessions {
+            true => json!({"type": "string", "minLength": 1,
+                "description": prompts::volume_or_session(volumes)}),
+            false => json!({"type": "string", "enum": volumes, "description": prompts::VOLUME}),
+        };
         if let Some(Value::Object(properties)) = schema.get_mut("properties") {
             properties.insert("volume".into(), volume);
         }
@@ -176,17 +184,28 @@ impl Files {
         Ok((agent, volume))
     }
 
+    /// The volume of `session`, `owner`'s, as an agent that only reads it.
+    async fn read_only(&self, owner: &Owner, session: &str) -> Result<(Caller, String), String> {
+        let agent = self.agent(person(owner), Can::Read).await.map_err(say)?;
+        let mark = Metadata::from([(SESSION, session)]);
+        let volumes = self.all.list(&agent, mark).await.map_err(say)?;
+        let volume = volumes.into_iter().find(|volume| volume.name == session);
+        let volume = volume.ok_or_else(|| prompts::no_files(session))?.id;
+        Ok((agent, volume))
+    }
+
     /// An agent that `can` do what the person named `name` can.
     async fn agent(&self, name: String, can: Can) -> Result<Caller, Error> {
         let now = Time::now().0;
+        let key = (name, can);
         let known = {
             let agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
-            agents.get(&name).cloned()
+            agents.get(&key).cloned()
         };
         if let Some((agent, _)) = known.filter(|(_, ends)| *ends > now + RENEWED) {
             return Ok(agent);
         }
-        let person = self.all.person(&name).await?;
+        let person = self.all.person(&key.0).await?;
         let ends = now + LASTS;
         let connect = Connect {
             name: "subs".into(),
@@ -199,7 +218,7 @@ impl Files {
         let made = self.all.connect(&Caller::Person(person), connect).await?;
         let agent = Caller::Agent(made.connection);
         let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
-        agents.insert(name, (agent.clone(), ends));
+        agents.insert(key, (agent.clone(), ends));
         Ok(agent)
     }
 }
@@ -216,17 +235,24 @@ fn keeper(tenant: &str) -> String {
 }
 
 impl Session<'_> {
-    /// Why the caller's model can't be sent an image `answered` has.
+    /// Why the caller's model can't be sent an image or a PDF `answered` has.
     fn refuses(&self, answered: &CallToolResult) -> Option<String> {
         let config = self.config.as_ref()?;
         answered.content.iter().find_map(|block| {
-            let ContentBlock::Image(image) = block else {
-                return None;
+            let (data, mime) = match block {
+                ContentBlock::Image(image) => (&image.data, &*image.mime_type),
+                ContentBlock::Resource(file) => match &file.resource {
+                    ResourceContents::BlobResourceContents {
+                        blob, mime_type, ..
+                    } => (blob, mime_type.as_deref()?),
+                    _ => return None,
+                },
+                _ => return None,
             };
-            let bytes = STANDARD.decode(&image.data).ok()?;
+            let bytes = STANDARD.decode(data).ok()?;
             config.refuses(&File {
                 hash: "",
-                mime: &image.mime_type,
+                mime,
                 name: None,
                 bytes: &bytes,
             })
@@ -238,20 +264,24 @@ impl Session<'_> {
 impl Host for Session<'_> {
     async fn open(&self, name: Option<&str>, refs: &[&str]) -> Result<Opened, String> {
         let Session { files, run, config } = self;
+        let reach = match name {
+            Some(_) => Reached::of_call(&*files.catalog, run, config.as_ref()).await?,
+            None => Reached::default(),
+        };
         let (caller, volume) = match name {
-            None => {
+            Some(name) if reach.volumes.iter().any(|volume| volume == name) => {
+                files.volume(&run.owner.tenant, name, refs).await?
+            }
+            Some(name) if *name != *run.session => match session::owner(run, &reach, name).await? {
+                Some(owner) => files.read_only(&owner, name).await?,
+                None => return Err(prompts::no_volume(name, &reach.volumes)),
+            },
+            _ => {
                 let agent = files.agent(person(&run.owner), Can::Manage).await;
                 let agent = agent.map_err(say)?;
                 let mark = Metadata::from([(SESSION, &*run.session)]);
                 let own = files.all.find_or_create(&agent, &run.session, mark).await;
                 (agent, own.map_err(say)?.id)
-            }
-            Some(name) => {
-                let reach = Reached::of_call(&*files.catalog, run, config.as_ref()).await?;
-                if !reach.volumes.iter().any(|volume| volume == name) {
-                    return Err(prompts::no_volume(name, &reach.volumes));
-                }
-                files.volume(&run.owner.tenant, name, refs).await?
             }
         };
         let script = config.as_ref().is_some_and(|it| it.codemode.is_some());

@@ -1,11 +1,15 @@
+use std::num::NonZeroU64;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rmcp::model::ContentBlock;
+use rmcp::model::{ContentBlock, EmbeddedResource, ResourceContents};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use substructure_files::{Entry, Error as Files, Show, as_text, slice};
+use substructure_files::{Entry, Show, as_text, slice};
 use substructure_volumes::{Error, Snapshot};
+use tokio::task::spawn_blocking;
 
+use crate::pdf::pages;
 use crate::tool::{Asked, Failed};
 use crate::{Host, Opened};
 
@@ -17,6 +21,13 @@ const IMAGE: u64 = 4 << 20;
 
 /// The images a model can be shown.
 const IMAGES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// What a PDF starts with.
+const PDF: &[u8] = b"%PDF-";
+
+/// The largest PDF given at once, in bytes: in base64, an answer MCP clients
+/// take.
+const LARGEST_PDF: usize = 11 << 20;
 
 /// The most snapshots one `file_history` lists.
 const SNAPSHOTS: usize = 50;
@@ -74,6 +85,7 @@ impl<H: Host> Asked<H> for List {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Read {
     #[schemars(description = VOLUME)]
     pub volume: Option<String>,
@@ -81,15 +93,15 @@ pub struct Read {
     pub r#ref: String,
     /// The file's path, such as notes/plan.md.
     pub path: String,
-    /// The first line to read, from 1.
-    pub start_line: Option<u64>,
-    /// The last line to read.
-    pub end_line: Option<u64>,
+    /// The line of a text, or page of a PDF, to start from. The first is 1.
+    pub offset: Option<NonZeroU64>,
+    /// How many lines or pages to read. As many as fit if left out.
+    pub limit: Option<NonZeroU64>,
 }
 
 impl<H: Host> Asked<H> for Read {
     const NAME: &str = "file_read";
-    const ABOUT: &str = "Read a text file, or some of its lines, or look at an image.";
+    const ABOUT: &str = "Read a file: a text, an image, or a PDF.";
     const READS: bool = true;
 
     fn on(&self) -> (Option<&str>, Vec<&str>) {
@@ -102,38 +114,101 @@ impl<H: Host> Asked<H> for Read {
             .all
             .read(&on.caller, &on.volume, &self.r#ref, path)
             .await?;
-        let Some(whole) = as_text(&found.bytes) else {
+        let from = self.offset.map_or(1, NonZeroU64::get);
+        let limit = self.limit.map(NonZeroU64::get);
+        let whole = self.offset.or(self.limit).is_none();
+        if found.bytes.starts_with(PDF) {
+            return document(path, found.bytes, (!whole).then_some((from, limit))).await;
+        }
+        let Some(text) = as_text(&found.bytes) else {
+            if !whole {
+                let why = "has no lines or pages. Leave out offset and limit.";
+                return Err(format!("{path} {why}").into());
+            }
             return image(path, &found.entry, &found.bytes);
         };
-        let (from, to) = (self.start_line.unwrap_or(1), self.end_line);
-        let read =
-            slice(whole, from, to, on.lines, Some(on.bytes)).map_err(|error| match error {
-                Files::Backwards(..) => "end_line is before start_line".to_owned(),
-                error => format!("{path}: {error}"),
-            })?;
-        let asked = to.map_or(read.total, |to| to.min(read.total));
-        if on.lines.is_none() && read.to < asked {
+        lines(on, path, text, from, limit)
+    }
+}
+
+/// `limit` lines of `whole`, the text at `path`, from line `from`, or as
+/// many as fit, and a note if they are not all of those asked for.
+fn lines(
+    on: &Opened,
+    path: &str,
+    whole: &str,
+    from: u64,
+    limit: Option<u64>,
+) -> Result<Vec<ContentBlock>, Failed> {
+    let last = limit.map(|limit| from.saturating_add(limit - 1));
+    let read = slice(whole, from, last, on.lines, Some(on.bytes));
+    let read = read.map_err(|error| format!("{path}: {error}"))?;
+    let more = read.to < last.map_or(read.total, |last| last.min(read.total));
+    let (to, total, most) = (read.to, read.total, on.bytes);
+    let scripted = on.lines.is_none();
+    if let Some(size) = read.cut {
+        if scripted {
             return Err(format!(
-                "{path} is {} bytes, and a script reads at most {} at once. Read it in parts, \
-                 with start_line and end_line. It has {} lines.",
-                whole.len(),
-                on.bytes,
-                read.total
+                "line {from} of {path} is {size} bytes, and a script reads at most {most} at once"
             )
             .into());
         }
-        text(match read.total {
-            0 => "[The file is empty.]".into(),
-            total if read.to < asked => format!(
-                "{}\n[Lines {}-{} of {total}. Read on from start_line {}.]",
-                read.text.trim_end_matches('\n'),
-                read.from,
-                read.to,
-                read.to + 1
-            ),
-            _ => read.text.to_owned(),
-        })
+        let next = match more {
+            true => format!(" Read on from offset {}.", to + 1),
+            false => String::new(),
+        };
+        let shown = read.text.len();
+        return text(format!(
+            "{}\n[Line {from} is cut: these are the first {shown} of its {size} bytes.{next}]",
+            read.text
+        ));
     }
+    if more && scripted {
+        return Err(format!(
+            "{path} is {} bytes, and a script reads at most {most} at once. Read it in parts, \
+             with offset and limit. It has {total} lines.",
+            whole.len()
+        )
+        .into());
+    }
+    text(match total {
+        0 => "[The file is empty.]".into(),
+        _ if more => format!(
+            "{}\n[Lines {from}-{to} of {total}. Read on from offset {}.]",
+            read.text.trim_end_matches('\n'),
+            to + 1
+        ),
+        _ => read.text.to_owned(),
+    })
+}
+
+/// The PDF at `path`, or if `part` is given, only `limit` pages of it from
+/// `offset`.
+async fn document(
+    path: &str,
+    pdf: Vec<u8>,
+    part: Option<(u64, Option<u64>)>,
+) -> Result<Vec<ContentBlock>, Failed> {
+    let pdf = match part {
+        Some((offset, limit)) => {
+            let cut = spawn_blocking(move || pages(&pdf, offset, limit)).await;
+            let cut = cut.unwrap_or_else(|_| Err("its pages can't be read.".into()));
+            cut.map_err(|why| format!("Cannot read {path}: {why}"))?
+        }
+        None => pdf,
+    };
+    if pdf.len() > LARGEST_PDF {
+        let (size, most) = (pdf.len(), LARGEST_PDF);
+        return Err(format!(
+            "{path} is {size} bytes, and at most {most} are given at once. Read fewer pages, \
+             with offset and limit."
+        )
+        .into());
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let pdf = ResourceContents::blob(STANDARD.encode(pdf), name);
+    let pdf = EmbeddedResource::new(pdf.with_mime_type("application/pdf"));
+    Ok(vec![ContentBlock::Resource(pdf)])
 }
 
 #[derive(Deserialize, JsonSchema)]

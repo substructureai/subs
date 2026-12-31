@@ -10,10 +10,10 @@ use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Event, Outcome, Position};
-use substructure_agent::{Agent, Manifest, McpServer, Toolset, Volume, Worker, executors};
+use substructure_agent::{Agent, Manifest, McpServer, Toolset, Volume, Worker, executors, person};
 use substructure_host::{Caller, Executor, Host, Owner};
 use support::host::*;
-use support::provider::serve;
+use support::provider::{Answer, refs, serve};
 use support::volumes::shops;
 use support::{LEAD, listen, manifest, mcp};
 use tempfile::tempdir;
@@ -300,14 +300,16 @@ async fn an_agent_has_its_toolsets_tools_and_volumes() {
 /// `talk`, and the URL of a toolset that reads its sessions, which agent
 /// `checker` has.
 async fn talk(dir: &Path) -> (Arc<Host>, String) {
-    let read = |path: &str| tool_use(0, "t0", "read", json!({ "path": path }));
     let check = tool_use(0, "t0", "session_read", json!({"session": "talk"}));
-    let replies = vec![
-        asks(&[read("big")]),
-        answer("It is big."),
-        asks(&[check]),
-        answer("It was right."),
-    ];
+    let checks = vec![asks(&[check]), answer("It was right.")];
+    talk_about(dir, json!("How big is it?"), checks).await
+}
+
+/// [`talk`], of `question`, where `checker` is answered with `checks`.
+async fn talk_about(dir: &Path, question: Value, checks: Vec<Answer>) -> (Arc<Host>, String) {
+    let read = tool_use(0, "t0", "read", json!({"path": "big"}));
+    let mut replies = vec![asks(&[read]), answer("It is big.")];
+    replies.extend(checks);
     let provider = serve(replies).await;
     let using = |toolset: &str| Agent {
         toolsets: Some(vec![toolset.into()]),
@@ -328,7 +330,6 @@ async fn talk(dir: &Path) -> (Arc<Host>, String) {
         id: "bot".into(),
         ..owner()
     };
-    let question = json!("How big is it?");
     let mut updates = turn_as(&host, &whose, "talk", "bot", question).await;
     assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
     (host, format!("{url}/reviews/mcp"))
@@ -352,7 +353,15 @@ async fn a_client_reads_a_session_it_is_given_the_id_of_and_its_calls_in_full() 
     let none = read(json!({"session": "talk", "calls": [0]})).await;
     let before = read(json!({"session": "talk", "before": 0})).await;
 
-    assert_eq!(names(&client).await, ["session_read"]);
+    let reading = [
+        "file_list",
+        "file_read",
+        "Grep",
+        "file_history",
+        "file_diff",
+        "session_read",
+    ];
+    assert_eq!(names(&client).await, reading);
     assert!(shown.contains("How big is it?") && shown.contains("It is big."));
     assert!(!shown.contains(&mcp::big()));
     assert!(said(&whole).contains("path: big"));
@@ -436,4 +445,106 @@ async fn servers_whose_tools_have_one_name_are_told_apart() {
         (&sent["server"], &sent["name"]),
         (&json!("fs_old"), &json!("ls"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_reads_the_files_of_a_session_it_can_read_by_its_id() {
+    let dir = tempdir().unwrap();
+    let orders = attach(dir.path(), b"id\n1\n", "text/csv", "orders.csv").await;
+    let shot = attach(dir.path(), b"\x89PNG\r\n\x1a\n", "image/png", "shot.png").await;
+    let question = asking("What are these?", vec![orders, shot]);
+    let (host, url) = talk_about(dir.path(), question, vec![]).await;
+    let bot = Owner {
+        id: "bot".into(),
+        ..owner()
+    };
+    host.own("quiet", &bot).await.unwrap();
+    host.own("mine", &owner()).await.unwrap();
+    let client = connect(url).await;
+    let call = async |tool: &str, arguments: Value| {
+        let called = client.call_tool(asked(tool, arguments)).await;
+        called.unwrap()
+    };
+
+    let shown = call("session_read", json!({"session": "talk"})).await;
+    let shown = said(&shown);
+    let at = refs(shown).remove(0);
+    let saved = format!(
+        "attachments/orders.csv (text/csv, 5 bytes, 2 lines), attachments/shot.png (image/png, \
+         8 bytes), at ref {at}\n"
+    );
+    assert!(shown.contains(&saved), "{shown}");
+
+    let read = async |session: &str, path: &str| {
+        let read = json!({"volume": session, "ref": at, "path": path});
+        call("file_read", read).await
+    };
+    assert_eq!(
+        said(&read("talk", "attachments/orders.csv").await),
+        "id\n1\n"
+    );
+    let shot = read("talk", "attachments/shot.png").await;
+    assert!(matches!(shot.content[0], ContentBlock::Image(_)));
+
+    for (session, why) in [
+        ("quiet", "session \"quiet\" has no files"),
+        ("mine", "no volume is named mine."),
+        ("nope", "no volume is named nope."),
+        ("", "volume"),
+    ] {
+        let refused = read(session, "attachments/orders.csv").await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(said(&refused).contains(why), "{refused:?}");
+    }
+    let all = volumes(dir.path());
+    let bot = all.person(&person(&bot)).await.unwrap();
+    let bot = substructure_volumes::Caller::Person(bot);
+    let kept = all.list(&bot, Default::default());
+    let kept: Vec<_> = kept.await.unwrap().into_iter().map(|it| it.name).collect();
+    assert_eq!(kept, ["talk"], "asking for files makes no volume");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_names_its_own_session_or_reads_anothers_but_does_not_change_it() {
+    let dir = tempdir().unwrap();
+    let orders = attach(dir.path(), b"id\n1\n", "text/csv", "orders.csv").await;
+    let write = |index, id, session: &str| {
+        let files = json!([{"path": "a.txt", "text": "a"}]);
+        let write = json!({"volume": session, "ref": "main", "files": files});
+        tool_use(index, id, "file_write", write)
+    };
+    let list = tool_use(
+        2,
+        "t2",
+        "file_list",
+        json!({"volume": "talk", "ref": "main"}),
+    );
+    let asks = asks(&[write(0, "t0", "check"), write(1, "t1", "talk"), list]);
+    let checks = vec![asks, answer("Done.")];
+    let question = asking("What is this?", vec![orders]);
+    let (host, _) = talk_about(dir.path(), question, checks).await;
+
+    let mut updates = turn_in(&host, "check", "checker", json!("Look.")).await;
+    assert_eq!(closed(&mut updates, BRANCH).await.0, Outcome::Ok);
+
+    let events = host.events("check", 0, Position::MAX, None).await.unwrap();
+    let closed = |name: &str, volume: &str| {
+        let id = events.iter().find_map(|event| match event {
+            Event::CallOpened { call, body, .. }
+                if body["name"] == name && body["arguments"]["volume"] == volume =>
+            {
+                Some(call.id.clone())
+            }
+            _ => None,
+        });
+        let id = id.unwrap();
+        let closed = events.iter().find_map(|event| match event {
+            Event::CallClosed { call, outcome, .. } if call.id == id => Some(*outcome),
+            _ => None,
+        });
+        closed.unwrap()
+    };
+    assert_eq!(closed("file_write", "check"), Outcome::Ok);
+    assert_eq!(closed("file_list", "talk"), Outcome::Ok);
+    assert_eq!(closed("file_write", "talk"), Outcome::Error);
 }

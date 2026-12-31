@@ -351,11 +351,12 @@ impl Server {
                 }
             }
         }
-        if !self.reach.volumes.is_empty() {
-            let reading = files::reading(&self.reach.volumes).into_iter();
+        let sessions = !self.reach.sessions.is_empty();
+        if sessions || !self.reach.volumes.is_empty() {
+            let reading = files::reading(&self.reach.volumes, sessions).into_iter();
             offered.extend(reading.map(|tool| Offered::built_in(FILES, tool)));
         }
-        if !self.reach.sessions.is_empty() {
+        if sessions {
             offered.push(Offered::built_in(SESSIONS, session::listed()));
         }
         let mut names = HashSet::new();

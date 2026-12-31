@@ -3,7 +3,7 @@ use rmcp::model::{CallToolResult, ContentBlock, JsonObject, ToolAnnotations};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use substructure::{BRANCH, Event, Position, Time};
-use substructure_host::{Blobs, Run};
+use substructure_host::{Blobs, Owner, Run};
 
 use crate::blob::stored;
 use crate::error::say;
@@ -65,15 +65,21 @@ pub async fn call(
     let asked = Read::deserialize(Value::Object(arguments)).map_err(say)?;
     let config = fold(&nodes(run, run.call.from.as_ref()).await?)?;
     let reach = Reach::of_call(catalog, run, config.as_ref()).await?;
-    let owner = run.host.owner(&asked.session).await.map_err(say)?;
-    let reached = owner.is_some_and(|owner| {
-        owner.tenant == run.owner.tenant && reach.sessions.contains(&owner.id)
-    });
-    if !reached {
+    if owner(run, &reach, &asked.session).await?.is_none() {
         return Err(prompts::no_session(&asked.session));
     }
     let shown = read(run, blobs, &asked).await?;
     Ok(CallToolResult::success(vec![ContentBlock::text(shown)]))
+}
+
+/// The owner of `session`, if the call of `run`, which has `reach`, can read
+/// it.
+pub async fn owner(run: &Run, reach: &Reach, session: &str) -> Result<Option<Owner>, String> {
+    let owner = run.host.owner(session).await.map_err(say)?;
+    Ok(
+        owner
+            .filter(|owner| owner.tenant == run.owner.tenant && reach.sessions.contains(&owner.id)),
+    )
 }
 
 /// The session as a person reads it: its last requests, with what was said

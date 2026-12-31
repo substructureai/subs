@@ -111,7 +111,7 @@ Every agent has these tools, as if from an MCP server named `files`:
 | Tool | Input | Answer |
 |---|---|---|
 | `file_list` | `ref`, `path?`, `glob?` | A directory's entries, one a line; with `glob`, the files below it that match, such as `**/*.csv`. |
-| `file_read` | `ref`, `path`, `start_line?`, `end_line?` | The text, exactly, or an image. At most 2,000 lines, and 50 KB or `max_result_in_context`; a note says where to read on. |
+| `file_read` | `ref`, `path`, `offset?`, `limit?` | The text, exactly, an image or a PDF. `offset` and `limit` count lines, or a PDF's pages. At most 2,000 lines, and 50 KB or `max_result_in_context`; a note says where to read on. |
 | `Grep` | `ref`, `pattern`, `path?`, `glob?`, `output_mode?`, `-A?`, `-B?`, `-C?`, `-i?`, `multiline?`, `head_limit?`, `offset?` | Searches text files as ripgrep does, and answers as it does: `path:line:text`. |
 | `file_history` | `ref`, `path?` | The changes that led to `ref`, each with its own ref. |
 | `file_diff` | `from`, `to`, `path?` | What changed between two refs, as a unified diff. |
@@ -123,7 +123,9 @@ Every agent has these tools, as if from an MCP server named `files`:
 | `file_send` | `ref`, `path` | Sends a file to the person. Only with `send_files = true`. |
 
 Each also takes `volume`, the name of another volume. Without it, a tool works on
-the session's own.
+the session's own, whose name is the session's id. An agent or client that can
+[read a session](./95-toolsets.md#sessions) can also read the volume of that name,
+but not change it.
 
 Each call is a call on the log like any MCP tool's: kind `mcp`, server `files`.
 subs also makes `file_save` calls there, which save attachments and long

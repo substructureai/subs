@@ -3089,6 +3089,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "flate2",
  "mime_guess",
  "percent-encoding",
  "reqwest",

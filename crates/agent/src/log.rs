@@ -4,6 +4,8 @@ use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 use substructure::{BRANCH, Call, CallId, DECIDE, Event, Outcome, Position, Time};
 
+use crate::{FILES, prompts};
+
 /// The most characters of an error on a call's line.
 const ERROR: usize = 160;
 
@@ -150,17 +152,18 @@ impl Log {
         Some(shown)
     }
 
-    /// `step`'s line, and with `text`, what was said: by the person in a
-    /// request, and by the model as it answered.
+    /// `step`'s line, and with `text`, what was said, by the person in a
+    /// request and by the model as it answered, and the files a call saved.
     fn step(&self, step: &Step, now: Time) -> String {
         let mut shown = self.line(step, now);
-        let message = match &step.closed {
+        let text = match &step.closed {
             _ if !self.text => return shown,
-            _ if step.is_request() => &step.body,
-            Some(closed) if step.call.kind == "model" => &closed.body,
+            _ if step.is_request() => said(&step.body["content"]),
+            Some(closed) if step.call.kind == "model" => said(&closed.body["content"]),
+            Some(closed) if step.body["server"] == FILES => saved(&closed.body),
             _ => return shown,
         };
-        for line in said(&message["content"]).lines() {
+        for line in text.lines() {
             shown += format!("{:18}{line}", "").trim_end();
             shown.push('\n');
         }
@@ -301,6 +304,19 @@ fn said(content: &Value) -> String {
     };
     let parts = content.as_array().into_iter().flatten().filter_map(part);
     parts.collect::<Vec<_>>().join("\n")
+}
+
+/// The files a call that closed with `body` saved, and their ref, if it is
+/// one of the file tools that change files.
+fn saved(body: &Value) -> String {
+    let saved = serde_json::from_str::<Value>(&said(body)).unwrap_or_default();
+    match (saved["changed"].as_array(), saved["ref"].as_str()) {
+        (Some(changed), Some(at)) => {
+            let changed: Vec<_> = changed.iter().filter_map(Value::as_str).collect();
+            prompts::files_at(&changed, at)
+        }
+        _ => String::new(),
+    }
 }
 
 /// Writes `value` by the line, with its text as it is, `indent` in. A tool

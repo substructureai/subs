@@ -8,7 +8,7 @@ use crate::Error;
 use crate::db::now;
 
 /// What a view lets its holder do, weakest first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Can {
     /// List, read, compare and fork.
     Read,
